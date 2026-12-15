@@ -50,7 +50,7 @@
 </p>
 
 > **点击下方链接，直接跳转到在线 Demo 的对应互动模块体验：**
-> [✍️ 写作（Band 8.0+ 置顶）](https://reinaxue.github.io/IELTS-Folio/?tab=writing) · [📖 阅读（①②③④ 修饰指代联动）](https://reinaxue.github.io/IELTS-Folio/?tab=reading) · [🗣️ 口语（Part 2/3 语料卡）](https://reinaxue.github.io/IELTS-Folio/?tab=speaking) · [🎧 听写（`___` 交互填空）](https://reinaxue.github.io/IELTS-Folio/?tab=listening)
+> [✍️ 写作（Band 8.0+ 置顶）](https://reinaxue.github.io/IELTS-Folio/?tab=writing) · [📖 阅读（①②③④ 修饰指代联动）](https://reinaxue.github.io/IELTS-Folio/?tab=reading) · [🗣️ 口语（Part 2/3 语料卡）](https://reinaxue.github.io/IELTS-Folio/?tab=speaking) · [🎧 听力（`___` 交互填空）](https://reinaxue.github.io/IELTS-Folio/?tab=listening)
 
 ### 听说读写四科原生交互
 
@@ -109,7 +109,7 @@ cd IELTS-Folio
 python scripts/build.py --profile personal --init
 ```
 
-在你的 Agent 工作区打开 `IELTS-Folio` 后，助手会自动读取 [`AGENTS.md`](./AGENTS.md) 与 [`skills/ielts-folio/SKILL.md`](./skills/ielts-folio/SKILL.md)。直接把写作翻译、阅读长难句截图、口语题或听写错词发给助手，它会自动完成 **考官批改 → `add_note.py` 写入 → `validate.py` 校验 → 重新打包 `dist/personal/ielts-notes.html`**。
+在你的 Agent 工作区打开 `IELTS-Folio` 后，助手会自动读取 [`AGENTS.md`](./AGENTS.md) 与 [`skills/ielts-folio/SKILL.md`](./skills/ielts-folio/SKILL.md)。直接把写作翻译、阅读长难句截图、口语题或听力错词发给助手，它会自动完成 **考官批改 → `add_note.py` 写入 → `validate.py` 校验 → 重新打包 `dist/personal/ielts-notes.html`**。
 
 <details>
 <summary><strong>👀 查看网页 AI 提示词与标准 JSON 样例</strong></summary>
@@ -117,7 +117,7 @@ python scripts/build.py --profile personal --init
 - 写作精批：[`prompts/writing-examiner.md`](./prompts/writing-examiner.md)
 - 阅读长难句解剖与高频词汇：[`prompts/reading-anatomy.md`](./prompts/reading-anatomy.md)
 - 口语语料教练：[`prompts/speaking-coach.md`](./prompts/speaking-coach.md)
-- 听力听写挖空：[`prompts/listening-dictation.md`](./prompts/listening-dictation.md)
+- 听力精听挖空：[`prompts/listening-dictation.md`](./prompts/listening-dictation.md)
 
 ```json
 {

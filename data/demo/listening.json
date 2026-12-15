@@ -4,11 +4,11 @@
       "id": "L-001",
       "module": "listening",
       "date": "2026-12-15",
-      "source": "IELTS Listening Part 4 & Part 1 · 交互听写精练",
+      "source": "IELTS Listening Part 4 & Part 1 · 听力交互精练",
       "title": "生态讲座与社区登记精听（连读吞音 & 高频拼写自测）",
       "prompt": "精听交互填空：直接填入下方 6 个高频考点词（支持按 Enter 即时核对拼写，重点攻克复数吞音、英音弱读与双写字母陷阱）。",
       "listeningCard": {
-        "section": "IELTS Listening Part 4 & Part 1 · 交互听写自测",
+        "section": "IELTS Listening Part 4 & Part 1 · 听力交互自测",
         "audioHint": "涵盖海洋生态讲座、考古实验室改造与校园登记场景；点击「核对拼写」或按 Enter 即时判分并展开连读提示。",
         "dictationItems": [
           {
@@ -58,7 +58,7 @@
       "tags": [
         "Part 4",
         "Part 1",
-        "交互听写",
+        "听力填空",
         "连读吞音",
         "高频拼写"
       ]
@@ -68,7 +68,7 @@
     {
       "id": "KB-L-01",
       "module": "listening",
-      "title": "听力 / 听写高频拼写强化雷达",
+      "title": "听力高频拼写强化雷达",
       "subtitle": "雅思听力拼错 1 个字母即 0 分 · 重点强化浅绿列的正确拼写与音节拆分",
       "type": "table",
       "headers": [

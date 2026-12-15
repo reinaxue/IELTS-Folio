@@ -269,7 +269,7 @@
       <div class="dictation-box" data-dict-box="${escapeHtml(n.id)}">
         <div class="dict-head">
           <div>
-            <div class="mini-label" style="margin-bottom:2px;">${escapeHtml(lc.section || '精听听写自测')}</div>
+            <div class="mini-label" style="margin-bottom:2px;">${escapeHtml(lc.section || '听力精听自测')}</div>
             ${lc.audioHint ? `<div style="font-size:12px;color:var(--ink-muted);">${escapeHtml(lc.audioHint)}</div>` : ''}
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -743,7 +743,7 @@
           if (match) ok++;
         });
         box.querySelectorAll('.dict-answer-hint').forEach(h => h.classList.add('visible'));
-        showToast(`听写拼写核对完成：${ok} / ${total} 正确`);
+        showToast(`听力拼写核对完成：${ok} / ${total} 正确`);
       };
 
       const checkBtn = box.querySelector('[data-dict-check]');

@@ -18,9 +18,9 @@
       "desc": "Part 1/2/3 高频话题语料、地道词块与发音节奏复盘库。"
     },
     "listening": {
-      "name": "听力 / 听写 Listening",
-      "shortName": "听写",
-      "desc": "精听听写交互填空、高频拼写雷达与连读陷阱整理。"
+      "name": "听力 Listening",
+      "shortName": "听力",
+      "desc": "精听交互填空、高频拼写雷达与连读陷阱整理。"
     },
     "reading": {
       "name": "阅读 Reading",
