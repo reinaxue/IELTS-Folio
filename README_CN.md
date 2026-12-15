@@ -72,19 +72,9 @@
 
 ## 🚀 零基础上手流程图（无需懂代码）
 
-```mermaid
-flowchart TD
-    S(["开始使用 IELTS Folio"]) --> C{"选择启动方式"}
-
-    C -->|"纯 0 代码 · 10 秒上手（推荐）"| A1["打开在线 Demo 网页"] --> A2["点左下角「下载空白个人离线本」"] --> A3["把 .html 放到桌面"] --> Open
-
-    C -->|"本地完整部署 · 3 分钟"| B1["点右上角 Code → Download ZIP 解压"] --> B2["装一次 Python<br/>（勾 Add python.exe to PATH）"] --> B3["双击 start-windows.bat<br/>（Mac 双击 start-mac.command）"] --> Open
-
-    Open(["🚀 双击 .html 文件直接开启（断网可用）"]) --> L1["记新题：复制 prompts/ 提示词 + 题目发给 AI<br/>→ 复制 JSON → 点「+ 粘贴 AI JSON 入库」"]
-    Open --> L2["复习：开「自测模式」背 8.0+ · 阅读点 ①②③④<br/>听写填空按回车判分 · 勾「✓ 已掌握」"]
-    L1 --> Export["学完点「导出最新离线 HTML」覆盖保存"]
-    L2 --> Export
-```
+<p align="center">
+  <img src="./assets/quickstart-flow-cn.svg" alt="IELTS Folio 零基础横向部署与使用流程图" width="100%" />
+</p>
 
 ### 方式一：纯 0 代码免安装（10 秒搞定，最推荐）
 

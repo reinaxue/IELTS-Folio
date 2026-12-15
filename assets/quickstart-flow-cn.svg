@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-label="IELTS Folio 零基础横向部署与使用流程图">
+  <defs>
+    <filter id="cShadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#1f2722" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrMoss" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#3d6b52"/>
+    </marker>
+    <marker id="arrSlate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#3d6073"/>
+    </marker>
+    <marker id="arrOchre" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#8a6432"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Botanical Canvas -->
+  <rect x="6" y="6" width="1188" height="328" rx="18" fill="#f2f5ef" stroke="#d5dfd0" stroke-width="1.4"/>
+
+  <!-- Column Stage Headers -->
+  <g font-family="system-ui, -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700" letter-spacing="0.6" fill="#7c8a80">
+    <text x="145" y="36" text-anchor="middle">STEP 1 · 获取项目（二选一）</text>
+    <text x="427" y="36" text-anchor="middle">STEP 2 · 一键生成笔记本</text>
+    <text x="721" y="36" text-anchor="middle">STEP 3 · 开启与日常学习</text>
+    <text x="1031" y="36" text-anchor="middle">STEP 4 · 离线持久化</text>
+  </g>
+
+  <!-- ==================== TRACK A (TOP ROW: ZERO CODE) ==================== -->
+  <!-- A1 -->
+  <g transform="translate(28, 54)" filter="url(#cShadow)">
+    <rect x="0" y="0" width="234" height="100" rx="12" fill="#fbfcf9" stroke="#cedfd3" stroke-width="1.3"/>
+    <rect x="0" y="0" width="4" height="100" rx="2" fill="#3d6b52"/>
+    <rect x="16" y="14" width="114" height="20" rx="10" fill="#ebf2ed"/>
+    <text x="73" y="28" text-anchor="middle" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" font-weight="700" fill="#2d533f">0 代码 · 10 秒推荐</text>
+    <text x="16" y="57" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="700" fill="#242b26">打开在线 Demo 网页</text>
+    <text x="16" y="79" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" fill="#68756c">浏览器直开 · 无需装任何软件</text>
+  </g>
+
+  <!-- Arrow A1 -> A2 -->
+  <line x1="262" y1="104" x2="296" y2="104" stroke="#3d6b52" stroke-width="2" marker-end="url(#arrMoss)"/>
+
+  <!-- A2 -->
+  <g transform="translate(302, 54)" filter="url(#cShadow)">
+    <rect x="0" y="0" width="250" height="100" rx="12" fill="#fbfcf9" stroke="#cedfd3" stroke-width="1.3"/>
+    <text x="18" y="34" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700" fill="#2d533f">点「下载空白个人离线本」</text>
+    <text x="18" y="58" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" fill="#556159">自动下载 ielts-folio-personal.html</text>
+    <text x="18" y="79" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" fill="#7c8a80">拖到桌面或学习文件夹保存</text>
+  </g>
+
+  <!-- ==================== TRACK B (BOTTOM ROW: LOCAL ZIP) ==================== -->
+  <!-- B1 -->
+  <g transform="translate(28, 178)" filter="url(#cShadow)">
+    <rect x="0" y="0" width="234" height="100" rx="12" fill="#fbfcf9" stroke="#cedde4" stroke-width="1.3"/>
+    <rect x="0" y="0" width="4" height="100" rx="2" fill="#3d6073"/>
+    <rect x="16" y="14" width="116" height="20" rx="10" fill="#eef3f5"/>
+    <text x="74" y="28" text-anchor="middle" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" font-weight="700" fill="#3d6073">本地完整版 · 3 分钟</text>
+    <text x="16" y="57" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="700" fill="#242b26">点 Code → Download ZIP</text>
+    <text x="16" y="79" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" fill="#68756c">右键压缩包解压到桌面（免 Git）</text>
+  </g>
+
+  <!-- Arrow B1 -> B2 -->
+  <line x1="262" y1="228" x2="296" y2="228" stroke="#3d6073" stroke-width="2" marker-end="url(#arrSlate)"/>
+
+  <!-- B2 -->
+  <g transform="translate(302, 178)" filter="url(#cShadow)">
+    <rect x="0" y="0" width="250" height="100" rx="12" fill="#fbfcf9" stroke="#cedde4" stroke-width="1.3"/>
+    <text x="18" y="34" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700" fill="#3d6073">双击 start-windows.bat</text>
+    <text x="18" y="58" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" fill="#556159">Mac 双击 start-mac.command</text>
+    <text x="18" y="79" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#8a6432">首次需装 Python（勾 Add to PATH）</text>
+  </g>
+
+  <!-- ==================== MERGE ARROWS (COL 2 -> COL 3) ==================== -->
+  <path d="M 552 104 C 574 104, 570 142, 589 148" fill="none" stroke="#3d6b52" stroke-width="2" marker-end="url(#arrMoss)"/>
+  <path d="M 552 228 C 574 228, 570 190, 589 184" fill="none" stroke="#3d6073" stroke-width="2" marker-end="url(#arrSlate)"/>
+
+  <!-- ==================== STEP 3: LAUNCH & DAILY STUDY ==================== -->
+  <g transform="translate(594, 54)" filter="url(#cShadow)">
+    <rect x="0" y="0" width="254" height="224" rx="14" fill="#fbfcf9" stroke="#3d6b52" stroke-width="1.5"/>
+    <!-- Top Banner inside card -->
+    <rect x="0" y="0" width="254" height="62" rx="14" fill="#ebf2ed"/>
+    <rect x="0" y="44" width="254" height="18" fill="#ebf2ed"/>
+    <line x1="0" y1="62" x2="254" y2="62" stroke="#cedfd3" stroke-width="1"/>
+    <text x="127" y="25" text-anchor="middle" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" fill="#3d6b52">断网可用 · 浏览器直接开启</text>
+    <text x="127" y="48" text-anchor="middle" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="700" fill="#1f2722">双击 .html 文件进入学习</text>
+
+    <!-- Study item 1: AI Note -->
+    <rect x="14" y="76" width="226" height="62" rx="9" fill="#f4f7f2" stroke="#e2e9de"/>
+    <text x="26" y="97" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="700" fill="#2d533f">记新题 · AI 一键入库</text>
+    <text x="26" y="116" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#556159">复制 prompts/ + 题目发给任意 AI</text>
+    <text x="26" y="131" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#556159">点「+ 粘贴 AI JSON 入库」秒生成</text>
+
+    <!-- Study item 2: Review -->
+    <rect x="14" y="148" width="226" height="62" rx="9" fill="#f4f7f2" stroke="#e2e9de"/>
+    <text x="26" y="169" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="700" fill="#2d533f">复习自测 · 四科联动</text>
+    <text x="26" y="188" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#556159">写作背 8.0+ · 阅读点 ①②③④</text>
+    <text x="26" y="203" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#556159">听写填空判分 · 勾「✓ 已掌握」</text>
+  </g>
+
+  <!-- Arrow COL 3 -> COL 4 -->
+  <line x1="848" y1="166" x2="884" y2="166" stroke="#3d6b52" stroke-width="2" marker-end="url(#arrMoss)"/>
+
+  <!-- ==================== STEP 4: EXPORT & CONTINUOUS LOOP ==================== -->
+  <g transform="translate(890, 74)" filter="url(#cShadow)">
+    <rect x="0" y="0" width="282" height="184" rx="14" fill="#fbfcf9" stroke="#cedfd3" stroke-width="1.4"/>
+    <rect x="0" y="0" width="4.5" height="184" rx="2" fill="#3d6b52"/>
+    <rect x="20" y="18" width="112" height="22" rx="11" fill="#ebf2ed"/>
+    <text x="76" y="33" text-anchor="middle" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" fill="#2d533f">防丢失 · 随时带走</text>
+
+    <text x="20" y="68" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15.5" font-weight="700" fill="#242b26">点「导出最新离线 HTML」</text>
+    <text x="20" y="94" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#556159">把新笔记与打卡进度重新打包</text>
+    <text x="20" y="114" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" fill="#556159">覆盖桌面的旧 .html 文件即可</text>
+
+    <rect x="20" y="134" width="242" height="32" rx="8" fill="#f7f3ea" stroke="#e5dac5"/>
+    <text x="141" y="154" text-anchor="middle" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#8a6432">每天 10 分钟 · 越刷越顺口</text>
+  </g>
+
+  <!-- Gentle Continuous Loop Arc along Bottom (Col 4 -> Col 3) -->
+  <path d="M 1031 258 C 1031 308, 721 308, 721 284" fill="none" stroke="#8a6432" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrOchre)"/>
+  <rect x="812" y="294" width="134" height="22" rx="11" fill="#f2f5ef"/>
+  <text x="879" y="309" text-anchor="middle" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" fill="#8a6432">持续累积 · 离线循环复习</text>
+</svg>

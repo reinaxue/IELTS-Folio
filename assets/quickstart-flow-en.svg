@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="340" viewBox="0 0 1200 340" role="img" aria-label="IELTS Folio Zero-Coding Horizontal Quick Start Flowchart">
+  <defs>
+    <filter id="cShadowEn" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#1f2722" flood-opacity="0.06"/>
+    </filter>
+    <marker id="arrMossEn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#3d6b52"/>
+    </marker>
+    <marker id="arrSlateEn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#3d6073"/>
+    </marker>
+    <marker id="arrOchreEn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#8a6432"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Botanical Canvas -->
+  <rect x="6" y="6" width="1188" height="328" rx="18" fill="#f2f5ef" stroke="#d5dfd0" stroke-width="1.4"/>
+
+  <!-- Column Stage Headers -->
+  <g font-family="system-ui, -apple-system, 'Segoe UI', sans-serif" font-size="11" font-weight="700" letter-spacing="0.7" fill="#7c8a80">
+    <text x="145" y="36" text-anchor="middle">STEP 1 · PICK A PATH</text>
+    <text x="427" y="36" text-anchor="middle">STEP 2 · ONE-CLICK SETUP</text>
+    <text x="721" y="36" text-anchor="middle">STEP 3 · LAUNCH &amp; STUDY</text>
+    <text x="1031" y="36" text-anchor="middle">STEP 4 · SAVE OFFLINE</text>
+  </g>
+
+  <!-- ==================== TRACK A (ZERO CODE) ==================== -->
+  <g transform="translate(28, 54)" filter="url(#cShadowEn)">
+    <rect x="0" y="0" width="234" height="100" rx="12" fill="#fbfcf9" stroke="#cedfd3" stroke-width="1.3"/>
+    <rect x="0" y="0" width="4" height="100" rx="2" fill="#3d6b52"/>
+    <rect x="16" y="14" width="132" height="20" rx="10" fill="#ebf2ed"/>
+    <text x="82" y="28" text-anchor="middle" font-family="system-ui, 'Segoe UI', sans-serif" font-size="10.2" font-weight="700" fill="#2d533f">ZERO CODE · 10 SEC</text>
+    <text x="16" y="56" font-family="system-ui, 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#242b26">Open the Live Demo</text>
+    <text x="16" y="78" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.8" fill="#68756c">Browser only · Nothing to install</text>
+  </g>
+
+  <line x1="262" y1="104" x2="296" y2="104" stroke="#3d6b52" stroke-width="2" marker-end="url(#arrMossEn)"/>
+
+  <g transform="translate(302, 54)" filter="url(#cShadowEn)">
+    <rect x="0" y="0" width="250" height="100" rx="12" fill="#fbfcf9" stroke="#cedfd3" stroke-width="1.3"/>
+    <text x="16" y="34" font-family="system-ui, 'Segoe UI', sans-serif" font-size="13.5" font-weight="700" fill="#2d533f">Click Blank Personal Export</text>
+    <text x="16" y="57" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.8" fill="#556159">Downloads ielts-folio-personal.html</text>
+    <text x="16" y="78" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.5" fill="#7c8a80">Move to Desktop for daily access</text>
+  </g>
+
+  <!-- ==================== TRACK B (LOCAL ZIP) ==================== -->
+  <g transform="translate(28, 178)" filter="url(#cShadowEn)">
+    <rect x="0" y="0" width="234" height="100" rx="12" fill="#fbfcf9" stroke="#cedde4" stroke-width="1.3"/>
+    <rect x="0" y="0" width="4" height="100" rx="2" fill="#3d6073"/>
+    <rect x="16" y="14" width="136" height="20" rx="10" fill="#eef3f5"/>
+    <text x="84" y="28" text-anchor="middle" font-family="system-ui, 'Segoe UI', sans-serif" font-size="10.2" font-weight="700" fill="#3d6073">LOCAL SETUP · 3 MIN</text>
+    <text x="16" y="56" font-family="system-ui, 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#242b26">Code → Download ZIP</text>
+    <text x="16" y="78" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.8" fill="#68756c">Unzip to Desktop (no Git needed)</text>
+  </g>
+
+  <line x1="262" y1="228" x2="296" y2="228" stroke="#3d6073" stroke-width="2" marker-end="url(#arrSlateEn)"/>
+
+  <g transform="translate(302, 178)" filter="url(#cShadowEn)">
+    <rect x="0" y="0" width="250" height="100" rx="12" fill="#fbfcf9" stroke="#cedde4" stroke-width="1.3"/>
+    <text x="16" y="34" font-family="system-ui, 'Segoe UI', sans-serif" font-size="13.5" font-weight="700" fill="#3d6073">Run start-windows.bat</text>
+    <text x="16" y="57" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.8" fill="#556159">macOS: click start-mac.command</text>
+    <text x="16" y="78" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.3" fill="#8a6432">Needs Python 3 once (Add to PATH)</text>
+  </g>
+
+  <!-- Merge Arrows -->
+  <path d="M 552 104 C 574 104, 570 142, 589 148" fill="none" stroke="#3d6b52" stroke-width="2" marker-end="url(#arrMossEn)"/>
+  <path d="M 552 228 C 574 228, 570 190, 589 184" fill="none" stroke="#3d6073" stroke-width="2" marker-end="url(#arrSlateEn)"/>
+
+  <!-- ==================== STEP 3: LAUNCH & DAILY STUDY ==================== -->
+  <g transform="translate(594, 54)" filter="url(#cShadowEn)">
+    <rect x="0" y="0" width="254" height="224" rx="14" fill="#fbfcf9" stroke="#3d6b52" stroke-width="1.5"/>
+    <rect x="0" y="0" width="254" height="62" rx="14" fill="#ebf2ed"/>
+    <rect x="0" y="44" width="254" height="18" fill="#ebf2ed"/>
+    <line x1="0" y1="62" x2="254" y2="62" stroke="#cedfd3" stroke-width="1"/>
+    <text x="127" y="25" text-anchor="middle" font-family="system-ui, 'Segoe UI', sans-serif" font-size="10.5" font-weight="700" fill="#3d6b52">100% OFFLINE · ZERO EXTERNAL URLS</text>
+    <text x="127" y="47" text-anchor="middle" font-family="system-ui, 'Segoe UI', sans-serif" font-size="14.5" font-weight="700" fill="#1f2722">Double-Click .html to Open</text>
+
+    <rect x="14" y="76" width="226" height="62" rx="9" fill="#f4f7f2" stroke="#e2e9de"/>
+    <text x="26" y="96" font-family="system-ui, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#2d533f">Add Notes via Any AI</text>
+    <text x="26" y="114" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.2" fill="#556159">Send prompts/ + task to any LLM</text>
+    <text x="26" y="129" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.2" fill="#556159">Paste JSON → 1-click import card</text>
+
+    <rect x="14" y="148" width="226" height="62" rx="9" fill="#f4f7f2" stroke="#e2e9de"/>
+    <text x="26" y="168" font-family="system-ui, 'Segoe UI', sans-serif" font-size="12" font-weight="700" fill="#2d533f">Active Recall Practice</text>
+    <text x="26" y="186" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.2" fill="#556159">Quiz Band 8.0+ · Hover ①②③④</text>
+    <text x="26" y="201" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.2" fill="#556159">Type ___ dictation · Track mastery</text>
+  </g>
+
+  <!-- Arrow COL 3 -> COL 4 -->
+  <line x1="848" y1="166" x2="884" y2="166" stroke="#3d6b52" stroke-width="2" marker-end="url(#arrMossEn)"/>
+
+  <!-- ==================== STEP 4: EXPORT & LOOP ==================== -->
+  <g transform="translate(890, 74)" filter="url(#cShadowEn)">
+    <rect x="0" y="0" width="282" height="184" rx="14" fill="#fbfcf9" stroke="#cedfd3" stroke-width="1.4"/>
+    <rect x="0" y="0" width="4.5" height="184" rx="2" fill="#3d6b52"/>
+    <rect x="20" y="18" width="126" height="22" rx="11" fill="#ebf2ed"/>
+    <text x="83" y="33" text-anchor="middle" font-family="system-ui, 'Segoe UI', sans-serif" font-size="10.5" font-weight="700" fill="#2d533f">PORTABLE BACKUP</text>
+
+    <text x="20" y="67" font-family="system-ui, 'Segoe UI', sans-serif" font-size="15" font-weight="700" fill="#242b26">Click Export Offline HTML</text>
+    <text x="20" y="93" font-family="system-ui, 'Segoe UI', sans-serif" font-size="12.2" fill="#556159">Bakes new notes + mastery progress</text>
+    <text x="20" y="113" font-family="system-ui, 'Segoe UI', sans-serif" font-size="12.2" fill="#556159">into one fresh standalone .html file</text>
+
+    <rect x="20" y="134" width="242" height="32" rx="8" fill="#f7f3ea" stroke="#e5dac5"/>
+    <text x="141" y="154" text-anchor="middle" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.8" font-weight="700" fill="#8a6432">10 min / day · Band 8.0+ Habit</text>
+  </g>
+
+  <!-- Gentle Continuous Loop Arc -->
+  <path d="M 1031 258 C 1031 308, 721 308, 721 284" fill="none" stroke="#8a6432" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrOchreEn)"/>
+  <rect x="802" y="294" width="154" height="22" rx="11" fill="#f2f5ef"/>
+  <text x="879" y="309" text-anchor="middle" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11" font-weight="600" fill="#8a6432">Keep growing offline</text>
+</svg>

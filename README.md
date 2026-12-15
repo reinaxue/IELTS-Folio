@@ -72,19 +72,9 @@ Try live theme previews: [🌿 Botanical (Default)](https://reinaxue.github.io/I
 
 ## 🚀 Zero-Coding Quick Start Flowchart
 
-```mermaid
-flowchart TD
-    S(["Start with IELTS Folio"]) --> C{"Pick your setup"}
-
-    C -->|"Zero Code · 10 Seconds (Easiest)"| A1["Open Live Demo in browser"] --> A2["Click '下载空白个人离线本'<br/>(Download Blank Personal HTML)"] --> A3["Move .html to Desktop"] --> Open
-
-    C -->|"Local Full Setup · 3 Minutes"| B1["Click Code → Download ZIP & Unzip"] --> B2["Install Python 3 once<br/>(Check 'Add python.exe to PATH')"] --> B3["Double-click start-windows.bat<br/>(or start-mac.command on Mac)"] --> Open
-
-    Open(["🚀 Double-click .html to Launch (Works Offline)"]) --> L1["Add Notes: Copy prompts/ + exercise to any AI<br/>→ Copy JSON → Click '+ 粘贴 AI JSON 入库'"]
-    Open --> L2["Review: Quiz Mode for Band 8.0+ · Hover ①②③④<br/>Type ___ dictation blanks · Mark '✓ Mastered'"]
-    L1 --> Export["Click '导出最新离线 HTML' to save backup"]
-    L2 --> Export
-```
+<p align="center">
+  <img src="./assets/quickstart-flow-en.svg" alt="IELTS Folio Zero-Coding Horizontal Quick Start Flowchart" width="100%" />
+</p>
 
 ### Path 1 · Zero Code, Zero Install (10 Seconds — Recommended for Beginners)
 
