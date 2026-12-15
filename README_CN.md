@@ -73,7 +73,7 @@
 ## 🚀 零基础上手流程图（无需懂代码）
 
 <p align="center">
-  <img src="./assets/quickstart-flow-cn.svg" alt="IELTS Folio 零基础横向部署与使用流程图" width="100%" />
+  <img src="./assets/quickstart-flow-cn.png" alt="IELTS Folio 零基础横向部署与使用流程图" width="100%" />
 </p>
 
 ### 方式一：纯 0 代码免安装（10 秒搞定，最推荐）
@@ -187,7 +187,7 @@ python scripts/validate.py --all
 
 ```text
 IELTS-Folio/
-├── assets/                          # 定制 SVG 视觉头图、双屏预览与主题对比图
+├── assets/                          # 定制植物纸感视觉头图、双屏预览、主题对比与上手流程图
 ├── start-windows.bat                # Windows 零基础双击一键初始化并打开笔记本
 ├── start-mac.command                # macOS 零基础双击一键初始化并打开笔记本
 ├── src/

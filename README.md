@@ -73,7 +73,7 @@ Try live theme previews: [🌿 Botanical (Default)](https://reinaxue.github.io/I
 ## 🚀 Zero-Coding Quick Start Flowchart
 
 <p align="center">
-  <img src="./assets/quickstart-flow-en.svg" alt="IELTS Folio Zero-Coding Horizontal Quick Start Flowchart" width="100%" />
+  <img src="./assets/quickstart-flow-en.png" alt="IELTS Folio Zero-Coding Horizontal Quick Start Flowchart" width="100%" />
 </p>
 
 ### Path 1 · Zero Code, Zero Install (10 Seconds — Recommended for Beginners)
@@ -185,7 +185,7 @@ python scripts/validate.py --all
 
 ```text
 IELTS-Folio/
-├── assets/                          # SVG hero banner, UI showcase & theme preview
+├── assets/                          # Botanical hero banner, UI showcase, theme & quickstart visuals
 ├── start-windows.bat                # Windows 1-click double-click launcher
 ├── start-mac.command                # macOS 1-click double-click launcher
 ├── src/
