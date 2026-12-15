@@ -11,7 +11,7 @@
   &nbsp;·&nbsp;
   <a href="./README.md"><strong>📖 English Docs</strong></a>
   &nbsp;·&nbsp;
-  <a href="#-三种使用方法总有一款适合你"><strong>⚡ 使用方法</strong></a>
+  <a href="#-零基础上手流程图无需懂代码"><strong>⚡ 零基础上手</strong></a>
   &nbsp;·&nbsp;
   <a href="./prompts/"><strong>🤖 考官提示词</strong></a>
   &nbsp;·&nbsp;
@@ -70,48 +70,64 @@
 
 ---
 
-## 🔄 AI 批改 + 离线沉淀完整闭环
+## 🚀 零基础上手流程图（无需懂代码）
 
 ```mermaid
-flowchart LR
-    A["你的雅思练习<br/>(翻译句 / 阅读长难句 / 口语题 / 听写)"] --> B1["轨道 1：网页版 AI<br/>(ChatGPT · Gemini · Claude)"]
-    A --> B2["轨道 2：本地 AI Agent<br/>(Antigravity · Claude Code · Cursor)"]
-    P["prompts/*.md<br/>雅思考官提示词"] -.-> B1
-    S["AGENTS.md + SKILL.md<br/>自动批改与入库规范"] -.-> B2
-    B1 -->|"复制 JSON → 点「+ 粘贴 AI JSON 入库」"| C["IELTS Folio 离线笔记本"]
-    B2 -->|"add_note.py → validate.py → build.py"| D["data/personal/*.json<br/>(.gitignore 私有隔离)"]
-    D --> C
-    C -->|"一键导出"| E["纯单文件离线 HTML<br/>(0 外部链接 · 断网可用)"]
+flowchart TD
+    S(["开始使用 IELTS Folio"]) --> C{"选择启动方式"}
+
+    C -->|"纯 0 代码 · 10 秒上手（推荐）"| A1["打开在线 Demo 网页"] --> A2["点左下角「下载空白个人离线本」"] --> A3["把 .html 放到桌面"] --> Open
+
+    C -->|"本地完整部署 · 3 分钟"| B1["点右上角 Code → Download ZIP 解压"] --> B2["装一次 Python<br/>（勾 Add python.exe to PATH）"] --> B3["双击 start-windows.bat<br/>（Mac 双击 start-mac.command）"] --> Open
+
+    Open(["🚀 双击 .html 文件直接开启（断网可用）"]) --> L1["记新题：复制 prompts/ 提示词 + 题目发给 AI<br/>→ 复制 JSON → 点「+ 粘贴 AI JSON 入库」"]
+    Open --> L2["复习：开「自测模式」背 8.0+ · 阅读点 ①②③④<br/>听写填空按回车判分 · 勾「✓ 已掌握」"]
+    L1 --> Export["学完点「导出最新离线 HTML」覆盖保存"]
+    L2 --> Export
 ```
 
----
+### 方式一：纯 0 代码免安装（10 秒搞定，最推荐）
 
-## 🚀 三种使用方法（总有一款适合你）
+完全不装任何软件、不碰黑框命令，只需要浏览器：
 
-### 方式一：10 秒零安装直接体验（新手推荐）
-
-1. 点开 [**在线交互 Demo**](https://reinaxue.github.io/IELTS-Folio/)（或本地构建后双击 `dist/demo/index.html`）。
-2. 切到 **阅读 Reading** → 把鼠标移到或点击 **`① ② ③ ④`**，感受被修饰词（绿框）与修饰语（赭色框）同步亮起，再试试右上角 **「一键隐去修饰，只看主干」**。
-3. 切到 **听力 Listening** → 直接往 `___` 空格里填词按 **回车**，体验即时拼写核对。
-4. 点顶部 **「自测模式」**，隐藏高分答案做主动回忆背诵。
+1. 打开 [**在线交互 Demo**](https://reinaxue.github.io/IELTS-Folio/)，先体验一下四科界面；
+2. 点击左下角 **「下载空白个人离线本」**，浏览器会下载 `ielts-folio-personal.html`；
+3. 把这个文件拖到**桌面**（或你的雅思文件夹），以后**直接双击即可离线打开**；
+4. **日常加笔记**：打开 [`prompts/`](./prompts/) 复制对应科目的提示词 + 你的题目，发给 **ChatGPT / Gemini / Claude / 豆包** → 复制返回的 JSON → 点网页左侧 **「+ 粘贴 AI JSON 入库」** → 学完点 **「导出最新离线 HTML」** 覆盖桌面文件即可。
 
 ---
 
-### 方式二：搭配 ChatGPT / Gemini / Claude 网页版（零命令行！）
+### 方式二：下载到自己电脑完整部署（双击启动，无需敲命令）
 
-完全不需要懂代码，4 步就能养出自己的高分离线笔记本：
+适合想把完整源码和本地笔记留在电脑里、随时随版本更新的同学：
 
-1. **复制对应模块的考官提示词**（位于 [`prompts/`](./prompts/)）：
-   - 写作精批 → [`prompts/writing-examiner.md`](./prompts/writing-examiner.md)
-   - 阅读解剖与高频词汇 → [`prompts/reading-anatomy.md`](./prompts/reading-anatomy.md)
-   - 口语语料教练 → [`prompts/speaking-coach.md`](./prompts/speaking-coach.md)
-   - 听力听写挖空 → [`prompts/listening-dictation.md`](./prompts/listening-dictation.md)
-2. **贴上你的题目和作答**，发给任意网页版 AI，拿到它输出的标准 JSON。
-3. **一键写入笔记**：打开你的离线 HTML 页面，点击左侧 **「+ 粘贴 AI JSON 入库」**，直接把 AI 的回复贴进去（会自动剥离 ` ```json ` 围栏）并点击 **「校验并写入笔记本」**。
-4. **永久固化保存**：随时点击左侧 **「导出最新离线 HTML」**，把你在浏览器里新增的所有笔记和掌握打卡状态重新打包成一个新版单文件 `.html`，存到网盘、iPad 或 U 盘随身复习。
+1. 点击仓库右上角绿色 **`<> Code`** → **`Download ZIP`**，右键压缩包 **「全部解压缩」** 到桌面；
+2. 安装一次 **Python 3**（去 [python.org/downloads](https://www.python.org/downloads/) 下载；Windows 安装时**务必勾选底部的 `Add python.exe to PATH`**）；
+3. 打开解压后的文件夹，**直接双击 [`start-windows.bat`](./start-windows.bat)**（Mac 双击 [`start-mac.command`](./start-mac.command)）——自动创建私有笔记目录、打包并在浏览器中打开你的离线笔记本！
+
+---
+
+### 方式三：开发者 & AI Coding Agent 全自动闭环
+
+适合使用 **Antigravity、Claude Code、Cursor、Codex** 的用户（仅需 Python 3 标准库，零 `pip` / `npm` 依赖）：
+
+```bash
+git clone https://github.com/reinaxue/IELTS-Folio.git
+cd IELTS-Folio
+
+# 一键初始化私有目录（data/personal/ 已 gitignore）并打包个人离线笔记本
+python scripts/build.py --profile personal --init
+```
+
+在你的 Agent 工作区打开 `IELTS-Folio` 后，助手会自动读取 [`AGENTS.md`](./AGENTS.md) 与 [`skills/ielts-folio/SKILL.md`](./skills/ielts-folio/SKILL.md)。直接把写作翻译、阅读长难句截图、口语题或听写错词发给助手，它会自动完成 **考官批改 → `add_note.py` 写入 → `validate.py` 校验 → 重新打包 `dist/personal/ielts-notes.html`**。
 
 <details>
-<summary><strong>👀 点此查看 AI 输出的标准 JSON 示例</strong></summary>
+<summary><strong>👀 查看网页 AI 提示词与标准 JSON 样例</strong></summary>
+
+- 写作精批：[`prompts/writing-examiner.md`](./prompts/writing-examiner.md)
+- 阅读长难句解剖与高频词汇：[`prompts/reading-anatomy.md`](./prompts/reading-anatomy.md)
+- 口语语料教练：[`prompts/speaking-coach.md`](./prompts/speaking-coach.md)
+- 听力听写挖空：[`prompts/listening-dictation.md`](./prompts/listening-dictation.md)
 
 ```json
 {
@@ -143,60 +159,6 @@ flowchart LR
 
 ---
 
-### 方式三：本地仓库 + AI Coding Agent 全自动闭环（重度效率党）
-
-仅需 **Python 3.9+**（纯标准库，**无需 `pip install`**，**无需 `npm install`**）。
-
-#### 第 1 步：克隆仓库并构建公开 Demo
-
-```bash
-git clone https://github.com/reinaxue/IELTS-Folio.git
-cd IELTS-Folio
-
-# 校验 Demo 数据是否符合 Schema
-python scripts/validate.py --profile demo
-
-# 打包单文件离线 HTML -> dist/demo/index.html
-python scripts/build.py --profile demo
-```
-
-#### 第 2 步：初始化你的个人私有笔记库（自动 `.gitignore`，永不误传！）
-
-**Windows PowerShell：**
-```powershell
-New-Item -ItemType Directory -Force data\personal | Out-Null
-$meta = Get-Content data\demo\meta.json -Raw | ConvertFrom-Json
-$meta.profile = "personal"
-$meta.masteredIds = @()
-$meta | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 data\personal\meta.json
-foreach ($m in @("writing","speaking","listening","reading")) {
-  '{"notes": [], "knowledge": []}' | Set-Content -Encoding UTF8 "data\personal\$m.json"
-}
-python scripts/build.py --profile personal
-# 生成个人离线笔记 -> dist/personal/ielts-notes.html
-```
-
-**macOS / Linux：**
-```bash
-mkdir -p data/personal
-python3 -c 'import json; d=json.load(open("data/demo/meta.json",encoding="utf-8")); d["profile"]="personal"; d["masteredIds"]=[]; json.dump(d,open("data/personal/meta.json","w",encoding="utf-8"),ensure_ascii=False,indent=2)'
-for m in writing speaking listening reading; do
-  printf '{"notes": [], "knowledge": []}\n' > "data/personal/${m}.json"
-done
-python3 scripts/build.py --profile personal
-# 生成个人离线笔记 -> dist/personal/ielts-notes.html
-```
-
-#### 第 3 步：在 Agent 中一句话自动批改、入库并重打包
-
-在 **Antigravity、Claude Code、Cursor 或 Codex** 中打开 `IELTS-Folio` 目录，助手会自动遵循 [`AGENTS.md`](./AGENTS.md) 与 [`skills/ielts-folio/SKILL.md`](./skills/ielts-folio/SKILL.md)。以后你只需要把写作翻译、阅读长难句截图、口语题或听写错词发给助手，它就会自动完成：
-
-1. 按严格雅思考官标准给出诊断与 Band 8.0+ 范式；
-2. 自动调用 `scripts/add_note.py` 写入你的 `data/personal/`；
-3. 自动运行 `scripts/validate.py` 校验并重新编译 `dist/personal/ielts-notes.html`。
-
----
-
 ## 🛠️ 进阶参考（点击展开）
 
 <details>
@@ -217,7 +179,7 @@ python3 scripts/build.py --profile personal
 | 命令 | 功能说明 | 常用参数 |
 | :--- | :--- | :--- |
 | `python scripts/validate.py` | 校验数据与 `schema/ielts-folio.schema.json` 一致性（ID 正则、阅读 `anchors`/`refs` 引用完整性、听力 `___` 空格数与 `blanks` 长度匹配、表格列数）。 | `--profile demo\|personal`、`--all` |
-| `python scripts/build.py` | 先校验，再合并 `src/` 与四科 JSON，安全转义 `</script>`，强制检查 **0 外部链接**，生成单文件离线 HTML。 | `--profile demo\|personal`、`--out <路径>` |
+| `python scripts/build.py` | 先校验，再合并 `src/` 与四科 JSON，安全转义 `</script>`，强制检查 **0 外部链接**，生成单文件离线 HTML。 | `--profile demo\|personal`、`--init`（安全初始化缺失文件）、`--out <路径>` |
 | `python scripts/add_note.py` | 解析单条对象、数组或 `{notes, knowledge}`（自动去除代码围栏）、缺失或重复 ID 自动递增、事务性校验落盘并可选重打包。 | `--profile demo\|personal`、`--file <路径>`（省略读 stdin）、`--build`、`--out <路径>` |
 
 ```bash
@@ -236,6 +198,8 @@ python scripts/validate.py --all
 ```text
 IELTS-Folio/
 ├── assets/                          # 定制 SVG 视觉头图、双屏预览与主题对比图
+├── start-windows.bat                # Windows 零基础双击一键初始化并打开笔记本
+├── start-mac.command                # macOS 零基础双击一键初始化并打开笔记本
 ├── src/
 │   ├── template.html                # 单文件离线 HTML 模板壳
 │   ├── styles/

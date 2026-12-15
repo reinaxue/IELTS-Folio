@@ -11,7 +11,7 @@
   &nbsp;·&nbsp;
   <a href="./README_CN.md"><strong>📖 简体中文文档</strong></a>
   &nbsp;·&nbsp;
-  <a href="#-how-to-use-3-ways"><strong>⚡ How to Use</strong></a>
+  <a href="#-zero-coding-quick-start-flowchart"><strong>⚡ Quick Start</strong></a>
   &nbsp;·&nbsp;
   <a href="./prompts/"><strong>🤖 AI Prompts</strong></a>
   &nbsp;·&nbsp;
@@ -70,50 +70,62 @@ Try live theme previews: [🌿 Botanical (Default)](https://reinaxue.github.io/I
 
 ---
 
-## 🔄 How the AI + Offline Loop Works
+## 🚀 Zero-Coding Quick Start Flowchart
 
 ```mermaid
-flowchart LR
-    A["Your IELTS Practice<br/>(Sentence / Reading / Cue Card / Audio)"] --> B1["Track 1: Web AI Chat<br/>(ChatGPT · Gemini · Claude)"]
-    A --> B2["Track 2: Coding Agent<br/>(Antigravity · Claude Code · Cursor)"]
-    P["prompts/*.md<br/>Examiner Prompts"] -.-> B1
-    S["AGENTS.md + SKILL.md<br/>Agent Workflow"] -.-> B2
-    B1 -->|"Copy JSON → Click '+ Paste AI JSON'"| C["IELTS Folio Offline App"]
-    B2 -->|"add_note.py → validate.py → build.py"| D["data/personal/*.json<br/>(gitignored & private)"]
-    D --> C
-    C -->|"1-Click Export"| E["Standalone Single-File HTML<br/>(0 external URLs · Works Offline)"]
+flowchart TD
+    S(["Start with IELTS Folio"]) --> C{"Pick your setup"}
+
+    C -->|"Zero Code · 10 Seconds (Easiest)"| A1["Open Live Demo in browser"] --> A2["Click '下载空白个人离线本'<br/>(Download Blank Personal HTML)"] --> A3["Move .html to Desktop"] --> Open
+
+    C -->|"Local Full Setup · 3 Minutes"| B1["Click Code → Download ZIP & Unzip"] --> B2["Install Python 3 once<br/>(Check 'Add python.exe to PATH')"] --> B3["Double-click start-windows.bat<br/>(or start-mac.command on Mac)"] --> Open
+
+    Open(["🚀 Double-click .html to Launch (Works Offline)"]) --> L1["Add Notes: Copy prompts/ + exercise to any AI<br/>→ Copy JSON → Click '+ 粘贴 AI JSON 入库'"]
+    Open --> L2["Review: Quiz Mode for Band 8.0+ · Hover ①②③④<br/>Type ___ dictation blanks · Mark '✓ Mastered'"]
+    L1 --> Export["Click '导出最新离线 HTML' to save backup"]
+    L2 --> Export
 ```
 
----
+### Path 1 · Zero Code, Zero Install (10 Seconds — Recommended for Beginners)
 
-## 🚀 How to Use (3 Ways)
+No Python, no terminal, no Git — just a web browser:
 
-Pick the path that fits you — from **zero install** to **full local AI automation**.
-
-### Way 1 · 10-Second Playground (Zero Install)
-
-1. Open the [**Live Interactive Demo**](https://reinaxue.github.io/IELTS-Folio/) (or download and double-click `dist/demo/index.html` after building).
-2. Click **`Reading`** → hover or click **`① ② ③ ④`** to see target nouns and modifiers light up together, then click **`一键隐去修饰，只看主干`**.
-3. Click **`Listening`** → type into the `___` dictation blanks and press **`Enter`** to check your spelling.
-4. Click **`自测模式`** on top to hide Band 8.0+ answers and quiz yourself actively.
+1. Open the [**Live Interactive Demo**](https://reinaxue.github.io/IELTS-Folio/) and explore the 4 modules;
+2. Click **`下载空白个人离线本`** in the left sidebar to download a clean `ielts-folio-personal.html`;
+3. Move that file to your Desktop and **double-click it anytime** — works 100% offline;
+4. **Daily AI loop:** Copy a prompt from [`prompts/`](./prompts/) + your exercise into **ChatGPT / Gemini / Claude** → paste the JSON via **`+ 粘贴 AI JSON 入库`** → click **`导出最新离线 HTML`** to overwrite your Desktop file when done.
 
 ---
 
-### Way 2 · Use with ChatGPT / Gemini / Claude Web (Zero Terminal Needed!)
+### Path 2 · Local Computer Setup (Double-Click Launcher, No Commands)
 
-Perfect if you don't want to touch a command line at all:
+1. Click the green **`<> Code`** button above → **`Download ZIP`**, and unzip it to your Desktop;
+2. Install **Python 3** once from [python.org/downloads](https://www.python.org/downloads/) *(Windows users: check **`Add python.exe to PATH`** at the bottom of the installer)*;
+3. Open the unzipped folder and **double-click [`start-windows.bat`](./start-windows.bat)** *(macOS: double-click [`start-mac.command`](./start-mac.command))* — it initializes your private notebook, builds it, and opens it automatically!
 
-1. **Pick a prompt** from [`prompts/`](./prompts/):
-   - Writing grading → [`prompts/writing-examiner.md`](./prompts/writing-examiner.md)
-   - Reading sentence anatomy & vocab → [`prompts/reading-anatomy.md`](./prompts/reading-anatomy.md)
-   - Speaking cue cards & idioms → [`prompts/speaking-coach.md`](./prompts/speaking-coach.md)
-   - Listening dictation blanks → [`prompts/listening-dictation.md`](./prompts/listening-dictation.md)
-2. **Paste your exercise + attempt** at the bottom of the prompt and send it to ChatGPT, Gemini, or Claude.
-3. **Import in 1 click:** Open your IELTS Folio HTML page, click **`+ 粘贴 AI JSON 入库`** in the left sidebar, paste the AI's JSON output (` ```json ` fences are stripped automatically), and click **`校验并写入笔记本`**.
-4. **Save permanently offline:** Click **`导出最新离线 HTML`** in the sidebar whenever you want to bake all newly added cards and mastery checkboxes into a fresh standalone `.html` file you can store anywhere.
+---
+
+### Path 3 · Developers & AI Coding Agents (Full Automation)
+
+Works with **Antigravity, Claude Code, Cursor, Codex** (Python 3 stdlib only — zero `pip` or `npm` packages):
+
+```bash
+git clone https://github.com/reinaxue/IELTS-Folio.git
+cd IELTS-Folio
+
+# Initialize gitignored data/personal/ safely and build your offline notebook in 1 command
+python scripts/build.py --profile personal --init
+```
+
+Open `IELTS-Folio` in your coding agent — it automatically follows [`AGENTS.md`](./AGENTS.md) and [`skills/ielts-folio/SKILL.md`](./skills/ielts-folio/SKILL.md). Send any Writing draft, Reading screenshot, Speaking cue card, or Listening transcript in chat to auto-grade, append via `add_note.py`, validate, and rebuild `dist/personal/ielts-notes.html`.
 
 <details>
-<summary><strong>👀 Peek at what AI JSON looks like (click to expand)</strong></summary>
+<summary><strong>👀 Browse AI Examiner Prompts & Sample JSON</strong></summary>
+
+- Writing Examiner: [`prompts/writing-examiner.md`](./prompts/writing-examiner.md)
+- Reading Anatomy & High-Freq Vocab: [`prompts/reading-anatomy.md`](./prompts/reading-anatomy.md)
+- Speaking Coach: [`prompts/speaking-coach.md`](./prompts/speaking-coach.md)
+- Listening Dictation: [`prompts/listening-dictation.md`](./prompts/listening-dictation.md)
 
 ```json
 {
@@ -145,62 +157,6 @@ Perfect if you don't want to touch a command line at all:
 
 ---
 
-### Way 3 · Local Repo + Coding Agent Automation (Power Users)
-
-Requires **Python 3.9+** (standard library only — **zero `pip install`**, **zero `npm install`**).
-
-#### Step 1: Clone & Build the Demo
-
-```bash
-git clone https://github.com/reinaxue/IELTS-Folio.git
-cd IELTS-Folio
-
-# Validate demo data against schema/ielts-folio.schema.json
-python scripts/validate.py --profile demo
-
-# Build zero-dependency single-file HTML -> dist/demo/index.html
-python scripts/build.py --profile demo
-```
-
-#### Step 2: Create Your Private `personal` Notebook (Gitignored!)
-
-`data/personal/` and `dist/` are **gitignored**, so your private IELTS practice never leaks into public commits.
-
-**Windows PowerShell:**
-```powershell
-New-Item -ItemType Directory -Force data\personal | Out-Null
-$meta = Get-Content data\demo\meta.json -Raw | ConvertFrom-Json
-$meta.profile = "personal"
-$meta.masteredIds = @()
-$meta | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 data\personal\meta.json
-foreach ($m in @("writing","speaking","listening","reading")) {
-  '{"notes": [], "knowledge": []}' | Set-Content -Encoding UTF8 "data\personal\$m.json"
-}
-python scripts/build.py --profile personal
-# Output -> dist/personal/ielts-notes.html
-```
-
-**macOS / Linux:**
-```bash
-mkdir -p data/personal
-python3 -c 'import json; d=json.load(open("data/demo/meta.json",encoding="utf-8")); d["profile"]="personal"; d["masteredIds"]=[]; json.dump(d,open("data/personal/meta.json","w",encoding="utf-8"),ensure_ascii=False,indent=2)'
-for m in writing speaking listening reading; do
-  printf '{"notes": [], "knowledge": []}\n' > "data/personal/${m}.json"
-done
-python3 scripts/build.py --profile personal
-# Output -> dist/personal/ielts-notes.html
-```
-
-#### Step 3: Let Your AI Agent Run the Whole Loop Automatically
-
-Open `IELTS-Folio` in **Antigravity, Claude Code, Cursor, or Codex**. It reads [`AGENTS.md`](./AGENTS.md) and [`skills/ielts-folio/SKILL.md`](./skills/ielts-folio/SKILL.md) automatically. Just drop a Writing sentence, a Reading screenshot, or a Listening transcript in chat — the agent will:
-
-1. Grade your answer as a strict senior IELTS examiner;
-2. Append schema-validated JSON into `data/personal/` via `scripts/add_note.py`;
-3. Validate with `scripts/validate.py` and rebuild `dist/personal/ielts-notes.html` automatically.
-
----
-
 ## 🛠️ Reference & Architecture
 
 <details>
@@ -221,7 +177,7 @@ Open `IELTS-Folio` in **Antigravity, Claude Code, Cursor, or Codex**. It reads [
 | Command | What It Does | Common Flags |
 | :--- | :--- | :--- |
 | `python scripts/validate.py` | Validates JSON files against `schema/ielts-folio.schema.json` (ID regexes, Reading `anchors`/`refs` integrity, Listening `___` count vs `blanks`, table columns). | `--profile demo\|personal`, `--all` |
-| `python scripts/build.py` | Validates, bundles `src/` + profile JSON, safely escapes `</script>`, verifies **0 external URLs**, and writes standalone UTF-8 HTML. | `--profile demo\|personal`, `--out <path>` |
+| `python scripts/build.py` | Validates, bundles `src/` + profile JSON, safely escapes `</script>`, verifies **0 external URLs**, and writes standalone UTF-8 HTML. | `--profile demo\|personal`, `--init` (safely create missing files), `--out <path>` |
 | `python scripts/add_note.py` | Parses note/KB JSON (from `--file` or stdin, stripping code fences), auto-assigns next ID, validates transactionally, saves, and optionally rebuilds. | `--profile demo\|personal`, `--file <path>`, `--build`, `--out <path>` |
 
 ```bash
@@ -240,6 +196,8 @@ python scripts/validate.py --all
 ```text
 IELTS-Folio/
 ├── assets/                          # SVG hero banner, UI showcase & theme preview
+├── start-windows.bat                # Windows 1-click double-click launcher
+├── start-mac.command                # macOS 1-click double-click launcher
 ├── src/
 │   ├── template.html                # Single-file HTML shell
 │   ├── styles/

@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from datetime import date
 import html
 import json
 from pathlib import Path
@@ -116,13 +117,47 @@ def find_external_urls(html_content: str) -> list[str]:
     return EXTERNAL_URL_RE.findall(html_content)
 
 
+def ensure_profile_initialized(profile: str, data_dir: Path | None = None) -> list[str]:
+    """Safely initialize missing files for a profile (never overwrites existing files)."""
+    base_data_dir = data_dir or (ROOT_DIR / "data")
+    profile_dir = base_data_dir / profile
+    demo_meta_path = base_data_dir / "demo" / "meta.json"
+    created: list[str] = []
+
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    meta_path = profile_dir / "meta.json"
+    if not meta_path.is_file():
+        if not demo_meta_path.is_file():
+            raise FileNotFoundError(f"Template meta.json not found at {demo_meta_path}")
+        meta_data = json.loads(demo_meta_path.read_text(encoding="utf-8"))
+        meta_data["profile"] = profile
+        meta_data["lastUpdated"] = date.today().isoformat()
+        meta_data["masteredIds"] = []
+        meta_path.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        created.append(str(meta_path))
+
+    for mod_name in validate_mod.MODULES:
+        mod_path = profile_dir / f"{mod_name}.json"
+        if not mod_path.is_file():
+            mod_path.write_text('{"notes": [], "knowledge": []}\n', encoding="utf-8")
+            created.append(str(mod_path))
+    return created
+
+
 def build_profile(
     profile: str,
     out_path: str | Path | None = None,
     data_dir: Path | None = None,
     src_dir: Path | None = None,
+    init_if_missing: bool = False,
 ) -> tuple[bool, Path | None, list[str]]:
     """Validate, merge, render, verify zero external URLs, and write standalone HTML."""
+    if init_if_missing:
+        try:
+            ensure_profile_initialized(profile, data_dir=data_dir)
+        except OSError as exc:
+            return False, None, [f"Failed to initialize profile '{profile}': {exc}"]
+
     ok, val_errors, _ = validate_mod.validate_profile(profile, data_dir=data_dir)
     if not ok:
         return False, None, val_errors
@@ -176,6 +211,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "dist/personal/ielts-notes.html for personal)."
         ),
     )
+    parser.add_argument(
+        "--init",
+        action="store_true",
+        help="Safely create missing data/<profile>/ JSON files before building (never overwrites existing data).",
+    )
     return parser
 
 
@@ -184,7 +224,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    ok, target_path, errors = build_profile(args.profile, out_path=args.out)
+    ok, target_path, errors = build_profile(
+        args.profile,
+        out_path=args.out,
+        init_if_missing=args.init,
+    )
     if not ok or target_path is None:
         print(f"[FAIL] build failed for profile '{args.profile}':", file=sys.stderr)
         for err in errors:

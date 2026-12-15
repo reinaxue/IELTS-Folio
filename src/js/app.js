@@ -91,10 +91,12 @@
     showToast._t = setTimeout(() => el.classList.remove('show'), 2800);
   }
 
-  // Profile badge
+  // Profile badge & Demo blank-export helper
   const profileBadge = document.getElementById('profile-badge');
-  if (profileBadge && baseData.meta && baseData.meta.profile === 'demo') {
-    profileBadge.textContent = 'Demo 演示';
+  const btnExportBlank = document.getElementById('btn-export-blank');
+  if (baseData.meta && baseData.meta.profile === 'demo') {
+    if (profileBadge) profileBadge.textContent = 'Demo 演示';
+    if (btnExportBlank) btnExportBlank.style.display = 'inline-flex';
   }
 
   // Visual Style & Dark/Light Mode
@@ -864,6 +866,49 @@
     showToast(`已保存 ${id}，可点「导出最新离线 HTML」固化备份`);
   });
 
+  // Helper: Serialize self-contained single-file HTML
+  function exportStandaloneHtml(payload, filename, toastMsg) {
+    const clone = document.documentElement.cloneNode(true);
+    ['sidebar-nav', 'stats-box', 'content-area', 'module-title', 'module-desc'].forEach(cid => {
+      const el = clone.querySelector('#' + cid);
+      if (el) el.innerHTML = '';
+    });
+    ['add-modal', 'paste-modal'].forEach(mid => {
+      const m = clone.querySelector('#' + mid);
+      if (m) m.classList.remove('open');
+    });
+    const blankBtn = clone.querySelector('#btn-export-blank');
+    if (blankBtn) blankBtn.style.display = payload.meta.profile === 'demo' ? 'inline-flex' : 'none';
+    const badgeEl = clone.querySelector('#profile-badge');
+    if (badgeEl) badgeEl.textContent = payload.meta.profile === 'demo' ? 'Demo 演示' : '离线版';
+    const toastEl = clone.querySelector('#toast');
+    if (toastEl) { toastEl.classList.remove('show'); toastEl.textContent = ''; }
+    const revEl = clone.querySelector('#reviews-toggle');
+    if (revEl) revEl.classList.remove('active');
+    const revTxt = clone.querySelector('#reviews-toggle-text');
+    if (revTxt) revTxt.textContent = '展开全部纠错：关';
+    const qEl = clone.querySelector('#quiz-toggle');
+    if (qEl) qEl.classList.remove('active');
+    const qTxt = clone.querySelector('#quiz-toggle-text');
+    if (qTxt) qTxt.textContent = '自测模式：关';
+    const searchEl = clone.querySelector('#search-input');
+    if (searchEl) searchEl.setAttribute('value', '');
+
+    const dataScript = clone.querySelector('#ielts-data-store');
+    if (dataScript) {
+      dataScript.textContent = '\n' + JSON.stringify(payload, null, 2).replace(/<\/script>/gi, '<\\/script>') + '\n';
+    }
+
+    const blob = new Blob(['<!DOCTYPE html>\n' + clone.outerHTML], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(toastMsg);
+  }
+
   // Export Self-Contained Single-File Offline HTML
   document.getElementById('btn-export-html').addEventListener('click', () => {
     const merged = getMergedData();
@@ -880,43 +925,28 @@
       notes: merged.notes,
       knowledge: merged.knowledge
     };
-
-    const clone = document.documentElement.cloneNode(true);
-    ['sidebar-nav', 'stats-box', 'content-area', 'module-title', 'module-desc'].forEach(cid => {
-      const el = clone.querySelector('#' + cid);
-      if (el) el.innerHTML = '';
-    });
-    ['add-modal', 'paste-modal'].forEach(mid => {
-      const m = clone.querySelector('#' + mid);
-      if (m) m.classList.remove('open');
-    });
-    const toastEl = clone.querySelector('#toast');
-    if (toastEl) { toastEl.classList.remove('show'); toastEl.textContent = ''; }
-    const revEl = clone.querySelector('#reviews-toggle');
-    if (revEl) revEl.classList.remove('active');
-    const revTxt = clone.querySelector('#reviews-toggle-text');
-    if (revTxt) revTxt.textContent = '展开全部纠错：关';
-    const qEl = clone.querySelector('#quiz-toggle');
-    if (qEl) qEl.classList.remove('active');
-    const qTxt = clone.querySelector('#quiz-toggle-text');
-    if (qTxt) qTxt.textContent = '自测模式：关';
-    const searchEl = clone.querySelector('#search-input');
-    if (searchEl) searchEl.setAttribute('value', '');
-
-    const dataScript = clone.querySelector('#ielts-data-store');
-    if (dataScript) {
-      dataScript.textContent = '\n' + JSON.stringify(cleanPayload, null, 2).replace(/<\/script>/gi, '<\\/script>') + '\n';
-    }
-
-    const blob = new Blob(['<!DOCTYPE html>\n' + clone.outerHTML], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ielts-folio-${today}.html`;
-    a.click();
-    URL.revokeObjectURL(url);
-    showToast('已导出最新单文件离线 HTML');
+    exportStandaloneHtml(cleanPayload, `ielts-folio-${today}.html`, '已导出最新单文件离线 HTML');
   });
+
+  // Export Clean Blank Personal Folio (Zero-Code Beginner Entry)
+  if (btnExportBlank) {
+    btnExportBlank.addEventListener('click', () => {
+      const today = new Date().toISOString().slice(0, 10);
+      const blankPayload = {
+        meta: {
+          version: (baseData.meta && baseData.meta.version) || '1.0',
+          profile: 'personal',
+          lastUpdated: today,
+          defaultTheme: document.documentElement.getAttribute('data-style') || 'botanical',
+          masteredIds: []
+        },
+        modules: baseData.modules,
+        notes: [],
+        knowledge: []
+      };
+      exportStandaloneHtml(blankPayload, 'ielts-folio-personal.html', '已下载空白个人离线本，双击即可开始记录');
+    });
+  }
 
   // Export & Import JSON
   document.getElementById('btn-export-json').addEventListener('click', () => {
