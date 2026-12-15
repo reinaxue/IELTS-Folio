@@ -125,8 +125,22 @@
           "readingAnatomy": {
             "type": "object",
             "properties": {
+              "questionType": { "type": "string", "description": "e.g. 判断题 · T/F/NG, 单选题 · MCQ, 摘要填空 · Gap-Fill, 标题配对 · Headings, 段落配对 · Matching, 长难句精读" },
               "answer": { "type": "string" },
               "rawPassage": { "type": "string" },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["key", "text"],
+                  "properties": {
+                    "key": { "type": "string" },
+                    "text": { "type": "string" },
+                    "correct": { "type": "boolean" },
+                    "why": { "type": "string" }
+                  }
+                }
+              },
               "passageSegments": {
                 "type": "array",
                 "items": {

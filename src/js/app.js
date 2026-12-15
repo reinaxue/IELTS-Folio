@@ -91,12 +91,25 @@
     showToast._t = setTimeout(() => el.classList.remove('show'), 2800);
   }
 
-  // Profile badge & Demo blank-export helper
+  // Profile badge & Blank-export helper (always visible; prominently highlighted in Demo mode)
   const profileBadge = document.getElementById('profile-badge');
   const btnExportBlank = document.getElementById('btn-export-blank');
-  if (baseData.meta && baseData.meta.profile === 'demo') {
+  const demoBanner = document.getElementById('demo-banner');
+  const btnBannerExportBlank = document.getElementById('btn-banner-export-blank');
+  const btnDismissBanner = document.getElementById('btn-dismiss-banner');
+  const isDemoProfile = Boolean(baseData.meta && baseData.meta.profile === 'demo');
+  if (isDemoProfile) {
     if (profileBadge) profileBadge.textContent = 'Demo 演示';
-    if (btnExportBlank) btnExportBlank.style.display = 'inline-flex';
+    if (demoBanner) demoBanner.style.display = 'flex';
+  } else {
+    if (btnExportBlank) {
+      btnExportBlank.classList.remove('btn-accent-soft');
+      btnExportBlank.classList.add('btn-sm');
+      btnExportBlank.textContent = '新建空白个人离线本';
+    }
+  }
+  if (btnDismissBanner && demoBanner) {
+    btnDismissBanner.addEventListener('click', () => { demoBanner.style.display = 'none'; });
   }
 
   // Visual Style & Dark/Light Mode
@@ -299,7 +312,21 @@
       return `<span class="ra-tok ra-${escapeHtml(seg.role)}"${aAttr}${rAttr}>${badgeBefore}${escapeHtml(seg.text)}${numAfter}</span>`;
     }).join('');
 
-    const ansCls = ra ? (ra.answer === 'TRUE' ? 'ans-true' : (ra.answer === 'NOT GIVEN' ? 'ans-ng' : '')) : '';
+    const ansUpper = (ra && ra.answer) ? String(ra.answer).trim().toUpperCase() : '';
+    const ansCls = (ansUpper === 'FALSE' || ansUpper === 'NO')
+      ? 'ans-false'
+      : (ansUpper === 'NOT GIVEN' ? 'ans-ng' : '');
+
+    const qTypeText = (ra && ra.questionType) ? ra.questionType : '';
+    const qContext = `${qTypeText} ${n.source || ''} ${n.prompt || ''}`;
+    const hasOptions = Boolean(ra && Array.isArray(ra.options) && ra.options.length);
+    const isTFNG = Boolean(ra) && (
+      /t\/?f\/?ng|y\/?n\/?ng|判断/i.test(qContext) ||
+      ['TRUE', 'FALSE', 'NOT GIVEN', 'YES', 'NO'].includes(ansUpper)
+    );
+    const isGapFill = Boolean(ra) && /填空|summary|gap|completion|简答|short/i.test(qContext);
+    const isTranslationOnly = Boolean(ra) && !ra.answer && !hasOptions && !(ra.statementSegments && ra.statementSegments.length);
+    const stmtLabel = isGapFill ? '题干填空与词性定位' : (hasOptions ? '题干定位与选项考点' : '题干定位与考点对照');
 
     const relationsHtml = (ra && ra.relations && ra.relations.length) ? `
       <div class="ra-rel-box">
@@ -323,16 +350,37 @@
       </div>
     ` : '';
 
+    const optionsHtml = hasOptions ? `
+      <div class="ra-options-box">
+        <div class="mini-label">选项对照与干扰项排除（绿色为正确答案，弱化项为干扰排雷）</div>
+        <ul class="ra-opt-list">
+          ${ra.options.map(opt => {
+            const cls = opt.correct === true ? 'is-correct' : (opt.correct === false ? 'is-distractor' : '');
+            return `
+              <li class="ra-opt-item ${cls}">
+                <span class="ra-opt-key">${opt.correct === true ? '✓ ' : ''}${escapeHtml(opt.key)}</span>
+                <div>
+                  <div class="ra-opt-text">${escapeHtml(opt.text)}</div>
+                  ${opt.why ? `<div class="ra-opt-why">${formatRich(opt.why)}</div>` : ''}
+                </div>
+              </li>
+            `;
+          }).join('')}
+        </ul>
+      </div>
+    ` : '';
+
     const readingAnatomyHtml = ra ? `
       <div class="reading-anatomy" data-ra-box="${escapeHtml(n.id)}">
         <div class="ra-bar">
           <div class="ra-legend">
-            <span><span class="ra-dot" style="background:#3d6b52"></span>主语/原因</span>
-            <span><span class="ra-dot" style="background:#3d6073"></span>谓语/因果</span>
-            <span><span class="ra-dot" style="background:#745686"></span>宾语/结果</span>
-            <span><span class="ra-dot" style="background:#b08a52"></span>定语修饰(先跳)</span>
-            <span><span class="ra-dot" style="background:#8f9b92"></span>目的状语(先跳)</span>
-            <span><span class="ra-dot" style="background:#9b4d45"></span>题干冲突点</span>
+            ${qTypeText ? `<span class="ra-qtype-badge">${escapeHtml(qTypeText)}</span>` : ''}
+            <span><span class="ra-dot" style="background:#3d6b52"></span>主语/核心</span>
+            <span><span class="ra-dot" style="background:#3d6073"></span>谓语/动作</span>
+            <span><span class="ra-dot" style="background:#745686"></span>宾语/表语</span>
+            <span><span class="ra-dot" style="background:#b08a52"></span>定语/插入(先跳)</span>
+            <span><span class="ra-dot" style="background:#8f9b92"></span>状语补充(先跳)</span>
+            <span><span class="ra-dot" style="background:#9b4d45"></span>考点/干扰</span>
           </div>
           <button type="button" class="btn btn-sm" data-skeleton-btn="${escapeHtml(n.id)}">一键隐去修饰，只看主干</button>
         </div>
@@ -343,10 +391,11 @@
         ${relationsHtml}
         ${(ra.statementSegments && ra.statementSegments.length) ? `
           <div style="padding-top:10px;border-top:1px solid var(--line);">
-            <div class="mini-label">题干定位与考点对照</div>
+            <div class="mini-label">${stmtLabel}</div>
             <div class="ra-sentence">${renderSegs(ra.statementSegments)}</div>
           </div>
         ` : ''}
+        ${optionsHtml}
         <div class="ra-logic-bar">
           <div>${formatRich(ra.logicSummary || '')}</div>
           ${ra.answer ? `<span class="ra-answer-badge ${ansCls}">答案：${escapeHtml(ra.answer)}</span>` : ''}
@@ -430,10 +479,30 @@
       </div>
     ` : '';
 
+    const raQuizGuide = isTFNG
+      ? '先自己剥离修饰抓主干，判断 TRUE / FALSE / NOT GIVEN（或 YES / NO / NOT GIVEN）'
+      : (hasOptions
+        ? '先自己剥离修饰抓主干，从下方选项中选出最匹配的一项'
+        : (isGapFill
+          ? '先自己抓主干定位原文同义替换，确定填空词与词性'
+          : '先自己剥离修饰抓主干，试着顺句理解并作答'));
+
+    const quizOptionsPreview = (hasOptions && hideAns) ? `
+      <ul class="ra-opt-list" style="margin-top:10px;">
+        ${ra.options.map(opt => `
+          <li class="ra-opt-item">
+            <span class="ra-opt-key">${escapeHtml(opt.key)}</span>
+            <div class="ra-opt-text">${escapeHtml(opt.text)}</div>
+          </li>
+        `).join('')}
+      </ul>
+    ` : '';
+
     const quizPassagePreview = (ra && ra.rawPassage && hideAns) ? `
       <div style="padding:13px 16px;border-radius:var(--radius-sm);background:var(--subtle);border:1px solid var(--line);font-family:var(--font-hero);font-size:14.5px;line-height:1.8;color:var(--ink);">
-        <div class="mini-label">原文摘录（先自己剥离修饰、判断 T / F / NG）</div>
+        <div class="mini-label">原文摘录（${raQuizGuide}）</div>
         <div>${escapeHtml(ra.rawPassage)}</div>
+        ${quizOptionsPreview}
       </div>
     ` : '';
 
@@ -461,8 +530,8 @@
         ${quizPassagePreview}
 
         <div class="quiz-reveal-bar ${effectiveHide ? 'visible' : ''}">
-          <div style="font-size:13px;color:var(--ink-muted);margin-bottom:10px;">${ra ? '自测模式已隐藏彩色句法拆解与答案，先自己判断 T / F / NG' : '自测模式已隐藏高分范式与复盘，先试着自己表达一遍'}</div>
-          <button class="btn btn-primary btn-sm" data-reveal-id="${escapeHtml(n.id)}">${ra ? '显示彩色拆解与答案' : '显示 Band 8.0+ 范式'}</button>
+          <div style="font-size:13px;color:var(--ink-muted);margin-bottom:10px;">${ra ? `自测模式已隐藏彩色句法拆解与解析，${raQuizGuide}` : '自测模式已隐藏高分范式与复盘，先试着自己表达一遍'}</div>
+          <button class="btn btn-primary btn-sm" data-reveal-id="${escapeHtml(n.id)}">${ra ? (isTranslationOnly ? '显示彩色句法拆解与译文' : '显示彩色拆解与答案') : '显示 Band 8.0+ 范式'}</button>
         </div>
 
         <div class="answer-wrap ${effectiveHide ? 'hidden-quiz' : ''}" style="display:${effectiveHide ? 'none' : 'flex'};flex-direction:column;gap:16px;">
@@ -878,7 +947,19 @@
       if (m) m.classList.remove('open');
     });
     const blankBtn = clone.querySelector('#btn-export-blank');
-    if (blankBtn) blankBtn.style.display = payload.meta.profile === 'demo' ? 'inline-flex' : 'none';
+    if (blankBtn) {
+      if (payload.meta.profile === 'demo') {
+        blankBtn.classList.add('btn-accent-soft');
+        blankBtn.classList.remove('btn-sm');
+        blankBtn.textContent = '下载空白个人离线本';
+      } else {
+        blankBtn.classList.remove('btn-accent-soft');
+        blankBtn.classList.add('btn-sm');
+        blankBtn.textContent = '新建空白个人离线本';
+      }
+    }
+    const bannerEl = clone.querySelector('#demo-banner');
+    if (bannerEl) bannerEl.style.display = payload.meta.profile === 'demo' ? 'flex' : 'none';
     const badgeEl = clone.querySelector('#profile-badge');
     if (badgeEl) badgeEl.textContent = payload.meta.profile === 'demo' ? 'Demo 演示' : '离线版';
     const toastEl = clone.querySelector('#toast');
@@ -929,24 +1010,24 @@
   });
 
   // Export Clean Blank Personal Folio (Zero-Code Beginner Entry)
-  if (btnExportBlank) {
-    btnExportBlank.addEventListener('click', () => {
-      const today = new Date().toISOString().slice(0, 10);
-      const blankPayload = {
-        meta: {
-          version: (baseData.meta && baseData.meta.version) || '1.0',
-          profile: 'personal',
-          lastUpdated: today,
-          defaultTheme: document.documentElement.getAttribute('data-style') || 'botanical',
-          masteredIds: []
-        },
-        modules: baseData.modules,
-        notes: [],
-        knowledge: []
-      };
-      exportStandaloneHtml(blankPayload, 'ielts-folio-personal.html', '已下载空白个人离线本，双击即可开始记录');
-    });
+  function downloadBlankFolio() {
+    const today = new Date().toISOString().slice(0, 10);
+    const blankPayload = {
+      meta: {
+        version: (baseData.meta && baseData.meta.version) || '1.0',
+        profile: 'personal',
+        lastUpdated: today,
+        defaultTheme: document.documentElement.getAttribute('data-style') || 'botanical',
+        masteredIds: []
+      },
+      modules: baseData.modules,
+      notes: [],
+      knowledge: []
+    };
+    exportStandaloneHtml(blankPayload, 'ielts-folio-personal.html', '已下载空白个人离线本，双击即可开始记录');
   }
+  if (btnExportBlank) btnExportBlank.addEventListener('click', downloadBlankFolio);
+  if (btnBannerExportBlank) btnBannerExportBlank.addEventListener('click', downloadBlankFolio);
 
   // Export & Import JSON
   document.getElementById('btn-export-json').addEventListener('click', () => {

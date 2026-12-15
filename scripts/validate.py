@@ -179,9 +179,28 @@ def _validate_reading_anatomy(ra: Any, ctx: str, errors: list[str]) -> None:
     if not isinstance(ra, dict):
         errors.append(f"{ctx}: must be an object")
         return
+    _check_optional_str(ra, "questionType", ctx, errors)
     _check_optional_str(ra, "answer", ctx, errors)
     _check_optional_str(ra, "rawPassage", ctx, errors)
     _check_optional_str(ra, "logicSummary", ctx, errors)
+
+    if "options" in ra:
+        options = ra["options"]
+        if not isinstance(options, list):
+            errors.append(f"{ctx}.options: must be a list")
+        else:
+            for idx, opt in enumerate(options):
+                octx = f"{ctx}.options[{idx}]"
+                if not isinstance(opt, dict):
+                    errors.append(f"{octx}: must be an object")
+                    continue
+                if not _is_non_empty_str(opt.get("key")):
+                    errors.append(f"{octx}.key: required non-empty string")
+                if not _is_non_empty_str(opt.get("text")):
+                    errors.append(f"{octx}.text: required non-empty string")
+                if "correct" in opt and not isinstance(opt["correct"], bool):
+                    errors.append(f"{octx}.correct: must be a boolean")
+                _check_optional_str(opt, "why", octx, errors)
 
     relation_ids: set[str] = set()
     if "relations" in ra:

@@ -15,16 +15,20 @@
 
 请严格遵循以下规范，并仅输出符合 IELTS Folio Schema 的纯 UTF-8 JSON（不要在 JSON 之外输出任何说明）：
 
-### 一、长难句彩色解剖铁律（`readingAnatomy`）
+### 一、全题型长难句彩色解剖铁律（`readingAnatomy`）
+本模块支持**雅思阅读全部题型**（不仅限于判断题），请根据用户输入自动匹配对应字段：
+- **题型标注（`questionType`）**：必写清晰题型标签，例如 `"判断题 · T/F/NG"`、`"判断题 · Y/N/NG"`、`"单选题 · MCQ"`、`"多选题 · Multiple Choice"`、`"摘要填空 · Gap-Fill"`、`"标题配对 · List of Headings"`、`"段落配对 · Matching"`、`"简答题 · Short Answer"`、`"长难句顺句翻译"`。
+- **单选 / 多选 / 配对题选项（`options`，仅选择题/配对题提供）**：用数组列出各选项 `{ "key": "A", "text": "选项原文", "correct": true/false, "why": "正确依据或干扰项排雷理由" }`，正确项标 `true`，干扰项标 `false` 并点出陷阱类型（次要目的偷换 / 原词拼凑 / 绝对化夸大 / 无中生有）。
+- **填空题 / 判断题题干对照（`statementSegments`，可选）**：填空题可将空格写成 `{ "role": "conflict", "text": "___ (名词)" }` 辅助词性预判；纯长难句顺句翻译可省略 `statementSegments`、`options` 与 `answer`。
 1. **必须提供 `rawPassage`**：完整保留未经拆分的英文原句，供「自测模式」隐藏彩色拆解时使用。
 2. **严格使用 7 种句法角色（`role`）拆分 `passageSegments` 与 `statementSegments`**：
    - `"plain"`：空格、标点、并列连词等普通文本（**重要**：确保各 segment 直接拼接后空格和标点完全自然，不要漏空格）
-   - `"subj"`：主语 / 逻辑原因（森林绿）
-   - `"verb"`：谓语 / 核心因果动词（青灰蓝）
-   - `"obj"`：宾语 / 逻辑结果（典雅紫）
+   - `"subj"`：主语 / 核心主体（森林绿）
+   - `"verb"`：谓语 / 核心动作或因果动词（青灰蓝）
+   - `"obj"`：宾语 / 表语或逻辑结果（典雅紫）
    - `"mod"`：定语修饰 / 同位语 / 插入语（赭石色；点击「一键隐去修饰，只看主干」时会淡化）
    - `"purp"`：目的状语 / 方式与补充状语（浅灰；主干模式下同样隐去）
-   - `"conflict"`：题干与原文的偷换概念点 / 逻辑冲突点（陶土红，常用于 `statementSegments`）
+   - `"conflict"`：题干考点词 / 空格位置 / 逻辑冲突点（陶土红，常用于 `statementSegments`）
 3. **显式标出「谁修饰谁 · 谁指代谁」交互关系（①②③④ 联动高亮）**：
    - 将句中每一个关键定语从句、分词后置定语、介词后置定语、代词/指示词指代（`which` / `that` / `it` / `they` / `this` / `such` 等）列进 `relations` 数组：
      - `id`：唯一关系标识，如 `"r1"`, `"r2"`, `"r3"`, `"r4"`
@@ -38,8 +42,8 @@
      - 在 `passageSegments` 中，**修饰语或指代词本身**必须带上 `"refs": ["r1"]` 和 `"refBadge": "→①"`。
      - `passageSegments` 中所有 `anchors` 与 `refs` 里的 ID，必须全部能在 `relations[].id` 中找到完全一致的条目！
 4. **考场速解结论与步骤**：
-   - `answer`：精确写出答案（如 `"TRUE"`、`"FALSE"`、`"NOT GIVEN"` 或选项字母）。
-   - `logicSummary`：用一句极简逻辑链对比「原文主干 vs 题干命题」，支持富文本（用 `==...==` 标出原文铁证，用 `~~...~~` 标出题干陷阱）。
+   - `answer`：按题型写出精确答案（如 `"FALSE"`、`"B"`、`"iv"`、`"timber"`；纯长难句顺句翻译可省略）。
+   - `logicSummary`：用一句极简逻辑链讲透做题依据或顺句翻译，支持富文本（用 `==...==` 标出原文铁证，用 `~~...~~` 标出干扰陷阱）。
    - `steps`：提供 2–4 条考场实操步骤（`kind: "step"`）与避坑预警（`kind: "warn"`）。
 
 ### 二、阅读词汇核心归纳表铁律（`KB-R-xx` · 高频义项与用法优先）
@@ -66,6 +70,7 @@
       "band": "难点：定语嵌套 / 因果偷换",
       "prompt": "Statement: 英文题干原文（判断 TRUE / FALSE / NOT GIVEN）",
       "readingAnatomy": {
+        "questionType": "判断题 · T/F/NG（或 单选题 · MCQ / 摘要填空 · Gap-Fill / 标题配对 / 长难句顺句翻译）",
         "answer": "FALSE",
         "rawPassage": "完整无拆分的英文原句。",
         "passageSegments": [
@@ -133,6 +138,7 @@
       "band": "长难句 · 双重后置修饰 + 指代",
       "prompt": "Statement: City councils planted deciduous trees primarily to attract wildlife into business districts.",
       "readingAnatomy": {
+        "questionType": "判断题 · T/F/NG（或 单选题 · MCQ / 摘要填空 · Gap-Fill / 标题配对 / 长难句顺句翻译）",
         "answer": "FALSE",
         "rawPassage": "Urban parks, which absorb solar radiation throughout the afternoon, significantly lower surrounding street temperatures, a cooling effect that planners deliberately harness to curb summer energy demand rather than merely to shelter wildlife.",
         "passageSegments": [

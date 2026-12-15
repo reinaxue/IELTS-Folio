@@ -8,6 +8,7 @@
       "title": "水土保护局成立原因长难句拆解（①②③④ 修饰指代联动 & 因果偷换 → FALSE）",
       "prompt": "判断题（T/F/NG）：The National Soil Bureau was set up as a result of rising grain prices in the 1930s.",
       "readingAnatomy": {
+        "questionType": "判断题 · T/F/NG",
         "answer": "FALSE",
         "rawPassage": "A severe drought that swept across the northern plains in 1934 prompted the establishment of the National Soil Bureau to regulate and monitor intensive farming practices in vulnerable river valleys across the Midwest, which were suffering from severe erosion.",
         "passageSegments": [
@@ -200,6 +201,235 @@
         "定语从句",
         "环境历史"
       ]
+    },
+    {
+      "id": "R-002",
+      "module": "reading",
+      "date": "2026-12-15",
+      "source": "IELTS Academic Reading 精析 · 单选题 (MCQ)",
+      "title": "城市林荫降温机制（单选题选项排雷 + rather than 目的对比 → 选 B）",
+      "prompt": "单选题（Multiple Choice）：According to the passage, what is the primary reason municipal engineers promote dense urban tree canopies?",
+      "readingAnatomy": {
+        "questionType": "单选题 · MCQ",
+        "answer": "B",
+        "rawPassage": "Dense tree canopies, which shade asphalt pavements throughout the afternoon, markedly reduce ambient street temperatures, a passive cooling effect that municipal engineers increasingly rely on to lower peak electricity demand rather than merely to beautify avenues.",
+        "passageSegments": [
+          {
+            "role": "subj",
+            "text": "Dense tree canopies",
+            "anchors": ["1"],
+            "anchorNum": "①"
+          },
+          { "role": "plain", "text": ", " },
+          {
+            "role": "mod",
+            "text": "which shade asphalt pavements throughout the afternoon",
+            "refs": ["1"],
+            "refBadge": "which 指代/修饰 ①"
+          },
+          { "role": "plain", "text": ", " },
+          { "role": "verb", "text": "markedly reduce" },
+          { "role": "plain", "text": " " },
+          { "role": "obj", "text": "ambient street temperatures" },
+          { "role": "plain", "text": ", " },
+          {
+            "role": "mod",
+            "text": "a passive cooling effect",
+            "anchors": ["2"],
+            "anchorNum": "②"
+          },
+          { "role": "plain", "text": " " },
+          {
+            "role": "mod",
+            "text": "that municipal engineers increasingly rely on",
+            "anchors": ["3"],
+            "anchorNum": "③",
+            "refs": ["2"],
+            "refBadge": "that 指代 ②"
+          },
+          { "role": "plain", "text": " " },
+          {
+            "role": "purp",
+            "text": "to lower peak electricity demand rather than merely to beautify avenues",
+            "refs": ["3"],
+            "refBadge": "核心目的 → ③"
+          },
+          { "role": "plain", "text": "." }
+        ],
+        "relations": [
+          {
+            "id": "1",
+            "num": "①",
+            "kind": "非限制性定语从句",
+            "source": "which shade asphalt pavements throughout the afternoon",
+            "target": "Dense tree canopies",
+            "detail": "双逗号插入解释 ==Dense tree canopies== 的遮阴机理；速读主干时直接跳过两逗号之间，直连谓语 `markedly reduce`。"
+          },
+          {
+            "id": "2",
+            "num": "②",
+            "kind": "同位语 + 定语从句",
+            "source": "that municipal engineers increasingly rely on",
+            "target": "a passive cooling effect",
+            "detail": "`a passive cooling effect` 概括前句降温结果，`that` 引导定语从句回指 ==a passive cooling effect==，引出工程师借用该效应的真实动机。"
+          },
+          {
+            "id": "3",
+            "num": "③",
+            "kind": "目的状语对比（考点句）",
+            "source": "to lower peak electricity demand rather than merely to beautify avenues",
+            "target": "rely on",
+            "detail": "`to A rather than merely to B` 明确点出首要目的是 ==lower peak electricity demand==（降低用电高峰负荷），而美化街道只是次要原因。"
+          }
+        ],
+        "options": [
+          {
+            "key": "A",
+            "text": "To make commercial boulevards more visually appealing to visitors",
+            "correct": false,
+            "why": "干扰项（次要目的偷换为首要目的）：原文明确写 ~~rather than merely to beautify avenues~~，被 `rather than` 否定为非主要原因。"
+          },
+          {
+            "key": "B",
+            "text": "To cut power consumption during high-usage periods",
+            "correct": true,
+            "why": "精准同义替换：`cut power consumption` = ==lower electricity demand==，`during high-usage periods` = ==peak==。"
+          },
+          {
+            "key": "C",
+            "text": "To prevent asphalt road surfaces from cracking in winter",
+            "correct": false,
+            "why": "干扰项（原词拼凑 + 无中生有）：原文只提 `shade asphalt pavements` 遮阴，未提冬季开裂。"
+          },
+          {
+            "key": "D",
+            "text": "To replace conventional air-conditioning systems altogether",
+            "correct": false,
+            "why": "干扰项（绝对化夸大）：原文仅称 `lower peak electricity demand`（降低峰值负荷），未说 ~~replace ... altogether~~（完全取代）。"
+          }
+        ],
+        "logicSummary": "原文考点 `to lower peak electricity demand` 精准对应选项 ==B（cut power consumption during high-usage periods）==，排除 `rather than` 次要项（A）、拼凑项（C）与绝对项（D）。",
+        "steps": [
+          {
+            "kind": "step",
+            "text": "**第一步 · 定位题干核心**：题干问 `primary reason`（首要原因）与 `municipal engineers`，直接扫读定位到 `municipal engineers increasingly rely on to ...`。"
+          },
+          {
+            "kind": "step",
+            "text": "**第二步 · 锁定 `rather than` 黄金对比**：`to A rather than merely to B` 结构中，**A 永远是正解，B 永远是高频干扰项**。"
+          },
+          {
+            "kind": "warn",
+            "text": "**单选题排雷**：不要看到选项 A 的 `visually appealing` 或 C 的 `asphalt` 与原文词面相似就秒选——雅思单选 90% 的正确项走的是**深度同义替换**（`peak electricity demand` ⇔ `power consumption during high-usage periods`）。"
+          }
+        ]
+      },
+      "extensions": [
+        { "key": "核心同义替换", "val": "`peak electricity demand` ⇔ ==power consumption during high-usage periods==" },
+        { "key": "单选题排雷信号", "val": "==rather than merely==（排除次要项）/ ~~altogether / exclusively~~（警惕绝对词）" }
+      ],
+      "tags": ["单选题", "MCQ", "同义替换", "rather than 陷阱", "城市生态"]
+    },
+    {
+      "id": "R-003",
+      "module": "reading",
+      "date": "2026-12-15",
+      "source": "IELTS Academic Reading 精析 · 摘要填空 (Summary Completion)",
+      "title": "古代沿海贸易与内河运输（摘要填空 · 词性预判 + 原词定位 → timber）",
+      "prompt": "摘要填空（ONE WORD ONLY）：Complete the summary below using ONE WORD ONLY from the passage.",
+      "readingAnatomy": {
+        "questionType": "摘要填空 · Gap-Fill",
+        "answer": "timber",
+        "rawPassage": "Ancient port ledgers excavated along the southern coast reveal that early maritime guilds depended heavily on seasoned timber, which was transported inland via navigable rivers to supply regional shipbuilders and carpenters.",
+        "passageSegments": [
+          {
+            "role": "subj",
+            "text": "Ancient port ledgers",
+            "anchors": ["1"],
+            "anchorNum": "①"
+          },
+          { "role": "plain", "text": " " },
+          {
+            "role": "mod",
+            "text": "excavated along the southern coast",
+            "refs": ["1"],
+            "refBadge": "过去分词修饰 ①"
+          },
+          { "role": "plain", "text": " " },
+          { "role": "verb", "text": "reveal" },
+          { "role": "plain", "text": " that " },
+          { "role": "subj", "text": "early maritime guilds" },
+          { "role": "plain", "text": " " },
+          { "role": "verb", "text": "depended heavily on" },
+          { "role": "plain", "text": " seasoned " },
+          {
+            "role": "obj",
+            "text": "timber",
+            "anchors": ["2"],
+            "anchorNum": "②"
+          },
+          {
+            "role": "mod",
+            "text": ", which was transported inland via navigable rivers",
+            "refs": ["2"],
+            "refBadge": "which 指代 ②"
+          },
+          { "role": "plain", "text": " " },
+          {
+            "role": "purp",
+            "text": "to supply regional shipbuilders and carpenters"
+          },
+          { "role": "plain", "text": "." }
+        ],
+        "relations": [
+          {
+            "id": "1",
+            "num": "①",
+            "kind": "过去分词后置定语",
+            "source": "excavated along the southern coast",
+            "target": "Ancient port ledgers",
+            "detail": "`excavated` 非谓语被动修饰 ==Ancient port ledgers==（在南部海岸发掘出的古代港口账簿）；抓主干时跳过，直连主句谓语 `reveal`。"
+          },
+          {
+            "id": "2",
+            "num": "②",
+            "kind": "非限制性定语从句指代",
+            "source": ", which was transported inland via navigable rivers",
+            "target": "timber",
+            "detail": "`which` 回指前面核心名词 ==timber==（木材），说明正是木材通过可通航河流运往内陆，直接锁定填空宾语。"
+          }
+        ],
+        "statementSegments": [
+          { "role": "subj", "text": "Early coastal traders" },
+          { "role": "plain", "text": " " },
+          { "role": "verb", "text": "relied on" },
+          { "role": "plain", "text": " " },
+          { "role": "obj", "text": "river routes" },
+          { "role": "plain", "text": " to deliver " },
+          { "role": "conflict", "text": "___ (单数/不可数名词)" },
+          { "role": "plain", "text": " to inland craftsmen." }
+        ],
+        "logicSummary": "词性预判 `deliver + 名词`；题干 `river routes` 定位 `via navigable rivers`，`inland craftsmen` 定位 `regional shipbuilders and carpenters`，沿 `which` 向前锁定唯一原词 ==timber==。",
+        "steps": [
+          {
+            "kind": "step",
+            "text": "**第一步 · 读字数限制与空格词性**：题目要求 **ONE WORD ONLY**，空格位于及物动词 `deliver` 之后，必为**名词**（货物名称）。"
+          },
+          {
+            "kind": "step",
+            "text": "**第二步 · 用定位词反向锁定指代对象**：题干 `river routes` = 原文 `navigable rivers`，`deliver ... to inland craftsmen` = `transported inland ... to supply shipbuilders and carpenters`，通过 `, which` 向前一步锁定先行词 ==timber==。"
+          },
+          {
+            "kind": "warn",
+            "text": "**字数陷阱提醒**：原文为 `seasoned timber`（风干木材），因题目限定 **ONE WORD ONLY**，必须去掉修饰形容词 `seasoned`，只填核心名词 ==timber==！"
+          }
+        ]
+      },
+      "extensions": [
+        { "key": "填空高频替换", "val": "`craftsmen` ⇔ `shipbuilders and carpenters`；`river routes` ⇔ `navigable rivers`" },
+        { "key": "核心阅读词", "val": "`excavate`（发掘）/ `ledger`（账簿）/ `seasoned timber`（风干木材）/ `navigable`（可通航的）" }
+      ],
+      "tags": ["摘要填空", "Gap-Fill", "ONE WORD ONLY", "同义替换", "历史贸易"]
     }
   ],
   "knowledge": [

@@ -55,7 +55,7 @@ Every IELTS learner knows the pain: your notebook is covered in angry red correc
 ### Four Native Study Experiences
 
 - **✍️ Writing** — Pure academic **Band 8.0–8.5** models front-and-center (strict register hygiene: zero Speaking idioms mixed into Writing), high-scoring collocation strips, default-collapsed examiner diagnosis drawer, and positive-first grammar tables.
-- **📖 Reading** — Color-coded sentence roles (`subj`, `verb`, `obj`, `mod`, `purp`, `conflict`), one-click **Skeleton Only** toggle, interactive **`①②③④` modification & reference highlighting**, T/F/NG causal-logic rules, and **High-Frequency-First Vocabulary Tables**.
+- **📖 Reading** — Native support for **all IELTS Reading question types** (Multiple Choice with distractor cards, Summary/Gap-Fill, Matching Headings/Info, T/F/NG & Y/N/NG, and Long-Sentence Translation), color-coded sentence roles, one-click **Skeleton Only** toggle, interactive **`①②③④` modification & reference highlighting**, and **High-Frequency-First Vocabulary Tables**.
 - **🗣️ Speaking** — Part 1 / Part 2 Cue Cards / Part 3 discussion models, modern idiomatic phrasing cards, and actionable pronunciation tips (linking, elision, weak forms, intonation).
 - **🎧 Listening** — Built-in **`___` interactive gap-fill dictation**: type what you hear, hit `Enter` to spell-check instantly, then reveal phonetic linking tips and distractor/double-letter traps.
 - **🎯 Active Recall Everywhere** — One-click **Quiz Mode** hides answers/anatomy so you practice from scratch; mastery tracking (`已掌握` / `待复习`), instant search, tag filters, and print-to-PDF support.
@@ -81,7 +81,7 @@ Try live theme previews: [🌿 Botanical (Default)](https://reinaxue.github.io/I
 No Python, no terminal, no Git — just a web browser:
 
 1. Open the [**Live Interactive Demo**](https://reinaxue.github.io/IELTS-Folio/) and explore the 4 modules;
-2. Click **`下载空白个人离线本`** in the left sidebar to download a clean `ielts-folio-personal.html`;
+2. Click **`下载空白个人离线本`** in the top Demo banner or left sidebar to download a clean `ielts-folio-personal.html`;
 3. Move that file to your Desktop and **double-click it anytime** — works 100% offline;
 4. **Daily AI loop:** Copy a prompt from [`prompts/`](./prompts/) + your exercise into **ChatGPT / Gemini / Claude** → paste the JSON via **`+ 粘贴 AI JSON 入库`** → click **`导出最新离线 HTML`** to overwrite your Desktop file when done.
 
