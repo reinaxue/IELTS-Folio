@@ -1,0 +1,221 @@
+{
+  "notes": [
+    {
+      "id": "W-001",
+      "module": "writing",
+      "date": "2026-12-15",
+      "source": "IELTS Task 2 学术写作精练 · 工作与生活方式",
+      "title": "远程办公与通勤减压（被动语态 & way / means / form 搭配）",
+      "band": "原句 Band 6.0–6.5",
+      "prompt": "远程办公通常被看作是一种缓解通勤压力、改善工作与生活平衡的方式。",
+      "attempt": "Working remotely is usually seen as an effective method to relieve commuting stress and improve work-life balance.",
+      "verdict": "动名词作主语与被动语态用得非常自然得体，但踩了 method to do 的固定搭配雷区，且无故增译了评价词 effective。",
+      "diagnosis": [
+        {
+          "type": "good",
+          "label": "结构得体",
+          "text": "动名词短语 `Working remotely` 作主语 + 被动语态 `is usually seen as` 贴合泛指语境（“被普遍看作”），语态选择完全正确。"
+        },
+        {
+          "type": "grammar",
+          "label": "固定搭配硬伤",
+          "text": "`method to relieve`：标准英语中 **`method` 不直接接 `to do`**，须用 `method of/for doing`；表达日常工作生活方式应换用 **`a way to`**、**`a means of`** 或 **`a form of`**。"
+        },
+        {
+          "type": "vocab",
+          "label": "多余增译",
+          "text": "原文客观中立，并无“有效的（`effective`）”之意；随意添加评价词会改变原句立场，在大作文中也会给自己增加额外论证负担。"
+        },
+        {
+          "type": "register",
+          "label": "书面语升级",
+          "text": "`usually seen as` 略显口语平淡，学术写作建议升级为 **`commonly regarded as`** 或 **`widely perceived as`**。"
+        }
+      ],
+      "baseline": "Working remotely is usually seen as a way to relieve commuting stress and improve work-life balance.",
+      "writingVersions": [
+        {
+          "tag": "版本 A · Band 8.0（名词化紧凑范式，推荐）",
+          "text": "Remote work is commonly regarded as a means of alleviating commuting stress and fostering a healthier work-life balance.",
+          "note": "`commonly regarded as` 升级 `usually seen as`；`a means of + doing` 精准避开 `method to do` 硬伤，`alleviating` 与 `fostering` 学术质感极强。"
+        },
+        {
+          "tag": "版本 B · Band 8.5（从句视角与高阶替换）",
+          "text": "Working from home is widely perceived as a practical way to ease daily commuting pressure while promoting a more sustainable work-life balance.",
+          "note": "用 `while promoting...` 自然呈现并列递进逻辑；`widely perceived as` 与 `ease daily commuting pressure` 表达地道凝练。"
+        }
+      ],
+      "extensions": [
+        {
+          "key": "“被看作”书面替换",
+          "val": "`be commonly regarded as` / `be widely perceived as` / `be generally viewed as` / `be considered (to be)`（不加 `as`）"
+        },
+        {
+          "key": "“缓解压力”高分搭配",
+          "val": "==alleviate commuting stress== / ==ease daily pressure== / ==mitigate workplace burnout=="
+        },
+        {
+          "key": "方式/途径名词选词",
+          "val": "`a way to do` / `a means of doing` / `a form of + 不可数名词`"
+        },
+        {
+          "key": "避坑参考",
+          "val": "忌 ~~a method to do~~、~~a means to do~~（`method`/`means` 均不接 `to do`）",
+          "muted": true
+        }
+      ],
+      "tags": [
+        "固定搭配",
+        "被动语态",
+        "去增译",
+        "工作生活",
+        "近义词辨析"
+      ]
+    },
+    {
+      "id": "W-002",
+      "module": "writing",
+      "date": "2026-12-15",
+      "source": "IELTS Task 2 学术写作精练 · 城市交通与环保",
+      "title": "城市居民选择公共交通（主动语态 & 量化语法铁律）",
+      "band": "原句 Band 5.5–6.0",
+      "prompt": "越来越多的城市居民有可能选择乘坐公共交通，以此减少碳排放并在一定程度上缓解交通拥堵。",
+      "attempt": "Public transport may be chosen by increasing urban residents, to some extent, to decrease carbon emissions and reduce traffic jam.",
+      "verdict": "核心语义完整，但存在 increasing 误修饰具体人、不必要被动倒装、to some extent 状语位置错位，以及 traffic jam 偏口语且未变复数等问题。",
+      "diagnosis": [
+        {
+          "type": "grammar",
+          "label": "量词语法硬伤",
+          "text": "`increasing urban residents`：`increasing` 不能直接修饰具体可数人群，必须改为 **`an increasing number of urban residents`** 或 **`a growing proportion of city dwellers`**。"
+        },
+        {
+          "type": "grammar",
+          "label": "不必要的被动",
+          "text": "动作主体“城市居民”明确且是语义重心，强行写成被动 `Public transport may be chosen by ...` 显得绕弯笨重，应改回清晰流畅的主动语态。"
+        },
+        {
+          "type": "grammar",
+          "label": "状语位置错乱",
+          "text": "`to some extent` 修饰的是“缓解交通拥堵”的程度，夹在句中会造成修饰对象模糊，应紧跟目标动作置于句末：**`alleviate traffic congestion to some extent`**。"
+        },
+        {
+          "type": "vocab",
+          "label": "搭配与语域升级",
+          "text": "`decrease carbon emissions` 建议升级为 **`curb / cut carbon emissions`**；`traffic jam` 偏口语且可数（漏了复数），学术写作应统一用不可数名词 **`traffic congestion`**。"
+        },
+        {
+          "type": "good",
+          "label": "选词亮点",
+          "text": "`urban residents` 与 `carbon emissions` 均为精准地道的 Task 2 学术核心搭配，可直接保留。"
+        }
+      ],
+      "baseline": "An increasing number of urban residents may choose to use public transport to reduce carbon emissions and ease traffic congestion to some extent.",
+      "writingVersions": [
+        {
+          "tag": "版本 A · Band 8.0（主动精炼，推荐）",
+          "text": "A growing number of urban residents may opt for public transit in order to curb carbon emissions and alleviate traffic congestion to some extent.",
+          "note": "回归主动语态一气呵成；`opt for`（选择某物）简洁凝练；`curb carbon emissions` 与 `alleviate traffic congestion` 为环保交通类 Task 2 黄金搭配。"
+        },
+        {
+          "tag": "版本 B · Band 8.5（形式主语 + 分词结果状语）",
+          "text": "It is likely that an increasing proportion of city dwellers will switch to public transport, thereby curbing carbon emissions and mitigating urban gridlock to a certain degree.",
+          "note": "用 `It is likely that ... will ...` 自然化解连续 `to` 堆砌，`thereby + V-ing` 优雅引出双层环保效益。"
+        }
+      ],
+      "extensions": [
+        {
+          "key": "“越来越多的人”规范表达",
+          "val": "`a growing number of` / `an increasing proportion of` / `increasingly, urban residents ...`"
+        },
+        {
+          "key": "“选择”学术替代",
+          "val": "==opt for sth.== / ==opt to do== / ==switch to== / ==be inclined to=="
+        },
+        {
+          "key": "交通与减排高频搭配",
+          "val": "`curb carbon emissions` / `alleviate traffic congestion` / `mitigate urban gridlock`"
+        },
+        {
+          "key": "避坑参考",
+          "val": "忌 ~~increasing people~~、忌为凑语法强写笨重被动 ~~be chosen by a great number of individuals~~",
+          "muted": true
+        }
+      ],
+      "tags": [
+        "主动语态",
+        "量词搭配",
+        "状语位置",
+        "环境交通",
+        "句式升级"
+      ]
+    }
+  ],
+  "knowledge": [
+    {
+      "id": "KB-W-01",
+      "module": "writing",
+      "title": "way / method / means / form 搭配与语义辨析",
+      "subtitle": "来自练习 W-001 · 重点记忆浅绿列的正确语法搭配",
+      "type": "table",
+      "headers": [
+        "词汇",
+        "核心语义与适用场景",
+        "✓ 正确语法搭配（重点记忆）",
+        "避坑参考"
+      ],
+      "colTypes": [
+        "key",
+        "normal",
+        "good",
+        "muted"
+      ],
+      "rows": [
+        [
+          "**way**",
+          "通用“方式/办法”（自然安全）",
+          "`a way to do` / `a way of doing`",
+          "大作文注意与 `form`/`means` 交替避免重复"
+        ],
+        [
+          "**method**",
+          "系统化、有步骤的“技术/科学方法”（如教学法、研究法）",
+          "`a method of doing` / `a method for doing`",
+          "忌 ~~a method to do~~；不用于日常休闲或泛指生活方式"
+        ],
+        [
+          "**means**",
+          "书面“手段/途径”（单复数同形：`a means`, `several means`）",
+          "`a means of + 名词 / doing`（例：`a means of alleviating stress`）",
+          "忌 ~~a means to do~~；不可漏写结尾的 `s`"
+        ],
+        [
+          "**form**",
+          "抽象的“形式/形态”（雅思写作名词化提分利器）",
+          "`a form of + 不可数名词`（例：`a form of relaxation / flexible work`）",
+          "高频地道，优先用于抽象概念"
+        ]
+      ]
+    },
+    {
+      "id": "KB-W-02",
+      "module": "writing",
+      "title": "主动语态 vs 被动语态使用边界",
+      "subtitle": "对比练习 W-001 与 W-002 · 记住两条正向黄金法则",
+      "type": "rules",
+      "items": [
+        {
+          "tone": "good",
+          "text": "**优先用主动语态**：当动作发出者明确且是语义焦点时，直接用主体作主语 → ==A growing number of urban residents may opt for public transit...==（避免绕弯写成 ~~Public transport may be chosen by increasing urban residents...~~）。"
+        },
+        {
+          "tone": "good",
+          "text": "**优先用被动语态**：① 动作发出者不重要、未知或泛指“人们” → ==Remote work is commonly regarded as a means of...==；② 政策法规被推行 → ==As regulations are put into effect==；③ Task 1 流程图或需把宾语提前衔接上文时。"
+        },
+        {
+          "tone": "muted",
+          "text": "避坑参考：切忌为了“凑高级语法”把清晰的主动句强行改成 ~~by a great number of individuals~~ 式的笨重被动。"
+        }
+      ]
+    }
+  ]
+}

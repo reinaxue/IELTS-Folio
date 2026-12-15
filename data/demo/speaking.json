@@ -1,0 +1,244 @@
+{
+  "notes": [
+    {
+      "id": "S-001",
+      "module": "speaking",
+      "date": "2026-12-15",
+      "source": "IELTS Speaking Part 2 · 高频地点题",
+      "title": "让你放松的安静去处（Part 2 感官叙事 & 地道口语词块）",
+      "band": "原答 Band 6.0–6.5",
+      "prompt": "Describe a quiet place you like to spend time in.",
+      "attempt": "I want to talk about a small botanical garden near my home. It is very quiet and beautiful. I usually go there on weekends to read books and relax because my work is very busy and noisy.",
+      "verdict": "基本切题且无明显语法错误，但句型单调、形容词泛化（very quiet / beautiful / busy），缺乏具体画面感与地道口语词块，难以突破 Fluency & Lexical Resource 7 分瓶颈。",
+      "diagnosis": [
+        {
+          "type": "vocab",
+          "label": "形容词泛化",
+          "text": "连续使用 `very quiet`、`very busy` 等高频基础词会压低 LR 分数；可用 **`tucked away`**（隐匿在）、**`a breath of fresh air`**、**`hectic`**（忙得不可开交的）替代。"
+        },
+        {
+          "type": "register",
+          "label": "缺少自然口语衔接",
+          "text": "开篇 `I want to talk about...` 偏背诵腔；改用 **`If I had to pick one spot, it would definitely be...`** 或 **`Honestly, my go-to sanctuary is...`** 更贴近母语者叙事习惯。"
+        },
+        {
+          "type": "good",
+          "label": "切题清晰",
+          "text": "选材（家附近的植物园）真实具体，非常适合延展声音、光线与情绪恢复的感官细节。"
+        }
+      ],
+      "baseline": "My favourite quiet place is a small botanical garden near my flat. Whenever my week gets hectic, I go there on Sunday mornings to read and unwind away from city noise.",
+      "speakingCard": {
+        "part": "IELTS Speaking Part 2 · Cue Card",
+        "cuePoints": [
+          "Where this place is and how you first discovered it",
+          "How often you go there and what you usually do",
+          "What makes its atmosphere different from other places",
+          "And explain why you enjoy spending time there"
+        ],
+        "versions": [
+          {
+            "tag": "版本 A · Band 8.0（自然叙事开篇与感官画面）",
+            "text": "If I had to pick one spot, it would definitely be a tiny glasshouse tucked away in the corner of our local botanical garden. I stumbled upon it a couple of years ago while trying to escape the midday heat. Unlike the busy main lawn, it's slightly off the beaten track, so you mostly just hear the rustling of leaves and the gentle trickle of a small fountain.",
+            "note": "用 `tucked away`、`stumbled upon` 和 `off the beaten track` 瞬间立住画面感；缩略形式 `it's` 与自然节奏兼顾流利度与地道口语语域。"
+          },
+          {
+            "tag": "版本 B · Band 8.5（情绪共鸣与高分收尾）",
+            "text": "I usually pop over on Sunday mornings with a paperback and a flask of coffee. Honestly, after a hectic week glued to screens, stepping into that leafy space feels like a real breath of fresh air. I often completely lose track of time there, and by the time I head home, I've properly recharged my batteries for the week ahead.",
+            "note": "`pop over`、`glued to screens`、`a breath of fresh air`、`recharge my batteries` 均为考官高度认可的自然高频口语词块，毫无书面腔。"
+          }
+        ],
+        "idioms": [
+          {
+            "phrase": "off the beaten track",
+            "meaning": "人迹罕至的、偏僻清静的（远离喧嚣景点）",
+            "example": "It's slightly off the beaten track, which keeps the weekend crowds away."
+          },
+          {
+            "phrase": "a breath of fresh air",
+            "meaning": "令人耳目一新的事物、清爽解腻的喘息感",
+            "example": "Spending an hour among trees feels like a breath of fresh air after office work."
+          },
+          {
+            "phrase": "lose track of time",
+            "meaning": "忘记时间、沉浸其中浑然不觉",
+            "example": "Once I get absorbed in a novel there, I completely lose track of time."
+          },
+          {
+            "phrase": "recharge my batteries",
+            "meaning": "恢复精力、给自己“充充电”",
+            "example": "Even thirty quiet minutes there is enough to recharge my batteries."
+          }
+        ],
+        "pronunciationTips": [
+          "**意群断句（Chunking）**：在 `If I had to pick one spot / it would definitely be...` 处自然微停，给大脑留出构思时间，替代生硬的 `err / um`。",
+          "**连读与失去爆破**：`tucked away` 连读为 `tuck-taway`；`breath of fresh air` 中 `of` 弱读为 `/əv/` 并与 `fresh air` 连成顺畅气流。",
+          "**情绪重音（Sentence Stress）**：重读对比词 ==hectic== 与 ==leafy==、==properly==，用语调起伏自然传达放松感。"
+        ]
+      },
+      "extensions": [
+        {
+          "key": "描述安静氛围替换",
+          "val": "`tranquil` / `peaceful sanctuary` / `a world away from the hustle and bustle`"
+        },
+        {
+          "key": "口语高频连接词",
+          "val": "==Honestly== / ==What really draws me to it is...== / ==By the time I head home...=="
+        }
+      ],
+      "tags": [
+        "Part 2",
+        "地点话题",
+        "地道词块",
+        "感官描写",
+        "发音节奏"
+      ]
+    },
+    {
+      "id": "S-002",
+      "module": "speaking",
+      "date": "2026-12-15",
+      "source": "IELTS Speaking Part 3 · 城市规划与公共空间",
+      "title": "现代城市是否拥有足够的安静公共空间？（Part 3 辩证延展）",
+      "band": "原答 Band 6.5",
+      "prompt": "Do you think modern cities have enough quiet public spaces for residents?",
+      "attempt": "No, I think most modern cities don't have enough quiet places because there are too many buildings and cars. Governments should build more parks for people.",
+      "verdict": "观点明确，但回答过短且流于单向断言；Part 3 需体现“辩证分情况 + 因果展开 + 具体城市案例”的抽象思辨能力。",
+      "diagnosis": [
+        {
+          "type": "register",
+          "label": "论证扁平偏短",
+          "text": "Part 3 切忌一两句就收尾；可用 **“先总体判断（`By and large...`）→ 再拆解原因（高密度商业开发）→ 补充例外/解决方向”** 的三步结构。"
+        },
+        {
+          "type": "vocab",
+          "label": "表达可精准化",
+          "text": "`too many buildings and cars` 偏泛；口语思辨中用 **`high-density development`**、**`come at the expense of`**（以牺牲……为代价）、**`strike a healthy balance`** 会瞬间拉高格局。"
+        }
+      ],
+      "baseline": "To be honest, I don't think most big cities have enough quiet spaces. Rapid commercial development often leaves little room for parks, so city planners should prioritize green areas.",
+      "speakingCard": {
+        "part": "IELTS Speaking Part 3 · Abstract Discussion",
+        "cuePoints": [
+          "先给有分寸的立场判断（Hedging），避免绝对化",
+          "点出城市土地商业化与噪音密度飙升的深层原因",
+          "用对比视角提出“口袋公园 / 社区图书馆”等可行平衡方案"
+        ],
+        "versions": [
+          {
+            "tag": "版本 A · Band 8.0（辩证思辨结构，推荐）",
+            "text": "By and large, I'd say they fall short, especially in densely populated downtown areas. Rapid urban growth is a bit of a double-edged sword—it brings convenience and jobs, sure, but that often comes at the expense of tranquil green spaces. Even large parks can feel overcrowded on weekends.",
+            "note": "开篇 `By and large, I'd say they fall short` 自然委婉；`double-edged sword` 与 `comes at the expense of` 完美支撑 Part 3 的抽象分析。"
+          },
+          {
+            "tag": "版本 B · Band 8.5（进阶对比与解决方案收尾）",
+            "text": "That said, some forward-thinking cities are starting to strike a healthier balance by introducing pocket parks, pedestrian-only zones, and quiet community libraries. You don't necessarily need huge tracts of land—sometimes just a few tree-lined courtyards tucked between office blocks can make a world of difference to residents' mental well-being.",
+            "note": "用 `That said` 引出转折让步，举出 `pocket parks` 和 `pedestrian-only zones` 具象例证，收尾 `make a world of difference` 极具说服力。"
+          }
+        ],
+        "idioms": [
+          {
+            "phrase": "a double-edged sword",
+            "meaning": "双刃剑（利弊并存的事物）",
+            "example": "High-density urban development is a double-edged sword for city dwellers."
+          },
+          {
+            "phrase": "come at the expense of",
+            "meaning": "以牺牲……为代价",
+            "example": "Commercial expansion often comes at the expense of quiet neighbourhood parks."
+          },
+          {
+            "phrase": "strike a healthy balance",
+            "meaning": "找到良性平衡点",
+            "example": "Urban planners need to strike a healthy balance between commerce and liveability."
+          }
+        ],
+        "pronunciationTips": [
+          "**对比重音**：读 “it brings ==convenience==, sure, but that often comes at the ==expense== of tranquil green spaces” 时，用升调读 `sure` 暗示紧接着有转折。",
+          "**用自然思考词替代沉默**：遇到抽象追问可用 `By and large...` / `That's an interesting point—off the top of my head...` 流畅衔接。"
+        ]
+      },
+      "extensions": [
+        {
+          "key": "Part 3 辩证转折句首",
+          "val": "==By and large== / ==That said== / ==On the flip side== / ==To put it in perspective=="
+        },
+        {
+          "key": "城市宜居话题词块",
+          "val": "`pocket parks`（口袋公园）/ `pedestrian-only zones` / `mental well-being` / `urban liveability`"
+        }
+      ],
+      "tags": [
+        "Part 3",
+        "城市生活",
+        "辩证思辨",
+        "地道词块"
+      ]
+    }
+  ],
+  "knowledge": [
+    {
+      "id": "KB-S-01",
+      "module": "speaking",
+      "title": "雅思口语 Band 8.0+ 自然地道词块速查表",
+      "subtitle": "来自练习 S-001 / S-002 · 优先选用母语者高频自然表达，远离生硬过时谚语",
+      "type": "table",
+      "headers": [
+        "地道表达",
+        "核心语境与含义",
+        "✓ 自然口语例句（可直接套用）",
+        "语域提示"
+      ],
+      "colTypes": [
+        "key",
+        "normal",
+        "good",
+        "muted"
+      ],
+      "rows": [
+        [
+          "**off the beaten track**",
+          "远离游客潮、清静小众的地方（地点/旅游题）",
+          "`We stayed in a coastal village slightly off the beaten track.`",
+          "极自然；Part 2 地点与旅行话题万金油"
+        ],
+        [
+          "**a breath of fresh air**",
+          "令人耳目一新的人或环境（工作/休闲/人物题）",
+          "`Stepping into a quiet garden feels like a breath of fresh air.`",
+          "适用于积极对比，避免用于严肃学术大作文"
+        ],
+        [
+          "**recharge one's batteries**",
+          "放松恢复精力、给自己充电（压力/周末题）",
+          "`A quiet Sunday morning is all I need to recharge my batteries.`",
+          "口语专属高频，Task 2 写作改用 `recuperate / unwind`"
+        ],
+        [
+          "**lose track of time**",
+          "专注或投入到忘记时间（爱好/阅读/艺术题）",
+          "`Whenever I start sketching, I completely lose track of time.`",
+          "Part 1/2 通用，衔接细节画面极佳"
+        ],
+        [
+          "**a double-edged sword**",
+          "利弊并存的双刃剑（Part 3 科技/城市/媒体题）",
+          "`Remote work is a bit of a double-edged sword for young staff.`",
+          "口语前加 `a bit of` 更自然放松，减少说教感"
+        ],
+        [
+          "**come at the expense of**",
+          "以牺牲某事物为代价（Part 3 因果权衡）",
+          "`Fast economic growth shouldn't come at the expense of public health.`",
+          "口语 Part 3 与写作 Task 2 均可安全复用"
+        ],
+        [
+          "**strike a healthy balance**",
+          "在两难之间找到健康平衡（Part 3 总结收尾）",
+          "`Cities need to strike a healthy balance between housing and green space.`",
+          "替代平淡的 `keep a balance`，流利思辨加分"
+        ]
+      ]
+    }
+  ]
+}

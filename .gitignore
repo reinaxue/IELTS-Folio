@@ -1,0 +1,19 @@
+# Personal private study notes (never committed to public repo)
+data/personal/
+dist/personal/
+
+# Build & local artifacts
+dist/
+*.bak
+*.tmp
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,31 @@
+{
+  "version": "1.0",
+  "profile": "demo",
+  "lastUpdated": "2026-12-15",
+  "defaultTheme": "botanical",
+  "masteredIds": [
+    "W-001"
+  ],
+  "modules": {
+    "writing": {
+      "name": "写作 Writing",
+      "shortName": "写作",
+      "desc": "学术翻译精析与 Band 8.0+ 高分书面表达核心库。"
+    },
+    "speaking": {
+      "name": "口语 Speaking",
+      "shortName": "口语",
+      "desc": "Part 1/2/3 高频话题语料、地道词块与发音节奏复盘库。"
+    },
+    "listening": {
+      "name": "听力 / 听写 Listening",
+      "shortName": "听写",
+      "desc": "精听听写交互填空、高频拼写雷达与连读陷阱整理。"
+    },
+    "reading": {
+      "name": "阅读 Reading",
+      "shortName": "阅读",
+      "desc": "长难句彩色拆解（①②③④ 修饰指代联动）、同义替换与阅读高频词库。"
+    }
+  }
+}

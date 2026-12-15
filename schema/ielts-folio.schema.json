@@ -1,0 +1,235 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ielts-folio.local/schema/v1.json",
+  "title": "IELTS Folio Data Schema",
+  "description": "Structured schema for IELTS Folio notes and knowledge cards across Writing, Speaking, Listening, and Reading.",
+  "type": "object",
+  "required": ["meta", "modules", "notes", "knowledge"],
+  "properties": {
+    "meta": {
+      "type": "object",
+      "required": ["version", "lastUpdated"],
+      "properties": {
+        "version": { "type": "string" },
+        "profile": { "type": "string", "enum": ["demo", "personal"] },
+        "lastUpdated": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "defaultTheme": { "type": "string", "enum": ["botanical", "oxford", "minimal"] },
+        "masteredIds": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "modules": {
+      "type": "object",
+      "required": ["writing", "speaking", "listening", "reading"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["name", "shortName", "desc"],
+        "properties": {
+          "name": { "type": "string" },
+          "shortName": { "type": "string" },
+          "desc": { "type": "string" }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "module", "title"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[WSLR]-\\d{3,}$" },
+          "module": { "type": "string", "enum": ["writing", "speaking", "listening", "reading"] },
+          "date": { "type": "string" },
+          "source": { "type": "string" },
+          "title": { "type": "string" },
+          "band": { "type": "string" },
+          "prompt": { "type": "string" },
+          "attempt": { "type": "string" },
+          "verdict": { "type": "string" },
+          "diagnosis": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["label", "text"],
+              "properties": {
+                "type": { "type": "string", "enum": ["grammar", "vocab", "register", "good"] },
+                "label": { "type": "string" },
+                "text": { "type": "string" }
+              }
+            }
+          },
+          "baseline": { "type": "string" },
+          "writingVersions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["text"],
+              "properties": {
+                "tag": { "type": "string" },
+                "text": { "type": "string" },
+                "note": { "type": "string" }
+              }
+            }
+          },
+          "speakingCard": {
+            "type": "object",
+            "properties": {
+              "part": { "type": "string" },
+              "cuePoints": { "type": "array", "items": { "type": "string" } },
+              "versions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["text"],
+                  "properties": {
+                    "tag": { "type": "string" },
+                    "text": { "type": "string" },
+                    "note": { "type": "string" }
+                  }
+                }
+              },
+              "idioms": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["phrase", "meaning"],
+                  "properties": {
+                    "phrase": { "type": "string" },
+                    "meaning": { "type": "string" },
+                    "example": { "type": "string" }
+                  }
+                }
+              },
+              "pronunciationTips": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "listeningCard": {
+            "type": "object",
+            "properties": {
+              "section": { "type": "string" },
+              "audioHint": { "type": "string" },
+              "dictationItems": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["sentence", "blanks"],
+                  "properties": {
+                    "sentence": { "type": "string", "description": "Use ___ for each blank placeholder in order" },
+                    "blanks": { "type": "array", "items": { "type": "string" } },
+                    "phoneticTip": { "type": "string" },
+                    "trap": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "readingAnatomy": {
+            "type": "object",
+            "properties": {
+              "answer": { "type": "string" },
+              "rawPassage": { "type": "string" },
+              "passageSegments": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["role", "text"],
+                  "properties": {
+                    "role": { "type": "string", "enum": ["plain", "subj", "verb", "obj", "mod", "purp", "conflict"] },
+                    "text": { "type": "string" },
+                    "anchors": { "type": "array", "items": { "type": "string" } },
+                    "anchorNum": { "type": "string" },
+                    "refs": { "type": "array", "items": { "type": "string" } },
+                    "refBadge": { "type": "string" }
+                  }
+                }
+              },
+              "statementSegments": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["role", "text"],
+                  "properties": {
+                    "role": { "type": "string", "enum": ["plain", "subj", "verb", "obj", "mod", "purp", "conflict"] },
+                    "text": { "type": "string" }
+                  }
+                }
+              },
+              "relations": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "num", "kind", "source", "target", "detail"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "num": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "source": { "type": "string" },
+                    "target": { "type": "string" },
+                    "detail": { "type": "string" }
+                  }
+                }
+              },
+              "logicSummary": { "type": "string" },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["text"],
+                  "properties": {
+                    "kind": { "type": "string", "enum": ["step", "warn"] },
+                    "text": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "extensions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["key", "val"],
+              "properties": {
+                "key": { "type": "string" },
+                "val": { "type": "string" },
+                "muted": { "type": "boolean" }
+              }
+            }
+          },
+          "tags": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "knowledge": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "module", "title", "type"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^KB-[WSLR]-\\d{2,}$" },
+          "module": { "type": "string", "enum": ["writing", "speaking", "listening", "reading"] },
+          "title": { "type": "string" },
+          "subtitle": { "type": "string" },
+          "type": { "type": "string", "enum": ["table", "rules"] },
+          "headers": { "type": "array", "items": { "type": "string" } },
+          "colTypes": { "type": "array", "items": { "type": "string", "enum": ["key", "normal", "good", "muted"] } },
+          "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+          "items": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                { "type": "string" },
+                {
+                  "type": "object",
+                  "required": ["text"],
+                  "properties": {
+                    "tone": { "type": "string", "enum": ["good", "muted"] },
+                    "text": { "type": "string" }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

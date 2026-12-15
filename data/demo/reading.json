@@ -1,0 +1,349 @@
+{
+  "notes": [
+    {
+      "id": "R-001",
+      "module": "reading",
+      "date": "2026-12-15",
+      "source": "IELTS Academic Reading 精析 · 判断题 (T/F/NG)",
+      "title": "水土保护局成立原因长难句拆解（①②③④ 修饰指代联动 & 因果偷换 → FALSE）",
+      "prompt": "判断题（T/F/NG）：The National Soil Bureau was set up as a result of rising grain prices in the 1930s.",
+      "readingAnatomy": {
+        "answer": "FALSE",
+        "rawPassage": "A severe drought that swept across the northern plains in 1934 prompted the establishment of the National Soil Bureau to regulate and monitor intensive farming practices in vulnerable river valleys across the Midwest, which were suffering from severe erosion.",
+        "passageSegments": [
+          {
+            "role": "subj",
+            "text": "A severe drought",
+            "anchors": ["1"],
+            "anchorNum": "①"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "mod",
+            "text": "that swept across the northern plains in 1934",
+            "refs": ["1"],
+            "refBadge": "that 指代/修饰 ①"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "verb",
+            "text": "prompted"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "obj",
+            "text": "the establishment of the National Soil Bureau",
+            "anchors": ["2"],
+            "anchorNum": "②"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "purp",
+            "text": "to regulate and monitor ",
+            "refs": ["2"],
+            "refBadge": "目的 → ②"
+          },
+          {
+            "role": "purp",
+            "text": "intensive farming practices",
+            "anchors": ["3"],
+            "anchorNum": "③",
+            "refs": ["2"]
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "purp",
+            "text": "in ",
+            "refs": ["2", "3"],
+            "refBadge": "地点 → ③"
+          },
+          {
+            "role": "purp",
+            "text": "vulnerable river valleys",
+            "anchors": ["4"],
+            "anchorNum": "④",
+            "refs": ["2", "3"]
+          },
+          {
+            "role": "purp",
+            "text": " across the Midwest",
+            "refs": ["2", "3"]
+          },
+          {
+            "role": "mod",
+            "text": ", which were suffering from severe erosion",
+            "refs": ["4"],
+            "refBadge": "which 指代/修饰 ④"
+          },
+          {
+            "role": "plain",
+            "text": "."
+          }
+        ],
+        "relations": [
+          {
+            "id": "1",
+            "num": "①",
+            "kind": "指代 + 限定修饰",
+            "source": "that swept across the northern plains in 1934",
+            "target": "A severe drought",
+            "detail": "`that` 指代 ==A severe drought==，定语从句后置限定是“1934 年席卷北部平原的那场严重干旱”。"
+          },
+          {
+            "id": "2",
+            "num": "②",
+            "kind": "目的状语修饰",
+            "source": "to regulate and monitor ... across the Midwest",
+            "target": "the establishment of the National Soil Bureau",
+            "detail": "不定式短语修饰 ==the establishment of the National Soil Bureau==，说明设立该机构的职能目的（规范并监管集约化农业耕作）。"
+          },
+          {
+            "id": "3",
+            "num": "③",
+            "kind": "介词短语修饰",
+            "source": "in vulnerable river valleys across the Midwest",
+            "target": "intensive farming practices",
+            "detail": "限定 ==intensive farming practices== 发生的地理区域（其中 `across the Midwest` 进一步修饰 `vulnerable river valleys`）。"
+          },
+          {
+            "id": "4",
+            "num": "④",
+            "kind": "跨词指代 + 补充修饰",
+            "source": ", which were suffering from severe erosion",
+            "target": "vulnerable river valleys",
+            "detail": "`which` **跨过单数名词 `the Midwest`**，指代前面的复数 ==vulnerable river valleys==（证据：复数谓语 ==were== + 语义 `severe erosion` 严重水土流失）。"
+          }
+        ],
+        "statementSegments": [
+          {
+            "role": "obj",
+            "text": "The National Soil Bureau was set up"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "verb",
+            "text": "as a result of"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "conflict",
+            "text": "rising grain prices in the 1930s"
+          },
+          {
+            "role": "plain",
+            "text": "."
+          }
+        ],
+        "logicSummary": "原文：==A severe drought (1934)== → National Soil Bureau 成立  |  题干：~~rising grain prices in the 1930s~~ → National Soil Bureau 成立",
+        "steps": [
+          {
+            "kind": "step",
+            "text": "**第一步 · 砍定语抓主干**：跳过主语后的 `that swept across ... in 1934`，直奔主句谓语 ==prompted==，36 词瞬间压缩为 10 词核心：==A severe drought prompted the establishment of the National Soil Bureau.=="
+          },
+          {
+            "kind": "step",
+            "text": "**第二步 · 略读目的状语**：`to regulate and monitor ...` 只交代该机构的监管职能，本题考“成立原因”而非职能，做题时可快速略读。"
+          },
+          {
+            "kind": "step",
+            "text": "**第三步 · 看清 `, which were` 跨词指代**：谓语是复数 ==were==（`the Midwest` 为单数），结合 `severe erosion`（水土流失），锁定 `which` 跨越介词短语指代复数 ==vulnerable river valleys==。"
+          },
+          {
+            "kind": "step",
+            "text": "**第四步 · 还原因果倒装定答案**：题干将原文主动因果（`A prompted B`）改写为被动因果（`B was set up as a result of A`），但把直接原因从 ==a severe drought== 偷换成了 ~~rising grain prices~~，构成明确事实冲突 → ==FALSE==。"
+          },
+          {
+            "kind": "warn",
+            "text": "**为什么不选 NOT GIVEN？**：只有原文**完全未交代**该机构成立原因时才选 `NOT GIVEN`；本题原文已明确指出直接原因是 `a severe drought`，题干换成完全不同的原因，属于**因果事实矛盾 = FALSE**。"
+          }
+        ]
+      },
+      "extensions": [
+        {
+          "key": "结果同义替换",
+          "val": "`was set up` ⇔ `the establishment of ...` / `was founded`"
+        },
+        {
+          "key": "因果倒装对应",
+          "val": "==A prompted B== ⇔ ==B was set up as a result of A=="
+        },
+        {
+          "key": "高频阅读词汇",
+          "val": "`regulate and monitor`（监管监测）/ `vulnerable`（脆弱易受损的）/ `erosion`（水土流失、侵蚀）"
+        }
+      ],
+      "tags": [
+        "T/F/NG",
+        "因果逻辑",
+        "长难句拆解",
+        "定语从句",
+        "环境历史"
+      ]
+    }
+  ],
+  "knowledge": [
+    {
+      "id": "KB-R-01",
+      "module": "reading",
+      "title": "阅读高频同义替换积累表（Paraphrasing）",
+      "subtitle": "打通读写高频替换 · 在阅读判断（T/F/NG）和配对题中直接定位考点",
+      "type": "table",
+      "headers": [
+        "题干常见基础词",
+        "✓ 原文高频同义替换（重点记）",
+        "核心语境"
+      ],
+      "colTypes": [
+        "normal",
+        "good",
+        "normal"
+      ],
+      "rows": [
+        [
+          "`was set up / created`",
+          "`the establishment of ...` / `was founded` / `was launched`",
+          "机构与历史类（R-001）"
+        ],
+        [
+          "`as a result of`",
+          "`prompted` / `resulted in` / `triggered` / `stemmed from`（注意主被动方向）",
+          "因果逻辑类（R-001）"
+        ],
+        [
+          "`control and check`",
+          "`regulate and monitor` / `oversee` / `supervise`",
+          "管理与政策类（R-001）"
+        ],
+        [
+          "`easily damaged`",
+          "`vulnerable` / `fragile` / `susceptible to`",
+          "生态与环境类（R-001）"
+        ],
+        [
+          "`soil wearing away`",
+          "`severe erosion` / `soil degradation` / `topsoil loss`",
+          "地理与农业类（R-001）"
+        ],
+        [
+          "`is usually seen as`",
+          "`is commonly regarded as` / `is widely perceived as` / `is considered`",
+          "观点与社会类（W-001）"
+        ],
+        [
+          "`reduce carbon emissions`",
+          "`curb carbon emissions` / `cut emissions` / `mitigate environmental impact`",
+          "环保与交通类（W-002）"
+        ]
+      ]
+    },
+    {
+      "id": "KB-R-02",
+      "module": "reading",
+      "title": "判断题 (T/F/NG) 因果逻辑铁律 · 区分 FALSE 与 NOT GIVEN",
+      "subtitle": "来自真题拆解 R-001 · 阅读高频失分逻辑专项",
+      "type": "rules",
+      "items": [
+        {
+          "tone": "good",
+          "text": "**先看因果方向是否一致**：原文 ==A prompted / resulted in B== 等价于题干 ==B happened as a result of A==；若题干把原因和结果颠倒成 ~~A happened as a result of B~~，属于因果倒置 → **FALSE**。"
+        },
+        {
+          "tone": "good",
+          "text": "**因果偷换 = FALSE（核心考点）**：当原文已经**明确指出**导致结果 Y 的直接原因是 ==X==（如 `A severe drought prompted the establishment of the National Soil Bureau`），而题干却说是 ~~Z~~ 导致了 Y（如 `rising grain prices`）→ 明确事实冲突 → **FALSE**。"
+        },
+        {
+          "tone": "good",
+          "text": "**何时才选 NOT GIVEN**：① 原文压根没有交代结果 Y 的原因；② 原文分别提到了 X 和 Y 两件事，但**从未建立两者之间的因果联系**，题干却强行用 `because / as a result of` 拼凑因果 → **NOT GIVEN**。"
+        },
+        {
+          "tone": "good",
+          "text": "**长难句速读口诀**：遇到主语后紧跟 ==that / which / who== 定语从句或介词短语，先隐去修饰抓主句核心谓语动词；句末 `to do` 目的状语按题干考点决定精读或略读。"
+        }
+      ]
+    },
+    {
+      "id": "KB-R-03",
+      "module": "reading",
+      "title": "阅读核心词汇累积表（高频义前置 · 拓展义后置）",
+      "subtitle": "浅绿列优先记雅思阅读最高频义项与使用场景，右侧拓展熟词僻义与易混词",
+      "type": "table",
+      "headers": [
+        "核心词汇",
+        "✓ 阅读高频含义 & 使用场景（优先记）",
+        "拓展含义 / 熟词僻义 / 辨析",
+        "出处"
+      ],
+      "colTypes": [
+        "key",
+        "good",
+        "normal",
+        "muted"
+      ],
+      "rows": [
+        [
+          "**prompt** `v.`",
+          "**促使、引发、导致**（因果题高频动词，后接结果或 `sb. to do`，例：`A severe drought prompted the establishment of...`）",
+          "① `adj.` **迅速的、及时的**（`a prompt reply`）；② `n.` **提词、提示语**；阅读中作动词表“引发”出现频率最高",
+          "R-001"
+        ],
+        [
+          "**establishment** `n.`",
+          "**建立、设立、创办**（用于机构、组织、制度成立；常同义替换 `was set up / created / founded`）",
+          "① **机构、企业、场所**（`catering establishment` 餐饮场所）；② 动词 **`establish`** 在科研阅读中常表“**证实、确立（关联）**”（`establish a causal link`）",
+          "R-001"
+        ],
+        [
+          "**regulate** `v.`",
+          "**监管、规范、用法规控制**（政府或官方机构管理行业/行为，例：`regulate intensive farming practices`）",
+          "**调节、控制（温度、速度、生理机能）**（生物/医学类阅读高频，例：`regulate body temperature`）；名词 `regulation`（规章）",
+          "R-001"
+        ],
+        [
+          "**monitor** `v.`",
+          "**监测、跟踪检查、监督**（科研或管理机构持续追踪数据/变化，同义替换 `track / oversee / observe`）",
+          "名词作 **显示器、监测仪** 或 **班长**；注意与易混词 ~~overlook~~（忽略）区分",
+          "R-001"
+        ],
+        [
+          "**intensive** `adj.`",
+          "**集约化的、高强度的、密集的**（农业、医疗、培训类高频，例：`intensive farming` 集约农业、`intensive care` 重症监护）",
+          "辨析 **`extensive`**（广泛的、大面积的，如 `extensive research`）与 **`intense`**（剧烈的、强烈的，如 `intense heat`）",
+          "R-001"
+        ],
+        [
+          "**vulnerable** `adj.`",
+          "**脆弱的、易受伤害/破坏的**（生态、气候、社会群体高频，常配介词 `to`，例：`vulnerable river valleys` / `vulnerable to erosion`）",
+          "同义高频替换：`fragile`、`susceptible to`、`at risk of`；反义词 `resilient`（有韧性的、能迅速恢复的）",
+          "R-001"
+        ],
+        [
+          "**erosion** `n.`",
+          "**侵蚀、水土流失**（地理、环境、考古类高频，例：`suffering from severe erosion`、`coastal erosion` 海岸侵蚀）",
+          "**（信心、权威、价值的）逐渐削弱/瓦解**（社会经济类高频熟词僻义：`the erosion of public trust` 公众信任流失）；动词 `erode`",
+          "R-001"
+        ]
+      ]
+    }
+  ]
+}

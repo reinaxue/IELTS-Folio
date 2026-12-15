@@ -1,0 +1,187 @@
+/* ==========================================================================
+   IELTS Folio · Curated Reading Themes (Botanical / Oxford / Minimal)
+   Each theme defines both Light and Dark tokens cleanly.
+   ========================================================================== */
+
+:root,
+[data-style="botanical"] {
+  --canvas: #f1f3ee;
+  --sidebar: #e9ede5;
+  --paper: #fbfcf9;
+  --subtle: #f2f5ef;
+  --ink: #242b26;
+  --ink-muted: #556159;
+  --ink-faint: #8f9b92;
+  --line: #dde3d8;
+  --line-soft: #e9eee5;
+  --line-strong: #c8d2c2;
+
+  --accent: #3d6b52;
+  --accent-deep: #2d533f;
+  --accent-bg: #ebf2ed;
+  --accent-wash: rgba(61, 107, 82, 0.055);
+  --accent-border: #cedfd3;
+
+  --clay: #9b4d45;
+  --clay-bg: #f8f0ef;
+  --clay-border: #e7d3d0;
+  --ochre: #8a6432;
+  --ochre-bg: #f7f3ea;
+  --ochre-border: #e5dac5;
+  --slate: #3d6073;
+  --slate-bg: #eef3f5;
+  --slate-border: #cedde4;
+
+  --radius: 14px;
+  --radius-sm: 10px;
+  --shadow: 0 2px 12px rgba(36, 43, 38, 0.038);
+  --shadow-lg: 0 10px 30px rgba(36, 43, 38, 0.12);
+
+  --font-cn: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-en: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-hero: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: Consolas, "SFMono-Regular", Menlo, Monaco, monospace;
+}
+
+[data-style="botanical"][data-theme="dark"],
+:root[data-theme="dark"] {
+  --canvas: #141916;
+  --sidebar: #181e1a;
+  --paper: #1c231f;
+  --subtle: #222b26;
+  --ink: #e4ebe5;
+  --ink-muted: #a1afa5;
+  --ink-faint: #6f7e73;
+  --line: #2b362f;
+  --line-soft: #242e28;
+  --line-strong: #39483f;
+
+  --accent: #82bd9b;
+  --accent-deep: #9ad1b1;
+  --accent-bg: rgba(130, 189, 155, 0.11);
+  --accent-wash: rgba(130, 189, 155, 0.06);
+  --accent-border: rgba(130, 189, 155, 0.25);
+
+  --clay: #d9958d;
+  --clay-bg: rgba(185, 92, 82, 0.12);
+  --clay-border: rgba(217, 149, 141, 0.24);
+  --ochre: #d8b57f;
+  --ochre-bg: rgba(178, 134, 68, 0.12);
+  --ochre-border: rgba(216, 181, 127, 0.24);
+  --slate: #8db7cc;
+  --slate-bg: rgba(88, 139, 165, 0.12);
+  --slate-border: rgba(141, 183, 204, 0.24);
+
+  --shadow: 0 2px 14px rgba(0, 0, 0, 0.22);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+/* Theme B · Oxford Editorial (牛津书房 · 暖纸衬线外刊风) */
+[data-style="oxford"] {
+  --canvas: #f7f4ee;
+  --sidebar: #f1ece3;
+  --paper: #fcfbf8;
+  --subtle: #f4f0e8;
+  --ink: #1f1d1a;
+  --ink-muted: #5c574f;
+  --ink-faint: #9b9489;
+  --line: #e5ded2;
+  --line-soft: #efeae0;
+  --line-strong: #d3c9b8;
+
+  --accent: #265446;
+  --accent-deep: #1b3f34;
+  --accent-bg: #edf4f1;
+  --accent-wash: rgba(38, 84, 70, 0.05);
+  --accent-border: #cde0d8;
+
+  --radius: 7px;
+  --radius-sm: 6px;
+  --shadow: 0 1px 4px rgba(31, 29, 26, 0.045);
+  --font-hero: Georgia, "Times New Roman", Cambria, serif;
+}
+
+[data-style="oxford"][data-theme="dark"] {
+  --canvas: #181613;
+  --sidebar: #1d1a16;
+  --paper: #221f1a;
+  --subtle: #2a2620;
+  --ink: #ede8df;
+  --ink-muted: #b0a79a;
+  --ink-faint: #7d7569;
+  --line: #363129;
+  --line-soft: #2e2922;
+  --line-strong: #474036;
+
+  --accent: #7ab8a3;
+  --accent-deep: #96cdb9;
+  --accent-bg: rgba(122, 184, 163, 0.11);
+  --accent-wash: rgba(122, 184, 163, 0.06);
+  --accent-border: rgba(122, 184, 163, 0.25);
+}
+
+[data-style="oxford"] .module-title-wrap h1 {
+  font-family: Georgia, "Songti SC", "STSong", serif;
+}
+[data-style="oxford"] .en-hero {
+  font-size: 17.5px;
+  font-weight: 500;
+}
+
+/* Theme C · Minimal Studio (极简现代 · Notion / Craft 无框流式) */
+[data-style="minimal"] {
+  --canvas: #ffffff;
+  --sidebar: #fafafa;
+  --paper: #ffffff;
+  --subtle: #f6f7f8;
+  --ink: #18181b;
+  --ink-muted: #52525b;
+  --ink-faint: #a1a1aa;
+  --line: #ececef;
+  --line-soft: #f3f4f6;
+  --line-strong: #d4d4d8;
+
+  --accent: #1d5b4c;
+  --accent-deep: #154539;
+  --accent-bg: #f2f8f6;
+  --accent-wash: rgba(29, 91, 76, 0.045);
+  --accent-border: #d8ebe5;
+
+  --radius: 10px;
+  --radius-sm: 8px;
+  --shadow: none;
+  --font-hero: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+}
+
+[data-style="minimal"][data-theme="dark"] {
+  --canvas: #121214;
+  --sidebar: #161618;
+  --paper: #121214;
+  --subtle: #1c1c1f;
+  --ink: #f4f4f5;
+  --ink-muted: #a1a1aa;
+  --ink-faint: #71717a;
+  --line: #27272a;
+  --line-soft: #1f1f23;
+  --line-strong: #3f3f46;
+
+  --accent: #6ec4ad;
+  --accent-deep: #8ad6c1;
+  --accent-bg: rgba(110, 196, 173, 0.1);
+  --accent-wash: rgba(110, 196, 173, 0.05);
+  --accent-border: rgba(110, 196, 173, 0.24);
+}
+
+[data-style="minimal"] .note-card,
+[data-style="minimal"] .kb-card {
+  border: none;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  padding: 6px 2px 28px;
+  box-shadow: none;
+}
+[data-style="minimal"] .nav-btn.active {
+  background: var(--subtle);
+  border-color: transparent;
+  box-shadow: none;
+}

@@ -1,0 +1,132 @@
+{
+  "notes": [
+    {
+      "id": "L-001",
+      "module": "listening",
+      "date": "2026-12-15",
+      "source": "IELTS Listening Part 4 & Part 1 · 交互听写精练",
+      "title": "生态讲座与社区登记精听（连读吞音 & 高频拼写自测）",
+      "prompt": "精听交互填空：直接填入下方 6 个高频考点词（支持按 Enter 即时核对拼写，重点攻克复数吞音、英音弱读与双写字母陷阱）。",
+      "listeningCard": {
+        "section": "IELTS Listening Part 4 & Part 1 · 交互听写自测",
+        "audioHint": "涵盖海洋生态讲座、考古实验室改造与校园登记场景；点击「核对拼写」或按 Enter 即时判分并展开连读提示。",
+        "dictationItems": [
+          {
+            "sentence": "Rising ocean temperatures have disrupted coastal ___ and forced several ___ species to relocate further north.",
+            "blanks": [
+              "ecosystems",
+              "migratory"
+            ],
+            "phoneticTip": "`coastal ecosystems` 中 `/l/` 与元音 `/iː/` 发生连读，且结尾复数 `-s` 读音轻短；`migratory` 英音常读作 `/maɪˈɡreɪtəri/`，中间元音弱化明显。",
+            "trap": "漏听复数 `-s`（写成 ~~ecosystem~~）直接 0 分；`migratory` 易误拼成 ~~migratary~~。"
+          },
+          {
+            "sentence": "The university recently upgraded its ___ facilities to preserve ancient ___ excavated from the coastal site.",
+            "blanks": [
+              "laboratory",
+              "manuscripts"
+            ],
+            "phoneticTip": "英音中 `laboratory` 常吞掉倒数第二个元音，读作 `/ləˈbɒrətri/`（听感接近 `la-BOR-a-tree`）；`ancient manuscripts` 中 `t` 在 `m` 前不完全爆破，易漏听词尾复数 `-s`。",
+            "trap": "按英音听感极易漏写中间的 `o`（误拼 ~~labratory~~）；`manuscripts` 易漏复数 `-s` 或将 `u` 错写成 `a`。"
+          },
+          {
+            "sentence": "Temporary ___ is available near the campus, provided applicants submit their ___ before Wednesday.",
+            "blanks": [
+              "accommodation",
+              "questionnaire"
+            ],
+            "phoneticTip": "`accommodation` 重音在倒数第二音节 `/əˌkɒməˈdeɪʃn/`，双写 `cc` 与 `mm` 听觉上完全无停顿；`questionnaire` 源自法语，结尾读作 `/neə/` 易与 `-air` 混淆。",
+            "trap": "雅思 Part 1 失分榜常客：`accommodation` 必须双 `c` 双 `m`（忌 ~~acommodation~~ / ~~accomodation~~）；`questionnaire` 双 `n` 且结尾为 `-aire`。"
+          }
+        ]
+      },
+      "extensions": [
+        {
+          "key": "Part 4 学术高频词族",
+          "val": "`coastal ecosystems` / `migratory species` / `laboratory facilities` / `ancient manuscripts`"
+        },
+        {
+          "key": "Part 1 登记高频双写词",
+          "val": "==accommodation==（双 c 双 m）/ ==questionnaire==（双 n + `-aire`）/ ==Wednesday==（不发音的 `d`）"
+        },
+        {
+          "key": "避坑参考",
+          "val": "雅思听力严格计拼写与单复数：漏一个 `-s` 或漏一个双写字母即判错",
+          "muted": true
+        }
+      ],
+      "tags": [
+        "Part 4",
+        "Part 1",
+        "交互听写",
+        "连读吞音",
+        "高频拼写"
+      ]
+    }
+  ],
+  "knowledge": [
+    {
+      "id": "KB-L-01",
+      "module": "listening",
+      "title": "听力 / 听写高频拼写强化雷达",
+      "subtitle": "雅思听力拼错 1 个字母即 0 分 · 重点强化浅绿列的正确拼写与音节拆分",
+      "type": "table",
+      "headers": [
+        "✓ 正确拼写（重点记）",
+        "音节拆分与记忆要点",
+        "高频错拼陷阱（弱化）",
+        "高频场景"
+      ],
+      "colTypes": [
+        "good",
+        "normal",
+        "muted",
+        "muted"
+      ],
+      "rows": [
+        [
+          "**accommodation**",
+          "`ac-com-mo-da-tion`（牢记**双 c 双 m**，租房/住宿高频）",
+          "忌 ~~accomodation~~ / ~~acommodation~~",
+          "Part 1 租房登记（L-001）"
+        ],
+        [
+          "**questionnaire**",
+          "`ques-tion-naire`（**双 n** + 法语后缀 `-aire`）",
+          "忌 ~~questionaire~~ / ~~questionnair~~",
+          "Part 1/3 调研反馈（L-001）"
+        ],
+        [
+          "**laboratory**",
+          "`la-bo-ra-to-ry`（英音吞掉倒数第二个 `o`，拼写不可省略）",
+          "忌 ~~labratory~~ / ~~labortory~~",
+          "Part 3/4 科研实验（L-001）"
+        ],
+        [
+          "**ecosystems / migratory**",
+          "`eco-systems`（留意复数 `-s`）；`mi-gra-to-ry`（结尾 `-ory`）",
+          "忌漏复数 ~~ecosystem~~ 或误拼 ~~migratary~~",
+          "Part 4 生物生态（L-001）"
+        ],
+        [
+          "**environment / government**",
+          "`en-vi-ron-ment`（保留 `n`）；`go-vern-ment`（保留 `n`）",
+          "常因连读弱化漏写 `n`（忌 ~~enviroment~~ / ~~goverment~~）",
+          "Part 4 环保与政策"
+        ],
+        [
+          "**Wednesday / February**",
+          "`Wed-nes-day`（含不发音 `d`）；`Feb-ru-ary`（含第一个 `r`）",
+          "忌 ~~Wensday~~ / ~~Febuary~~",
+          "Part 1 时间与预约"
+        ],
+        [
+          "**maintenance**",
+          "`main-ten-ance`（注意中间是 `ten`，不是 `tain`！）",
+          "受动词 `maintain` 干扰误拼 ~~maintainance~~",
+          "Part 2/4 设施维护"
+        ]
+      ]
+    }
+  ]
+}

@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-style="botanical">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{{TITLE}}</title>
+<style>
+{{STYLES}}
+</style>
+</head>
+<body>
+
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-title">
+        <span>IELTS Folio</span>
+        <span class="brand-tag" id="profile-badge">离线版</span>
+      </div>
+      <div class="brand-sub">四大模块 · AI 协同 · 离线精进</div>
+    </div>
+
+    <div>
+      <div class="nav-section-label">雅思四大模块</div>
+      <div class="nav-list" id="sidebar-nav"></div>
+    </div>
+
+    <div>
+      <div class="nav-section-label">纸感审美主题</div>
+      <div class="style-switcher" id="style-switcher">
+        <button type="button" class="style-chip active" data-style-id="botanical">森系护眼</button>
+        <button type="button" class="style-chip" data-style-id="oxford">牛津书房</button>
+        <button type="button" class="style-chip" data-style-id="minimal">极简现代</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="nav-section-label">学习进度</div>
+      <div class="stats-box" id="stats-box"></div>
+    </div>
+
+    <div class="sidebar-tools">
+      <button class="btn btn-primary" id="btn-open-paste">+ 粘贴 AI JSON 入库</button>
+      <button class="btn" id="btn-open-add">手动新增笔记</button>
+      <button class="btn" id="btn-export-html" title="将新增笔记与掌握状态重新打包为单文件离线 HTML">导出最新离线 HTML</button>
+      <div class="btn-row">
+        <button class="btn btn-sm" id="btn-export-json">备份 JSON</button>
+        <button class="btn btn-sm" id="btn-import-json">导入 JSON</button>
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-sm" id="btn-theme">深色 / 浅色</button>
+        <button class="btn btn-sm" onclick="window.print()">打印 / PDF</button>
+      </div>
+      <input type="file" id="import-file-input" accept=".json" style="display:none">
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="module-header">
+      <div class="module-title-wrap">
+        <h1 id="module-title"></h1>
+        <div class="module-desc" id="module-desc"></div>
+      </div>
+      <div class="updated-label" id="last-updated-label"></div>
+    </header>
+
+    <div class="sub-tabs">
+      <div class="sub-tab-pills" id="sub-tab-pills">
+        <button class="sub-tab-btn active" data-view="all">全部视图</button>
+        <button class="sub-tab-btn" data-view="notes">练习精析</button>
+        <button class="sub-tab-btn" data-view="kb">核心归纳</button>
+      </div>
+      <div class="sub-tab-actions">
+        <button class="mode-pill" id="reviews-toggle" type="button" title="一键展开或收起所有卡片中的我的作答与考官纠错">
+          <span id="reviews-toggle-text">展开全部纠错：关</span>
+        </button>
+        <label class="mode-pill" id="quiz-toggle" title="开启后将隐藏高分答案与解析，仅留题干或听写空格用于自测">
+          <input type="checkbox" id="quiz-checkbox" style="display:none">
+          <span id="quiz-toggle-text">自测模式：关</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <input type="text" class="search-input" id="search-input" placeholder="搜索原题、高分表达、搭配、词汇或标签...">
+      <select class="filter-select" id="status-filter">
+        <option value="all">状态：全部</option>
+        <option value="todo">仅看：待复习</option>
+        <option value="mastered">仅看：已掌握</option>
+      </select>
+      <select class="filter-select" id="tag-filter">
+        <option value="all">标签：全部</option>
+      </select>
+    </div>
+
+    <div id="content-area"></div>
+  </main>
+</div>
+
+<!-- Paste AI JSON Modal -->
+<div class="modal-backdrop" id="paste-modal">
+  <div class="modal">
+    <div class="modal-head">
+      <strong style="font-size:15px;">粘贴 AI 输出的标准 JSON 一键入库</strong>
+      <button class="btn btn-sm" id="btn-close-paste">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div style="font-size:12.5px;color:var(--ink-muted);line-height:1.65;">
+        配合项目 <code>prompts/</code> 下的雅思考官提示词，直接把 ChatGPT / Gemini / Claude 返回的 JSON 粘贴到下方即可（支持单条笔记对象、笔记数组，或含 <code>notes</code> / <code>knowledge</code> 的组合对象）。
+      </div>
+      <div class="form-group">
+        <label>JSON 内容</label>
+        <textarea class="form-control code-area" id="paste-json-input" placeholder='{&#10;  "id": "W-009",&#10;  "module": "writing",&#10;  "title": "...",&#10;  "prompt": "...",&#10;  "writingVersions": [{ "tag": "Band 8.0", "text": "..." }]&#10;}'></textarea>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="btn-cancel-paste">取消</button>
+      <button class="btn btn-primary" id="btn-apply-paste">校验并写入笔记本</button>
+    </div>
+  </div>
+</div>
+
+<!-- Manual Add Note Modal -->
+<div class="modal-backdrop" id="add-modal">
+  <div class="modal">
+    <div class="modal-head">
+      <strong style="font-size:15px;">手动新增离线笔记</strong>
+      <button class="btn btn-sm" id="btn-close-modal">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div class="form-row">
+        <div class="form-group">
+          <label>所属模块</label>
+          <select class="form-control" id="f-module">
+            <option value="writing">写作 Writing</option>
+            <option value="speaking">口语 Speaking</option>
+            <option value="listening">听力 / 听写 Listening</option>
+            <option value="reading">阅读 Reading</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>来源 / 题型</label>
+          <input type="text" class="form-control" id="f-source" placeholder="如：写作课课后练习 / 口语 Part 2 / 剑雅精听">
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>标题（核心主题）</label>
+          <input type="text" class="form-control" id="f-title" placeholder="如：环保政策与企业责任">
+        </div>
+        <div class="form-group">
+          <label>原句预估分 / 难度（可选）</label>
+          <input type="text" class="form-control" id="f-band" placeholder="如：原句 Band 6.5">
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>原题 / 练习要求</label>
+        <textarea class="form-control" id="f-prompt" placeholder="输入中文题干、口语话题或原文句子..."></textarea>
+      </div>
+
+      <div class="form-group">
+        <label>Band 8.0+ 高分表达（每行一句）</label>
+        <textarea class="form-control" id="f-writing" placeholder="输入正规高分表达..."></textarea>
+      </div>
+
+      <div class="form-group">
+        <label>我的原始作答（默认折叠收纳，可选）</label>
+        <textarea class="form-control" id="f-attempt" placeholder="输入你原本写/说/听写的内容..."></textarea>
+      </div>
+
+      <div class="form-group">
+        <label>考官问题诊断（每行一条，支持 **加粗**、`代码`、==高光==、~~弱化~~）</label>
+        <textarea class="form-control" id="f-diagnosis" placeholder="例如：&#10;method 不接 to do，应改为 way to do"></textarea>
+      </div>
+
+      <div class="form-group">
+        <label>保底修正版（可选）</label>
+        <input type="text" class="form-control" id="f-baseline" placeholder="准确、合规的基础修正句">
+      </div>
+
+      <div class="form-group">
+        <label>标签（逗号分隔）</label>
+        <input type="text" class="form-control" id="f-tags" placeholder="如：固定搭配, 被动语态, 旅游话题">
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="btn-cancel-modal">取消</button>
+      <button class="btn btn-primary" id="btn-save-note">保存笔记</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script id="ielts-data-store" type="application/json">
+{{DATA_JSON}}
+</script>
+
+<script>
+{{SCRIPT}}
+</script>
+</body>
+</html>
