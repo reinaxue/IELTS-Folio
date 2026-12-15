@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="220" viewBox="0 0 1200 220" role="img" aria-label="IELTS Folio Three Calm Paper Themes plus Night Forest Dark Mode">
+  <defs>
+    <filter id="cardDrop" x="-4%" y="-8%" width="108%" height="120%">
+      <feDropShadow dx="0" dy="3" stdDeviation="6" flood-color="#1d241f" flood-opacity="0.07"/>
+    </filter>
+  </defs>
+
+  <rect x="0" y="0" width="1200" height="220" rx="18" fill="#eef1ec"/>
+
+  <!-- Card 1: Botanical Paper -->
+  <g transform="translate(20, 20)" filter="url(#cardDrop)">
+    <rect x="0" y="0" width="276" height="180" rx="14" fill="#f1f3ee" stroke="#dde3d8" stroke-width="1.2"/>
+    <rect x="14" y="14" width="248" height="152" rx="10" fill="#fbfcf9" stroke="#dde3d8"/>
+    <text x="26" y="38" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700" fill="#242b26">Botanical · 森系护眼</text>
+    <circle cx="218" cy="33" r="5" fill="#f1f3ee" stroke="#cbd5c5"/>
+    <circle cx="232" cy="33" r="5" fill="#3d6b52"/>
+    <circle cx="246" cy="33" r="5" fill="#242b26"/>
+    <rect x="26" y="52" width="224" height="68" rx="8" fill="#ebf2ed" stroke="#cedfd3"/>
+    <rect x="26" y="52" width="3.5" height="68" rx="1.5" fill="#3d6b52"/>
+    <text x="38" y="72" font-family="system-ui, sans-serif" font-size="9.5" font-weight="700" fill="#3d6b52">DEFAULT · EYE-CARE</text>
+    <text x="38" y="91" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#242b26">Watching television is commonly</text>
+    <text x="38" y="108" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#242b26">regarded as a form of relaxation.</text>
+    <text x="26" y="145" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#8f9b92">MUJI 鼠尾草再生纸感 · 久读不累眼</text>
+  </g>
+
+  <!-- Card 2: Oxford Editorial -->
+  <g transform="translate(314, 20)" filter="url(#cardDrop)">
+    <rect x="0" y="0" width="276" height="180" rx="10" fill="#f7f4ee" stroke="#e5ded2" stroke-width="1.2"/>
+    <rect x="14" y="14" width="248" height="152" rx="6" fill="#fcfbf8" stroke="#e5ded2"/>
+    <text x="26" y="38" font-family="Georgia, 'Songti SC', serif" font-size="14" font-weight="700" fill="#1f1d1a">Oxford · 牛津书房</text>
+    <circle cx="218" cy="33" r="5" fill="#f7f4ee" stroke="#d3c9b8"/>
+    <circle cx="232" cy="33" r="5" fill="#265446"/>
+    <circle cx="246" cy="33" r="5" fill="#1f1d1a"/>
+    <rect x="26" y="52" width="224" height="68" rx="5" fill="#edf4f1" stroke="#cde0d8"/>
+    <rect x="26" y="52" width="3.5" height="68" rx="1.5" fill="#265446"/>
+    <text x="38" y="72" font-family="system-ui, sans-serif" font-size="9.5" font-weight="700" fill="#265446">EDITORIAL SERIF</text>
+    <text x="38" y="91" font-family="Georgia, 'Times New Roman', serif" font-size="11.2" fill="#1f1d1a">Watching television is commonly</text>
+    <text x="38" y="108" font-family="Georgia, 'Times New Roman', serif" font-size="11.2" fill="#1f1d1a">regarded as a form of relaxation.</text>
+    <text x="26" y="145" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#9b9489">暖米纸底 + Georgia 衬线英文</text>
+  </g>
+
+  <!-- Card 3: Minimal Studio -->
+  <g transform="translate(608, 20)" filter="url(#cardDrop)">
+    <rect x="0" y="0" width="276" height="180" rx="12" fill="#ffffff" stroke="#e4e4e7" stroke-width="1.2"/>
+    <text x="24" y="42" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700" fill="#18181b">Minimal · 极简现代</text>
+    <circle cx="218" cy="37" r="5" fill="#ffffff" stroke="#d4d4d8"/>
+    <circle cx="232" cy="37" r="5" fill="#1d5b4c"/>
+    <circle cx="246" cy="37" r="5" fill="#18181b"/>
+    <line x1="24" y1="54" x2="252" y2="54" stroke="#ececef"/>
+    <rect x="24" y="64" width="228" height="62" rx="7" fill="#f2f8f6"/>
+    <rect x="24" y="64" width="3" height="62" rx="1.5" fill="#1d5b4c"/>
+    <text x="36" y="83" font-family="system-ui, sans-serif" font-size="9.5" font-weight="700" fill="#1d5b4c">FRAMELESS FLOW</text>
+    <text x="36" y="101" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#18181b">Watching television is commonly</text>
+    <text x="36" y="117" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#18181b">regarded as a form of relaxation.</text>
+    <text x="24" y="154" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#a1a1aa">Notion / Craft 纯白无框大留白</text>
+  </g>
+
+  <!-- Card 4: Night Forest Dark -->
+  <g transform="translate(902, 20)" filter="url(#cardDrop)">
+    <rect x="0" y="0" width="278" height="180" rx="14" fill="#141916" stroke="#2b362f" stroke-width="1.2"/>
+    <rect x="14" y="14" width="250" height="152" rx="10" fill="#1c231f" stroke="#2b362f"/>
+    <text x="26" y="38" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700" fill="#e4ebe5">Night Forest · 深林暗色</text>
+    <circle cx="220" cy="33" r="5" fill="#141916" stroke="#39483f"/>
+    <circle cx="234" cy="33" r="5" fill="#82bd9b"/>
+    <circle cx="248" cy="33" r="5" fill="#e4ebe5"/>
+    <rect x="26" y="52" width="226" height="68" rx="8" fill="#82bd9b" fill-opacity="0.12" stroke="#82bd9b" stroke-opacity="0.3"/>
+    <rect x="26" y="52" width="3.5" height="68" rx="1.5" fill="#82bd9b"/>
+    <text x="38" y="72" font-family="system-ui, sans-serif" font-size="9.5" font-weight="700" fill="#82bd9b">DARK MODE FOR ALL 3</text>
+    <text x="38" y="91" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#e4ebe5">Watching television is commonly</text>
+    <text x="38" y="108" font-family="system-ui, 'Segoe UI', sans-serif" font-size="11.5" font-weight="600" fill="#e4ebe5">regarded as a form of relaxation.</text>
+    <text x="26" y="145" font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#77877c">三套主题均配低眩光深色模式</text>
+  </g>
+</svg>

@@ -56,7 +56,10 @@
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(localState)); } catch (e) {}
   }
 
-  let currentModule = 'writing';
+  const urlParams = new URLSearchParams(window.location.search);
+  const validModules = ['writing', 'speaking', 'listening', 'reading'];
+  const paramTab = (urlParams.get('tab') || '').toLowerCase();
+  let currentModule = validModules.includes(paramTab) ? paramTab : 'writing';
   let currentView = 'all';
   let quizMode = false;
   let expandAllReviews = false;
@@ -105,14 +108,18 @@
     try { localStorage.setItem(STYLE_KEY, target); } catch (e) {}
   }
 
-  const savedStyle = localStorage.getItem(STYLE_KEY) || (baseData.meta && baseData.meta.defaultTheme) || 'botanical';
+  const paramStyle = (urlParams.get('style') || '').toLowerCase();
+  const savedStyle = ['botanical', 'oxford', 'minimal'].includes(paramStyle)
+    ? paramStyle
+    : (localStorage.getItem(STYLE_KEY) || (baseData.meta && baseData.meta.defaultTheme) || 'botanical');
   applyStyle(savedStyle);
 
   document.querySelectorAll('#style-switcher .style-chip').forEach(btn => {
     btn.addEventListener('click', () => applyStyle(btn.dataset.styleId));
   });
 
-  if (localStorage.getItem(THEME_KEY) === 'dark') {
+  const paramTheme = (urlParams.get('theme') || '').toLowerCase();
+  if (paramTheme === 'dark' || (paramTheme !== 'light' && localStorage.getItem(THEME_KEY) === 'dark')) {
     document.documentElement.setAttribute('data-theme', 'dark');
   }
   document.getElementById('btn-theme').addEventListener('click', () => {
