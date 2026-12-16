@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ielts-folio.local/schema/v1.json",
   "title": "IELTS Folio Data Schema",
-  "description": "Structured schema for IELTS Folio notes and knowledge cards across Writing, Speaking, Listening, and Reading.",
+  "description": "Structured schema for IELTS Folio notes, knowledge cards, and optional tiered vocabulary/phrase packs across Writing, Speaking, Listening, and Reading.",
   "type": "object",
   "required": ["meta", "modules", "notes", "knowledge"],
   "properties": {
@@ -126,6 +126,52 @@
             "type": "object",
             "properties": {
               "questionType": { "type": "string", "description": "e.g. 判断题 · T/F/NG, 单选题 · MCQ, 摘要填空 · Gap-Fill, 标题配对 · Headings, 段落配对 · Matching, 长难句精读" },
+              "paragraphTitle": { "type": "string", "description": "Title/label for full-paragraph reading passage mode" },
+              "paragraphSentences": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "num", "text"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "num": { "type": "string" },
+                    "text": { "type": "string" }
+                  }
+                }
+              },
+              "subQuestions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["id", "label", "question"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "question": { "type": "string" },
+                    "keywords": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["word", "match"],
+                        "properties": {
+                          "word": { "type": "string" },
+                          "match": { "type": "string" },
+                          "role": { "type": "string" }
+                        }
+                      }
+                    },
+                    "targetSentenceIds": { "type": "array", "items": { "type": "string" } },
+                    "highlightTerms": { "type": "array", "items": { "type": "string" } },
+                    "locateTrace": { "type": "array", "items": { "type": "string" } },
+                    "answer": { "type": "string" },
+                    "passageSegments": { "type": "array" },
+                    "statementSegments": { "type": "array" },
+                    "relations": { "type": "array" },
+                    "logicSummary": { "type": "string" },
+                    "steps": { "type": "array" }
+                  }
+                }
+              },
               "answer": { "type": "string" },
               "rawPassage": { "type": "string" },
               "options": {
@@ -240,6 +286,40 @@
                   }
                 }
               ]
+            }
+          }
+        }
+      }
+    },
+    "packs": {
+      "type": "array",
+      "description": "Optional tiered vocabulary and phrase packs (T1-T4) routed by module.",
+      "items": {
+        "type": "object",
+        "required": ["id", "module", "tier", "tierLabel", "part", "title", "items"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^PK-[WSLR]-(?:\\d{2,}|CUSTOM)$" },
+          "module": { "type": "string", "enum": ["writing", "speaking", "listening", "reading"] },
+          "tier": { "type": "string", "enum": ["T1", "T2", "T3", "T4"] },
+          "tierLabel": { "type": "string", "minLength": 1 },
+          "part": { "type": "string" },
+          "title": { "type": "string", "minLength": 1 },
+          "subtitle": { "type": "string" },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["w", "m", "k", "t"],
+              "properties": {
+                "w": { "type": "string", "minLength": 1 },
+                "m": { "type": "string", "minLength": 1 },
+                "k": { "type": "string", "enum": ["word", "phrase"] },
+                "t": { "type": "string", "enum": ["T1", "T2", "T3", "T4"] },
+                "f": { "type": "string" },
+                "src": { "type": "string" },
+                "tip": { "type": "string" }
+              }
             }
           }
         }

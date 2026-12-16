@@ -44,6 +44,7 @@ DEFAULT_TITLES = {
 EXTERNAL_URL_RE = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
 CLOSE_SCRIPT_RE = re.compile(r"</(script)", re.IGNORECASE)
 REQUIRED_PLACEHOLDERS = ("{{TITLE}}", "{{STYLES}}", "{{DATA_JSON}}", "{{SCRIPT}}")
+COMPACT_PACK_ITEM_THRESHOLD = 400
 
 
 def _read_source_text(path: Path) -> str:
@@ -64,22 +65,44 @@ def merge_profile_payload(
 
     notes: list[dict[str, Any]] = []
     knowledge: list[dict[str, Any]] = []
+    packs: list[dict[str, Any]] = []
     for mod_name in validate_mod.MODULES:
         mdata = module_files[mod_name]
         notes.extend(mdata.get("notes", []))
         knowledge.extend(mdata.get("knowledge", []))
+        packs.extend(mdata.get("packs", []) or [])
 
     return {
         "meta": meta,
         "modules": modules,
         "notes": notes,
         "knowledge": knowledge,
+        "packs": packs,
     }
 
 
+def count_pack_items(payload: dict[str, Any]) -> int:
+    """Count total vocabulary/phrase items across all packs in payload."""
+    packs = payload.get("packs")
+    if not isinstance(packs, list):
+        return 0
+    total = 0
+    for pack in packs:
+        if isinstance(pack, dict) and isinstance(pack.get("items"), list):
+            total += len(pack["items"])
+    return total
+
+
 def serialize_data_json(payload: dict[str, Any]) -> str:
-    """Serialize payload to UTF-8 JSON and escape </script> tags safely."""
-    raw_json = json.dumps(payload, ensure_ascii=False, indent=2)
+    """Serialize payload to UTF-8 JSON and escape </script> tags safely.
+
+    Uses compact serialization when total pack items exceed COMPACT_PACK_ITEM_THRESHOLD
+    so large single-file offline HTML builds remain lightweight and fast to load.
+    """
+    if count_pack_items(payload) > COMPACT_PACK_ITEM_THRESHOLD:
+        raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    else:
+        raw_json = json.dumps(payload, ensure_ascii=False, indent=2)
     return CLOSE_SCRIPT_RE.sub(r"<\/\1", raw_json)
 
 
@@ -139,7 +162,7 @@ def ensure_profile_initialized(profile: str, data_dir: Path | None = None) -> li
     for mod_name in validate_mod.MODULES:
         mod_path = profile_dir / f"{mod_name}.json"
         if not mod_path.is_file():
-            mod_path.write_text('{"notes": [], "knowledge": []}\n', encoding="utf-8")
+            mod_path.write_text('{"notes": [], "knowledge": [], "packs": []}\n', encoding="utf-8")
             created.append(str(mod_path))
     return created
 

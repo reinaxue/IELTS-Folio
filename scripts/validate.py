@@ -39,10 +39,13 @@ VALID_STEP_KINDS = {"step", "warn"}
 VALID_KB_TYPES = {"table", "rules"}
 VALID_COL_TYPES = {"key", "normal", "good", "muted"}
 VALID_RULE_TONES = {"good", "muted"}
+VALID_PACK_TIERS = {"T1", "T2", "T3", "T4"}
+VALID_PACK_KINDS = {"word", "phrase"}
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 NOTE_ID_RE = re.compile(r"^([WSLR])-\d{3,}$")
 KB_ID_RE = re.compile(r"^KB-([WSLR])-\d{2,}$")
+PACK_ID_RE = re.compile(r"^PK-([WSLR])-(?:\d{2,}|CUSTOM)$")
 
 
 def configure_utf8_stdio() -> None:
@@ -180,9 +183,76 @@ def _validate_reading_anatomy(ra: Any, ctx: str, errors: list[str]) -> None:
         errors.append(f"{ctx}: must be an object")
         return
     _check_optional_str(ra, "questionType", ctx, errors)
+    _check_optional_str(ra, "paragraphTitle", ctx, errors)
     _check_optional_str(ra, "answer", ctx, errors)
     _check_optional_str(ra, "rawPassage", ctx, errors)
     _check_optional_str(ra, "logicSummary", ctx, errors)
+
+    sent_ids: set[str] = set()
+    if "paragraphSentences" in ra:
+        psents = ra["paragraphSentences"]
+        if not isinstance(psents, list):
+            errors.append(f"{ctx}.paragraphSentences: must be a list")
+        else:
+            for idx, ps in enumerate(psents):
+                pctx = f"{ctx}.paragraphSentences[{idx}]"
+                if not isinstance(ps, dict):
+                    errors.append(f"{pctx}: must be an object")
+                    continue
+                for req in ("id", "num", "text"):
+                    if not _is_non_empty_str(ps.get(req)):
+                        errors.append(f"{pctx}.{req}: required non-empty string")
+                sid = ps.get("id")
+                if isinstance(sid, str) and sid.strip():
+                    if sid in sent_ids:
+                        errors.append(f"{pctx}.id: duplicate sentence id '{sid}'")
+                    else:
+                        sent_ids.add(sid)
+
+    if "subQuestions" in ra:
+        sqs = ra["subQuestions"]
+        if not isinstance(sqs, list):
+            errors.append(f"{ctx}.subQuestions: must be a list")
+        else:
+            seen_qids: set[str] = set()
+            for idx, sq in enumerate(sqs):
+                qctx = f"{ctx}.subQuestions[{idx}]"
+                if not isinstance(sq, dict):
+                    errors.append(f"{qctx}: must be an object")
+                    continue
+                for req in ("id", "label", "question"):
+                    if not _is_non_empty_str(sq.get(req)):
+                        errors.append(f"{qctx}.{req}: required non-empty string")
+                qid = sq.get("id")
+                if isinstance(qid, str) and qid.strip():
+                    if qid in seen_qids:
+                        errors.append(f"{qctx}.id: duplicate sub-question id '{qid}'")
+                    else:
+                        seen_qids.add(qid)
+                if "keywords" in sq:
+                    if not isinstance(sq["keywords"], list):
+                        errors.append(f"{qctx}.keywords: must be a list")
+                    else:
+                        for kidx, kw in enumerate(sq["keywords"]):
+                            kctx = f"{qctx}.keywords[{kidx}]"
+                            if not isinstance(kw, dict):
+                                errors.append(f"{kctx}: must be an object")
+                                continue
+                            if not _is_non_empty_str(kw.get("word")):
+                                errors.append(f"{kctx}.word: required non-empty string")
+                            if not _is_non_empty_str(kw.get("match")):
+                                errors.append(f"{kctx}.match: required non-empty string")
+                            _check_optional_str(kw, "role", kctx, errors)
+                if "targetSentenceIds" in sq and _check_str_list(sq["targetSentenceIds"], f"{qctx}.targetSentenceIds", errors):
+                    if sent_ids:
+                        for tid in sq["targetSentenceIds"]:
+                            if tid not in sent_ids:
+                                errors.append(f"{qctx}.targetSentenceIds: '{tid}' not in paragraphSentences ({sorted(sent_ids)})")
+                if "highlightTerms" in sq:
+                    _check_str_list(sq["highlightTerms"], f"{qctx}.highlightTerms", errors)
+                if "locateTrace" in sq:
+                    _check_str_list(sq["locateTrace"], f"{qctx}.locateTrace", errors)
+                _validate_reading_anatomy(sq, qctx, errors)
 
     if "options" in ra:
         options = ra["options"]
@@ -503,6 +573,108 @@ def validate_knowledge(
                     errors.append(f"{ictx}: must be a string or an object with 'text'")
 
 
+def validate_pack(
+    pack: Any,
+    ctx: str,
+    seen_pack_ids: set[str],
+    errors: list[str],
+    expected_module: str | None = None,
+) -> int:
+    """Validate a single tiered vocabulary/phrase pack against schema/ielts-folio.schema.json.
+
+    Returns the number of item entries encountered in pack['items'].
+    """
+    if not isinstance(pack, dict):
+        errors.append(f"{ctx}: pack must be an object")
+        return 0
+
+    pack_id = pack.get("id")
+    module = pack.get("module")
+    tier = pack.get("tier")
+    tier_label = pack.get("tierLabel")
+    part = pack.get("part")
+    title = pack.get("title")
+
+    label = f"{ctx} (id={pack_id!r})" if isinstance(pack_id, str) else ctx
+
+    if not isinstance(module, str) or module not in MODULE_PREFIX:
+        errors.append(f"{label}.module: required value in {list(MODULES)}, got {module!r}")
+        module_valid = False
+    else:
+        module_valid = True
+        if expected_module is not None and module != expected_module:
+            errors.append(
+                f"{label}.module: expected '{expected_module}' for {expected_module}.json, got '{module}'"
+            )
+
+    if not isinstance(pack_id, str):
+        errors.append(f"{label}.id: required string matching ^PK-[WSLR]-(?:\\d{{2,}}|CUSTOM)$")
+    else:
+        match = PACK_ID_RE.match(pack_id)
+        if not match:
+            errors.append(
+                f"{label}.id: '{pack_id}' must match ^PK-[WSLR]-(?:\\d{{2,}}|CUSTOM)$"
+            )
+        else:
+            if module_valid and match.group(1) != MODULE_PREFIX[module]:
+                errors.append(
+                    f"{label}.id: prefix 'PK-{match.group(1)}' does not match module "
+                    f"'{module}' (expected 'PK-{MODULE_PREFIX[module]}-...')"
+                )
+        if pack_id in seen_pack_ids:
+            errors.append(f"{label}.id: duplicate pack id '{pack_id}'")
+        else:
+            seen_pack_ids.add(pack_id)
+
+    if not isinstance(tier, str) or tier not in VALID_PACK_TIERS:
+        errors.append(
+            f"{label}.tier: required value in {sorted(VALID_PACK_TIERS)}, got {tier!r}"
+        )
+
+    if not _is_non_empty_str(tier_label):
+        errors.append(f"{label}.tierLabel: required non-empty string")
+
+    if "part" not in pack or not isinstance(part, str):
+        errors.append(f"{label}.part: required string")
+
+    if not _is_non_empty_str(title):
+        errors.append(f"{label}.title: required non-empty string")
+
+    _check_optional_str(pack, "subtitle", label, errors)
+
+    items = pack.get("items")
+    if "items" not in pack or not isinstance(items, list):
+        errors.append(f"{label}.items: required non-empty list")
+        return 0
+    if len(items) == 0:
+        errors.append(f"{label}.items: must not be empty")
+        return 0
+
+    for idx, item in enumerate(items):
+        ictx = f"{label}.items[{idx}]"
+        if not isinstance(item, dict):
+            errors.append(f"{ictx}: must be an object")
+            continue
+        if not _is_non_empty_str(item.get("w")):
+            errors.append(f"{ictx}.w: required non-empty string")
+        if not _is_non_empty_str(item.get("m")):
+            errors.append(f"{ictx}.m: required non-empty string")
+        kind = item.get("k")
+        if not isinstance(kind, str) or kind not in VALID_PACK_KINDS:
+            errors.append(
+                f"{ictx}.k: required value in {sorted(VALID_PACK_KINDS)}, got {kind!r}"
+            )
+        item_tier = item.get("t")
+        if not isinstance(item_tier, str) or item_tier not in VALID_PACK_TIERS:
+            errors.append(
+                f"{ictx}.t: required value in {sorted(VALID_PACK_TIERS)}, got {item_tier!r}"
+            )
+        for opt_field in ("f", "src", "tip"):
+            _check_optional_str(item, opt_field, ictx, errors)
+
+    return len(items)
+
+
 def validate_meta_and_modules(
     meta: Any,
     modules: Any,
@@ -584,8 +756,11 @@ def validate_profile_data(
 
     seen_note_ids: set[str] = set()
     seen_kb_ids: set[str] = set()
+    seen_pack_ids: set[str] = set()
     note_count = 0
     kb_count = 0
+    pack_count = 0
+    pack_item_count = 0
 
     for mod_name in MODULES:
         mctx = f"{prefix}{mod_name}.json"
@@ -625,7 +800,27 @@ def validate_profile_data(
                 )
                 kb_count += 1
 
-    stats = {"notes": note_count, "knowledge": kb_count}
+        if "packs" in mdata:
+            packs = mdata.get("packs")
+            if not isinstance(packs, list):
+                errors.append(f"{mctx}.packs: must be a list")
+            else:
+                for idx, pack in enumerate(packs):
+                    pack_item_count += validate_pack(
+                        pack,
+                        f"{mctx} -> packs[{idx}]",
+                        seen_pack_ids,
+                        errors,
+                        expected_module=mod_name,
+                    )
+                    pack_count += 1
+
+    stats = {
+        "notes": note_count,
+        "knowledge": kb_count,
+        "packs": pack_count,
+        "pack_items": pack_item_count,
+    }
     return errors, stats
 
 
@@ -662,7 +857,7 @@ def validate_profile(
     """Load and validate a profile directory from disk."""
     meta_raw, module_files, load_errors = load_profile_from_disk(profile, data_dir=data_dir)
     if load_errors and meta_raw is None and not module_files:
-        return False, load_errors, {"notes": 0, "knowledge": 0}
+        return False, load_errors, {"notes": 0, "knowledge": 0, "packs": 0, "pack_items": 0}
 
     val_errors, stats = validate_profile_data(
         meta_raw,
@@ -732,7 +927,8 @@ def main(argv: list[str] | None = None) -> int:
         if ok:
             print(
                 f"[OK] profile '{profile}': "
-                f"{stats['notes']} notes, {stats['knowledge']} knowledge cards valid."
+                f"{stats['notes']} notes, {stats['knowledge']} knowledge cards, "
+                f"{stats['packs']} packs ({stats['pack_items']} items) valid."
             )
         else:
             had_error = True

@@ -15,7 +15,9 @@
           {
             "role": "subj",
             "text": "A severe drought",
-            "anchors": ["1"],
+            "anchors": [
+              "1"
+            ],
             "anchorNum": "①"
           },
           {
@@ -25,7 +27,9 @@
           {
             "role": "mod",
             "text": "that swept across the northern plains in 1934",
-            "refs": ["1"],
+            "refs": [
+              "1"
+            ],
             "refBadge": "that 指代/修饰 ①"
           },
           {
@@ -43,7 +47,9 @@
           {
             "role": "obj",
             "text": "the establishment of the National Soil Bureau",
-            "anchors": ["2"],
+            "anchors": [
+              "2"
+            ],
             "anchorNum": "②"
           },
           {
@@ -53,15 +59,21 @@
           {
             "role": "purp",
             "text": "to regulate and monitor ",
-            "refs": ["2"],
+            "refs": [
+              "2"
+            ],
             "refBadge": "目的 → ②"
           },
           {
             "role": "purp",
             "text": "intensive farming practices",
-            "anchors": ["3"],
+            "anchors": [
+              "3"
+            ],
             "anchorNum": "③",
-            "refs": ["2"]
+            "refs": [
+              "2"
+            ]
           },
           {
             "role": "plain",
@@ -70,25 +82,38 @@
           {
             "role": "purp",
             "text": "in ",
-            "refs": ["2", "3"],
+            "refs": [
+              "2",
+              "3"
+            ],
             "refBadge": "地点 → ③"
           },
           {
             "role": "purp",
             "text": "vulnerable river valleys",
-            "anchors": ["4"],
+            "anchors": [
+              "4"
+            ],
             "anchorNum": "④",
-            "refs": ["2", "3"]
+            "refs": [
+              "2",
+              "3"
+            ]
           },
           {
             "role": "purp",
             "text": " across the Midwest",
-            "refs": ["2", "3"]
+            "refs": [
+              "2",
+              "3"
+            ]
           },
           {
             "role": "mod",
             "text": ", which were suffering from severe erosion",
-            "refs": ["4"],
+            "refs": [
+              "4"
+            ],
             "refBadge": "which 指代/修饰 ④"
           },
           {
@@ -217,44 +242,83 @@
           {
             "role": "subj",
             "text": "Dense tree canopies",
-            "anchors": ["1"],
+            "anchors": [
+              "1"
+            ],
             "anchorNum": "①"
           },
-          { "role": "plain", "text": ", " },
+          {
+            "role": "plain",
+            "text": ", "
+          },
           {
             "role": "mod",
             "text": "which shade asphalt pavements throughout the afternoon",
-            "refs": ["1"],
+            "refs": [
+              "1"
+            ],
             "refBadge": "which 指代/修饰 ①"
           },
-          { "role": "plain", "text": ", " },
-          { "role": "verb", "text": "markedly reduce" },
-          { "role": "plain", "text": " " },
-          { "role": "obj", "text": "ambient street temperatures" },
-          { "role": "plain", "text": ", " },
+          {
+            "role": "plain",
+            "text": ", "
+          },
+          {
+            "role": "verb",
+            "text": "markedly reduce"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "obj",
+            "text": "ambient street temperatures"
+          },
+          {
+            "role": "plain",
+            "text": ", "
+          },
           {
             "role": "mod",
             "text": "a passive cooling effect",
-            "anchors": ["2"],
+            "anchors": [
+              "2"
+            ],
             "anchorNum": "②"
           },
-          { "role": "plain", "text": " " },
+          {
+            "role": "plain",
+            "text": " "
+          },
           {
             "role": "mod",
             "text": "that municipal engineers increasingly rely on",
-            "anchors": ["3"],
+            "anchors": [
+              "3"
+            ],
             "anchorNum": "③",
-            "refs": ["2"],
+            "refs": [
+              "2"
+            ],
             "refBadge": "that 指代 ②"
           },
-          { "role": "plain", "text": " " },
+          {
+            "role": "plain",
+            "text": " "
+          },
           {
             "role": "purp",
             "text": "to lower peak electricity demand rather than merely to beautify avenues",
-            "refs": ["3"],
+            "refs": [
+              "3"
+            ],
             "refBadge": "核心目的 → ③"
           },
-          { "role": "plain", "text": "." }
+          {
+            "role": "plain",
+            "text": "."
+          }
         ],
         "relations": [
           {
@@ -325,10 +389,22 @@
         ]
       },
       "extensions": [
-        { "key": "核心同义替换", "val": "`peak electricity demand` ⇔ ==power consumption during high-usage periods==" },
-        { "key": "单选题排雷信号", "val": "==rather than merely==（排除次要项）/ ~~altogether / exclusively~~（警惕绝对词）" }
+        {
+          "key": "核心同义替换",
+          "val": "`peak electricity demand` ⇔ ==power consumption during high-usage periods=="
+        },
+        {
+          "key": "单选题排雷信号",
+          "val": "==rather than merely==（排除次要项）/ ~~altogether / exclusively~~（警惕绝对词）"
+        }
       ],
-      "tags": ["单选题", "MCQ", "同义替换", "rather than 陷阱", "城市生态"]
+      "tags": [
+        "单选题",
+        "MCQ",
+        "同义替换",
+        "rather than 陷阱",
+        "城市生态"
+      ]
     },
     {
       "id": "R-003",
@@ -345,41 +421,79 @@
           {
             "role": "subj",
             "text": "Ancient port ledgers",
-            "anchors": ["1"],
+            "anchors": [
+              "1"
+            ],
             "anchorNum": "①"
           },
-          { "role": "plain", "text": " " },
+          {
+            "role": "plain",
+            "text": " "
+          },
           {
             "role": "mod",
             "text": "excavated along the southern coast",
-            "refs": ["1"],
+            "refs": [
+              "1"
+            ],
             "refBadge": "过去分词修饰 ①"
           },
-          { "role": "plain", "text": " " },
-          { "role": "verb", "text": "reveal" },
-          { "role": "plain", "text": " that " },
-          { "role": "subj", "text": "early maritime guilds" },
-          { "role": "plain", "text": " " },
-          { "role": "verb", "text": "depended heavily on" },
-          { "role": "plain", "text": " seasoned " },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "verb",
+            "text": "reveal"
+          },
+          {
+            "role": "plain",
+            "text": " that "
+          },
+          {
+            "role": "subj",
+            "text": "early maritime guilds"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "verb",
+            "text": "depended heavily on"
+          },
+          {
+            "role": "plain",
+            "text": " seasoned "
+          },
           {
             "role": "obj",
             "text": "timber",
-            "anchors": ["2"],
+            "anchors": [
+              "2"
+            ],
             "anchorNum": "②"
           },
           {
             "role": "mod",
             "text": ", which was transported inland via navigable rivers",
-            "refs": ["2"],
+            "refs": [
+              "2"
+            ],
             "refBadge": "which 指代 ②"
           },
-          { "role": "plain", "text": " " },
+          {
+            "role": "plain",
+            "text": " "
+          },
           {
             "role": "purp",
             "text": "to supply regional shipbuilders and carpenters"
           },
-          { "role": "plain", "text": "." }
+          {
+            "role": "plain",
+            "text": "."
+          }
         ],
         "relations": [
           {
@@ -400,14 +514,38 @@
           }
         ],
         "statementSegments": [
-          { "role": "subj", "text": "Early coastal traders" },
-          { "role": "plain", "text": " " },
-          { "role": "verb", "text": "relied on" },
-          { "role": "plain", "text": " " },
-          { "role": "obj", "text": "river routes" },
-          { "role": "plain", "text": " to deliver " },
-          { "role": "conflict", "text": "___ (单数/不可数名词)" },
-          { "role": "plain", "text": " to inland craftsmen." }
+          {
+            "role": "subj",
+            "text": "Early coastal traders"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "verb",
+            "text": "relied on"
+          },
+          {
+            "role": "plain",
+            "text": " "
+          },
+          {
+            "role": "obj",
+            "text": "river routes"
+          },
+          {
+            "role": "plain",
+            "text": " to deliver "
+          },
+          {
+            "role": "conflict",
+            "text": "___ (单数/不可数名词)"
+          },
+          {
+            "role": "plain",
+            "text": " to inland craftsmen."
+          }
         ],
         "logicSummary": "词性预判 `deliver + 名词`；题干 `river routes` 定位 `via navigable rivers`，`inland craftsmen` 定位 `regional shipbuilders and carpenters`，沿 `which` 向前锁定唯一原词 ==timber==。",
         "steps": [
@@ -426,10 +564,22 @@
         ]
       },
       "extensions": [
-        { "key": "填空高频替换", "val": "`craftsmen` ⇔ `shipbuilders and carpenters`；`river routes` ⇔ `navigable rivers`" },
-        { "key": "核心阅读词", "val": "`excavate`（发掘）/ `ledger`（账簿）/ `seasoned timber`（风干木材）/ `navigable`（可通航的）" }
+        {
+          "key": "填空高频替换",
+          "val": "`craftsmen` ⇔ `shipbuilders and carpenters`；`river routes` ⇔ `navigable rivers`"
+        },
+        {
+          "key": "核心阅读词",
+          "val": "`excavate`（发掘）/ `ledger`（账簿）/ `seasoned timber`（风干木材）/ `navigable`（可通航的）"
+        }
       ],
-      "tags": ["摘要填空", "Gap-Fill", "ONE WORD ONLY", "同义替换", "历史贸易"]
+      "tags": [
+        "摘要填空",
+        "Gap-Fill",
+        "ONE WORD ONLY",
+        "同义替换",
+        "历史贸易"
+      ]
     }
   ],
   "knowledge": [
@@ -573,6 +723,239 @@
           "**（信心、权威、价值的）逐渐削弱/瓦解**（社会经济类高频熟词僻义：`the erosion of public trust` 公众信任流失）；动词 `erode`",
           "R-001"
         ]
+      ]
+    }
+  ],
+  "packs": [
+    {
+      "id": "PK-R-01",
+      "module": "reading",
+      "tier": "T1",
+      "tierLabel": "冲 7.0 必稳基本盘",
+      "part": "Part 1",
+      "title": "冲 7.0 必稳基本盘 · Part 1（3词组+5单词）",
+      "subtitle": "极高频核心，保底 7.0 绝不能丢分 · 语境 2 秒再认核心义 · 不考默写",
+      "items": [
+        {
+          "w": "abundant",
+          "m": "adj. 丰富的；充裕的",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "常与 plentiful / ample 互换"
+        },
+        {
+          "w": "adapt",
+          "m": "v. 适应；改编",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "注意区分 adapt（适应）与 adopt（采纳）"
+        },
+        {
+          "w": "declining",
+          "m": "adj. 下降的；衰退的",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "阅读趋势题高频替换 falling / shrinking"
+        },
+        {
+          "w": "habitat",
+          "m": "n. 栖息地；生长环境",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "生物生态类文章核心定位词"
+        },
+        {
+          "w": "preserve",
+          "m": "v. 保护；保存",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "常对应题干 conserve / maintain"
+        },
+        {
+          "w": "account for",
+          "m": "占（一定比例）；解释原因",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "一词多义：数据占比 + 因果解释"
+        },
+        {
+          "w": "originate in",
+          "m": "起源于；发源于",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "历史与文化溯源段落常考替换"
+        },
+        {
+          "w": "cope with",
+          "m": "应对；妥善处理",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "常与 handle / tackle 构成同义替换"
+        }
+      ]
+    },
+    {
+      "id": "PK-R-02",
+      "module": "reading",
+      "tier": "T2",
+      "tierLabel": "冲 7.5 核心提分词",
+      "part": "Part 1",
+      "title": "冲 7.5 核心提分词 · Part 1（3词组+5单词）",
+      "subtitle": "6.5 → 7.5 分水岭，同义替换与精准输出主力 · 语境 2 秒再认核心义 · 不考默写",
+      "items": [
+        {
+          "w": "deteriorate",
+          "m": "v. 恶化；退化",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "环保与健康类文章常替换 worsen"
+        },
+        {
+          "w": "controversial",
+          "m": "adj. 有争议的；引起争论的",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "观点配对题中常标志学界分歧"
+        },
+        {
+          "w": "feasible",
+          "m": "adj. 可行的；行得通的",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "常替换 practical / viable"
+        },
+        {
+          "w": "scarce",
+          "m": "adj. 稀缺的；匮乏的",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "与 rare / in short supply 同义呼应"
+        },
+        {
+          "w": "empirical",
+          "m": "adj. 实证的；基于观察实验的",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "科研文章中区分理论推测与实证数据"
+        },
+        {
+          "w": "stem from",
+          "m": "源于；由……引起",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "因果逻辑定位高频信号词组"
+        },
+        {
+          "w": "be vulnerable to",
+          "m": "易受……影响的；对……脆弱的",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "生态与社会风险段落常见替换"
+        },
+        {
+          "w": "attribute to",
+          "m": "把……归因于",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "判断题常考因果方向是否被颠倒"
+        }
+      ]
+    },
+    {
+      "id": "PK-R-03",
+      "module": "reading",
+      "tier": "T3",
+      "tierLabel": "冲 8.0+ 高阶精准词",
+      "part": "Part 1",
+      "title": "冲 8.0+ 高阶精准词 · Part 1（2词组+4单词）",
+      "subtitle": "书面高分地道替换与深度长难句精读 · 语境 2 秒再认核心义 · 不考默写",
+      "items": [
+        {
+          "w": "ubiquitous",
+          "m": "adj. 无处不在的；普遍存在的",
+          "k": "word",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "常替换 everywhere / widespread"
+        },
+        {
+          "w": "unprecedented",
+          "m": "adj. 史无前例的；空前的",
+          "k": "word",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "极易在 T/F/NG 题中对应 never seen before"
+        },
+        {
+          "w": "corroborate",
+          "m": "v. 证实；佐证（论点或证据）",
+          "k": "word",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "学术论证段落中替换 confirm / support"
+        },
+        {
+          "w": "ambiguous",
+          "m": "adj. 模棱两可的；含糊不清的",
+          "k": "word",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "态度题中对应 unclear / open to interpretation"
+        },
+        {
+          "w": "shed light on",
+          "m": "阐明；使……更清楚",
+          "k": "phrase",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "科研发现段落高频替换 clarify / reveal"
+        },
+        {
+          "w": "be devoid of",
+          "m": "完全缺乏；没有",
+          "k": "phrase",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "隐性否定表达，极易成为判断题陷阱"
+        }
       ]
     }
   ]

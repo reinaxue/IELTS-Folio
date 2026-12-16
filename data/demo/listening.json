@@ -128,5 +128,173 @@
         ]
       ]
     }
+  ],
+  "packs": [
+    {
+      "id": "PK-L-01",
+      "module": "listening",
+      "tier": "T1",
+      "tierLabel": "冲 7.0 必稳基本盘",
+      "part": "Part 1",
+      "title": "冲 7.0 必稳基本盘 · Part 1（2词组+6单词）",
+      "subtitle": "极高频核心，保底 7.0 绝不能丢分 · 听音盲拼零失误 · 场景定位",
+      "items": [
+        {
+          "w": "accommodation",
+          "m": "n. 住宿；住处",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "双 c 双 m：ac-com-mo-da-tion"
+        },
+        {
+          "w": "questionnaire",
+          "m": "n. 调查问卷",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "双 n + 法语后缀 -aire"
+        },
+        {
+          "w": "environment",
+          "m": "n. 环境；自然生态",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "中间保留弱读的 n：en-vi-ron-ment"
+        },
+        {
+          "w": "laboratory",
+          "m": "n. 实验室",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "英音常吞音，拼写保留第二个 o"
+        },
+        {
+          "w": "maintenance",
+          "m": "n. 维护；保养",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "中间是 ten 而非 tain"
+        },
+        {
+          "w": "exhibition",
+          "m": "n. 展览；展出",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "h 不发音，注意 ex-hi-bi-tion"
+        },
+        {
+          "w": "in advance",
+          "m": "提前；预先",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 1 预约/订票高频短语"
+        },
+        {
+          "w": "application form",
+          "m": "申请表",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 1 报名登记核心词组"
+        }
+      ]
+    },
+    {
+      "id": "PK-L-02",
+      "module": "listening",
+      "tier": "T2",
+      "tierLabel": "冲 7.5 核心提分词",
+      "part": "Part 1",
+      "title": "冲 7.5 核心提分词 · Part 1（2词组+6单词）",
+      "subtitle": "6.5 → 7.5 分水岭，同义替换与精准输出主力 · 听音盲拼零失误 · 场景定位",
+      "items": [
+        {
+          "w": "itinerary",
+          "m": "n. 行程表；旅行路线",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "按音节拆记：i-ti-ne-ra-ry"
+        },
+        {
+          "w": "archaeology",
+          "m": "n. 考古学",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "注意中间元音组合 aeo"
+        },
+        {
+          "w": "curriculum",
+          "m": "n. 课程体系；全部课程",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "双 r，校园 Part 3 高频词"
+        },
+        {
+          "w": "vegetarian",
+          "m": "n./adj. 素食者；素食的",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "词尾 -arian，饮食偏好高频"
+        },
+        {
+          "w": "subsidy",
+          "m": "n. 补贴；财政补助",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 4 社会经济讲座常见拼写"
+        },
+        {
+          "w": "irrigation",
+          "m": "n. 灌溉；水利系统",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "双 r，农业与环境讲座高频"
+        },
+        {
+          "w": "carbon dioxide",
+          "m": "二氧化碳",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 4 生态环保讲座高频术语"
+        },
+        {
+          "w": "booked up",
+          "m": "已被订满",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "酒店或课程满员同义替换考点"
+        }
+      ]
+    }
   ]
 }

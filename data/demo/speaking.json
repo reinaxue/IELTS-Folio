@@ -240,5 +240,173 @@
         ]
       ]
     }
+  ],
+  "packs": [
+    {
+      "id": "PK-S-01",
+      "module": "speaking",
+      "tier": "T1",
+      "tierLabel": "冲 7.0 必稳基本盘",
+      "part": "Part 1",
+      "title": "冲 7.0 必稳基本盘 · Part 1（4词组+4单词）",
+      "subtitle": "极高频核心，保底 7.0 绝不能丢分 · 自然词块张口调用 · 告别中式表达",
+      "items": [
+        {
+          "w": "when it comes to",
+          "m": "说到……；谈及……",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 1/3 自然切入话题的高频开篇"
+        },
+        {
+          "w": "for the most part",
+          "m": "在很大程度上；大多数情况下",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "委婉表达总体看法，避免过于绝对"
+        },
+        {
+          "w": "make the most of",
+          "m": "充分利用；尽情享受",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "休闲、旅行与时间管理话题通用"
+        },
+        {
+          "w": "in the long term",
+          "m": "从长远来说",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 3 展望趋势时自然衔接"
+        },
+        {
+          "w": "hectic",
+          "m": "adj. 忙碌不堪的；快节奏的",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "地道替换 very busy，形容工作或都市节奏"
+        },
+        {
+          "w": "unwind",
+          "m": "v. 放松；舒缓压力",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "比单纯说 relax 更贴近母语口语"
+        },
+        {
+          "w": "memorable",
+          "m": "adj. 难忘的；值得铭记的",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 2 经历与事件题高频评价词"
+        },
+        {
+          "w": "affordable",
+          "m": "adj. 价格实惠的；负担得起的",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "比 cheap 更自然礼貌的口语表达"
+        }
+      ]
+    },
+    {
+      "id": "PK-S-02",
+      "module": "speaking",
+      "tier": "T2",
+      "tierLabel": "冲 7.5 核心提分词",
+      "part": "Part 1",
+      "title": "冲 7.5 核心提分词 · Part 1（5词组+3单词）",
+      "subtitle": "6.5 → 7.5 分水岭，同义替换与精准输出主力 · 自然词块张口调用 · 告别中式表达",
+      "items": [
+        {
+          "w": "off the beaten track",
+          "m": "人迹罕至的；小众清静的",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 2 地点与旅行话题 7.5+ 亮点词块"
+        },
+        {
+          "w": "a breath of fresh air",
+          "m": "令人耳目一新的事物；清爽喘息感",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "形容新环境、新习惯或有趣的人"
+        },
+        {
+          "w": "recharge my batteries",
+          "m": "恢复精力；给自己充充电",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "周末放松与减压话题极自然表达"
+        },
+        {
+          "w": "a double-edged sword",
+          "m": "双刃剑（利弊并存）",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 3 科技与社交媒体辩证题利器"
+        },
+        {
+          "w": "strike a healthy balance",
+          "m": "找到良性平衡点",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "Part 3 总结收尾加分搭配"
+        },
+        {
+          "w": "tranquil",
+          "m": "adj. 宁静的；恬静安谧的",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "生动替换 very quiet，增添画面感"
+        },
+        {
+          "w": "rewarding",
+          "m": "adj. 很有成就感的；值得付出的",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "描述学习、志愿活动或工作体验"
+        },
+        {
+          "w": "nostalgic",
+          "m": "adj. 怀旧的；令人追忆往昔的",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "老物件、音乐与童年回忆话题加分词"
+        }
+      ]
+    }
   ]
 }

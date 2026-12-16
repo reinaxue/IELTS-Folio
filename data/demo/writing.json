@@ -217,5 +217,238 @@
         }
       ]
     }
+  ],
+  "packs": [
+    {
+      "id": "PK-W-01",
+      "module": "writing",
+      "tier": "T1",
+      "tierLabel": "冲 7.0 必稳基本盘",
+      "part": "Part 1",
+      "title": "冲 7.0 必稳基本盘 · Part 1（4词组+4单词）",
+      "subtitle": "极高频核心，保底 7.0 绝不能丢分 · 拼写准确 + 书面搭配主动输出",
+      "items": [
+        {
+          "w": "a means of",
+          "m": "一种……的手段/途径（后接名词或动名词）",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "替代易错的 method to do"
+        },
+        {
+          "w": "to some extent",
+          "m": "在一定程度上",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "让步论证高频程度状语"
+        },
+        {
+          "w": "on the other hand",
+          "m": "另一方面",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "双边讨论段落核心衔接词"
+        },
+        {
+          "w": "in the long run",
+          "m": "从长远来看",
+          "k": "phrase",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "用于对比短期成本与长期收益"
+        },
+        {
+          "w": "alleviate",
+          "m": "v. 缓解；减轻（压力/拥堵/贫困）",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "常用搭配 alleviate traffic congestion / stress"
+        },
+        {
+          "w": "implement",
+          "m": "v. 实施；推行（政策/法规）",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "常用搭配 implement strict regulations"
+        },
+        {
+          "w": "sustainable",
+          "m": "adj. 可持续的；长久稳健的",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "环保、城市与经济发展高频词"
+        },
+        {
+          "w": "infrastructure",
+          "m": "n. 基础设施",
+          "k": "word",
+          "t": "T1",
+          "f": "极高频",
+          "src": "Demo 精选示例",
+          "tip": "不可数名词，公共投资类话题高频"
+        }
+      ]
+    },
+    {
+      "id": "PK-W-02",
+      "module": "writing",
+      "tier": "T2",
+      "tierLabel": "冲 7.5 核心提分词",
+      "part": "Part 1",
+      "title": "冲 7.5 核心提分词 · Part 1（4词组+4单词）",
+      "subtitle": "6.5 → 7.5 分水岭，同义替换与精准输出主力 · 拼写准确 + 书面搭配主动输出",
+      "items": [
+        {
+          "w": "curb carbon emissions",
+          "m": "遏制碳排放",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "环保交通类 Task 2 高分动宾搭配"
+        },
+        {
+          "w": "give rise to",
+          "m": "引发；导致（问题或现象）",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "比 cause 更具书面学术质感"
+        },
+        {
+          "w": "at the expense of",
+          "m": "以牺牲……为代价",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "利弊权衡论证黄金词组"
+        },
+        {
+          "w": "be commonly regarded as",
+          "m": "通常被看作是",
+          "k": "phrase",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "自然升级偏口语的 usually seen as"
+        },
+        {
+          "w": "mitigate",
+          "m": "v. 减轻；缓和（风险/负面影响）",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "常用搭配 mitigate adverse impacts"
+        },
+        {
+          "w": "exacerbate",
+          "m": "v. 加剧；使恶化",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "比 make worse 更精准的 7.5+ 动词"
+        },
+        {
+          "w": "allocate",
+          "m": "v. 分配；划拨（资金/资源）",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "政府财政预算类高频动词"
+        },
+        {
+          "w": "disparity",
+          "m": "n. 差距；不平等（尤指贫富/城乡）",
+          "k": "word",
+          "t": "T2",
+          "f": "高频",
+          "src": "Demo 精选示例",
+          "tip": "精准替换基础词 gap"
+        }
+      ]
+    },
+    {
+      "id": "PK-W-03",
+      "module": "writing",
+      "tier": "T3",
+      "tierLabel": "冲 8.0+ 高阶精准词",
+      "part": "Part 1",
+      "title": "冲 8.0+ 高阶精准词 · Part 1（3词组+3单词）",
+      "subtitle": "书面高分地道替换与深度长难句精读 · 拼写准确 + 书面搭配主动输出",
+      "items": [
+        {
+          "w": "in that",
+          "m": "原因是；在于（正式书面因果连词）",
+          "k": "phrase",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "精确引出原因解释，避免重复 because"
+        },
+        {
+          "w": "in light of",
+          "m": "鉴于；考虑到",
+          "k": "phrase",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "句首引出政策背景或论证依据"
+        },
+        {
+          "w": "by no means",
+          "m": "绝非；一点也不",
+          "k": "phrase",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "替代绝对化 not at all，语域克制精准"
+        },
+        {
+          "w": "indispensable",
+          "m": "adj. 不可或缺的；至关重要的",
+          "k": "word",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "比 very important 更有论证力度"
+        },
+        {
+          "w": "detrimental",
+          "m": "adj. 有害的；不利的",
+          "k": "word",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "固定搭配 be detrimental to"
+        },
+        {
+          "w": "repercussion",
+          "m": "n. 连锁后果；深远负面影响",
+          "k": "word",
+          "t": "T3",
+          "f": "高阶精准",
+          "src": "Demo 精选示例",
+          "tip": "多用复数 repercussions，替换 bad results"
+        }
+      ]
+    }
   ]
 }
