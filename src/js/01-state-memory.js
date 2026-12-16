@@ -1,0 +1,1544 @@
+  // =========================================================================
+  // Layer A/B/C State, v3-tuple Pack & SRS Codecs, Merge Engine, Audio LRU DB
+  // =========================================================================
+  function getTodayIso() {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function getNowIso() {
+    return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  function isoToDayEpoch(isoStr) {
+    const parts = String(isoStr || getTodayIso()).slice(0, 10).split('-').map(Number);
+    if (parts.length < 3 || parts.some(isNaN)) {
+      const t = getTodayIso().split('-').map(Number);
+      return Math.floor(Date.UTC(t[0], (t[1] || 1) - 1, t[2] || 1) / 86400000);
+    }
+    return Math.floor(Date.UTC(parts[0], (parts[1] || 1) - 1, parts[2] || 1) / 86400000);
+  }
+
+  function dayEpochToIso(dayNum) {
+    const n = Number(dayNum);
+    if (!isFinite(n)) return getTodayIso();
+    const d = new Date(Math.round(n) * 86400000);
+    const y = d.getUTCFullYear();
+    const m = String(d.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(d.getUTCDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function epochSecToIso(sec) {
+    const n = Number(sec);
+    if (!isFinite(n) || n <= 0) return '';
+    return new Date(Math.round(n) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  }
+
+  function addDaysIso(isoStr, days) {
+    return dayEpochToIso(isoToDayEpoch(isoStr) + (Number(days) || 0));
+  }
+
+  function daysBetweenIso(fromIso, toIso) {
+    if (!fromIso || !toIso) return null;
+    const a = String(fromIso).slice(0, 10).split('-').map(Number);
+    const b = String(toIso).slice(0, 10).split('-').map(Number);
+    if (a.length < 3 || b.length < 3 || a.some(isNaN) || b.some(isNaN)) return null;
+    const ua = Date.UTC(a[0], a[1] - 1, a[2]);
+    const ub = Date.UTC(b[0], b[1] - 1, b[2]);
+    return Math.round((ub - ua) / 86400000);
+  }
+
+  function srsKey(mod, word) {
+    return `w:${mod}:${String(word || '').trim().toLowerCase()}`;
+  }
+
+  function generateNotebookId() {
+    const rand = Math.random().toString(36).slice(2, 8);
+    return `nb_${Date.now().toString(36)}_${rand}`;
+  }
+
+  // =========================================================================
+  // Pack Columnar Tuple Codec (v3-tuple: [w, m, k, f, tip, src, t])
+  // =========================================================================
+  function decodeKindToken(rawK, word, defaultK) {
+    const k = String(rawK || '').trim();
+    if (!k) return defaultK || (String(word || '').includes(' ') ? 'phrase' : 'word');
+    if (k === 'w') return 'word';
+    if (k === 'p') return 'phrase';
+    return k;
+  }
+
+  function expandPack(pack) {
+    if (!pack || typeof pack !== 'object') return null;
+    const packTier = String(pack.tier || 'T1');
+    const defaultK = typeof pack.defaultK === 'string' ? pack.defaultK : '';
+    const defaultF = typeof pack.defaultF === 'string' ? pack.defaultF : '';
+    const defaultSrc = typeof pack.defaultSrc === 'string' ? pack.defaultSrc : '';
+    const srcPrefix = typeof pack.srcPrefix === 'string' ? pack.srcPrefix : '';
+    const srcCols = typeof pack.srcCols === 'string' ? pack.srcCols.split(',') : null;
+    const rawItems = Array.isArray(pack.items) ? pack.items : [];
+
+    const items = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const row = rawItems[i];
+      if (!row) continue;
+      if (Array.isArray(row)) {
+        const w = String(row[0] || '');
+        if (!w) continue;
+        const m = String(row[1] || '');
+        const k = decodeKindToken(row[2], w, defaultK);
+        const f = (row[3] !== undefined && row[3] !== null && row[3] !== '') ? String(row[3]) : defaultF;
+        const tip = (row[4] !== undefined && row[4] !== null) ? String(row[4]) : '';
+        const rawSrc = (row[5] !== undefined && row[5] !== null && row[5] !== '')
+          ? String(row[5])
+          : ((srcCols && srcCols[i]) ? srcCols[i] : '');
+        const src = rawSrc === '' ? defaultSrc : (srcPrefix ? (srcPrefix + rawSrc) : rawSrc);
+        const t = (row[6] !== undefined && row[6] !== null && row[6] !== '') ? String(row[6]) : packTier;
+        items.push({ w, m, k, t, f, src, tip });
+      } else if (typeof row === 'object' && row.w) {
+        const w = String(row.w);
+        const fallbackSrc = (srcCols && srcCols[i]) ? (srcPrefix ? (srcPrefix + srcCols[i]) : srcCols[i]) : defaultSrc;
+        items.push({
+          w,
+          m: String(row.m || ''),
+          k: decodeKindToken(row.k, w, defaultK),
+          t: String(row.t || packTier),
+          f: row.f !== undefined ? String(row.f) : defaultF,
+          src: row.src !== undefined ? String(row.src) : fallbackSrc,
+          tip: row.tip !== undefined ? String(row.tip) : ''
+        });
+      }
+    }
+
+    const out = { ...pack, items };
+    delete out.itemsFormat;
+    delete out.defaultK;
+    delete out.defaultF;
+    delete out.defaultSrc;
+    delete out.srcPrefix;
+    delete out.srcCols;
+    return out;
+  }
+
+  function expandPacks(packsList) {
+    if (!Array.isArray(packsList)) return [];
+    const out = [];
+    for (let i = 0; i < packsList.length; i++) {
+      const exp = expandPack(packsList[i]);
+      if (exp) out.push(exp);
+    }
+    return out;
+  }
+
+  function compressPackForExport(pack) {
+    const exp = expandPack(pack);
+    if (!exp) return null;
+    const packTier = String(exp.tier || 'T1');
+    const items = exp.items || [];
+
+    // Find uniform/dominant f and src (or shared '#' srcPrefix)
+    const fCounts = new Map();
+    const srcSet = new Set();
+    const nonEmptySrcs = [];
+    items.forEach(it => {
+      if (it.f) fCounts.set(it.f, (fCounts.get(it.f) || 0) + 1);
+      srcSet.add(it.src || '');
+      if (it.src) nonEmptySrcs.push(it.src);
+    });
+
+    let defaultF = '';
+    let bestFCount = 0;
+    fCounts.forEach((cnt, val) => {
+      if (cnt > bestFCount) { bestFCount = cnt; defaultF = val; }
+    });
+    if (bestFCount < 2 || bestFCount < items.length * 0.5) defaultF = '';
+
+    let defaultSrc = '';
+    let srcPrefix = '';
+    if (items.length > 0 && srcSet.size === 1) {
+      const only = Array.from(srcSet)[0];
+      if (only) defaultSrc = only;
+    } else if (nonEmptySrcs.length >= 2) {
+      const firstHash = nonEmptySrcs[0].lastIndexOf('#');
+      if (firstHash > 0) {
+        const cand = nonEmptySrcs[0].slice(0, firstHash + 1);
+        if (nonEmptySrcs.every(s => s.startsWith(cand) && s.length > cand.length)) {
+          srcPrefix = cand;
+        }
+      }
+    }
+
+    const srcSuffixes = items.map(it => {
+      if (defaultSrc) return (it.src || '') === defaultSrc ? '' : String(it.src || '');
+      if (srcPrefix) return (it.src && it.src.startsWith(srcPrefix)) ? it.src.slice(srcPrefix.length) : String(it.src || '');
+      return String(it.src || '');
+    });
+    const useSrcCols = !defaultSrc && items.length >= 2 && srcSuffixes.some(Boolean) && srcSuffixes.every(s => !s.includes(','));
+
+    const tuples = items.map((it, idx) => {
+      const w = String(it.w || '');
+      const m = String(it.m || '');
+      const autoK = w.includes(' ') ? 'phrase' : 'word';
+      const kNorm = it.k || autoK;
+      const kCell = kNorm === autoK ? '' : (kNorm === 'word' ? 'w' : (kNorm === 'phrase' ? 'p' : kNorm));
+      const fCell = (it.f || '') === defaultF ? '' : String(it.f || '');
+      const tipCell = String(it.tip || '');
+      const srcCell = useSrcCols ? '' : srcSuffixes[idx];
+      const tCell = (it.t || packTier) === packTier ? '' : String(it.t || '');
+
+      const row = [w, m, kCell, fCell, tipCell, srcCell, tCell];
+      while (row.length > 2 && row[row.length - 1] === '') {
+        row.pop();
+      }
+      return row;
+    });
+
+    const out = { ...exp, itemsFormat: 'v3-tuple', items: tuples };
+    if (defaultF) out.defaultF = defaultF;
+    if (defaultSrc) out.defaultSrc = defaultSrc;
+    if (srcPrefix) out.srcPrefix = srcPrefix;
+    if (useSrcCols) out.srcCols = srcSuffixes.join(',');
+    return out;
+  }
+
+  function compressPacksForExport(packsList) {
+    if (!Array.isArray(packsList)) return [];
+    const out = [];
+    for (let i = 0; i < packsList.length; i++) {
+      const c = compressPackForExport(packsList[i]);
+      if (c) out.push(c);
+    }
+    return out;
+  }
+
+  // Immediately expand any v3-tuple packs inside baked baseData
+  baseData.packs = expandPacks(baseData.packs);
+
+  // =========================================================================
+  // Storage Keys & Pack Meaning/Case Indexes
+  // =========================================================================
+  const profileKey = (baseData.meta && baseData.meta.profile) ? baseData.meta.profile : 'default';
+  const bakedNotebookId = (baseData.meta && typeof baseData.meta.notebookId === 'string' && baseData.meta.notebookId.trim())
+    ? baseData.meta.notebookId.trim()
+    : '';
+  const STORAGE_KEY = bakedNotebookId
+    ? `ielts_folio_state_v2_${profileKey}_${bakedNotebookId}`
+    : `ielts_folio_state_v2_${profileKey}`;
+  const LEGACY_STORAGE_KEY = 'ielts_folio_state_v1_' + profileKey;
+  const THEME_KEY = 'ielts_folio_theme_v1';
+  const STYLE_KEY = 'ielts_folio_style_v1';
+
+  const packMeaningIndex = new Map();
+  const packWordCaseIndex = new Map();
+
+  function registerWordMeta(mod, word, meaning) {
+    if (!mod || !word) return;
+    const k = srsKey(mod, word);
+    if (meaning && !packMeaningIndex.has(k)) packMeaningIndex.set(k, meaning);
+    if (!packWordCaseIndex.has(k)) packWordCaseIndex.set(k, String(word).trim());
+  }
+
+  function rebuildPackMeaningIndex(packsList) {
+    packMeaningIndex.clear();
+    packWordCaseIndex.clear();
+    (packsList || []).forEach(pk => {
+      if (!pk || !Array.isArray(pk.items)) return;
+      pk.items.forEach(it => {
+        if (it && it.w) registerWordMeta(pk.module, it.w, it.m || '');
+      });
+    });
+    LISTENING_STARTER_60.forEach(it => registerWordMeta('listening', it.w, it.m));
+    WRITING_STARTER_COLLOCATIONS.forEach(it => registerWordMeta('writing', it.w, it.m));
+    SPEAKING_STARTER_CHUNKS.forEach(it => registerWordMeta('speaking', it.w, it.m));
+  }
+  rebuildPackMeaningIndex(baseData.packs);
+
+  function getWordMeaning(mod, word, entry) {
+    if (entry && entry.m) return entry.m;
+    const hit = packMeaningIndex.get(srsKey(mod, word));
+    return hit || '';
+  }
+
+  // =========================================================================
+  // Compact Tuple SRS Codec ([level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?])
+  // =========================================================================
+  function parseSrsKeyParts(key) {
+    const parts = String(key || '').split(':');
+    if (parts.length >= 3 && parts[0] === 'w') {
+      const mod = parts[1];
+      const wLower = parts.slice(2).join(':');
+      const w = packWordCaseIndex.get(key) || wLower;
+      return { mod, w };
+    }
+    return { mod: 'listening', w: String(key || '') };
+  }
+
+  function expandSrsEntry(key, rawVal, fallbackTsIso) {
+    if (!rawVal) return null;
+    const keyParts = parseSrsKeyParts(key);
+    if (Array.isArray(rawVal)) {
+      const level = Math.min(6, Math.max(1, Number(rawVal[0]) || 1));
+      const due = typeof rawVal[1] === 'number'
+        ? dayEpochToIso(rawVal[1])
+        : (typeof rawVal[1] === 'string' && rawVal[1] ? rawVal[1] : getTodayIso());
+      const streak = Math.max(0, Number(rawVal[2]) || 0);
+      const wrong = Math.max(0, Number(rawVal[3]) || 0);
+      const typos = Array.isArray(rawVal[4]) ? rawVal[4].filter(Boolean).map(String).slice(0, 3) : [];
+      const customM = (typeof rawVal[5] === 'string' && rawVal[5].trim()) ? rawVal[5].trim() : '';
+      const updatedAt = (typeof rawVal[6] === 'number' && rawVal[6] > 0)
+        ? epochSecToIso(rawVal[6])
+        : (fallbackTsIso || '');
+      const rec = {
+        level,
+        due,
+        streak,
+        wrong,
+        mod: keyParts.mod,
+        w: keyParts.w,
+        updated: updatedAt ? updatedAt.slice(0, 10) : '',
+        updatedAt
+      };
+      if (typos.length) rec.recentTypos = typos;
+      if (customM) rec.m = customM;
+      return rec;
+    }
+    if (typeof rawVal === 'object') {
+      const level = Math.min(6, Math.max(1, Number(rawVal.level) || 1));
+      const due = typeof rawVal.due === 'number'
+        ? dayEpochToIso(rawVal.due)
+        : String(rawVal.due || getTodayIso());
+      const streak = Math.max(0, Number(rawVal.streak) || 0);
+      const wrong = Math.max(0, Number(rawVal.wrong) || 0);
+      const updatedAt = String(rawVal.updatedAt || rawVal.updated || fallbackTsIso || '');
+      const rec = {
+        level,
+        due,
+        streak,
+        wrong,
+        mod: rawVal.mod || keyParts.mod,
+        w: rawVal.w || keyParts.w,
+        updated: rawVal.updated || (updatedAt ? updatedAt.slice(0, 10) : ''),
+        updatedAt
+      };
+      if (Array.isArray(rawVal.recentTypos) && rawVal.recentTypos.length) {
+        rec.recentTypos = rawVal.recentTypos.filter(Boolean).map(String).slice(0, 3);
+      }
+      if (typeof rawVal.m === 'string' && rawVal.m.trim()) rec.m = rawVal.m.trim();
+      return rec;
+    }
+    return null;
+  }
+
+  function expandSrsMap(rawMap, fallbackTsIso) {
+    const out = {};
+    if (!rawMap || typeof rawMap !== 'object') return out;
+    Object.keys(rawMap).forEach(k => {
+      const exp = expandSrsEntry(k, rawValOrNull(rawMap[k]), fallbackTsIso);
+      if (exp && exp.w) out[k] = exp;
+    });
+    return out;
+  }
+
+  function rawValOrNull(v) {
+    return (v && (Array.isArray(v) || typeof v === 'object')) ? v : null;
+  }
+
+  function compactSrsEntry(key, rawEntry) {
+    const e = Array.isArray(rawEntry) ? expandSrsEntry(key, rawEntry, '') : rawEntry;
+    if (!e || typeof e !== 'object') return null;
+    const lv = Math.min(6, Math.max(1, Number(e.level) || 1));
+    const dueDay = isoToDayEpoch(e.due || getTodayIso());
+    const streak = Math.max(0, Number(e.streak) || 0);
+    const wrong = Math.max(0, Number(e.wrong) || 0);
+    const typos = Array.isArray(e.recentTypos) && e.recentTypos.length
+      ? e.recentTypos.filter(Boolean).map(String).slice(0, 3)
+      : null;
+    const customM = (typeof e.m === 'string' && e.m.trim() && !packMeaningIndex.has(key))
+      ? e.m.trim()
+      : null;
+
+    if (customM) return [lv, dueDay, streak, wrong, typos, customM];
+    if (typos) return [lv, dueDay, streak, wrong, typos];
+    return [lv, dueDay, streak, wrong];
+  }
+
+  function compactSrsMap(srsMap) {
+    const out = {};
+    if (!srsMap || typeof srsMap !== 'object') return out;
+    Object.keys(srsMap).forEach(k => {
+      const t = compactSrsEntry(k, srsMap[k]);
+      if (t) out[k] = t;
+    });
+    return out;
+  }
+
+  // =========================================================================
+  // Minimal Bounded Local State (No bulky multi-version or global history lists)
+  // =========================================================================
+  function createEmptyLocalState() {
+    return {
+      addedNotes: [],
+      editedNotes: {},
+      deletedNoteIds: [],
+      addedKnowledge: [],
+      importedPacks: null,
+      customWords: [],
+      deletedCustomWords: [],
+      masteredIds: null,
+      srs: null,
+      todayStats: null,
+      dailyLog: null,
+      noteMemory: null,
+      kbMemory: null,
+      studyPlan: null,
+      uiMemory: {},
+      stateUpdatedAt: '',
+      dirty: false
+    };
+  }
+
+  let localState = createEmptyLocalState();
+  let storageQuotaExceeded = false;
+
+  function migrateLegacySpeakingFeedbackIntoNoteMemory(nmMap, sfMap) {
+    const out = {};
+    if (nmMap && typeof nmMap === 'object') {
+      Object.keys(nmMap).forEach(k => {
+        if (nmMap[k] && typeof nmMap[k] === 'object') out[k] = { ...nmMap[k] };
+      });
+    }
+    if (sfMap && typeof sfMap === 'object') {
+      Object.keys(sfMap).forEach(topicId => {
+        const fb = sfMap[topicId];
+        if (!fb || typeof fb !== 'object') return;
+        const prev = out[topicId] || {};
+        const prevFbTs = prev.examinerFeedback ? String(prev.examinerFeedback.updatedAt || '') : '';
+        const nextFbTs = String(fb.updatedAt || '');
+        if (!prev.examinerFeedback || nextFbTs >= prevFbTs) {
+          out[topicId] = {
+            ...prev,
+            examinerFeedback: { ...fb },
+            updatedAt: nextFbTs > String(prev.updatedAt || '') ? nextFbTs : (prev.updatedAt || nextFbTs)
+          };
+        }
+      });
+    }
+    return out;
+  }
+
+  (function loadPersistedLocalState() {
+    try {
+      let raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw && !bakedNotebookId) {
+        raw = localStorage.getItem(LEGACY_STORAGE_KEY);
+      }
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return;
+      const savedTs = typeof parsed.stateUpdatedAt === 'string' ? parsed.stateUpdatedAt : '';
+      const importedPacks = Array.isArray(parsed.importedPacks) ? expandPacks(parsed.importedPacks) : null;
+      if (importedPacks) rebuildPackMeaningIndex(importedPacks);
+      const migratedNm = (parsed.noteMemory || parsed.speakingFeedback)
+        ? migrateLegacySpeakingFeedbackIntoNoteMemory(parsed.noteMemory, parsed.speakingFeedback)
+        : null;
+
+      localState = {
+        ...createEmptyLocalState(),
+        addedNotes: Array.isArray(parsed.addedNotes) ? parsed.addedNotes : [],
+        editedNotes: (parsed.editedNotes && typeof parsed.editedNotes === 'object') ? parsed.editedNotes : {},
+        deletedNoteIds: Array.isArray(parsed.deletedNoteIds) ? parsed.deletedNoteIds : [],
+        addedKnowledge: Array.isArray(parsed.addedKnowledge) ? parsed.addedKnowledge : [],
+        importedPacks,
+        customWords: Array.isArray(parsed.customWords) ? parsed.customWords : [],
+        deletedCustomWords: Array.isArray(parsed.deletedCustomWords) ? parsed.deletedCustomWords : [],
+        masteredIds: Array.isArray(parsed.masteredIds) ? parsed.masteredIds : null,
+        srs: (parsed.srs && typeof parsed.srs === 'object') ? expandSrsMap(parsed.srs, savedTs) : null,
+        todayStats: (parsed.todayStats && typeof parsed.todayStats === 'object') ? parsed.todayStats : null,
+        dailyLog: (parsed.dailyLog && typeof parsed.dailyLog === 'object') ? parsed.dailyLog : null,
+        noteMemory: migratedNm,
+        kbMemory: (parsed.kbMemory && typeof parsed.kbMemory === 'object') ? parsed.kbMemory : null,
+        studyPlan: (parsed.studyPlan && typeof parsed.studyPlan === 'object') ? parsed.studyPlan : null,
+        uiMemory: (parsed.uiMemory && typeof parsed.uiMemory === 'object') ? parsed.uiMemory : {},
+        stateUpdatedAt: savedTs,
+        dirty: Boolean(parsed.dirty)
+      };
+    } catch (e) {}
+  })();
+
+  function showQuotaBanner(errMsg) {
+    storageQuotaExceeded = true;
+    const banner = document.getElementById('quota-banner');
+    const msgEl = document.getElementById('quota-banner-msg');
+    if (banner) banner.style.display = 'flex';
+    if (msgEl && errMsg) {
+      msgEl.textContent = `浏览器 localStorage 写入失败（${errMsg}）。最新修改目前仅保存在内存中，请立即点击右侧「立即导出 HTML」或「备份 JSON」固化保存！`;
+    }
+  }
+
+  function hideQuotaBanner() {
+    storageQuotaExceeded = false;
+    const banner = document.getElementById('quota-banner');
+    if (banner) banner.style.display = 'none';
+  }
+
+  function saveLocalState() {
+    try {
+      const toStore = {
+        ...localState,
+        srs: localState.srs ? compactSrsMap(localState.srs) : null,
+        importedPacks: Array.isArray(localState.importedPacks) ? compressPacksForExport(localState.importedPacks) : null
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
+      if (storageQuotaExceeded) hideQuotaBanner();
+      return true;
+    } catch (e) {
+      const name = (e && e.name) ? e.name : 'StorageError';
+      showQuotaBanner(name);
+      return false;
+    }
+  }
+
+  function updateDirtyBadge() {
+    const badge = document.getElementById('dirty-badge');
+    const miniDot = document.getElementById('mini-dirty-dot');
+    const btn = document.getElementById('btn-export-html');
+    const isDirty = Boolean(localState.dirty);
+    if (badge) badge.style.display = isDirty ? 'inline-flex' : 'none';
+    if (miniDot) miniDot.style.display = isDirty ? 'block' : 'none';
+    if (btn) btn.classList.toggle('has-dirty', isDirty);
+  }
+
+  function markDirty() {
+    localState.dirty = true;
+    localState.stateUpdatedAt = getNowIso();
+    saveLocalState();
+    updateDirtyBadge();
+  }
+
+  // =========================================================================
+  // Field-Level Timestamp Merge Engine (file:// safe, zero stale rollback)
+  // =========================================================================
+  function entryTs(obj, fallbackTs) {
+    if (!obj || typeof obj !== 'object') return fallbackTs || '';
+    return String(obj.updatedAt || obj.ts || obj.lastReviewed || obj.updated || fallbackTs || '');
+  }
+
+  function mergeSrsMaps(bakedRaw, localRaw, bakedTs, localTs) {
+    const out = {};
+    const b = expandSrsMap(bakedRaw, bakedTs);
+    const l = expandSrsMap(localRaw, localTs);
+    const keys = new Set([...Object.keys(b), ...Object.keys(l)]);
+    keys.forEach(k => {
+      const bv = b[k];
+      const lv = l[k];
+      if (!bv) { out[k] = { ...lv }; return; }
+      if (!lv) { out[k] = { ...bv }; return; }
+      const useLocal = entryTs(lv, localTs) >= entryTs(bv, bakedTs);
+      const winner = useLocal ? { ...lv } : { ...bv };
+      const loser = useLocal ? bv : lv;
+      const typos = [];
+      [winner.recentTypos, loser.recentTypos].forEach(arr => {
+        if (Array.isArray(arr)) arr.forEach(t => { if (t && !typos.includes(t)) typos.push(t); });
+      });
+      if (typos.length) winner.recentTypos = typos.slice(0, 3);
+      winner.wrong = Math.max(Number(bv.wrong) || 0, Number(lv.wrong) || 0);
+      out[k] = winner;
+    });
+    return out;
+  }
+
+  function normalizeDailyLogEntry(v) {
+    const src = (v && typeof v === 'object') ? v : {};
+    const byMod = {};
+    MODULE_ORDER.forEach(m => {
+      byMod[m] = Number((src.byMod || {})[m]) || 0;
+    });
+    return {
+      done: Number(src.done) || 0,
+      correct: Number(src.correct) || 0,
+      minutes: Math.round((Number(src.minutes) || 0) * 10) / 10,
+      byMod,
+      examDone: Math.max(Number(src.examDone) || 0, Number(src.examsCompleted) || 0),
+      vocabDone: Number(src.vocabDone) || 0
+    };
+  }
+
+  function mergeDailyLogMaps(bakedLog, localLog) {
+    const out = {};
+    const b = (bakedLog && typeof bakedLog === 'object') ? bakedLog : {};
+    const l = (localLog && typeof localLog === 'object') ? localLog : {};
+    const days = new Set([...Object.keys(b), ...Object.keys(l)]);
+    days.forEach(d => {
+      const bv = b[d] ? normalizeDailyLogEntry(b[d]) : null;
+      const lv = l[d] ? normalizeDailyLogEntry(l[d]) : null;
+      if (!bv) { out[d] = lv; return; }
+      if (!lv) { out[d] = bv; return; }
+      const byMod = {};
+      MODULE_ORDER.forEach(m => {
+        byMod[m] = Math.max(bv.byMod[m], lv.byMod[m]);
+      });
+      out[d] = {
+        done: Math.max(bv.done, lv.done),
+        correct: Math.max(bv.correct, lv.correct),
+        minutes: Math.max(bv.minutes, lv.minutes),
+        byMod,
+        examDone: Math.max(bv.examDone, lv.examDone),
+        vocabDone: Math.max(bv.vocabDone, lv.vocabDone)
+      };
+    });
+    return out;
+  }
+
+  function normalizeNoteMemoryEntry(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const out = { ...raw };
+    const rc = Math.max(Number(raw.reviewCount) || 0, Number(raw.attemptsCount) || 0);
+    if (rc > 0) out.reviewCount = rc;
+    delete out.attemptsCount;
+    if (Array.isArray(out.highlights)) {
+      out.highlights = out.highlights.slice(0, 60);
+    }
+    return out;
+  }
+
+  function mergeNoteMemoryMaps(bakedNmRaw, localNmRaw, bakedSfRaw, localSfRaw, bakedTs, localTs) {
+    const out = {};
+    const b = migrateLegacySpeakingFeedbackIntoNoteMemory(bakedNmRaw, bakedSfRaw);
+    const l = migrateLegacySpeakingFeedbackIntoNoteMemory(localNmRaw, localSfRaw);
+    const keys = new Set([...Object.keys(b), ...Object.keys(l)]);
+    keys.forEach(k => {
+      const bv = normalizeNoteMemoryEntry(b[k]);
+      const lv = normalizeNoteMemoryEntry(l[k]);
+      if (!bv) { out[k] = lv; return; }
+      if (!lv) { out[k] = bv; return; }
+
+      const useLocal = entryTs(lv, localTs) >= entryTs(bv, bakedTs);
+      const winner = useLocal ? { ...lv } : { ...bv };
+      const loser = useLocal ? bv : lv;
+
+      const rc = Math.max(Number(bv.reviewCount) || 0, Number(lv.reviewCount) || 0);
+      if (rc > 0) winner.reviewCount = rc;
+
+      if (typeof bv.bestScore === 'number' || typeof lv.bestScore === 'number') {
+        const bScore = typeof bv.bestScore === 'number' ? bv.bestScore : -Infinity;
+        const lScore = typeof lv.bestScore === 'number' ? lv.bestScore : -Infinity;
+        winner.bestScore = Math.max(bScore, lScore);
+      }
+
+      // Keep ONLY latest 1 lastAttempt by timestamp
+      if (bv.lastAttempt || lv.lastAttempt) {
+        const bAttTs = bv.lastAttempt ? String(bv.lastAttempt.ts || entryTs(bv, bakedTs)) : '';
+        const lAttTs = lv.lastAttempt ? String(lv.lastAttempt.ts || entryTs(lv, localTs)) : '';
+        winner.lastAttempt = (!bv.lastAttempt || (lv.lastAttempt && lAttTs >= bAttTs))
+          ? { ...lv.lastAttempt }
+          : { ...bv.lastAttempt };
+      }
+
+      // Keep latest examinerFeedback by timestamp
+      if (bv.examinerFeedback || lv.examinerFeedback) {
+        const bFbTs = bv.examinerFeedback ? String(bv.examinerFeedback.updatedAt || entryTs(bv, bakedTs)) : '';
+        const lFbTs = lv.examinerFeedback ? String(lv.examinerFeedback.updatedAt || entryTs(lv, localTs)) : '';
+        winner.examinerFeedback = (!bv.examinerFeedback || (lv.examinerFeedback && lFbTs >= bFbTs))
+          ? { ...lv.examinerFeedback }
+          : { ...bv.examinerFeedback };
+      }
+
+      // Union Reading passage highlights cleanly (bounded)
+      if (Array.isArray(winner.highlights) || Array.isArray(loser.highlights)) {
+        const seen = new Set();
+        const hls = [];
+        [winner.highlights, loser.highlights].forEach(arr => {
+          if (Array.isArray(arr)) {
+            arr.forEach(h => {
+              if (!h || typeof h !== 'object') return;
+              const sig = `${h.start}|${h.end}|${h.text || ''}`;
+              if (!seen.has(sig)) { seen.add(sig); hls.push({ ...h }); }
+            });
+          }
+        });
+        winner.highlights = hls.slice(0, 60);
+      }
+
+      out[k] = winner;
+    });
+    return out;
+  }
+
+  function mergeTimestampedMap(bakedMap, localMap, bakedTs, localTs) {
+    const out = {};
+    const b = (bakedMap && typeof bakedMap === 'object') ? bakedMap : {};
+    const l = (localMap && typeof localMap === 'object') ? localMap : {};
+    const keys = new Set([...Object.keys(b), ...Object.keys(l)]);
+    keys.forEach(k => {
+      const bv = b[k];
+      const lv = l[k];
+      if (!bv) { out[k] = { ...lv }; return; }
+      if (!lv) { out[k] = { ...bv }; return; }
+      out[k] = entryTs(lv, localTs) >= entryTs(bv, bakedTs) ? { ...lv } : { ...bv };
+    });
+    return out;
+  }
+
+  function mergeBakedAndLocalState(bakedMeta, loc) {
+    const bm = (bakedMeta && typeof bakedMeta === 'object') ? bakedMeta : {};
+    const bakedTs = String(bm.stateUpdatedAt || bm.lastUpdated || '');
+    const localTs = String(loc.stateUpdatedAt || '');
+    const localWinsScalar = !bakedTs || (localTs && localTs >= bakedTs) || (loc.dirty && !bakedTs);
+
+    const masteredIds = (loc.masteredIds !== null && localWinsScalar)
+      ? loc.masteredIds
+      : (Array.isArray(bm.masteredIds) ? bm.masteredIds : (loc.masteredIds || []));
+
+    const srs = mergeSrsMaps(bm.srs, loc.srs, bakedTs, localTs);
+    const dailyLog = mergeDailyLogMaps(bm.dailyLog, loc.dailyLog);
+    const noteMemory = mergeNoteMemoryMaps(bm.noteMemory, loc.noteMemory, bm.speakingFeedback, null, bakedTs, localTs);
+    const kbMemory = mergeTimestampedMap(bm.kbMemory, loc.kbMemory, bakedTs, localTs);
+
+    const studyPlan = (loc.studyPlan && (localWinsScalar || !bm.studyPlan))
+      ? loc.studyPlan
+      : (bm.studyPlan || loc.studyPlan || null);
+
+    const bmUi = (bm.uiMemory && typeof bm.uiMemory === 'object') ? bm.uiMemory : {};
+    const locUi = (loc.uiMemory && typeof loc.uiMemory === 'object') ? loc.uiMemory : {};
+    const uiMemory = localWinsScalar
+      ? {
+          ...bmUi,
+          ...locUi,
+          partLastStudied: { ...(bmUi.partLastStudied || {}), ...(locUi.partLastStudied || {}) },
+          activeDrafts: { ...(bmUi.activeDrafts || {}), ...(locUi.activeDrafts || {}) }
+        }
+      : {
+          ...locUi,
+          ...bmUi,
+          partLastStudied: { ...(locUi.partLastStudied || {}), ...(bmUi.partLastStudied || {}) },
+          activeDrafts: { ...(locUi.activeDrafts || {}), ...(bmUi.activeDrafts || {}) }
+        };
+
+    const deletedCustomMap = new Map();
+    [...(Array.isArray(bm.deletedCustomWords) ? bm.deletedCustomWords : []), ...(loc.deletedCustomWords || [])].forEach(it => {
+      if (it && it.mod && it.w) {
+        deletedCustomMap.set(`${it.mod}|${String(it.w).trim().toLowerCase()}`, { mod: it.mod, w: String(it.w).trim() });
+      }
+    });
+
+    return {
+      masteredIds,
+      srs,
+      dailyLog,
+      noteMemory,
+      kbMemory,
+      studyPlan,
+      uiMemory,
+      deletedCustomWords: Array.from(deletedCustomMap.values()),
+      stateUpdatedAt: localTs > bakedTs ? localTs : bakedTs
+    };
+  }
+
+  // =========================================================================
+  // Daily Activity Log, UI Memory & Merged Data Snapshot
+  // =========================================================================
+  function getTodayStatsObj() {
+    const today = getTodayIso();
+    const mergedMeta = mergeBakedAndLocalState(baseData.meta, localState);
+    const logToday = mergedMeta.dailyLog[today];
+    const baseStats = (baseData.meta && baseData.meta.todayStats) ? baseData.meta.todayStats : null;
+    const src = localState.todayStats || baseStats;
+    const goal = (src && Number(src.goal) > 0) ? Number(src.goal) : 25;
+    let done = 0;
+    let correct = 0;
+    if (src && src.date === today) {
+      done = Number(src.done) || 0;
+      correct = Number(src.correct) || 0;
+    }
+    if (logToday) {
+      done = Math.max(done, Number(logToday.done) || 0);
+      correct = Math.max(correct, Number(logToday.correct) || 0);
+    }
+    return { date: today, done, correct, goal };
+  }
+
+  function recordTodayActivity(isCorrect, modOpt, minutesDelta, extraFlags) {
+    const today = getTodayIso();
+    const st = getTodayStatsObj();
+    st.done += 1;
+    if (isCorrect) st.correct += 1;
+    localState.todayStats = st;
+
+    const mergedMeta = mergeBakedAndLocalState(baseData.meta, localState);
+    if (!localState.dailyLog) localState.dailyLog = mergedMeta.dailyLog;
+    const curLog = normalizeDailyLogEntry(localState.dailyLog[today]);
+    curLog.done = Math.max(curLog.done + 1, st.done);
+    if (isCorrect) curLog.correct = Math.max(curLog.correct + 1, st.correct);
+    curLog.minutes = Math.round(((Number(curLog.minutes) || 0) + (Number(minutesDelta) || 0.5)) * 10) / 10;
+    if (modOpt && MODULE_ORDER.includes(modOpt)) {
+      curLog.byMod[modOpt] = (Number(curLog.byMod[modOpt]) || 0) + 1;
+    }
+    if (extraFlags && (extraFlags.examDone || extraFlags.examCompleted)) {
+      curLog.examDone = (Number(curLog.examDone) || 0) + 1;
+    }
+    if (extraFlags && extraFlags.vocabDone) {
+      curLog.vocabDone = (Number(curLog.vocabDone) || 0) + 1;
+    }
+    localState.dailyLog[today] = curLog;
+    markDirty();
+  }
+
+  function setDailyGoal(goal) {
+    const st = getTodayStatsObj();
+    st.goal = goal;
+    localState.todayStats = st;
+    markDirty();
+    if (typeof renderAll === 'function') renderAll();
+  }
+
+  function saveUiMemory(patch) {
+    if (!localState.uiMemory || typeof localState.uiMemory !== 'object') localState.uiMemory = {};
+    Object.assign(localState.uiMemory, patch);
+    saveLocalState();
+  }
+
+  function setActiveDraft(noteId, text) {
+    if (!noteId) return;
+    if (!localState.uiMemory) localState.uiMemory = {};
+    if (!localState.uiMemory.activeDrafts) localState.uiMemory.activeDrafts = {};
+    if (!text) delete localState.uiMemory.activeDrafts[noteId];
+    else localState.uiMemory.activeDrafts[noteId] = { text, updatedAt: getNowIso() };
+    saveLocalState();
+  }
+
+  function getActiveDraft(noteId) {
+    const mergedMeta = mergeBakedAndLocalState(baseData.meta, localState);
+    const drafts = (mergedMeta.uiMemory && mergedMeta.uiMemory.activeDrafts) || {};
+    return drafts[noteId] ? String(drafts[noteId].text || '') : '';
+  }
+
+  function getMergedData() {
+    const deletedSet = new Set(localState.deletedNoteIds || []);
+    const editedMap = localState.editedNotes || {};
+    const mergedNotes = [];
+    const noteIds = new Set();
+
+    (baseData.notes || []).forEach(n => {
+      if (deletedSet.has(n.id)) return;
+      const finalNote = editedMap[n.id] ? editedMap[n.id] : n;
+      mergedNotes.push(finalNote);
+      noteIds.add(finalNote.id);
+    });
+    (localState.addedNotes || []).forEach(n => {
+      if (deletedSet.has(n.id)) return;
+      const finalNote = editedMap[n.id] ? editedMap[n.id] : n;
+      if (!noteIds.has(finalNote.id)) {
+        mergedNotes.push(finalNote);
+        noteIds.add(finalNote.id);
+      }
+    });
+
+    const mergedKb = [...(baseData.knowledge || [])];
+    const kbMap = new Map(mergedKb.map((k, idx) => [k.id, idx]));
+    (localState.addedKnowledge || []).forEach(k => {
+      if (kbMap.has(k.id)) mergedKb[kbMap.get(k.id)] = k;
+      else {
+        mergedKb.push(k);
+        kbMap.set(k.id, mergedKb.length - 1);
+      }
+    });
+
+    const mergedState = mergeBakedAndLocalState(baseData.meta, localState);
+    const deletedCustomSet = new Set(
+      (mergedState.deletedCustomWords || []).map(x => `${x.mod}|${String(x.w).trim().toLowerCase()}`)
+    );
+
+    const sourcePacks = Array.isArray(localState.importedPacks) ? localState.importedPacks : (baseData.packs || []);
+    const mergedPacks = [];
+    sourcePacks.forEach(p => {
+      if (!p) return;
+      let items = Array.isArray(p.items) ? p.items.map(it => ({ ...it })) : [];
+      if (String(p.id || '').endsWith('-CUSTOM')) {
+        items = items.filter(it => !deletedCustomSet.has(`${p.module}|${String(it.w || '').trim().toLowerCase()}`));
+        if (!items.length) return;
+      }
+      mergedPacks.push({ ...p, items });
+    });
+
+    const customByMod = {};
+    (localState.customWords || []).forEach(cw => {
+      if (!cw || !cw.mod || !cw.w) return;
+      if (deletedCustomSet.has(`${cw.mod}|${String(cw.w).trim().toLowerCase()}`)) return;
+      if (!customByMod[cw.mod]) customByMod[cw.mod] = [];
+      customByMod[cw.mod].push(cw);
+    });
+    Object.keys(customByMod).forEach(mod => {
+      const prefix = MODULE_PREFIX[mod] || 'W';
+      const customId = `PK-${prefix}-CUSTOM`;
+      let pack = mergedPacks.find(p => p.id === customId);
+      if (!pack) {
+        pack = {
+          id: customId,
+          module: mod,
+          tier: 'T1',
+          tierLabel: '个人极速录词',
+          part: '⚡ 自定义词袋',
+          title: '个人极速录词库（自定义）',
+          subtitle: '通过侧边栏「⚡ 极速录词」或智能导入收录的生词与高分搭配',
+          items: []
+        };
+        mergedPacks.unshift(pack);
+      }
+      customByMod[mod].forEach(cw => {
+        const item = {
+          w: cw.w,
+          m: cw.m,
+          k: cw.k || (cw.w.includes(' ') ? 'phrase' : 'word'),
+          t: cw.tier || 'T1',
+          f: cw.f || '',
+          src: cw.src || '极速录词',
+          tip: cw.tip || ''
+        };
+        registerWordMeta(mod, item.w, item.m);
+        const key = String(cw.w).trim().toLowerCase();
+        const existingIdx = pack.items.findIndex(it => String(it.w).trim().toLowerCase() === key);
+        if (existingIdx >= 0) pack.items[existingIdx] = item;
+        else pack.items.unshift(item);
+      });
+    });
+
+    const masteredSet = new Set(mergedState.masteredIds || []);
+    const todayStats = getTodayStatsObj();
+
+    return {
+      meta: {
+        ...(baseData.meta || {}),
+        version: '3.0',
+        notebookId: bakedNotebookId || (baseData.meta && baseData.meta.notebookId) || undefined,
+        stateUpdatedAt: mergedState.stateUpdatedAt || getNowIso(),
+        masteredIds: Array.from(masteredSet),
+        srs: mergedState.srs,
+        todayStats,
+        dailyLog: mergedState.dailyLog,
+        noteMemory: mergedState.noteMemory,
+        kbMemory: mergedState.kbMemory,
+        studyPlan: mergedState.studyPlan,
+        uiMemory: mergedState.uiMemory,
+        deletedCustomWords: mergedState.deletedCustomWords
+      },
+      modules: baseData.modules,
+      notes: mergedNotes,
+      knowledge: mergedKb,
+      packs: mergedPacks,
+      masteredSet,
+      srs: mergedState.srs,
+      todayStats,
+      dailyLog: mergedState.dailyLog,
+      noteMemory: mergedState.noteMemory,
+      kbMemory: mergedState.kbMemory,
+      studyPlan: mergedState.studyPlan,
+      uiMemory: mergedState.uiMemory
+    };
+  }
+
+  // =========================================================================
+  // 6-Tier Adaptive SRS + Minimal Note/KB Memory Helpers
+  // =========================================================================
+  function setSrsRating(mod, word, meaning, ratingChoice, trackProgress, explicitCorrect, typoStr) {
+    const merged = getMergedData();
+    if (localState.srs === null) localState.srs = { ...merged.srs };
+    const key = srsKey(mod, word);
+    const prev = localState.srs[key] || {};
+    const prevLv = Number(prev.level) || 0;
+    const today = getTodayIso();
+
+    let nextLevel = 1;
+    if (ratingChoice === 1) nextLevel = 1;
+    else if (ratingChoice === 2) nextLevel = 2;
+    else if (ratingChoice >= 3) nextLevel = prevLv >= 3 ? Math.min(6, prevLv + 1) : 3;
+
+    const nextStreak = nextLevel >= 3 ? (Number(prev.streak) || 0) + 1 : 0;
+    const nextWrong = nextLevel === 1 ? (Number(prev.wrong) || 0) + 1 : (Number(prev.wrong) || 0);
+    const baseInterval = SRS_INTERVALS[nextLevel] !== undefined ? SRS_INTERVALS[nextLevel] : 4;
+    let dueDate = addDaysIso(today, baseInterval);
+
+    if (typeof applySelectivePreExamClamp === 'function') {
+      dueDate = applySelectivePreExamClamp(dueDate, nextLevel, nextWrong, nextStreak, merged.studyPlan);
+    }
+
+    const recentTypos = Array.isArray(prev.recentTypos) ? [...prev.recentTypos] : [];
+    if (typoStr && String(typoStr).trim() && String(typoStr).trim().toLowerCase() !== String(word || '').trim().toLowerCase()) {
+      const cleanT = String(typoStr).trim();
+      const idx = recentTypos.indexOf(cleanT);
+      if (idx >= 0) recentTypos.splice(idx, 1);
+      recentTypos.unshift(cleanT);
+    }
+
+    const rec = {
+      level: nextLevel,
+      due: dueDate,
+      streak: nextStreak,
+      wrong: nextWrong,
+      mod,
+      w: word,
+      updated: today,
+      updatedAt: getNowIso()
+    };
+    const finalM = meaning || prev.m || '';
+    if (finalM && !packMeaningIndex.has(key)) rec.m = finalM;
+    if (recentTypos.length) rec.recentTypos = recentTypos.slice(0, 3);
+
+    localState.srs[key] = rec;
+    if (trackProgress) {
+      const isOk = explicitCorrect !== undefined && explicitCorrect !== null ? Boolean(explicitCorrect) : nextLevel >= 2;
+      recordTodayActivity(isOk, mod, 0.5, { vocabDone: true });
+    } else {
+      markDirty();
+    }
+    return rec;
+  }
+
+  function getDueSrsList(data, modFilter) {
+    const today = getTodayIso();
+    const list = [];
+    Object.keys(data.srs || {}).forEach(key => {
+      const entry = data.srs[key];
+      if (!entry || !entry.w) return;
+      if (modFilter && entry.mod !== modFilter) return;
+      if (entry.level === 1 || !entry.due || entry.due <= today) {
+        list.push({
+          ...entry,
+          m: getWordMeaning(entry.mod, entry.w, entry)
+        });
+      }
+    });
+    list.sort((a, b) => {
+      if ((a.level || 1) !== (b.level || 1)) return (a.level || 1) - (b.level || 1);
+      if ((b.wrong || 0) !== (a.wrong || 0)) return (b.wrong || 0) - (a.wrong || 0);
+      return String(a.due || '').localeCompare(String(b.due || ''));
+    });
+    return list;
+  }
+
+  function updateNoteMemory(noteId, patch, syncMastery) {
+    if (!noteId) return null;
+    const merged = getMergedData();
+    if (!localState.noteMemory) localState.noteMemory = { ...merged.noteMemory };
+    const prev = normalizeNoteMemoryEntry(localState.noteMemory[noteId]) || {};
+    const today = getTodayIso();
+    const next = normalizeNoteMemoryEntry({
+      ...prev,
+      ...(patch || {}),
+      lastReviewed: (patch && patch.lastReviewed) || today,
+      updatedAt: getNowIso()
+    });
+    localState.noteMemory[noteId] = next;
+    if (syncMastery === true) {
+      const mSet = new Set(merged.masteredSet);
+      mSet.add(noteId);
+      localState.masteredIds = Array.from(mSet);
+    } else if (syncMastery === false) {
+      const mSet = new Set(merged.masteredSet);
+      mSet.delete(noteId);
+      localState.masteredIds = Array.from(mSet);
+    }
+    markDirty();
+    return next;
+  }
+
+  // Minimal bounded attempt recorder: keeps ONLY bestScore + latest 1 attempt + reviewCount
+  function recordNoteAttempt(noteId, attemptObj, opts) {
+    if (!noteId) return null;
+    const merged = getMergedData();
+    const prev = (merged.noteMemory && merged.noteMemory[noteId]) || {};
+    const options = opts || {};
+    const today = getTodayIso();
+    const now = getNowIso();
+    const reviewCount = (Number(prev.reviewCount) || 0) + 1;
+
+    const rawScore = options.score !== undefined
+      ? Number(options.score)
+      : (attemptObj && attemptObj.score !== undefined
+        ? Number(attemptObj.score)
+        : (attemptObj && attemptObj.accuracy !== undefined ? Number(attemptObj.accuracy) : null));
+
+    let bestScore = typeof prev.bestScore === 'number' ? prev.bestScore : undefined;
+    if (rawScore !== null && !isNaN(rawScore)) {
+      bestScore = bestScore === undefined ? rawScore : Math.max(bestScore, rawScore);
+    }
+
+    const patch = {
+      reviewCount,
+      lastReviewed: today,
+      lastAttempt: { ts: now, date: today, ...(attemptObj || {}) }
+    };
+    if (bestScore !== undefined) patch.bestScore = bestScore;
+    if (options.level !== undefined) patch.level = options.level;
+    if (options.nextDue !== undefined) patch.nextDue = options.nextDue;
+    return updateNoteMemory(noteId, patch, options.syncMastery);
+  }
+
+  function saveExaminerFeedback(topicKey, feedbackObj) {
+    if (!topicKey || !feedbackObj) return null;
+    return updateNoteMemory(topicKey, {
+      examinerFeedback: {
+        ...feedbackObj,
+        updatedAt: getNowIso()
+      }
+    });
+  }
+
+  // Backward-compatible alias
+  function saveSpeakingFeedback(topicId, feedbackObj) {
+    return saveExaminerFeedback(topicId, feedbackObj);
+  }
+
+  function getExaminerFeedback(data, topicKey) {
+    if (!topicKey) return null;
+    const nm = (data && data.noteMemory) || (getMergedData().noteMemory) || {};
+    return (nm[topicKey] && nm[topicKey].examinerFeedback) ? nm[topicKey].examinerFeedback : null;
+  }
+
+  function updateKbMemory(kbId, patch) {
+    if (!kbId) return;
+    const merged = getMergedData();
+    if (!localState.kbMemory) localState.kbMemory = { ...merged.kbMemory };
+    const prev = localState.kbMemory[kbId] || {};
+    localState.kbMemory[kbId] = {
+      ...prev,
+      ...patch,
+      reviewedCount: (Number(prev.reviewedCount) || 0) + (patch && patch._incReview ? 1 : 0),
+      lastReviewed: getTodayIso(),
+      updatedAt: getNowIso()
+    };
+    delete localState.kbMemory[kbId]._incReview;
+    markDirty();
+  }
+
+  // =========================================================================
+  // IndexedDB Speaking Audio Helper (Strict Per-Topic Latest-Only + 20-Topic LRU Cap)
+  // =========================================================================
+  const SPEAKING_AUDIO_LRU_CAP = 20;
+  const speakingAudioDb = (function createSpeakingAudioDb() {
+    const DB_NAME = `ielts_folio_audio_v1_${profileKey}`;
+    const STORE = 'recordings';
+    let dbPromise = null;
+
+    function openDb() {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise(resolve => {
+        try {
+          if (typeof indexedDB === 'undefined') { resolve(null); return; }
+          const req = indexedDB.open(DB_NAME, 1);
+          req.onupgradeneeded = () => {
+            try {
+              const db = req.result;
+              if (!db.objectStoreNames.contains(STORE)) {
+                db.createObjectStore(STORE, { keyPath: 'topicId' });
+              }
+            } catch (e) {}
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch (e) {
+          resolve(null);
+        }
+      });
+      return dbPromise;
+    }
+
+    function enforceLruCap(db) {
+      return new Promise(resolve => {
+        try {
+          const tx = db.transaction(STORE, 'readwrite');
+          const st = tx.objectStore(STORE);
+          const entries = [];
+          const cursorReq = st.openCursor();
+          cursorReq.onsuccess = ev => {
+            const cursor = ev.target.result;
+            if (cursor) {
+              const v = cursor.value || {};
+              const ts = Number(v.lruTs) || Date.parse(v.updatedAt || '') || 0;
+              entries.push({ key: cursor.key, ts });
+              cursor.continue();
+            } else {
+              if (entries.length > SPEAKING_AUDIO_LRU_CAP) {
+                entries.sort((a, b) => a.ts - b.ts);
+                const toDrop = entries.slice(0, entries.length - SPEAKING_AUDIO_LRU_CAP);
+                toDrop.forEach(item => {
+                  try { st.delete(item.key); } catch (e) {}
+                });
+              }
+            }
+          };
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (e) {
+          resolve(false);
+        }
+      });
+    }
+
+    async function saveLatest(topicKey, blob, durationSec) {
+      if (!topicKey || !blob) return false;
+      try {
+        const db = await openDb();
+        if (!db) return false;
+        const ok = await new Promise(resolve => {
+          try {
+            const tx = db.transaction(STORE, 'readwrite');
+            const st = tx.objectStore(STORE);
+            st.put({
+              topicId: String(topicKey),
+              topicKey: String(topicKey),
+              blob,
+              mimeType: blob.type || 'audio/webm',
+              duration: Number(durationSec) || 0,
+              updatedAt: getNowIso(),
+              lruTs: Date.now()
+            });
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch (e) {
+            resolve(false);
+          }
+        });
+        if (ok) await enforceLruCap(db);
+        return ok;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    async function loadLatest(topicKey) {
+      if (!topicKey) return null;
+      try {
+        const db = await openDb();
+        if (!db) return null;
+        return await new Promise(resolve => {
+          try {
+            const tx = db.transaction(STORE, 'readonly');
+            const req = tx.objectStore(STORE).get(String(topicKey));
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => resolve(null);
+          } catch (e) {
+            resolve(null);
+          }
+        });
+      } catch (e) {
+        return null;
+      }
+    }
+
+    async function deleteLatest(topicKey) {
+      if (!topicKey) return false;
+      try {
+        const db = await openDb();
+        if (!db) return false;
+        return await new Promise(resolve => {
+          try {
+            const tx = db.transaction(STORE, 'readwrite');
+            tx.objectStore(STORE).delete(String(topicKey));
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch (e) {
+            resolve(false);
+          }
+        });
+      } catch (e) {
+        return false;
+      }
+    }
+
+    return { saveLatest, loadLatest, deleteLatest };
+  })();
+
+  function saveTopicAudio(topicKey, blob, durationSec) {
+    return speakingAudioDb.saveLatest(topicKey, blob, durationSec);
+  }
+  function loadTopicAudio(topicKey) {
+    return speakingAudioDb.loadLatest(topicKey);
+  }
+  function deleteTopicAudio(topicKey) {
+    return speakingAudioDb.deleteLatest(topicKey);
+  }
+
+  // =========================================================================
+  // Standalone Offline HTML Export (v3-tuple Packs + Compact SRS) & JSON Backup
+  // =========================================================================
+  function exportStandaloneHtml(payload, filename, toastMsg) {
+    const clone = document.documentElement.cloneNode(true);
+    ['sidebar-nav', 'sidebar-countdown', 'stats-box', 'content-area', 'exam-stage-root', 'module-title', 'module-desc', 'paste-preview-box'].forEach(cid => {
+      const el = clone.querySelector('#' + cid);
+      if (el) el.innerHTML = '';
+    });
+    const examRoot = clone.querySelector('#exam-stage-root');
+    if (examRoot) examRoot.style.display = 'none';
+    const contentArea = clone.querySelector('#content-area');
+    if (contentArea) contentArea.style.display = 'block';
+
+    ['add-modal', 'paste-modal', 'quick-word-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal'].forEach(mid => {
+      const m = clone.querySelector('#' + mid);
+      if (m) m.classList.remove('open');
+    });
+    const shell = clone.querySelector('#app-shell');
+    if (shell) {
+      shell.classList.remove('is-exam-mode');
+      shell.setAttribute('data-sidebar', 'expanded');
+    }
+    const cloneBody = clone.querySelector('body');
+    if (cloneBody) cloneBody.classList.remove('sidebar-is-hidden');
+    const sb = clone.querySelector('#app-sidebar');
+    if (sb) sb.classList.remove('mobile-open');
+
+    ['hl-popover', 'quota-banner', 'persistent-audio-dock', 'local-audio-badge'].forEach(hid => {
+      const el = clone.querySelector('#' + hid);
+      if (el) el.style.display = 'none';
+    });
+
+    const blankBtn = clone.querySelector('#btn-export-blank');
+    if (blankBtn) {
+      if (payload.meta && payload.meta.profile === 'demo') {
+        blankBtn.classList.add('btn-accent-soft');
+        blankBtn.classList.remove('btn-sm');
+        blankBtn.textContent = '下载空白个人离线本';
+      } else {
+        blankBtn.classList.remove('btn-accent-soft');
+        blankBtn.classList.add('btn-sm');
+        blankBtn.textContent = '新建空白个人离线本';
+      }
+    }
+    const bannerEl = clone.querySelector('#demo-banner');
+    if (bannerEl) bannerEl.style.display = (payload.meta && payload.meta.profile === 'demo') ? 'flex' : 'none';
+    const badgeEl = clone.querySelector('#profile-badge');
+    if (badgeEl) badgeEl.textContent = (payload.meta && payload.meta.profile === 'demo') ? 'Demo 演示' : '离线版';
+    const dirtyEl = clone.querySelector('#dirty-badge');
+    if (dirtyEl) dirtyEl.style.display = 'none';
+    const miniDirty = clone.querySelector('#mini-dirty-dot');
+    if (miniDirty) miniDirty.style.display = 'none';
+    const expBtn = clone.querySelector('#btn-export-html');
+    if (expBtn) expBtn.classList.remove('has-dirty');
+
+    const toastEl = clone.querySelector('#toast');
+    if (toastEl) { toastEl.classList.remove('show'); toastEl.textContent = ''; }
+    const compEl = clone.querySelector('#compact-toggle');
+    if (compEl) compEl.classList.remove('active');
+    const compTxt = clone.querySelector('#compact-toggle-text');
+    if (compTxt) compTxt.textContent = '紧凑目录：关';
+    const revEl = clone.querySelector('#reviews-toggle');
+    if (revEl) revEl.classList.remove('active');
+    const revTxt = clone.querySelector('#reviews-toggle-text');
+    if (revTxt) revTxt.textContent = '展开全部纠错：关';
+    const qEl = clone.querySelector('#quiz-toggle');
+    if (qEl) qEl.classList.remove('active');
+    const qTxt = clone.querySelector('#quiz-toggle-text');
+    if (qTxt) qTxt.textContent = '👁 藏答案速刷：关';
+    const searchEl = clone.querySelector('#search-input');
+    if (searchEl) searchEl.setAttribute('value', '');
+
+    clone.querySelectorAll('#sub-tab-pills .sub-tab-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.view === 'notes');
+    });
+
+    // Re-encode packs into compact v3-tuple and SRS into compact tuples
+    const compactPayload = {
+      ...payload,
+      meta: {
+        ...(payload.meta || {}),
+        version: '3.0',
+        srs: compactSrsMap(payload.meta && payload.meta.srs)
+      },
+      packs: compressPacksForExport(payload.packs || [])
+    };
+    delete compactPayload.meta.examHistory;
+    delete compactPayload.meta.speakingFeedback;
+
+    const totalPackItems = (payload.packs || []).reduce((acc, p) => acc + (p && p.items ? p.items.length : 0), 0);
+    const jsonStr = totalPackItems > 200
+      ? JSON.stringify(compactPayload)
+      : JSON.stringify(compactPayload, null, 2);
+
+    const dataScript = clone.querySelector('#ielts-data-store');
+    if (dataScript) {
+      dataScript.textContent = '\n' + jsonStr.replace(/<\/script>/gi, '<\\/script>') + '\n';
+    }
+
+    const blob = new Blob(['<!DOCTYPE html>\n' + clone.outerHTML], { type: 'text/html;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (typeof showToast === 'function' && toastMsg) showToast(toastMsg);
+  }
+
+  function exportCurrentHtml() {
+    const merged = getMergedData();
+    const today = getTodayIso();
+    const cleanPayload = {
+      meta: {
+        version: '3.0',
+        profile: merged.meta.profile || 'personal',
+        notebookId: merged.meta.notebookId || generateNotebookId(),
+        lastUpdated: today,
+        stateUpdatedAt: getNowIso(),
+        defaultTheme: document.documentElement.getAttribute('data-style') || 'botanical',
+        masteredIds: merged.meta.masteredIds,
+        srs: merged.srs,
+        todayStats: merged.todayStats,
+        dailyLog: merged.dailyLog,
+        noteMemory: merged.noteMemory,
+        kbMemory: merged.kbMemory,
+        studyPlan: merged.studyPlan,
+        uiMemory: merged.uiMemory,
+        deletedCustomWords: merged.meta.deletedCustomWords || []
+      },
+      modules: merged.modules,
+      notes: merged.notes,
+      knowledge: merged.knowledge,
+      packs: merged.packs
+    };
+    exportStandaloneHtml(cleanPayload, `ielts-folio-${today}.html`, '已导出最新精简版单文件离线 HTML（含压缩词库、SRS 与学习记忆）');
+    localState.dirty = false;
+    saveLocalState();
+    updateDirtyBadge();
+  }
+
+  function downloadBlankFolio() {
+    const today = getTodayIso();
+    const freshId = generateNotebookId();
+    const blankPayload = {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: freshId,
+        lastUpdated: today,
+        stateUpdatedAt: getNowIso(),
+        defaultTheme: document.documentElement.getAttribute('data-style') || 'botanical',
+        masteredIds: [],
+        srs: {},
+        todayStats: null,
+        dailyLog: {},
+        noteMemory: {},
+        kbMemory: {},
+        studyPlan: null,
+        uiMemory: {},
+        deletedCustomWords: []
+      },
+      modules: baseData.modules,
+      notes: [],
+      knowledge: [],
+      packs: []
+    };
+    exportStandaloneHtml(blankPayload, 'ielts-folio-personal.html', '已下载全新空白个人离线本（独立 notebookId），双击即可开始记录');
+  }
+
+  function exportBackupJson() {
+    const merged = getMergedData();
+    const cleanMeta = {
+      ...merged.meta,
+      version: '3.0',
+      stateUpdatedAt: getNowIso(),
+      srs: compactSrsMap(merged.srs)
+    };
+    delete cleanMeta.examHistory;
+    delete cleanMeta.speakingFeedback;
+    const payload = {
+      meta: cleanMeta,
+      modules: merged.modules,
+      notes: merged.notes,
+      knowledge: merged.knowledge,
+      packs: merged.packs
+    };
+    const totalPackItems = (merged.packs || []).reduce((acc, p) => acc + (p && p.items ? p.items.length : 0), 0);
+    const jsonStr = totalPackItems > 400 ? JSON.stringify(payload) : JSON.stringify(payload, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ielts-folio-backup-${getTodayIso()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (typeof showToast === 'function') showToast('已导出精简版 JSON 备份');
+  }
+
+  function importBackupJsonFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const imported = JSON.parse(reader.result);
+        if (!imported || typeof imported !== 'object' || !Array.isArray(imported.notes)) {
+          throw new Error('invalid');
+        }
+
+        const baseMap = new Map((baseData.notes || []).map(n => [n.id, n]));
+        const impIds = new Set(imported.notes.map(n => n.id));
+        localState.addedNotes = imported.notes.filter(n => !baseMap.has(n.id));
+        localState.editedNotes = {};
+        imported.notes.forEach(n => {
+          if (baseMap.has(n.id) && JSON.stringify(baseMap.get(n.id)) !== JSON.stringify(n)) {
+            localState.editedNotes[n.id] = n;
+          }
+        });
+        localState.deletedNoteIds = (baseData.notes || []).filter(n => !impIds.has(n.id)).map(n => n.id);
+
+        if (Array.isArray(imported.knowledge)) {
+          const baseKbMap = new Map((baseData.knowledge || []).map(k => [k.id, JSON.stringify(k)]));
+          localState.addedKnowledge = imported.knowledge.filter(k => baseKbMap.get(k.id) !== JSON.stringify(k));
+        }
+
+        // Preserve packs cleanly (expand any v3-tuple packs, keep custom packs separated)
+        if (Array.isArray(imported.packs) && imported.packs.length > 0) {
+          const expandedPacks = expandPacks(imported.packs);
+          const nonCustom = [];
+          const extractedCustom = [];
+          expandedPacks.forEach(pk => {
+            if (!pk) return;
+            if (String(pk.id || '').endsWith('-CUSTOM') && Array.isArray(pk.items)) {
+              pk.items.forEach(it => extractedCustom.push({
+                mod: pk.module,
+                tier: it.t || pk.tier || 'T1',
+                w: it.w,
+                m: it.m,
+                k: it.k || 'word',
+                f: it.f || '',
+                src: it.src || '极速录词',
+                tip: it.tip || ''
+              }));
+            } else {
+              nonCustom.push(pk);
+            }
+          });
+          if (nonCustom.length > 0) {
+            localState.importedPacks = nonCustom;
+            rebuildPackMeaningIndex(nonCustom);
+          }
+          if (extractedCustom.length) localState.customWords = extractedCustom;
+        }
+
+        const im = (imported.meta && typeof imported.meta === 'object') ? imported.meta : {};
+        const imTs = String(im.stateUpdatedAt || im.lastUpdated || getNowIso());
+        if (Array.isArray(im.masteredIds)) localState.masteredIds = im.masteredIds;
+        if (im.srs && typeof im.srs === 'object') localState.srs = expandSrsMap(im.srs, imTs);
+        if (im.todayStats && typeof im.todayStats === 'object') localState.todayStats = im.todayStats;
+        if (im.dailyLog && typeof im.dailyLog === 'object') localState.dailyLog = mergeDailyLogMaps(null, im.dailyLog);
+        if (im.noteMemory || im.speakingFeedback) {
+          localState.noteMemory = migrateLegacySpeakingFeedbackIntoNoteMemory(im.noteMemory, im.speakingFeedback);
+        }
+        if (im.kbMemory && typeof im.kbMemory === 'object') localState.kbMemory = im.kbMemory;
+        if (im.studyPlan && typeof im.studyPlan === 'object') localState.studyPlan = im.studyPlan;
+        if (im.uiMemory && typeof im.uiMemory === 'object') {
+          localState.uiMemory = { ...(localState.uiMemory || {}), ...im.uiMemory };
+        }
+        if (Array.isArray(im.deletedCustomWords)) localState.deletedCustomWords = im.deletedCustomWords;
+
+        markDirty();
+        if (typeof renderAll === 'function') renderAll();
+        if (typeof showToast === 'function') showToast('JSON 导入成功（完整保留分级词库、笔记、压缩 SRS 与记忆）');
+      } catch (err) {
+        if (typeof showToast === 'function') showToast('导入失败：JSON 格式不正确或缺少 notes 数组');
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+  }

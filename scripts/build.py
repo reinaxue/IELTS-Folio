@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
-"""Build a standalone, zero-external-URL offline HTML file for IELTS Folio.
+"""Build a standalone, zero-external-URL offline HTML file for IELTS Folio V3.
 
 Pure Python 3 standard library only (zero third-party dependencies).
+
+Features:
+    - Lossless columnar tuple compression (`itemsFormat: "v3-tuple"`) for embedded HTML `packs`
+      while keeping on-disk `data/<profile>/*.json` untouched.
+    - Pure-Python safe CSS comment/whitespace minifier and lexically sound JS comment/leading-
+      whitespace trimmer (preserves string literals, template literals, and regex literals).
+    - Single-source prompt spec injection (`prompts/prompts_spec.json` -> `{{PROMPT_SPEC_JSON}}`)
+      and `--sync-prompts` generator for all 6 `prompts/*.md` + `prompts/IMPORT-CONTRACT.md`.
 
 Usage:
     python scripts/build.py --profile demo
     python scripts/build.py --profile personal
     python scripts/build.py --profile demo --out dist/demo/index.html
+    python scripts/build.py --sync-prompts
 """
 
 from __future__ import annotations
@@ -23,6 +32,7 @@ from typing import Any
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
 SRC_DIR = ROOT_DIR / "src"
+PROMPTS_DIR = ROOT_DIR / "prompts"
 
 if __package__:
     from . import validate as validate_mod
@@ -46,11 +56,954 @@ CLOSE_SCRIPT_RE = re.compile(r"</(script)", re.IGNORECASE)
 REQUIRED_PLACEHOLDERS = ("{{TITLE}}", "{{STYLES}}", "{{DATA_JSON}}", "{{SCRIPT}}")
 COMPACT_PACK_ITEM_THRESHOLD = 400
 
+# Keywords after which `/` begins a regex literal rather than a division operator.
+_JS_REGEX_PREV_KEYWORDS = frozenset(
+    {
+        "return",
+        "case",
+        "throw",
+        "in",
+        "instanceof",
+        "typeof",
+        "void",
+        "delete",
+        "new",
+        "do",
+        "else",
+        "of",
+        "yield",
+        "await",
+    }
+)
+
+# Keywords whose parenthesized header `kw (...)` can be followed directly by a regex literal.
+_JS_CONTROL_PAREN_KEYWORDS = frozenset({"if", "while", "for", "with"})
+
 
 def _read_source_text(path: Path) -> str:
     if not path.is_file():
         raise FileNotFoundError(f"Required source file not found: {path}")
     return path.read_text(encoding="utf-8")
+
+
+def _escape_script_close(text: str) -> str:
+    return CLOSE_SCRIPT_RE.sub(r"<\/\1", text)
+
+
+# =============================================================================
+# Lossless Pack Columnar Tuple Codec (`itemsFormat: "v3-tuple"`)
+# =============================================================================
+
+
+def compress_pack_v3_tuple(pack: dict[str, Any]) -> dict[str, Any]:
+    """Compress a single pack's `items` into compact `v3-tuple` rows without mutating input.
+
+    Tuple layout: `[w, m, k, f, tip, src, t]` with trailing `""` trimmed (min length 2).
+    Pack-level defaults (`defaultK`, `defaultF`, `defaultSrc`, or `srcPrefix`) factor out
+    repeated values across items for lossless structural compression in built HTML.
+    """
+    if not isinstance(pack, dict):
+        return pack
+    raw_items = pack.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        return dict(pack)
+    if pack.get("itemsFormat") == "v3-tuple":
+        return dict(pack)
+
+    out = {k: v for k, v in pack.items() if k != "items"}
+    out["itemsFormat"] = "v3-tuple"
+    pack_tier = str(pack.get("tier") or "")
+
+    k_set = {str(it.get("k") or "") for it in raw_items if isinstance(it, dict)}
+    f_set = {str(it.get("f") or "") for it in raw_items if isinstance(it, dict)}
+    srcs = [str(it.get("src") or "") for it in raw_items if isinstance(it, dict)]
+    src_set = set(srcs)
+
+    default_k = next(iter(k_set)) if len(k_set) == 1 and next(iter(k_set)) else ""
+    default_f = next(iter(f_set)) if len(f_set) == 1 and next(iter(f_set)) else ""
+    default_src = next(iter(src_set)) if len(src_set) == 1 and next(iter(src_set)) else ""
+
+    src_prefix = ""
+    if not default_src and srcs and all("#" in s for s in srcs):
+        prefixes = {s.split("#", 1)[0] + "#" for s in srcs}
+        if len(prefixes) == 1:
+            candidate = next(iter(prefixes))
+            if len(candidate) >= 3:
+                src_prefix = candidate
+
+    if default_k:
+        out["defaultK"] = default_k
+    if default_f:
+        out["defaultF"] = default_f
+    if default_src:
+        out["defaultSrc"] = default_src
+    elif src_prefix:
+        out["srcPrefix"] = src_prefix
+
+    encoded_rows: list[list[str]] = []
+    raw_src_suffixes: list[str] = []
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        raw_src = str(it.get("src") or "")
+        if default_src and raw_src == default_src:
+            raw_src_suffixes.append("")
+        elif src_prefix and raw_src.startswith(src_prefix):
+            raw_src_suffixes.append(raw_src[len(src_prefix) :])
+        else:
+            raw_src_suffixes.append(raw_src)
+
+    use_src_cols = (
+        not default_src
+        and any(raw_src_suffixes)
+        and all("," not in s for s in raw_src_suffixes)
+    )
+    if use_src_cols:
+        out["srcCols"] = ",".join(raw_src_suffixes)
+
+    src_idx = 0
+    for it in raw_items:
+        if not isinstance(it, dict):
+            continue
+        w = str(it.get("w") or "")
+        m = str(it.get("m") or "")
+
+        raw_k = str(it.get("k") or "")
+        if default_k and raw_k == default_k:
+            k_slot = ""
+        elif raw_k == "phrase":
+            k_slot = "p"
+        elif raw_k == "word":
+            k_slot = "w"
+        else:
+            k_slot = raw_k
+
+        raw_f = str(it.get("f") or "")
+        f_slot = "" if (default_f and raw_f == default_f) else raw_f
+
+        tip_slot = str(it.get("tip") or "")
+        src_slot = "" if use_src_cols else raw_src_suffixes[src_idx]
+        src_idx += 1
+
+        raw_t = str(it.get("t") or "")
+        t_slot = "" if (pack_tier and raw_t == pack_tier) else raw_t
+
+        row = [w, m, k_slot, f_slot, tip_slot, src_slot, t_slot]
+        while len(row) > 2 and row[-1] == "":
+            row.pop()
+        encoded_rows.append(row)
+
+    out["items"] = encoded_rows
+    return out
+
+
+def expand_pack_v3_tuple(pack: dict[str, Any]) -> dict[str, Any]:
+    """Losslessly expand a `v3-tuple` pack back into standard object items."""
+    if not isinstance(pack, dict) or pack.get("itemsFormat") != "v3-tuple":
+        return dict(pack) if isinstance(pack, dict) else pack
+
+    default_k = str(pack.get("defaultK") or "")
+    default_f = str(pack.get("defaultF") or "")
+    default_src = str(pack.get("defaultSrc") or "")
+    src_prefix = str(pack.get("srcPrefix") or "")
+    src_cols = pack["srcCols"].split(",") if isinstance(pack.get("srcCols"), str) else None
+    default_t = str(pack.get("tier") or "T1")
+
+    expanded: list[dict[str, Any]] = []
+    for idx, row in enumerate(pack.get("items") or []):
+        if isinstance(row, dict):
+            expanded.append(dict(row))
+            continue
+        if not isinstance(row, list) or len(row) < 2:
+            continue
+        w = str(row[0] or "")
+        m = str(row[1] or "")
+        rk = str(row[2]) if len(row) > 2 and row[2] is not None else ""
+        if rk == "p":
+            k = "phrase"
+        elif rk == "w":
+            k = "word"
+        elif rk:
+            k = rk
+        elif default_k:
+            k = default_k
+        else:
+            k = "phrase" if " " in w else "word"
+
+        rf = str(row[3]) if len(row) > 3 and row[3] is not None else ""
+        f = rf if rf != "" else default_f
+
+        tip = str(row[4]) if len(row) > 4 and row[4] is not None else ""
+
+        rsrc = str(row[5]) if len(row) > 5 and row[5] not in (None, "") else ""
+        if not rsrc and src_cols is not None and idx < len(src_cols):
+            rsrc = src_cols[idx]
+        if rsrc:
+            src = (src_prefix + rsrc) if src_prefix else rsrc
+        else:
+            src = default_src
+
+        rt = str(row[6]) if len(row) > 6 and row[6] is not None else ""
+        t = rt if rt else default_t
+
+        item: dict[str, Any] = {"w": w, "m": m, "k": k, "t": t}
+        if f:
+            item["f"] = f
+        if src:
+            item["src"] = src
+        if tip:
+            item["tip"] = tip
+        expanded.append(item)
+
+    out = {
+        k: v
+        for k, v in pack.items()
+        if k not in ("items", "itemsFormat", "defaultK", "defaultF", "defaultSrc", "srcPrefix", "srcCols")
+    }
+    out["items"] = expanded
+    return out
+
+
+def compress_payload_for_html(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return a shallow-cloned payload whose `packs` are compressed into `v3-tuple` format."""
+    packs = payload.get("packs")
+    if not isinstance(packs, list) or not packs:
+        return payload
+    compressed_packs = [compress_pack_v3_tuple(p) for p in packs]
+    out = dict(payload)
+    out["packs"] = compressed_packs
+    return out
+
+
+# =============================================================================
+# Pure-Python Safe CSS Minifier & Safe JS Comment / Leading-Whitespace Trimmer
+# =============================================================================
+
+
+def minify_css(css: str) -> str:
+    """Safely strip CSS comments and redundant whitespace while preserving strings, url(), and calc().
+
+    Conservative rules guarantee zero selector or calc() corruption:
+    - Preserves string literals ("...", '...') and url(...) verbatim.
+    - Strips /* ... */ block comments.
+    - Collapses runs of whitespace to single spaces.
+    - Removes spaces adjacent to `{`, `}`, `;`, `,`, and spaces immediately after `:` inside blocks.
+    - Never removes spaces around `+`, `-`, `*`, `/` or before `:` (preserving descendant `:hover`).
+    """
+    n = len(css)
+    i = 0
+    out: list[str] = []
+    brace_depth = 0
+    pending_space = False
+
+    while i < n:
+        ch = css[i]
+
+        # 1. Strip /* ... */ block comments
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            if end == -1:
+                break
+            i = end + 2
+            continue
+
+        # 2. Preserve quoted strings verbatim
+        if ch in ('"', "'"):
+            if pending_space and out and out[-1] not in ("{", "}", ";", ",", ":", "("):
+                out.append(" ")
+            pending_space = False
+            quote = ch
+            start = i
+            i += 1
+            while i < n:
+                if css[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if css[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            out.append(css[start:i])
+            continue
+
+        # 3. Preserve url(...) verbatim
+        if ch in ("u", "U") and css[i : i + 4].lower() == "url(":
+            if pending_space and out and out[-1] not in ("{", "}", ";", ",", ":", "("):
+                out.append(" ")
+            pending_space = False
+            start = i
+            i += 4
+            while i < n and css[i] != ")":
+                if css[i] in ('"', "'"):
+                    q = css[i]
+                    i += 1
+                    while i < n:
+                        if css[i] == "\\" and i + 1 < n:
+                            i += 2
+                            continue
+                        if css[i] == q:
+                            i += 1
+                            break
+                        i += 1
+                else:
+                    i += 1
+            if i < n and css[i] == ")":
+                i += 1
+            out.append(css[start:i])
+            continue
+
+        # 4. Collapse whitespace runs
+        if ch in " \t\r\n\f":
+            pending_space = True
+            i += 1
+            continue
+
+        # 5. Structural punctuation
+        if ch == "{":
+            pending_space = False
+            brace_depth += 1
+            out.append("{")
+            i += 1
+            continue
+        if ch == "}":
+            pending_space = False
+            if out and out[-1] == ";":
+                out.pop()
+            brace_depth = max(0, brace_depth - 1)
+            out.append("}")
+            i += 1
+            continue
+        if ch in (";", ","):
+            pending_space = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ":" and brace_depth > 0:
+            # Inside declaration block: preserve space BEFORE ':' (rare descendant selector in nested CSS),
+            # but strip space AFTER ':' on next token via out[-1] check below.
+            if pending_space and out and out[-1] not in ("{", "}", ";", ",", ":"):
+                # In standard CSS declarations (`color: red`), drop space before `:` too only if
+                # previous char looks like property name? Safer: check if inside @media or declaration.
+                # Keep space before `:` if not sure? Wait: inside @media (...) `(max-width: 720px)` has no space before `:`.
+                # Dropping space before `:` ONLY when brace_depth > 0 could hurt nested CSS selectors,
+                # so keeping `pending_space` before `:` untouched when present is 100% safe and costs ~0 bytes.
+                out.append(" ")
+            pending_space = False
+            out.append(":")
+            i += 1
+            continue
+
+        if pending_space and out:
+            prev = out[-1]
+            if prev not in ("{", "}", ";", ",", "(") and not (prev == ":" and brace_depth > 0):
+                out.append(" ")
+        pending_space = False
+        out.append(ch)
+        i += 1
+
+    return "".join(out).strip()
+
+
+def _is_js_ident_start(ch: str) -> bool:
+    return ch.isalpha() or ch in ("_", "$")
+
+
+def _is_js_ident_part(ch: str) -> bool:
+    return ch.isalnum() or ch in ("_", "$")
+
+
+def _js_needs_space(prev_tok: str, next_tok: str) -> bool:
+    if not prev_tok or not next_tok:
+        return False
+    p_last = prev_tok[-1]
+    n_first = next_tok[0]
+    if _is_js_ident_part(p_last) and _is_js_ident_part(n_first):
+        return True
+    if p_last == "+" and n_first == "+":
+        return True
+    if p_last == "-" and n_first == "-":
+        return True
+    if p_last == "/" and n_first in ("/", "*"):
+        return True
+    if p_last.isdigit() and n_first == ".":
+        return True
+    return False
+
+
+_HTML_BLOCK_TAG_RE = re.compile(
+    r">\n(<(?:div|section|header|footer|main|aside|nav|table|thead|tbody|tr|td|th|ul|ol|li|"
+    r"form|label|select|option|h[1-6]|p|/div|/section|/header|/footer|/main|/aside|/nav|"
+    r"/table|/thead|/tbody|/tr|/td|/th|/ul|/ol|/li|/form|/label|/select|/option|/h[1-6]|/p)\b)"
+)
+
+
+def _trim_html_template_body(body: str) -> str:
+    """Safely trim multi-space indentation inside HTML template literal fragments (skipping <pre>/<textarea>)."""
+    if "<" not in body or ">" not in body:
+        return body
+    low = body.lower()
+    if "<pre" in low or "<textarea" in low:
+        return body
+    body = re.sub(r"\r?\n[ \t]{2,}", "\n", body)
+    body = _HTML_BLOCK_TAG_RE.sub(r">\1", body)
+    return body
+
+
+def minify_js_safe(js: str) -> str:
+    """Safely strip JS comments, blank lines, and redundant whitespace without breaking syntax.
+
+    Lexically aware of:
+    - Single-quoted and double-quoted string literals (`'...'`, `"..."`)
+    - Template literals with arbitrarily nested `${ ... }` expressions
+    - Regex literals (`/pattern/flags`, including `[...]` character classes and escapes) vs division `/`
+    - Preserves newlines everywhere Automatic Semicolon Insertion (ASI) could apply (only drops newlines
+      directly after `;`, `{`, `(`, `[`, `,` where ASI is syntactically impossible).
+    """
+    n = len(js)
+    i = 0
+    out: list[str] = []
+
+    tpl_brace_stack: list[int] = []
+    paren_is_control: list[bool] = []
+
+    can_start_regex = True
+    last_ident = ""
+    last_non_ws_char = ""
+    last_tok = ""
+    pending_space = False
+    pending_nl = False
+
+    def flush_sep(next_tok: str) -> None:
+        nonlocal pending_space, pending_nl
+        if pending_nl:
+            if last_tok in (";", "{", "(", "[", ",", "?", ":", "=", "&", "|"):
+                if _js_needs_space(last_tok, next_tok):
+                    out.append(" ")
+            elif out and out[-1] != "\n":
+                out.append("\n")
+        elif pending_space:
+            if _js_needs_space(last_tok, next_tok):
+                out.append(" ")
+        pending_space = False
+        pending_nl = False
+
+    def scan_template_body(pos: int) -> int:
+        """Copy template literal body starting after opening `` ` `` or closing `}` of `${...}`."""
+        nonlocal can_start_regex, last_ident, last_non_ws_char, last_tok, pending_space, pending_nl
+        start = pos
+        while pos < n:
+            c = js[pos]
+            if c == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if c == "`":
+                out.append(_trim_html_template_body(js[start:pos]) + "`")
+                pos += 1
+                can_start_regex = False
+                last_ident = ""
+                last_non_ws_char = "`"
+                last_tok = "`"
+                pending_space = False
+                pending_nl = False
+                return pos
+            if c == "$" and pos + 1 < n and js[pos + 1] == "{":
+                out.append(_trim_html_template_body(js[start:pos]) + "${")
+                pos += 2
+                tpl_brace_stack.append(0)
+                can_start_regex = True
+                last_ident = ""
+                last_non_ws_char = "{"
+                last_tok = "${"
+                pending_space = False
+                pending_nl = False
+                return pos
+            pos += 1
+        out.append(js[start:pos])
+        return pos
+
+    while i < n:
+        ch = js[i]
+
+        if ch == "\r":
+            i += 1
+            if i < n and js[i] == "\n":
+                i += 1
+            pending_nl = True
+            continue
+        if ch == "\n":
+            i += 1
+            pending_nl = True
+            continue
+
+        if ch in (" ", "\t"):
+            i += 1
+            pending_space = True
+            continue
+
+        # Line comment `// ...`
+        if ch == "/" and i + 1 < n and js[i + 1] == "/":
+            i += 2
+            while i < n and js[i] not in ("\r", "\n"):
+                i += 1
+            continue
+
+        # Block comment `/* ... */`
+        if ch == "/" and i + 1 < n and js[i + 1] == "*":
+            end = js.find("*/", i + 2)
+            if end == -1:
+                break
+            if "\n" in js[i + 2 : end] or "\r" in js[i + 2 : end]:
+                pending_nl = True
+            else:
+                pending_space = True
+            i = end + 2
+            continue
+
+        # String literal `'...'` or `"..."`
+        if ch in ('"', "'"):
+            quote = ch
+            start = i
+            i += 1
+            while i < n:
+                c = js[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == quote:
+                    i += 1
+                    break
+                i += 1
+            tok = js[start:i]
+            flush_sep(tok)
+            out.append(tok)
+            can_start_regex = False
+            last_ident = ""
+            last_non_ws_char = quote
+            last_tok = tok
+            continue
+
+        # Template literal `` `...` ``
+        if ch == "`":
+            flush_sep("`")
+            out.append("`")
+            i = scan_template_body(i + 1)
+            continue
+
+        # Regex literal `/pattern/flags` vs division `/`
+        if ch == "/" and can_start_regex:
+            start = i
+            i += 1
+            in_class = False
+            while i < n:
+                c = js[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                    i += 1
+                    continue
+                if c == "]":
+                    in_class = False
+                    i += 1
+                    continue
+                if c == "/" and not in_class:
+                    i += 1
+                    while i < n and js[i].isalpha():
+                        i += 1
+                    break
+                if c in ("\r", "\n"):
+                    break
+                i += 1
+            tok = js[start:i]
+            flush_sep(tok)
+            out.append(tok)
+            can_start_regex = False
+            last_ident = ""
+            last_non_ws_char = "/"
+            last_tok = tok
+            continue
+
+        # Closing brace `}`: check if it closes a template `${ ... }` expression
+        if ch == "}":
+            if tpl_brace_stack:
+                if tpl_brace_stack[-1] == 0:
+                    tpl_brace_stack.pop()
+                    pending_space = False
+                    pending_nl = False
+                    out.append("}")
+                    i = scan_template_body(i + 1)
+                    continue
+                else:
+                    tpl_brace_stack[-1] -= 1
+            flush_sep("}")
+            out.append("}")
+            i += 1
+            can_start_regex = True
+            last_ident = ""
+            last_non_ws_char = "}"
+            last_tok = "}"
+            continue
+
+        if ch == "{":
+            if tpl_brace_stack:
+                tpl_brace_stack[-1] += 1
+            flush_sep("{")
+            out.append("{")
+            i += 1
+            can_start_regex = True
+            last_ident = ""
+            last_non_ws_char = "{"
+            last_tok = "{"
+            continue
+
+        if ch == "(":
+            paren_is_control.append(last_ident in _JS_CONTROL_PAREN_KEYWORDS)
+            flush_sep("(")
+            out.append("(")
+            i += 1
+            can_start_regex = True
+            last_ident = ""
+            last_non_ws_char = "("
+            last_tok = "("
+            continue
+
+        if ch == ")":
+            was_ctrl = paren_is_control.pop() if paren_is_control else False
+            flush_sep(")")
+            out.append(")")
+            i += 1
+            can_start_regex = was_ctrl
+            last_ident = ""
+            last_non_ws_char = ")"
+            last_tok = ")"
+            continue
+
+        if _is_js_ident_start(ch):
+            start = i
+            i += 1
+            while i < n and _is_js_ident_part(js[i]):
+                i += 1
+            word = js[start:i]
+            flush_sep(word)
+            out.append(word)
+            if last_non_ws_char != "." and word in _JS_REGEX_PREV_KEYWORDS:
+                can_start_regex = True
+            else:
+                can_start_regex = False
+            last_ident = word if last_non_ws_char != "." else ""
+            last_non_ws_char = word[-1]
+            last_tok = word
+            continue
+
+        if ch.isdigit():
+            start = i
+            i += 1
+            while i < n and (js[i].isalnum() or js[i] in (".", "_")):
+                i += 1
+            num = js[start:i]
+            flush_sep(num)
+            out.append(num)
+            can_start_regex = False
+            last_ident = ""
+            last_non_ws_char = "0"
+            last_tok = num
+            continue
+
+        if ch in ("+", "-") and i + 1 < n and js[i + 1] == ch:
+            tok = ch + ch
+            flush_sep(tok)
+            out.append(tok)
+            i += 2
+            last_ident = ""
+            last_non_ws_char = ch
+            last_tok = tok
+            continue
+
+        flush_sep(ch)
+        out.append(ch)
+        i += 1
+        last_ident = ""
+        last_non_ws_char = ch
+        last_tok = ch
+        can_start_regex = ch not in ("]", ".")
+
+    return "".join(out).strip()
+
+
+def minify_html_shell(template_html: str) -> str:
+    """Safely strip HTML comments and indentation from static template shell (before injecting payloads)."""
+    # Strip <!-- ... --> comments
+    cleaned = re.sub(r"<!--[\s\S]*?-->", "", template_html)
+    # Trim leading/trailing whitespace per line while preserving placeholders & non-empty lines
+    lines = [line.strip() for line in cleaned.splitlines()]
+    return "\n".join(line for line in lines if line)
+
+
+# =============================================================================
+# Single-Source Prompts Spec (`prompts/prompts_spec.json`) & `--sync-prompts`
+# =============================================================================
+
+
+def load_prompt_spec(prompts_dir: Path | None = None) -> dict[str, Any] | None:
+    """Load `prompts/prompts_spec.json` if present."""
+    pdir = prompts_dir or PROMPTS_DIR
+    spec_path = pdir / "prompts_spec.json"
+    if not spec_path.is_file():
+        return None
+    return json.loads(spec_path.read_text(encoding="utf-8-sig"))
+
+
+def build_compact_prompt_spec(spec: dict[str, Any] | None) -> dict[str, Any]:
+    """Strip doc-only examples/prose so HTML receives only the lean runtime Prompt Studio spec."""
+    if not isinstance(spec, dict):
+        return {"version": "3.0", "base": {}, "templates": []}
+    return {
+        "version": spec.get("version", "3.0"),
+        "base": spec.get("base", {}),
+        "templates": spec.get("templates", []),
+    }
+
+
+def serialize_prompt_spec_json(spec: dict[str, Any] | None) -> str:
+    compact = build_compact_prompt_spec(spec)
+    raw = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    return _escape_script_close(raw)
+
+
+def _format_skeleton_pretty(skeleton_raw: str) -> str:
+    try:
+        parsed = json.loads(skeleton_raw)
+        return json.dumps(parsed, ensure_ascii=False, indent=2)
+    except Exception:
+        return skeleton_raw
+
+
+def _render_single_prompt_md(spec: dict[str, Any], tpl: dict[str, Any]) -> str:
+    """Render one human-readable `prompts/<file>.md` from `prompts_spec.json`."""
+    base = spec.get("base", {})
+    doc_only = spec.get("docOnly", {})
+    tid = tpl["id"]
+    title = doc_only.get("docTitles", {}).get(tid) or f"# {tpl.get('icon', '')} {tpl.get('name', tid)}"
+    intro = doc_only.get("docIntros", {}).get(tid) or tpl.get("summary", "")
+    cli_hint = doc_only.get("cliHints", {}).get(
+        tid, "python scripts/add_note.py --file incoming.json --profile personal --build"
+    )
+    fields = tpl.get("fields", {})
+    scenarios = tpl.get("scenarios", [])
+    pretty_skeleton = _format_skeleton_pretty(tpl.get("skeleton", "{}"))
+    example_obj = doc_only.get("examples", {}).get(tid)
+
+    lines: list[str] = [
+        title,
+        "",
+        "> **单一真源提示**：本文件由 `prompts/prompts_spec.json` 经 `python scripts/build.py --sync-prompts` 自动同步生成；修改提示词请编辑 `prompts/prompts_spec.json` 后重新同步。  ",
+        "> **适用工具**：ChatGPT、Gemini、Claude 等任意网页版 AI 对话工具，或直接在离线 HTML 内点击 **「🤖 AI 提示词工坊」** 一键组装复制。  ",
+        f"> **模块定位**：{intro}  ",
+        "> **入库方式**：将 AI 返回的 JSON 粘贴至 IELTS Folio **「+ 粘贴 AI JSON 入库」**（内置多格式容错与相似度防重守卫），或执行命令行：",
+        "> ```bash",
+        f"> {cli_hint}",
+        "> ```",
+        "",
+        "---",
+        "",
+        "## 📐 字段契约速查（配合 `prompts/IMPORT-CONTRACT.md`）",
+        "",
+        f"- **（a）必填核心字段**：{'、'.join(f'`{x}`' for x in fields.get('required', []))}",
+        f"- **（b）自动补全机械字段**（可省略或占位，入库自动顺延）：{'、'.join(f'`{x}`' for x in fields.get('autoFilled', []))}",
+        f"- **（c）可选与考场字段**：{'、'.join(f'`{x}`' for x in fields.get('optional', []))}",
+        f"- **（d）开放扩展字段**：{fields.get('extensible', '')}",
+        f"- **（e）回答风格约束**：{base.get('answerStyle', '')}",
+        "",
+    ]
+
+    if scenarios:
+        lines.append("### 🎯 适用子场景（在页面「AI 提示词工坊」中可一键切换）")
+        lines.append("")
+        for sc in scenarios:
+            lines.append(f"- **{sc['label']}**：{sc['extraRules']}")
+        lines.append("")
+
+    # Build complete copy-paste prompt block
+    user_block_doc = tpl.get("userBlock", "").replace("{{INPUT}}", "").replace("{{ATTEMPT}}", "").strip()
+    lines.extend(
+        [
+            "---",
+            "",
+            "## 📋 可直接复制的提示词（System / Task Prompt）",
+            "",
+            "````markdown",
+            base.get("preamble", "").strip(),
+            "",
+            tpl.get("rules", "").strip(),
+            "",
+            "### 富文本与纯文本字段边界",
+            f"- {base.get('richTextRule', '')}",
+            f"- {base.get('autoFillRule', '')}",
+            f"- {base.get('openFieldsRule', '')}",
+            "",
+            "### 标准 JSON 输出骨架",
+            "```json",
+            pretty_skeleton,
+            "```",
+            "",
+            "---",
+            user_block_doc,
+            "````",
+            "",
+        ]
+    )
+
+    if example_obj is not None:
+        lines.extend(
+            [
+                "---",
+                "",
+                "## ✅ 完整工作示例（已通过 `scripts/validate.py` 校验，可直接测试入库）",
+                "",
+                "```json",
+                json.dumps(example_obj, ensure_ascii=False, indent=2),
+                "```",
+                "",
+            ]
+        )
+
+    # Extra standalone third-party feedback snippet for Speaking
+    if tid == "speaking" and isinstance(doc_only.get("speakingFeedbackSnippet"), dict):
+        lines.extend(
+            [
+                "### 📥 第三方口语考官批改反馈（独立导入 JSON 示例）",
+                "",
+                "可将以下纯对象直接粘贴至口语考场或专项训练中的 **「📥 导入第三方口语批改反馈」** 弹窗，永久挂载为本题常驻参考提示卡：",
+                "",
+                "```json",
+                json.dumps(doc_only["speakingFeedbackSnippet"], ensure_ascii=False, indent=2),
+                "```",
+                "",
+            ]
+        )
+
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _render_import_contract_md(spec: dict[str, Any]) -> str:
+    """Render `prompts/IMPORT-CONTRACT.md` from `prompts_spec.json`."""
+    base = spec.get("base", {})
+    templates = spec.get("templates", [])
+
+    tpl_rows = "\n".join(
+        f"| {t.get('icon', '')} `{t['id']}` | [{t['file']}]({t['file']}) | `{t['module']}` | {t.get('summary', '')} |"
+        for t in templates
+    )
+
+    return (
+        "# 📑 IELTS Folio V3 多模型导入契约（Import Contract）\n"
+        "\n"
+        "> **单一真源提示**：本契约与全部 6 份提示词均由 `prompts/prompts_spec.json` 经 `python scripts/build.py --sync-prompts` 自动同步生成。\n"
+        "> **目标**：让 ChatGPT、Gemini、Claude、DeepSeek 等任意大模型与人工笔记都能**零摩擦、低门槛、防重复**地导入 IELTS Folio V3。\n"
+        "\n"
+        "---\n"
+        "\n"
+        "## 1. 六套内置定制提示词总览\n"
+        "\n"
+        "| 模板 ID | 提示词文档 | 目标模块 | 核心能力 |\n"
+        "| --- | --- | --- | --- |\n"
+        f"{tpl_rows}\n"
+        "\n"
+        "---\n"
+        "\n"
+        "## 2. 支持的导入格式（网页端多格式容错导入器 + CLI）\n"
+        "\n"
+        "1. **标准 JSON（网页端 + `scripts/add_note.py`）**：\n"
+        "   - 支持单个 note / knowledge / pack 对象、对象数组 `[...]`，或组合包裹 `{\"notes\": [...], \"knowledge\": [...], \"packs\": [...]}`。\n"
+        "   - 自动剥离 Markdown 代码围栏（`` ```json ... ``` ``）；网页端额外容错尾逗号、中文弯引号与悬挂阅读锚点自动修复。\n"
+        "2. **Markdown 表格（网页端）**：\n"
+        "   - 直接粘贴任意 Markdown 表格，自动识别并转换为词汇包（`packs`）或核心归纳表（`KB-X-xx`）。\n"
+        "3. **CSV / TSV / 逐行词表（网页端 + `scripts/import_vocab.py`）**：\n"
+        "   - `word,meaning` 或 `word<TAB>meaning` 快速导入自定义词袋（`PK-[WSLR]-CUSTOM`）或 T1–T4 分级词包。\n"
+        "4. **第三方考官批改反馈（JSON 或纯文本，网页端）**：\n"
+        "   - 支持 `{\"source\", \"overall\", \"fc\"/\"tr\", \"lr\", \"gra\", \"pr\"/\"cc\", \"summary\", \"strengths\", \"improvements\", \"upgradedAnswer\"}` 或纯文本评语，直接挂载为口语/写作题目的常驻参考提示卡。\n"
+        "\n"
+        "---\n"
+        "\n"
+        "## 3. 四层字段分级约定\n"
+        "\n"
+        "### (a) 必填核心字段（Core Required）\n"
+        "- **Notes**：`title`（主题标题）、`module`（`writing | speaking | listening | reading`），以及对应模块核心内容（写作 `writingVersions`、阅读 `readingAnatomy`、听力 `listeningCard`、口语 `speakingCard`）。\n"
+        "- **Knowledge**：`module`、`title`、`type`（`table` 需 `headers` + `rows`；`rules` 需 `items`）。\n"
+        "- **Packs**：`module`、`tier`（`T1–T4`）、`tierLabel`、`part`、`title`、非空 `items[]`（每条必填 `w`, `m`, `k`, `t`）。\n"
+        "\n"
+        "### (b) 自动补全机械字段（Auto-filled Mechanical）\n"
+        f"- {base.get('autoFillRule', '')}\n"
+        "\n"
+        "### (c) 可选考场与扩展字段（Optional Exam Fields）\n"
+        "- **写作**：`taskType`（`sentence | Task 1 | Task 2`）、`minWords`（`150 / 250`）、`timeLimitSec`（`1200 / 2400`）、`examinerFeedback`（`tr / cc / lr / gra / overall`）。\n"
+        "- **阅读**：`wordLimit`（如 `ONE WORD ONLY`）、`timeLimitSec`、`paragraphTitle`、`paragraphSentences[]`、`subQuestions[]`、`kind`（`\"question\"` 计分真题 vs `\"drill\"` 非考题长难句精读，考场模式自动过滤 `drill`）。\n"
+        "- **听力**：`listeningCard.wordLimit`、`timeLimitSec`、`dictationItems[]`（`___` 渲染为 `[1][2]` 编号空位）、`mcqItems[]`（选择题与干扰项排雷）。\n"
+        "- **口语**：`speakingCard.timeLimitSec`、`examinerFeedback`（`fc / lr / gra / pr / overall / strengths / improvements / upgradedAnswer`）。\n"
+        "\n"
+        "### (d) 开放扩展字段（Open Extensible Fields）\n"
+        f"- {base.get('openFieldsRule', '')}\n"
+        "\n"
+        "---\n"
+        "\n"
+        "## 4. 富文本 vs 纯文本字段边界\n"
+        "\n"
+        f"- {base.get('richTextRule', '')}\n"
+        "- **特别对齐**：`packs[].items[].tip` **支持**行内富文本（`==高光==`、`~~避坑~~`、`` `代码` ``、`**加粗**`），前端渲染与 Schema/Prompt 规范完全一致。\n"
+        "\n"
+        "---\n"
+        "\n"
+        "## 5. 硬校验护栏与安全底线\n"
+        "\n"
+        "- **回答风格**：" + base.get("answerStyle", "") + "\n"
+        "- **零外部链接**：所有数据、提示词与构建产物严禁包含任何外部网址。\n"
+        "- **听力术语统一**：所有中文界面与提示词统一使用 **「听力 / 听力精听 / 听力填空」**。\n"
+        "- **听力占位一致**：每条 `dictationItems[].sentence` 中 `___` 的出现次数必须 100% 等于 `blanks` 数组长度。\n"
+        "- **阅读锚点闭环**：`passageSegments` 中引用的所有 `anchors` 与 `refs` ID 必须在同级 `relations[].id` 中存在；`subQuestions[].targetSentenceIds` 必须在 `paragraphSentences[].id` 中存在。\n"
+        "- **表格列数一致**：`knowledge` 表格中 `colTypes`（`key | normal | good | muted`）与每行 `rows[]` 长度必须等于 `headers` 长度。\n"
+        "- **磁盘 vs HTML 压缩分离**：磁盘 `data/<profile>/*.json` 始终保持人类可读的标准对象格式；`scripts/build.py` 编译 HTML 时自动将 `packs` 无损压缩为 `v3-tuple` 列式元组（`[w, m, k, f, tip, src, t]`）。\n"
+        "\n"
+        "---\n"
+        "\n"
+        "## 6. 相似度查重与二次确认守卫（防题库爆炸）\n"
+        "\n"
+        "- 无论是网页端导入器还是命令行 `scripts/add_note.py`，在写入前都会对同模块已有条目计算 **字符二元组（Char-Bigram）+ 词元（Token）Jaccard/Dice 综合相似度**（默认阈值 `55%`），并对词包执行**大小写不敏感精确词条查重**。\n"
+        "- 命中疑似重复时展示 **「已有条目 vs 待导入条目（相似度 XX%）」** 并排对比，**默认跳过阻断**以防重复入库：\n"
+        "  - 网页端：每条可选「跳过（默认）/ 覆盖合并旧题 / 仍作为新题导入」，若存在非跳过动作须经显式**二次确认**。\n"
+        "  - CLI 端：`--skip-duplicates`（自动跳过重复并写入其余条目）、`--merge`（合并更新已有条目）、`--force`（强制作为新条目写入）；交互式终端会逐条询问确认。\n"
+    )
+
+
+def sync_prompts(prompts_dir: Path | None = None) -> list[Path]:
+    """Generate all 6 `prompts/*.md` files + `prompts/IMPORT-CONTRACT.md` from `prompts_spec.json`."""
+    pdir = prompts_dir or PROMPTS_DIR
+    spec = load_prompt_spec(pdir)
+    if spec is None:
+        raise FileNotFoundError(f"Single-source prompt spec not found: {pdir / 'prompts_spec.json'}")
+
+    written: list[Path] = []
+    for tpl in spec.get("templates", []):
+        filename = tpl.get("file")
+        if not isinstance(filename, str) or not filename.endswith(".md"):
+            continue
+        target = pdir / filename
+        content = _render_single_prompt_md(spec, tpl)
+        with target.open("w", encoding="utf-8", newline="\n") as fh:
+            fh.write(content)
+        written.append(target)
+
+    contract_path = pdir / "IMPORT-CONTRACT.md"
+    contract_md = _render_import_contract_md(spec)
+    with contract_path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(contract_md)
+    written.append(contract_path)
+    return written
+
+
+# =============================================================================
+# Payload Merge, Bundling, HTML Rendering & Build Pipeline
+# =============================================================================
 
 
 def merge_profile_payload(
@@ -93,30 +1046,61 @@ def count_pack_items(payload: dict[str, Any]) -> int:
     return total
 
 
-def serialize_data_json(payload: dict[str, Any]) -> str:
-    """Serialize payload to UTF-8 JSON and escape </script> tags safely.
+def serialize_data_json(payload: dict[str, Any], compress_packs: bool = True) -> str:
+    """Serialize payload to UTF-8 JSON with lossless `v3-tuple` pack compression and `</script>` escaping."""
+    effective = compress_payload_for_html(payload) if compress_packs else payload
+    raw_json = json.dumps(effective, ensure_ascii=False, separators=(",", ":"))
+    return _escape_script_close(raw_json)
 
-    Uses compact serialization when total pack items exceed COMPACT_PACK_ITEM_THRESHOLD
-    so large single-file offline HTML builds remain lightweight and fast to load.
-    """
-    if count_pack_items(payload) > COMPACT_PACK_ITEM_THRESHOLD:
-        raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+def bundle_styles(src_dir: Path, minify: bool = True) -> str:
+    """Concatenate themes.css, app.css, and any additional sorted CSS modules."""
+    styles_dir = src_dir / "styles"
+    parts = [
+        _read_source_text(styles_dir / "themes.css").rstrip(),
+        _read_source_text(styles_dir / "app.css").rstrip(),
+    ]
+    for extra in sorted(styles_dir.glob("*.css")):
+        if extra.name in ("themes.css", "app.css"):
+            continue
+        parts.append(_read_source_text(extra).rstrip())
+    combined = "\n\n".join(parts)
+    return minify_css(combined) if minify else combined
+
+
+def bundle_js(src_dir: Path, minify: bool = True) -> str:
+    """Concatenate ordered `src/js/NN-*.js` modules into one IIFE (fallback to legacy app.js only if present)."""
+    js_dir = src_dir / "js"
+    ordered_modules = sorted(
+        p for p in js_dir.glob("*.js") if re.match(r"^\d{2}-.+\.js$", p.name)
+    )
+    if ordered_modules:
+        chunks = [_read_source_text(mod_path).rstrip() for mod_path in ordered_modules]
+        combined = "(function() {\n" + "\n\n".join(chunks) + "\n})();"
     else:
-        raw_json = json.dumps(payload, ensure_ascii=False, indent=2)
-    return CLOSE_SCRIPT_RE.sub(r"<\/\1", raw_json)
+        legacy_app = js_dir / "app.js"
+        if not legacy_app.is_file():
+            raise FileNotFoundError(
+                f"No ordered src/js/NN-*.js modules (or legacy app.js) found in {js_dir}"
+            )
+        combined = _read_source_text(legacy_app).rstrip()
+    return minify_js_safe(combined) if minify else combined
 
 
 def render_html(
     payload: dict[str, Any],
     profile: str,
     src_dir: Path | None = None,
+    prompts_dir: Path | None = None,
+    minify: bool = True,
 ) -> str:
-    """Assemble themes.css, app.css, app.js, template.html, and payload into one HTML string."""
+    """Assemble CSS modules, JS modules, template.html, prompt spec, and payload into one HTML string."""
     sdir = src_dir or SRC_DIR
-    themes_css = _read_source_text(sdir / "styles" / "themes.css").rstrip()
-    app_css = _read_source_text(sdir / "styles" / "app.css").rstrip()
-    app_js = _read_source_text(sdir / "js" / "app.js").rstrip()
+    styles_css = bundle_styles(sdir, minify=minify)
+    app_js = bundle_js(sdir, minify=minify)
     template_html = _read_source_text(sdir / "template.html")
+    if minify:
+        template_html = minify_html_shell(template_html)
 
     missing = [ph for ph in REQUIRED_PLACEHOLDERS if ph not in template_html]
     if missing:
@@ -127,10 +1111,14 @@ def render_html(
 
     replacements = {
         "{{TITLE}}": html.escape(title),
-        "{{STYLES}}": f"{themes_css}\n\n{app_css}",
-        "{{DATA_JSON}}": serialize_data_json(payload),
+        "{{STYLES}}": styles_css,
+        "{{DATA_JSON}}": serialize_data_json(payload, compress_packs=True),
         "{{SCRIPT}}": app_js,
     }
+    if "{{PROMPT_SPEC_JSON}}" in template_html:
+        spec = load_prompt_spec(prompts_dir)
+        replacements["{{PROMPT_SPEC_JSON}}"] = serialize_prompt_spec_json(spec)
+
     pattern = re.compile("|".join(re.escape(k) for k in replacements))
     return pattern.sub(lambda match: replacements[match.group(0)], template_html)
 
@@ -153,6 +1141,7 @@ def ensure_profile_initialized(profile: str, data_dir: Path | None = None) -> li
         if not demo_meta_path.is_file():
             raise FileNotFoundError(f"Template meta.json not found at {demo_meta_path}")
         meta_data = json.loads(demo_meta_path.read_text(encoding="utf-8"))
+        meta_data["version"] = "3.0"
         meta_data["profile"] = profile
         meta_data["lastUpdated"] = date.today().isoformat()
         meta_data["masteredIds"] = []
@@ -172,9 +1161,11 @@ def build_profile(
     out_path: str | Path | None = None,
     data_dir: Path | None = None,
     src_dir: Path | None = None,
+    prompts_dir: Path | None = None,
     init_if_missing: bool = False,
+    minify: bool = True,
 ) -> tuple[bool, Path | None, list[str]]:
-    """Validate, merge, render, verify zero external URLs, and write standalone HTML."""
+    """Validate, merge, compress, render, verify zero external URLs, and write standalone HTML."""
     if init_if_missing:
         try:
             ensure_profile_initialized(profile, data_dir=data_dir)
@@ -192,7 +1183,13 @@ def build_profile(
     payload = merge_profile_payload(profile, meta_raw, module_files)
 
     try:
-        output_html = render_html(payload, profile=profile, src_dir=src_dir)
+        output_html = render_html(
+            payload,
+            profile=profile,
+            src_dir=src_dir,
+            prompts_dir=prompts_dir,
+            minify=minify,
+        )
     except (OSError, ValueError) as exc:
         return False, None, [str(exc)]
 
@@ -218,13 +1215,13 @@ def build_profile(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Build standalone zero-dependency offline HTML for IELTS Folio."
+        description="Build standalone zero-dependency offline HTML for IELTS Folio V3."
     )
     parser.add_argument(
         "--profile",
         choices=validate_mod.PROFILES,
-        default="demo",
-        help="Data profile to build (default: demo).",
+        default=None,
+        help="Data profile to build (default: demo, unless only --sync-prompts is requested).",
     )
     parser.add_argument(
         "--out",
@@ -239,6 +1236,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Safely create missing data/<profile>/ JSON files before building (never overwrites existing data).",
     )
+    parser.add_argument(
+        "--sync-prompts",
+        action="store_true",
+        help="Generate/sync all 6 prompts/*.md files + prompts/IMPORT-CONTRACT.md from prompts/prompts_spec.json.",
+    )
+    parser.add_argument(
+        "--no-minify",
+        action="store_true",
+        help="Disable CSS/JS minification (useful for debugging).",
+    )
     return parser
 
 
@@ -247,21 +1254,34 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    if args.sync_prompts:
+        try:
+            synced = sync_prompts()
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"[FAIL] --sync-prompts failed: {exc}", file=sys.stderr)
+            return 1
+        names = ", ".join(p.name for p in synced)
+        print(f"[OK] synced {len(synced)} prompt file(s) from prompts/prompts_spec.json -> {names}")
+        if args.profile is None and args.out is None and not args.init:
+            return 0
+
+    profile = args.profile or "demo"
     ok, target_path, errors = build_profile(
-        args.profile,
+        profile,
         out_path=args.out,
         init_if_missing=args.init,
+        minify=not args.no_minify,
     )
     if not ok or target_path is None:
-        print(f"[FAIL] build failed for profile '{args.profile}':", file=sys.stderr)
+        print(f"[FAIL] build failed for profile '{profile}':", file=sys.stderr)
         for err in errors:
             print(f"  - {err}", file=sys.stderr)
         return 1
 
     size_kb = target_path.stat().st_size / 1024
     print(
-        f"[OK] built standalone offline HTML for '{args.profile}' -> {target_path} "
-        f"({size_kb:.1f} KB, 0 external URLs)"
+        f"[OK] built standalone offline HTML for '{profile}' -> {target_path} "
+        f"({size_kb:.1f} KiB, 0 external URLs)"
     )
     return 0
 

@@ -41,6 +41,8 @@ VALID_COL_TYPES = {"key", "normal", "good", "muted"}
 VALID_RULE_TONES = {"good", "muted"}
 VALID_PACK_TIERS = {"T1", "T2", "T3", "T4"}
 VALID_PACK_KINDS = {"word", "phrase"}
+VALID_VOCAB_SCOPES = {"T1", "T1+T2", "T1-T3", "ALL"}
+VALID_SUBQUESTION_KINDS = {"question", "drill"}
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 NOTE_ID_RE = re.compile(r"^([WSLR])-\d{3,}$")
@@ -79,8 +81,33 @@ def _is_non_empty_str(value: Any) -> bool:
 
 
 def _check_optional_str(obj: dict[str, Any], key: str, ctx: str, errors: list[str]) -> None:
-    if key in obj and not isinstance(obj[key], str):
+    if key in obj and obj[key] is not None and not isinstance(obj[key], str):
         errors.append(f"{ctx}.{key}: must be a string")
+
+
+def _check_optional_nonneg_int(obj: dict[str, Any], key: str, ctx: str, errors: list[str]) -> None:
+    if key in obj and obj[key] is not None:
+        val = obj[key]
+        if not isinstance(val, int) or isinstance(val, bool) or val < 0:
+            errors.append(f"{ctx}.{key}: must be a non-negative integer, got {val!r}")
+
+
+def _validate_examiner_feedback(fb: Any, ctx: str, errors: list[str]) -> None:
+    if fb is None:
+        return
+    if not isinstance(fb, dict):
+        errors.append(f"{ctx}: must be an object")
+        return
+    for s_key in ("source", "summary", "upgradedAnswer", "raw", "updatedAt"):
+        _check_optional_str(fb, s_key, ctx, errors)
+    for b_key in ("overall", "fc", "lr", "gra", "pr", "tr", "cc"):
+        if b_key in fb and fb[b_key] is not None:
+            val = fb[b_key]
+            if not isinstance(val, (int, float)) or isinstance(val, bool) or not (0 <= val <= 9):
+                errors.append(f"{ctx}.{b_key}: must be a number in [0, 9] or null, got {val!r}")
+    for list_key in ("strengths", "improvements"):
+        if list_key in fb and fb[list_key] is not None:
+            _check_str_list(fb[list_key], f"{ctx}.{list_key}", errors)
 
 
 def _check_str_list(value: Any, ctx: str, errors: list[str], non_empty_items: bool = False) -> bool:
@@ -118,6 +145,9 @@ def _validate_speaking_card(card: Any, ctx: str, errors: list[str]) -> None:
         errors.append(f"{ctx}: must be an object")
         return
     _check_optional_str(card, "part", ctx, errors)
+    _check_optional_nonneg_int(card, "timeLimitSec", ctx, errors)
+    if "examinerFeedback" in card:
+        _validate_examiner_feedback(card["examinerFeedback"], f"{ctx}.examinerFeedback", errors)
     if "cuePoints" in card:
         _check_str_list(card["cuePoints"], f"{ctx}.cuePoints", errors)
     if "versions" in card:
@@ -147,35 +177,68 @@ def _validate_listening_card(card: Any, ctx: str, errors: list[str]) -> None:
         return
     _check_optional_str(card, "section", ctx, errors)
     _check_optional_str(card, "audioHint", ctx, errors)
+    _check_optional_str(card, "wordLimit", ctx, errors)
+    _check_optional_nonneg_int(card, "timeLimitSec", ctx, errors)
     if "dictationItems" in card:
         items = card["dictationItems"]
         if not isinstance(items, list):
             errors.append(f"{ctx}.dictationItems: must be a list")
-            return
-        for idx, item in enumerate(items):
-            ictx = f"{ctx}.dictationItems[{idx}]"
-            if not isinstance(item, dict):
-                errors.append(f"{ictx}: must be an object")
-                continue
-            sentence = item.get("sentence")
-            blanks = item.get("blanks")
-            sentence_ok = isinstance(sentence, str)
-            if not sentence_ok:
-                errors.append(f"{ictx}.sentence: required string")
-            blanks_ok = False
-            if "blanks" not in item:
-                errors.append(f"{ictx}.blanks: required list of strings")
-            else:
-                blanks_ok = _check_str_list(blanks, f"{ictx}.blanks", errors, non_empty_items=True)
-            if sentence_ok and blanks_ok:
-                placeholder_count = sentence.count("___")
-                if placeholder_count != len(blanks):
-                    errors.append(
-                        f"{ictx}: '___' placeholder count ({placeholder_count}) "
-                        f"does not match blanks length ({len(blanks)})"
-                    )
-            _check_optional_str(item, "phoneticTip", ictx, errors)
-            _check_optional_str(item, "trap", ictx, errors)
+        else:
+            for idx, item in enumerate(items):
+                ictx = f"{ctx}.dictationItems[{idx}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{ictx}: must be an object")
+                    continue
+                sentence = item.get("sentence")
+                blanks = item.get("blanks")
+                sentence_ok = isinstance(sentence, str)
+                if not sentence_ok:
+                    errors.append(f"{ictx}.sentence: required string")
+                blanks_ok = False
+                if "blanks" not in item:
+                    errors.append(f"{ictx}.blanks: required list of strings")
+                else:
+                    blanks_ok = _check_str_list(blanks, f"{ictx}.blanks", errors, non_empty_items=True)
+                if sentence_ok and blanks_ok:
+                    placeholder_count = sentence.count("___")
+                    if placeholder_count != len(blanks):
+                        errors.append(
+                            f"{ictx}: '___' placeholder count ({placeholder_count}) "
+                            f"does not match blanks length ({len(blanks)})"
+                        )
+                _check_optional_str(item, "phoneticTip", ictx, errors)
+                _check_optional_str(item, "trap", ictx, errors)
+    if "mcqItems" in card:
+        mcqs = card["mcqItems"]
+        if not isinstance(mcqs, list):
+            errors.append(f"{ctx}.mcqItems: must be a list")
+        else:
+            for idx, mq in enumerate(mcqs):
+                mctx = f"{ctx}.mcqItems[{idx}]"
+                if not isinstance(mq, dict):
+                    errors.append(f"{mctx}: must be an object")
+                    continue
+                _check_optional_str(mq, "id", mctx, errors)
+                if not _is_non_empty_str(mq.get("question")):
+                    errors.append(f"{mctx}.question: required non-empty string")
+                _check_optional_str(mq, "answer", mctx, errors)
+                _check_optional_str(mq, "tip", mctx, errors)
+                opts = mq.get("options")
+                if not isinstance(opts, list) or len(opts) == 0:
+                    errors.append(f"{mctx}.options: required non-empty list")
+                else:
+                    for oidx, opt in enumerate(opts):
+                        octx = f"{mctx}.options[{oidx}]"
+                        if not isinstance(opt, dict):
+                            errors.append(f"{octx}: must be an object")
+                            continue
+                        if not _is_non_empty_str(opt.get("key")):
+                            errors.append(f"{octx}.key: required non-empty string")
+                        if not _is_non_empty_str(opt.get("text")):
+                            errors.append(f"{octx}.text: required non-empty string")
+                        if "correct" in opt and not isinstance(opt["correct"], bool):
+                            errors.append(f"{octx}.correct: must be a boolean")
+                        _check_optional_str(opt, "why", octx, errors)
 
 
 def _validate_reading_anatomy(ra: Any, ctx: str, errors: list[str]) -> None:
@@ -183,6 +246,13 @@ def _validate_reading_anatomy(ra: Any, ctx: str, errors: list[str]) -> None:
         errors.append(f"{ctx}: must be an object")
         return
     _check_optional_str(ra, "questionType", ctx, errors)
+    _check_optional_str(ra, "wordLimit", ctx, errors)
+    _check_optional_nonneg_int(ra, "timeLimitSec", ctx, errors)
+    if "kind" in ra and ra["kind"] is not None:
+        if not isinstance(ra["kind"], str) or ra["kind"] not in VALID_SUBQUESTION_KINDS:
+            errors.append(
+                f"{ctx}.kind: must be one of {sorted(VALID_SUBQUESTION_KINDS)}, got {ra['kind']!r}"
+            )
     _check_optional_str(ra, "paragraphTitle", ctx, errors)
     _check_optional_str(ra, "answer", ctx, errors)
     _check_optional_str(ra, "rawPassage", ctx, errors)
@@ -402,8 +472,14 @@ def validate_note(
     if not _is_non_empty_str(title):
         errors.append(f"{label}.title: required non-empty string")
 
-    for opt_str in ("date", "source", "band", "prompt", "attempt", "verdict", "baseline"):
+    for opt_str in ("date", "source", "band", "taskType", "wordLimit", "prompt", "attempt", "verdict", "baseline"):
         _check_optional_str(note, opt_str, label, errors)
+    _check_optional_nonneg_int(note, "minWords", label, errors)
+    _check_optional_nonneg_int(note, "timeLimitSec", label, errors)
+    if "examinerFeedback" in note:
+        _validate_examiner_feedback(note["examinerFeedback"], f"{label}.examinerFeedback", errors)
+    if "extra" in note and note["extra"] is not None and not isinstance(note["extra"], dict):
+        errors.append(f"{label}.extra: must be an object")
 
     if "diagnosis" in note:
         diag = note["diagnosis"]
@@ -715,6 +791,147 @@ def validate_meta_and_modules(
 
     if "masteredIds" in meta:
         _check_str_list(meta["masteredIds"], f"{ctx}.masteredIds", errors)
+
+    _check_optional_str(meta, "notebookId", ctx, errors)
+    _check_optional_str(meta, "stateUpdatedAt", ctx, errors)
+
+    if "studyPlan" in meta and meta["studyPlan"] is not None:
+        sp = meta["studyPlan"]
+        sctx = f"{ctx}.studyPlan"
+        if not isinstance(sp, dict):
+            errors.append(f"{sctx}: must be an object")
+        else:
+            if "examDate" in sp and sp["examDate"] not in ("", None):
+                ed = sp["examDate"]
+                if not isinstance(ed, str) or not DATE_RE.match(ed):
+                    errors.append(f"{sctx}.examDate: must match YYYY-MM-DD or be empty, got {ed!r}")
+                else:
+                    try:
+                        datetime.strptime(ed, "%Y-%m-%d")
+                    except ValueError:
+                        errors.append(f"{sctx}.examDate: '{ed}' is not a valid calendar date")
+            if "vocabScope" in sp and sp["vocabScope"] not in VALID_VOCAB_SCOPES:
+                errors.append(
+                    f"{sctx}.vocabScope: must be one of {sorted(VALID_VOCAB_SCOPES)}, got {sp['vocabScope']!r}"
+                )
+            for num_k, lo, hi in (
+                ("targetOverall", 4, 9),
+                ("studyDaysPerWeek", 1, 7),
+                ("sprintBufferDays", 0, 30),
+                ("dailyMinutesBudget", 15, 480),
+            ):
+                if num_k in sp and sp[num_k] is not None:
+                    val = sp[num_k]
+                    if not isinstance(val, (int, float)) or isinstance(val, bool) or not (lo <= val <= hi):
+                        errors.append(f"{sctx}.{num_k}: must be a number in [{lo}, {hi}], got {val!r}")
+            for map_k in ("targets", "currentScores"):
+                if map_k in sp and sp[map_k] is not None:
+                    if not isinstance(sp[map_k], dict):
+                        errors.append(f"{sctx}.{map_k}: must be an object")
+                    else:
+                        for mk, mv in sp[map_k].items():
+                            if mk not in MODULES:
+                                errors.append(f"{sctx}.{map_k}.{mk}: unknown module")
+                            elif mv is not None and (
+                                not isinstance(mv, (int, float)) or isinstance(mv, bool) or not (0 <= mv <= 9)
+                            ):
+                                errors.append(f"{sctx}.{map_k}.{mk}: must be a number in [0, 9] or null")
+
+    if "srs" in meta and meta["srs"] is not None:
+        srs_obj = meta["srs"]
+        if not isinstance(srs_obj, dict):
+            errors.append(f"{ctx}.srs: must be an object")
+        else:
+            for sk, sv in srs_obj.items():
+                if isinstance(sv, list):
+                    # V3 compact tuple SRS: [level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?]
+                    if not (4 <= len(sv) <= 7):
+                        errors.append(
+                            f"{ctx}.srs[{sk!r}]: compact tuple must have 4..7 elements, got {len(sv)}"
+                        )
+                        continue
+                    lv, due_ep, streak, wrong = sv[0], sv[1], sv[2], sv[3]
+                    if not isinstance(lv, int) or isinstance(lv, bool) or not (1 <= lv <= 6):
+                        errors.append(f"{ctx}.srs[{sk!r}][0] (level): must be integer in [1, 6], got {lv!r}")
+                    if due_ep is not None and (not isinstance(due_ep, int) or isinstance(due_ep, bool) or due_ep < 0):
+                        errors.append(f"{ctx}.srs[{sk!r}][1] (dueDayEpoch): must be non-negative int or null, got {due_ep!r}")
+                    if not isinstance(streak, int) or isinstance(streak, bool) or streak < 0:
+                        errors.append(f"{ctx}.srs[{sk!r}][2] (streak): must be non-negative int, got {streak!r}")
+                    if not isinstance(wrong, int) or isinstance(wrong, bool) or wrong < 0:
+                        errors.append(f"{ctx}.srs[{sk!r}][3] (wrong): must be non-negative int, got {wrong!r}")
+                    if len(sv) >= 5 and sv[4] not in (None, ""):
+                        if not isinstance(sv[4], list) or any(not isinstance(t, str) for t in sv[4]):
+                            errors.append(f"{ctx}.srs[{sk!r}][4] (typos): must be list of strings, empty string, or null")
+                    if len(sv) >= 6 and sv[5] is not None and not isinstance(sv[5], str):
+                        errors.append(f"{ctx}.srs[{sk!r}][5] (customMeaning): must be string or null")
+                    if len(sv) >= 7 and sv[6] is not None:
+                        upd = sv[6]
+                        if not isinstance(upd, (int, str)) or isinstance(upd, bool) or (isinstance(upd, int) and upd < 0):
+                            errors.append(f"{ctx}.srs[{sk!r}][6] (updated): must be non-negative int, string, or null")
+                elif isinstance(sv, dict):
+                    lv = sv.get("level")
+                    if lv is not None and (not isinstance(lv, int) or isinstance(lv, bool) or not (1 <= lv <= 6)):
+                        errors.append(f"{ctx}.srs[{sk!r}].level: must be integer in [1, 6], got {lv!r}")
+                    if "recentTypos" in sv and not isinstance(sv["recentTypos"], list):
+                        errors.append(f"{ctx}.srs[{sk!r}].recentTypos: must be a list")
+                else:
+                    errors.append(f"{ctx}.srs[{sk!r}]: must be an object or V3 compact tuple array")
+
+    if "dailyLog" in meta and meta["dailyLog"] is not None:
+        dl = meta["dailyLog"]
+        if not isinstance(dl, dict):
+            errors.append(f"{ctx}.dailyLog: must be an object")
+        else:
+            for day_k, day_v in dl.items():
+                if not isinstance(day_v, dict):
+                    errors.append(f"{ctx}.dailyLog[{day_k!r}]: must be an object")
+                    continue
+                for nk in ("done", "correct", "minutes", "examDone", "vocabDone", "notesReviewed", "examsCompleted"):
+                    if nk in day_v and day_v[nk] is not None:
+                        nv = day_v[nk]
+                        if not isinstance(nv, (int, float)) or isinstance(nv, bool) or nv < 0:
+                            errors.append(f"{ctx}.dailyLog[{day_k!r}].{nk}: must be non-negative number")
+                if "byMod" in day_v and day_v["byMod"] is not None and not isinstance(day_v["byMod"], dict):
+                    errors.append(f"{ctx}.dailyLog[{day_k!r}].byMod: must be an object")
+
+    if "noteMemory" in meta and meta["noteMemory"] is not None:
+        nm = meta["noteMemory"]
+        if not isinstance(nm, dict):
+            errors.append(f"{ctx}.noteMemory: must be an object")
+        else:
+            for nk, nv in nm.items():
+                nctx = f"{ctx}.noteMemory[{nk!r}]"
+                if not isinstance(nv, dict):
+                    errors.append(f"{nctx}: must be an object")
+                    continue
+                if "bestScore" in nv and nv["bestScore"] is not None:
+                    bs = nv["bestScore"]
+                    if not isinstance(bs, (int, float)) or isinstance(bs, bool) or not (0 <= bs <= 100):
+                        errors.append(f"{nctx}.bestScore: must be a number in [0, 100] or null")
+                if "highlights" in nv and nv["highlights"] is not None and not isinstance(nv["highlights"], list):
+                    errors.append(f"{nctx}.highlights: must be a list")
+                if "examinerFeedback" in nv:
+                    _validate_examiner_feedback(nv["examinerFeedback"], f"{nctx}.examinerFeedback", errors)
+
+    for opt_dict_key in ("kbMemory", "speakingFeedback", "uiMemory"):
+        if opt_dict_key in meta and meta[opt_dict_key] is not None:
+            if not isinstance(meta[opt_dict_key], dict):
+                errors.append(f"{ctx}.{opt_dict_key}: must be an object")
+
+    if "examHistory" in meta and meta["examHistory"] is not None:
+        eh = meta["examHistory"]
+        if not isinstance(eh, dict):
+            errors.append(f"{ctx}.examHistory: must be an object")
+        else:
+            for mk, mv in eh.items():
+                if mk not in MODULES:
+                    errors.append(f"{ctx}.examHistory.{mk}: unknown module")
+                elif not isinstance(mv, list):
+                    errors.append(f"{ctx}.examHistory.{mk}: must be a list")
+
+    if "deletedCustomWords" in meta and meta["deletedCustomWords"] is not None:
+        if not isinstance(meta["deletedCustomWords"], list):
+            errors.append(f"{ctx}.deletedCustomWords: must be a list")
 
     if not isinstance(modules, dict):
         errors.append(f"{ctx}.modules: required object containing {list(MODULES)}")

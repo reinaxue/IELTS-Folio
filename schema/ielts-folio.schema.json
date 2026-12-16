@@ -1,10 +1,33 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://ielts-folio.local/schema/v1.json",
-  "title": "IELTS Folio Data Schema",
-  "description": "Structured schema for IELTS Folio notes, knowledge cards, and optional tiered vocabulary/phrase packs across Writing, Speaking, Listening, and Reading.",
+  "$id": "https://ielts-folio.local/schema/v3.json",
+  "title": "IELTS Folio V3 Data Schema",
+  "description": "Structured schema for IELTS Folio V3 (Lean Edition) notes, knowledge cards, tiered vocabulary/phrase packs, exam fields, compact tuple SRS, and minimal bounded study memory across Writing, Speaking, Listening, and Reading.",
   "type": "object",
   "required": ["meta", "modules", "notes", "knowledge"],
+  "$defs": {
+    "examinerFeedback": {
+      "type": "object",
+      "description": "Structured third-party AI or examiner grading feedback (Speaking FC/LR/GRA/PR or Writing TR/CC/LR/GRA).",
+      "additionalProperties": true,
+      "properties": {
+        "source": { "type": "string" },
+        "overall": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+        "fc": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+        "lr": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+        "gra": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+        "pr": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+        "tr": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+        "cc": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+        "summary": { "type": "string" },
+        "strengths": { "type": "array", "items": { "type": "string" } },
+        "improvements": { "type": "array", "items": { "type": "string" } },
+        "upgradedAnswer": { "type": "string" },
+        "raw": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      }
+    }
+  },
   "properties": {
     "meta": {
       "type": "object",
@@ -14,7 +37,137 @@
         "profile": { "type": "string", "enum": ["demo", "personal"] },
         "lastUpdated": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "defaultTheme": { "type": "string", "enum": ["botanical", "oxford", "minimal"] },
-        "masteredIds": { "type": "array", "items": { "type": "string" } }
+        "masteredIds": { "type": "array", "items": { "type": "string" } },
+        "notebookId": { "type": "string" },
+        "stateUpdatedAt": { "type": "string" },
+        "studyPlan": {
+          "type": "object",
+          "properties": {
+            "examDate": { "type": "string" },
+            "targetOverall": { "type": "number", "minimum": 4, "maximum": 9 },
+            "targets": {
+              "type": "object",
+              "properties": {
+                "listening": { "type": "number", "minimum": 4, "maximum": 9 },
+                "reading": { "type": "number", "minimum": 4, "maximum": 9 },
+                "writing": { "type": "number", "minimum": 4, "maximum": 9 },
+                "speaking": { "type": "number", "minimum": 4, "maximum": 9 }
+              }
+            },
+            "currentScores": {
+              "type": "object",
+              "properties": {
+                "listening": { "type": ["number", "null"] },
+                "reading": { "type": ["number", "null"] },
+                "writing": { "type": ["number", "null"] },
+                "speaking": { "type": ["number", "null"] }
+              }
+            },
+            "vocabScope": { "type": "string", "enum": ["T1", "T1+T2", "T1-T3", "ALL"] },
+            "studyDaysPerWeek": { "type": "integer", "minimum": 1, "maximum": 7 },
+            "sprintBufferDays": { "type": "integer", "minimum": 0, "maximum": 30 },
+            "dailyMinutesBudget": { "type": "integer", "minimum": 15, "maximum": 480 }
+          }
+        },
+        "srs": {
+          "type": "object",
+          "description": "6-tier Ebbinghaus SRS map keyed by w:<mod>:<word_lower>. Supports both V3 compact tuples [level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?] and legacy objects.",
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 7,
+                "prefixItems": [
+                  { "type": "integer", "minimum": 1, "maximum": 6 },
+                  { "type": ["integer", "null"], "minimum": 0 },
+                  { "type": "integer", "minimum": 0 },
+                  { "type": "integer", "minimum": 0 },
+                  {
+                    "oneOf": [
+                      { "type": "array", "items": { "type": "string" }, "maxItems": 3 },
+                      { "type": "string" },
+                      { "type": "null" }
+                    ]
+                  },
+                  { "type": ["string", "null"] },
+                  { "type": ["integer", "string", "null"] }
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "level": { "type": "integer", "minimum": 1, "maximum": 6 },
+                  "due": { "type": "string" },
+                  "streak": { "type": "integer", "minimum": 0 },
+                  "wrong": { "type": "integer", "minimum": 0 },
+                  "mod": { "type": "string", "enum": ["writing", "speaking", "listening", "reading"] },
+                  "w": { "type": "string" },
+                  "m": { "type": "string" },
+                  "updated": { "type": "string" },
+                  "updatedAt": { "type": "string" },
+                  "recentTypos": { "type": "array", "items": { "type": "string" }, "maxItems": 3 }
+                }
+              }
+            ]
+          }
+        },
+        "todayStats": { "type": ["object", "null"] },
+        "dailyLog": {
+          "type": "object",
+          "description": "Permanent per-day summary driving streak, 28/90-day heatmap, and 4-skill balance.",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "done": { "type": "integer", "minimum": 0 },
+              "correct": { "type": "integer", "minimum": 0 },
+              "minutes": { "type": "number", "minimum": 0 },
+              "byMod": { "type": "object" },
+              "examDone": { "type": "integer", "minimum": 0 },
+              "vocabDone": { "type": "integer", "minimum": 0 },
+              "notesReviewed": { "type": "integer", "minimum": 0 },
+              "examsCompleted": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "noteMemory": {
+          "type": "object",
+          "description": "Minimal bounded per-note memory: bestScore, latest 1 attempt, persisted passage highlights, and third-party examinerFeedback.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": true,
+            "properties": {
+              "level": { "type": "integer", "minimum": 0, "maximum": 6 },
+              "reviewCount": { "type": "integer", "minimum": 0 },
+              "lastReviewed": { "type": "string" },
+              "nextDue": { "type": "string" },
+              "bestScore": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+              "lastAttempt": { "type": ["object", "string", "null"] },
+              "highlights": { "type": "array", "items": { "type": "object" } },
+              "examinerFeedback": {
+                "oneOf": [
+                  { "$ref": "#/$defs/examinerFeedback" },
+                  { "type": "null" }
+                ]
+              },
+              "updatedAt": { "type": "string" }
+            }
+          }
+        },
+        "kbMemory": { "type": "object" },
+        "examHistory": {
+          "type": "object",
+          "description": "Legacy optional field retained only for backward-compatible reading.",
+          "properties": {
+            "writing": { "type": "array" },
+            "reading": { "type": "array" },
+            "listening": { "type": "array" },
+            "speaking": { "type": "array" }
+          }
+        },
+        "speakingFeedback": { "type": "object" },
+        "uiMemory": { "type": "object" },
+        "deletedCustomWords": { "type": "array" }
       }
     },
     "modules": {
@@ -35,6 +188,8 @@
       "items": {
         "type": "object",
         "required": ["id", "module", "title"],
+        "additionalProperties": true,
+        "description": "Core IELTS study note. Safe additional LLM-generated fields are permitted and rendered inside a collapsible AI extension drawer.",
         "properties": {
           "id": { "type": "string", "pattern": "^[WSLR]-\\d{3,}$" },
           "module": { "type": "string", "enum": ["writing", "speaking", "listening", "reading"] },
@@ -42,6 +197,10 @@
           "source": { "type": "string" },
           "title": { "type": "string" },
           "band": { "type": "string" },
+          "taskType": { "type": "string", "description": "Optional Writing task type, e.g. Task 1, Task 2, sentence" },
+          "minWords": { "type": "integer", "minimum": 0, "description": "Optional target minimum word count (e.g. 150 for Task 1, 250 for Task 2)" },
+          "timeLimitSec": { "type": "integer", "minimum": 0, "description": "Optional CD-IELTS timed exam duration in seconds" },
+          "wordLimit": { "type": "string", "description": "Optional explicit exam word limit banner (e.g. ONE WORD ONLY)" },
           "prompt": { "type": "string" },
           "attempt": { "type": "string" },
           "verdict": { "type": "string" },
@@ -70,10 +229,13 @@
               }
             }
           },
+          "examinerFeedback": { "$ref": "#/$defs/examinerFeedback" },
+          "extra": { "type": "object", "description": "Optional container for extra non-standard LLM insights" },
           "speakingCard": {
             "type": "object",
             "properties": {
               "part": { "type": "string" },
+              "timeLimitSec": { "type": "integer", "minimum": 0 },
               "cuePoints": { "type": "array", "items": { "type": "string" } },
               "versions": {
                 "type": "array",
@@ -99,7 +261,8 @@
                   }
                 }
               },
-              "pronunciationTips": { "type": "array", "items": { "type": "string" } }
+              "pronunciationTips": { "type": "array", "items": { "type": "string" } },
+              "examinerFeedback": { "$ref": "#/$defs/examinerFeedback" }
             }
           },
           "listeningCard": {
@@ -107,6 +270,8 @@
             "properties": {
               "section": { "type": "string" },
               "audioHint": { "type": "string" },
+              "wordLimit": { "type": "string" },
+              "timeLimitSec": { "type": "integer", "minimum": 0 },
               "dictationItems": {
                 "type": "array",
                 "items": {
@@ -119,13 +284,42 @@
                     "trap": { "type": "string" }
                   }
                 }
+              },
+              "mcqItems": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["question", "options"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "question": { "type": "string" },
+                    "options": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["key", "text"],
+                        "properties": {
+                          "key": { "type": "string" },
+                          "text": { "type": "string" },
+                          "correct": { "type": "boolean" },
+                          "why": { "type": "string" }
+                        }
+                      }
+                    },
+                    "answer": { "type": "string" },
+                    "tip": { "type": "string" }
+                  }
+                }
               }
             }
           },
           "readingAnatomy": {
             "type": "object",
             "properties": {
-              "questionType": { "type": "string", "description": "e.g. 判断题 · T/F/NG, 单选题 · MCQ, 摘要填空 · Gap-Fill, 标题配对 · Headings, 段落配对 · Matching, 长难句精读" },
+              "questionType": { "type": "string", "description": "e.g. 判断题 · T/F/NG, 判断题 · Y/N/NG, 单选题 · MCQ, 摘要填空 · Gap-Fill, 标题配对 · Headings, 段落配对 · Matching, 长难句精读" },
+              "wordLimit": { "type": "string", "description": "Optional explicit word limit banner e.g. ONE WORD ONLY, NO MORE THAN TWO WORDS" },
+              "timeLimitSec": { "type": "integer", "minimum": 0 },
+              "kind": { "type": "string", "enum": ["question", "drill"], "description": "Set kind='drill' for non-scored sentence drills (hidden in scored Exam Mode, shown in Review Mode)" },
               "paragraphTitle": { "type": "string", "description": "Title/label for full-paragraph reading passage mode" },
               "paragraphSentences": {
                 "type": "array",
@@ -148,6 +342,10 @@
                     "id": { "type": "string" },
                     "label": { "type": "string" },
                     "question": { "type": "string" },
+                    "kind": { "type": "string", "enum": ["question", "drill"] },
+                    "questionType": { "type": "string" },
+                    "wordLimit": { "type": "string" },
+                    "timeLimitSec": { "type": "integer", "minimum": 0 },
                     "keywords": {
                       "type": "array",
                       "items": {
@@ -164,6 +362,8 @@
                     "highlightTerms": { "type": "array", "items": { "type": "string" } },
                     "locateTrace": { "type": "array", "items": { "type": "string" } },
                     "answer": { "type": "string" },
+                    "options": { "type": "array" },
+                    "rawPassage": { "type": "string" },
                     "passageSegments": { "type": "array" },
                     "statementSegments": { "type": "array" },
                     "relations": { "type": "array" },
@@ -293,7 +493,7 @@
     },
     "packs": {
       "type": "array",
-      "description": "Optional tiered vocabulary and phrase packs (T1-T4) routed by module.",
+      "description": "Optional tiered vocabulary and phrase packs (T1-T4) routed by module. On-disk JSON uses object items; built HTML compresses them into v3-tuple arrays.",
       "items": {
         "type": "object",
         "required": ["id", "module", "tier", "tierLabel", "part", "title", "items"],
@@ -312,13 +512,13 @@
               "type": "object",
               "required": ["w", "m", "k", "t"],
               "properties": {
-                "w": { "type": "string", "minLength": 1 },
-                "m": { "type": "string", "minLength": 1 },
+                "w": { "type": "string", "minLength": 1, "description": "Plain-text English word or phrase" },
+                "m": { "type": "string", "minLength": 1, "description": "Plain-text concise Chinese meaning" },
                 "k": { "type": "string", "enum": ["word", "phrase"] },
                 "t": { "type": "string", "enum": ["T1", "T2", "T3", "T4"] },
-                "f": { "type": "string" },
-                "src": { "type": "string" },
-                "tip": { "type": "string" }
+                "f": { "type": "string", "description": "Plain-text frequency label" },
+                "src": { "type": "string", "description": "Plain-text source label" },
+                "tip": { "type": "string", "description": "Optional study/spelling/collocation tip; supports inline rich text (==highlight==, ~~muted~~, `code`, **bold**)" }
               }
             }
           }

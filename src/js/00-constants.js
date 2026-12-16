@@ -1,0 +1,428 @@
+  const storeEl = document.getElementById('ielts-data-store');
+  let baseData = JSON.parse(storeEl.textContent);
+  if (!Array.isArray(baseData.notes)) baseData.notes = [];
+  if (!Array.isArray(baseData.knowledge)) baseData.knowledge = [];
+  if (!Array.isArray(baseData.packs)) baseData.packs = [];
+  if (!baseData.meta || typeof baseData.meta !== 'object') baseData.meta = { version: '3.0', lastUpdated: '' };
+
+  // Safe Prompt Studio Spec loader (injected via {{PROMPT_SPEC_JSON}} in #ielts-prompt-spec)
+  const PROMPT_SPEC = (function loadPromptSpec() {
+    const fallback = { version: '3.0', base: {}, templates: [] };
+    try {
+      const el = document.getElementById('ielts-prompt-spec');
+      if (!el) return fallback;
+      const raw = String(el.textContent || '').trim();
+      if (!raw || raw === '{{PROMPT_SPEC_JSON}}') return fallback;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return fallback;
+      return {
+        version: parsed.version || '3.0',
+        base: (parsed.base && typeof parsed.base === 'object') ? parsed.base : {},
+        templates: Array.isArray(parsed.templates) ? parsed.templates : []
+      };
+    } catch (e) {
+      return fallback;
+    }
+  })();
+
+  const ACCENT_META = {
+    'en-GB': { code: 'en-GB', short: '🇬🇧 英', label: '英式英语 (UK)', folderKeys: ['uk', 'gb', 'en-gb', 'en_gb', 'british'] },
+    'en-US': { code: 'en-US', short: '🇺🇸 美', label: '美式英语 (US)', folderKeys: ['us', 'en-us', 'en_us', 'american'] },
+    'en-AU': { code: 'en-AU', short: '🇦🇺 澳', label: '澳式英语 (AU)', folderKeys: ['au', 'en-au', 'en_au', 'australian'] }
+  };
+
+  const MODULE_ORDER = ['writing', 'speaking', 'listening', 'reading'];
+  const MODULE_PREFIX = { writing: 'W', speaking: 'S', listening: 'L', reading: 'R' };
+  const TIER_META = {
+    T1: { label: '冲 7.0 必稳', short: 'T1 必稳', dot: '🟢' },
+    T2: { label: '冲 7.5 核心', short: 'T2 核心', dot: '🔵' },
+    T3: { label: '冲 8.0+ 高阶', short: 'T3 高阶', dot: '🟡' },
+    T4: { label: '阅读拓展', short: 'T4 拓展', dot: '⚪' }
+  };
+
+  // Upgraded 6-Tier Adaptive Ebbinghaus SRS Schedule (days)
+  const SRS_INTERVALS = { 1: 0, 2: 2, 3: 4, 4: 7, 5: 15, 6: 30 };
+  const SRS_TIER_LABELS = {
+    1: 'L1 生疏 (0天)',
+    2: 'L2 模糊 (2天)',
+    3: 'L3 初牢 (4天)',
+    4: 'L4 稳固 (7天)',
+    5: 'L5 熟练 (15天)',
+    6: 'L6 精通 (30天)'
+  };
+
+  // Clean zero-dependency inline SVG icons for Sidebar & Mini Icon Rail
+  const NAV_ICONS = {
+    focus: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.6"/><line x1="8" y1="1.5" x2="8" y2="3.2"/><line x1="8" y1="12.8" x2="8" y2="14.5"/></svg>',
+    writing: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.8 2.2a1.6 1.6 0 0 1 2.2 2.2L5.5 13l-3.1.8.8-3.1 8.6-8.5z"/></svg>',
+    speaking: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0"/><line x1="8" y1="12" x2="8" y2="14.5"/><line x1="5.8" y1="14.5" x2="10.2" y2="14.5"/></svg>',
+    listening: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9.5V8a5.5 5.5 0 0 1 11 0v1.5"/><rect x="2" y="9" width="2.8" height="4.5" rx="1.2"/><rect x="11.2" y="9" width="2.8" height="4.5" rx="1.2"/></svg>',
+    reading: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.2h4.2A1.8 1.8 0 0 1 8 5v8.5a1.4 1.4 0 0 0-1.4-1.4H2V3.2z"/><path d="M14 3.2H9.8A1.8 1.8 0 0 0 8 5v8.5a1.4 1.4 0 0 1 1.4-1.4H14V3.2z"/></svg>'
+  };
+
+  // Curated 60 High-Frequency IELTS Listening Spelling Traps (Built-in Offline Starter Pack)
+  const LISTENING_STARTER_60 = [
+    { w: 'accommodation', m: '住宿；膳宿', tip: 'ac-com-mo-da-tion：牢记双 c 双 m，Part 1 租房必考' },
+    { w: 'questionnaire', m: '调查问卷', tip: 'ques-tion-naire：双 n + 法语后缀 -aire' },
+    { w: 'environment', m: '环境', tip: 'en-vi-ron-ment：英音弱读易漏中间的 n' },
+    { w: 'government', m: '政府', tip: 'go-vern-ment：连读常吞掉中间的 n' },
+    { w: 'exhibition', m: '展览会', tip: 'ex-hi-bi-tion：h 不发音但必须拼写' },
+    { w: 'restaurant', m: '餐厅', tip: 'res-tau-rant：中间为 au，不是 ao' },
+    { w: 'maintenance', m: '维护；保养', tip: 'main-ten-ance：中间是 ten，不是动词 maintain 的 tain' },
+    { w: 'committee', m: '委员会', tip: 'com-mit-tee：双 m、双 t、双 e 三组双写' },
+    { w: 'colleague', m: '同事', tip: 'col-league：双 l + -eague 结尾' },
+    { w: 'laboratory', m: '实验室', tip: 'la-bo-ra-to-ry：英音常吞倒数第二个 o' },
+    { w: 'schedule', m: '日程表；计划', tip: 'sche-dule：英音读 /ˈʃedjuːl/，sch- 开头' },
+    { w: 'necessary', m: '必要的', tip: 'ne-ces-sa-ry：一 c 双 s（一件衬衫两只袖）' },
+    { w: 'definitely', m: '明确地；肯定地', tip: 'de-fi-nite-ly：词根 finite，不是 -nately' },
+    { w: 'separate', m: '分开的；分离', tip: 'se-pa-rate：中间是 par，切忌误拼 seperate' },
+    { w: 'calendar', m: '日历', tip: 'ca-len-dar：结尾是 -dar，不是 -der' },
+    { w: 'brochure', m: '宣传手册', tip: 'bro-chure：法语词尾 -chure，读 /ʃə/' },
+    { w: 'itinerary', m: '旅行行程单', tip: 'i-ti-ne-ra-ry：注意 i-ti-ne-ra-ry 五音节' },
+    { w: 'receipt', m: '收据；发票', tip: 're-ceipt：p 不发音，且先 e 后 i' },
+    { w: 'mortgage', m: '按揭贷款', tip: 'mort-gage：第一个 t 不发音' },
+    { w: 'insurance', m: '保险', tip: 'in-su-rance：-ance 结尾，Part 1 租车/租房高频' },
+    { w: 'guarantee', m: '保修；保证', tip: 'gua-ran-tee：gua- 开头 + 结尾双 e' },
+    { w: 'archaeology', m: '考古学', tip: 'ar-chae-o-lo-gy：英式保留 ae（也兼容 archeology）' },
+    { w: 'architecture', m: '建筑学；建筑风格', tip: 'ar-chi-tec-ture：ch 读 /k/' },
+    { w: 'psychology', m: '心理学', tip: 'psy-cho-lo-gy：开头 p 不发音' },
+    { w: 'vegetarian', m: '素食者；素食的', tip: 've-ge-ta-ri-an：结尾 -tarian' },
+    { w: 'nutrition', m: '营养', tip: 'nu-tri-tion：单 t + -tion，Part 4 健康讲座高频' },
+    { w: 'symptom', m: '症状', tip: 'symp-tom：y + mp，易漏写中间的 p' },
+    { w: 'allergy', m: '过敏症', tip: 'al-ler-gy：双 l + -gy' },
+    { w: 'pharmacy', m: '药房；药店', tip: 'phar-ma-cy：ph- 开头，-cy 结尾' },
+    { w: 'pedestrian', m: '行人', tip: 'pe-des-tri-an：Part 2 地图题高频词' },
+    { w: 'bicycle', m: '自行车', tip: 'bi-cy-cle：注意中间是 y，结尾 -cle' },
+    { w: 'commuter', m: '通勤者', tip: 'com-mu-ter：双 m + -er' },
+    { w: 'passenger', m: '乘客', tip: 'pas-sen-ger：双 s + -en-ger' },
+    { w: 'luggage', m: '行李（不可数）', tip: 'lug-gage：双 g，注意不可加复数 -s' },
+    { w: 'departure', m: '出发；启程', tip: 'de-par-ture：中间 par + -ture' },
+    { w: 'curriculum', m: '全部课程体系', tip: 'cur-ri-cu-lum：双 r + -culum' },
+    { w: 'dissertation', m: '学位论文', tip: 'dis-ser-ta-tion：双 s，Part 3 学术讨论高频' },
+    { w: 'scholarship', m: '奖学金', tip: 'scho-lar-ship：scho- 开头 + -lar-' },
+    { w: 'certificate', m: '证书；证明', tip: 'cer-ti-fi-cate：-ti-fi-cate' },
+    { w: 'appointment', m: '预约；约会', tip: 'ap-point-ment：双 p + point + ment' },
+    { w: 'application', m: '申请；应用', tip: 'ap-pli-ca-tion：双 p' },
+    { w: 'registration', m: '注册；登记', tip: 're-gis-tra-tion：re-gis-tra-tion' },
+    { w: 'cancellation', m: '取消', tip: 'can-cel-la-tion：英式双 l（也兼容单 l）' },
+    { w: 'cafeteria', m: '自助餐厅', tip: 'ca-fe-te-ri-a：-te-ri-a 结尾' },
+    { w: 'dormitory', m: '学生宿舍', tip: 'dor-mi-to-ry：结尾 -tory' },
+    { w: 'auditorium', m: '礼堂；观众席', tip: 'au-di-to-ri-um：au- 开头 + -orium' },
+    { w: 'rehearsal', m: '排练；彩排', tip: 're-hear-sal：中间是 hear，不可漏 a' },
+    { w: 'orchestra', m: '管弦乐队', tip: 'or-ches-tra：ch 读 /k/' },
+    { w: 'sculpture', m: '雕塑；雕像', tip: 'sculp-ture：易漏写 p' },
+    { w: 'microscope', m: '显微镜', tip: 'mi-cro-scope：micro + scope' },
+    { w: 'telescope', m: '望远镜', tip: 'te-le-scope：tele + scope' },
+    { w: 'satellite', m: '卫星', tip: 'sa-tel-lite：单 t 双 l，易错写成双 t' },
+    { w: 'fertiliser', m: '化肥；肥料', tip: 'fer-ti-li-ser：英式 -ser（兼容美式 fertilizer）' },
+    { w: 'pesticide', m: '杀虫剂；农药', tip: 'pes-ti-cide：pest + i + cide' },
+    { w: 'irrigation', m: '灌溉', tip: 'ir-ri-ga-tion：双 r，Part 4 农业史高频' },
+    { w: 'glacier', m: '冰川', tip: 'gla-cier：结尾 -cier，不是 -sher' },
+    { w: 'volcano', m: '火山', tip: 'vol-ca-no：单 l，复数 volcanoes / volcanos' },
+    { w: 'erosion', m: '侵蚀；水土流失', tip: 'e-ro-sion：单 r + -sion' },
+    { w: 'aluminium', m: '铝', tip: 'a-lu-mi-ni-um：英式含第二个 i（兼容美式 aluminum）' },
+    { w: 'electricity', m: '电力；电', tip: 'e-lec-tri-ci-ty：-tri-ci-ty 音节清晰' }
+  ];
+
+  // Built-in Starter Listening Part 1 & Part 4 CD-IELTS Exam Mini-Sets (works even when personal profile has 0 Listening notes)
+  const LISTENING_EXAM_STARTERS = [
+    {
+      id: 'L-STARTER-P1',
+      module: 'listening',
+      source: '内置 CD-IELTS 模考套题 · Part 1 Form Completion',
+      title: 'Part 1 · 社区体育中心会员登记（表格填空）',
+      prompt: 'Complete the membership form below. Click Play Sentence (TTS) or mount your local MP3.',
+      listeningCard: {
+        section: 'Part 1 · Community Sports Centre Registration',
+        audioHint: '高频 Part 1 信息登记考点：双写拼写、星期与费用表达；点击每句右侧 🔊 按钮将自动朗读完整句子（不含下划线）。',
+        wordLimit: 'WRITE ONE WORD AND/OR A NUMBER',
+        dictationItems: [
+          {
+            sentence: 'Applicant prefers to attend evening classes on ___ because of work commitments.',
+            blanks: ['Wednesday'],
+            phoneticTip: '`Wednesday` 中第一个 `d` 不发音，读作 `/ˈwenzdeɪ/`，务必检查拼写。',
+            trap: '常见错拼 ~~Wensday~~ / ~~Wednsday~~，且专有名词建议首字母大写。'
+          },
+          {
+            sentence: 'The annual membership fee includes complimentary ___ access and locker rental.',
+            blanks: ['swimming'],
+            phoneticTip: '`swimming access` 连读较快，注意动名词双写 `m`。',
+            trap: '漏双写 `m`（~~swiming~~）直接判错。'
+          },
+          {
+            sentence: 'Temporary student ___ is located two blocks north of the sports hall.',
+            blanks: ['accommodation'],
+            phoneticTip: '`accommodation` 重音在倒数第二音节，双 `c` 双 `m` 听感完全平滑。',
+            trap: '高频丢分王：忌 ~~accomodation~~ / ~~acommodation~~。'
+          },
+          {
+            sentence: 'New members must complete a short health ___ before their first gym induction.',
+            blanks: ['questionnaire'],
+            phoneticTip: '法语词尾 `-naire` 读作 `/neə/`，注意双 `n`。',
+            trap: '切忌漏写双 `n` 或结尾 `e`（~~questionaire~~）。'
+          }
+        ]
+      },
+      extensions: [
+        { key: 'Part 1 必稳拼写', val: '==Wednesday== / ==accommodation== / ==questionnaire==' }
+      ],
+      tags: ['Part 1', '内置模考', '表格填空']
+    },
+    {
+      id: 'L-STARTER-P4',
+      module: 'listening',
+      source: '内置 CD-IELTS 模考套题 · Part 4 Academic Lecture',
+      title: 'Part 4 · 古代农业灌溉与生态演替（笔记填空 + 单选）',
+      prompt: 'Complete the lecture notes below and answer the multiple-choice question.',
+      listeningCard: {
+        section: 'Part 4 · Ancient Irrigation & Urban Ecology Lecture',
+        audioHint: '高频 Part 4 学术讲座考点：单复数尾音、吞音词汇与干扰转折（however / whereas）。',
+        wordLimit: 'WRITE ONE WORD ONLY',
+        dictationItems: [
+          {
+            sentence: 'Early desert settlements relied heavily on underground ___ channels to transport melted snow.',
+            blanks: ['irrigation'],
+            phoneticTip: '`irrigation` 开头双 `r`，注意元音 `/ɪrɪˈɡeɪʃn/`。',
+            trap: '易漏双写 `r` 误拼 ~~irigation~~。'
+          },
+          {
+            sentence: 'Long-term soil ___ forced several riverside communities to abandon their farms.',
+            blanks: ['erosion'],
+            phoneticTip: '注意单 `r` + `-sion` 结尾，不要与 `corrosion` 混淆。',
+            trap: '易误拼为 ~~errosion~~ 或 ~~erotion~~。'
+          },
+          {
+            sentence: 'Excavations inside the research ___ revealed bronze tools alongside grain storage jars.',
+            blanks: ['laboratory'],
+            phoneticTip: '英音常读 4 音节 `/ləˈbɒrətri/`，极易漏掉倒数第二个 `o`。',
+            trap: '忌按听感漏写 `o`（~~labratory~~）。'
+          }
+        ],
+        mcqItems: [
+          {
+            id: 'LMQ1',
+            question: 'What was the primary reason the ancient canal system survived for over three centuries?',
+            options: [
+              { key: 'A', text: 'Local rulers funded yearly stone reconstructions', correct: false, why: '干扰项：讲座提到统治者仅在初期出资，后期未持续拨款。' },
+              { key: 'B', text: 'Village committees shared routine maintenance duties', correct: true, why: '原文同义替换：collective upkeep by village committees = shared routine maintenance duties。' },
+              { key: 'C', text: 'Seasonal rainfall increased unexpectedly in the region', correct: false, why: '反向干扰：气候实际趋于干旱。' }
+            ],
+            answer: 'B',
+            tip: 'Part 4 选择题先划掉绝对或反向选项（右键点击选项即可加删除线）。'
+          }
+        ]
+      },
+      extensions: [
+        { key: 'Part 4 高频学术词', val: '`irrigation` / `erosion` / `laboratory` / `maintenance`' }
+      ],
+      tags: ['Part 4', '内置模考', '学术讲座']
+    }
+  ];
+
+  // Accepted UK/US IELTS spelling pairs for Listening checker
+  const UK_US_EQUIV = {
+    fertiliser: 'fertilizer', fertilizer: 'fertiliser',
+    aluminium: 'aluminum', aluminum: 'aluminium',
+    archaeology: 'archeology', archeology: 'archaeology',
+    cancellation: 'cancelation', cancelation: 'cancellation',
+    organisation: 'organization', organization: 'organisation',
+    programme: 'program', program: 'programme',
+    centre: 'center', center: 'centre',
+    behaviour: 'behavior', behavior: 'behaviour',
+    colour: 'color', color: 'colour',
+    labour: 'labor', labor: 'labour',
+    theatre: 'theater', theater: 'theatre',
+    catalogue: 'catalog', catalog: 'catalogue'
+  };
+
+  // Fallback Reading Paraphrase Pairs (for brand-new or empty notebooks)
+  const READING_PARAPHRASE_FALLBACK = [
+    { left: 'was set up / created', right: 'the establishment of / was founded' },
+    { left: 'as a result of', right: 'prompted / triggered / stemmed from' },
+    { left: 'control and check', right: 'regulate and monitor / oversee' },
+    { left: 'easily damaged', right: 'vulnerable / fragile / susceptible to' },
+    { left: 'reduce sharply', right: 'curb / slash / markedly lower' },
+    { left: 'very common', right: 'widespread / prevalent / ubiquitous' },
+    { left: 'depend heavily on', right: 'rely extensively on / hinge upon' },
+    { left: 'change completely', right: 'transform / revolutionize / overhaul' },
+    { left: 'lack of money', right: 'financial constraints / scarce funding' },
+    { left: 'old traditions', right: 'long-standing customs / heritage' },
+    { left: 'unexpected result', right: 'unforeseen consequence / side effect' },
+    { left: 'disappear gradually', right: 'dwindle / decline / die out' }
+  ];
+
+  // Fallback Writing Collocations (for blank personal notebooks with 0 packs and 0 notes)
+  const WRITING_STARTER_COLLOCATIONS = [
+    { w: 'commonly regarded as', m: '通常被看作（升级 usually seen as）', tip: 'Task 2 观点句高频被动书面搭配' },
+    { w: 'a means of alleviating', m: '一种缓解……的途径（避开 method to do）', tip: 'means 后接 of + doing，切忌接 to do' },
+    { w: 'curb carbon emissions', m: '抑制/减少碳排放', tip: 'curb 比 decrease 更具学术精准度' },
+    { w: 'alleviate traffic congestion', m: '缓解交通拥堵', tip: 'traffic congestion 为不可数名词，替代口语 traffic jam' },
+    { w: 'prioritize investment in', m: '优先投资于……', tip: '政策建议段高频动词搭配' },
+    { w: 'foster a healthier balance', m: '培养更健康的平衡', tip: 'foster 表“促进/培养（抽象积极事物）”' },
+    { w: 'an increasing proportion of', m: '越来越高比例的……', tip: '修饰人群或数量，避开 increasing people 硬伤' },
+    { w: 'mitigate environmental impact', m: '减轻环境影响', tip: '环保类大作文核心动宾搭配' }
+  ];
+
+  // Fallback Writing Translation Prompts
+  const WRITING_TRANSLATION_FALLBACK = [
+    {
+      id: 'W-STARTER-1',
+      title: '远程办公与工作生活平衡（Task 2 起步题）',
+      prompt: '远程办公通常被看作是一种缓解通勤压力、改善工作与生活平衡的方式。',
+      writingVersions: [
+        {
+          tag: 'Band 8.0 参考范式',
+          text: 'Remote work is commonly regarded as a means of alleviating commuting stress and fostering a healthier work-life balance.',
+          note: '核心搭配：`commonly regarded as`、`a means of doing`、`alleviating commuting stress`、`fostering a healthier work-life balance`。'
+        }
+      ],
+      extensions: [
+        { key: '核心高分搭配', val: '`commonly regarded as` / `a means of alleviating` / `work-life balance`' }
+      ]
+    },
+    {
+      id: 'W-STARTER-2',
+      title: '政府投资公共交通（Task 2 起步题）',
+      prompt: '政府应当优先投资高效便捷的公共交通系统，以减少私家车使用并缓解城市空气污染。',
+      writingVersions: [
+        {
+          tag: 'Band 8.0 参考范式',
+          text: 'Governments ought to prioritize investment in efficient public transit systems in order to curb reliance on private vehicles and mitigate urban air pollution.',
+          note: '核心搭配：`prioritize investment in`、`curb reliance on`、`mitigate urban air pollution`。'
+        }
+      ],
+      extensions: [
+        { key: '核心高分搭配', val: '`prioritize investment in` / `curb reliance on` / `mitigate urban air pollution`' }
+      ]
+    }
+  ];
+
+  // Built-in Official CD-IELTS Writing Starter Prompts (Task 1 150w + Task 2 250w)
+  const WRITING_ESSAY_STARTERS = [
+    {
+      id: 'W-TASK1-STARTER',
+      module: 'writing',
+      taskType: 'Task 1',
+      wordTarget: 150,
+      defaultMinutes: 20,
+      title: 'Academic Task 1 · 城市通勤方式变化（150+ 词 · 20 分钟）',
+      source: '内置 CD-IELTS Writing Task 1 模考题',
+      prompt: 'You should spend about 20 minutes on this task.\n\nThe table below compares the proportion of commuters using four modes of transport (Private Car, Bus, Rail/Metro, and Cycling) in a European city in 2000, 2010, and 2025:\n• Private Car: 54% (2000) → 46% (2010) → 31% (2025)\n• Bus: 22% (2000) → 21% (2010) → 19% (2025)\n• Rail/Metro: 16% (2000) → 23% (2010) → 34% (2025)\n• Cycling: 8% (2000) → 10% (2010) → 16% (2025)\n\nSummarise the information by selecting and reporting the main features, and make comparisons where relevant.\n\nWrite at least 150 words.',
+      writingVersions: [
+        {
+          tag: 'Band 8.0 Task 1 写法框架参考',
+          text: 'Overview: Overall, reliance on private vehicles fell sharply over the 25-year period, whereas rail transit and cycling both recorded steady expansion, with rail overtaking cars as the single largest commuting mode by 2025.',
+          note: 'Task 1 冲 7.5+ 核心：先写清晰 Overview（大趋势+极值反转），再分段按「下降组 vs 上升组」精准对比数据，避免流水账报数。'
+        }
+      ]
+    },
+    {
+      id: 'W-TASK2-STARTER',
+      module: 'writing',
+      taskType: 'Task 2',
+      wordTarget: 250,
+      defaultMinutes: 40,
+      title: 'Academic Task 2 · 政府投资基建 vs 公共服务（250+ 词 · 40 分钟）',
+      source: '内置 CD-IELTS Writing Task 2 模考题',
+      prompt: 'You should spend about 40 minutes on this task.\n\nWrite about the following topic:\n\nSome people believe that governments should prioritize spending on public transportation infrastructure rather than building more roads for private cars. To what extent do you agree or disagree?\n\nGive reasons for your answer and include any relevant examples from your own knowledge or experience.\n\nWrite at least 250 words.',
+      writingVersions: [
+        {
+          tag: 'Band 8.0 Task 2 高分论点参考',
+          text: 'Investing predominantly in efficient public transit systems is far more sustainable than expanding urban road networks, as additional lanes frequently induce further private vehicle demand while doing little to curb long-term congestion or carbon emissions.',
+          note: 'Task 2 冲 7.5+ 核心：立场鲜明、主体段紧扣「诱导需求（induced demand）」「碳排放（curb carbon emissions）」「社会公平（equitable mobility）」展开因果链，避开空泛套话。'
+        }
+      ]
+    }
+  ];
+
+  // Built-in Starter Speaking Cue Cards (Part 1 / Part 2 / Part 3)
+  const SPEAKING_STARTER_CARDS = [
+    {
+      id: 'S-STARTER-P1',
+      part: '内置起步卡 · Part 1 日常高频',
+      title: 'Work, Study & Daily Routine（日常与时间管理）',
+      prompt: '1) Do you prefer studying or working in the morning or at night?  2) What part of your daily routine do you enjoy most?  3) Would you like to change anything about your schedule?',
+      cuePoints: [
+        '先直接亮明倾向（I am definitely more of a morning person / night owl...）',
+        '补 1 个具体生活细节（画面感 > 抽象道理）',
+        '用 1 个自然口语词块收尾，控制在 35–45 秒'
+      ],
+      versions: [
+        {
+          tag: 'Band 8.0 自然范答（Q1 示例）',
+          text: "I'm definitely more of a morning person. My mind feels much sharper right after a quick coffee, so I try to knock out my most demanding tasks before noon. By late evening, my energy usually dips and I'd rather just unwind.",
+          note: '`knock out`（搞定）、`demanding tasks`、`energy dips`、`unwind` 均为极自然的高分口语词块。'
+        }
+      ],
+      idioms: [
+        { phrase: 'a morning person', meaning: '早起高效型的人' },
+        { phrase: 'knock out demanding tasks', meaning: '搞定最耗脑力的任务' },
+        { phrase: 'unwind after a long day', meaning: '在忙碌一天后放松下来' }
+      ],
+      pronunciationTips: ['使用自然缩略 `I\'m / I\'d rather`，在转折词 `so / by late evening` 处略作停顿。']
+    },
+    {
+      id: 'S-STARTER-P2',
+      part: '内置起步卡 · Part 2 个人独白',
+      title: 'Describe a skill you learned that took a lot of patience',
+      prompt: 'Describe a practical skill you learned that required a great deal of patience.',
+      cuePoints: [
+        'What the skill is and why you decided to learn it',
+        'How you went about learning it and what difficulties you faced',
+        'How long it took before you felt confident',
+        'And explain how learning this skill has benefited you'
+      ],
+      versions: [
+        {
+          tag: 'Band 8.0 自然叙事范答',
+          text: "If I had to pick one skill, it would be cooking decent home-made meals from scratch. I picked it up a couple of years ago when I first lived on my own and got tired of pricey takeaways. At first it was a real steep learning curve—I constantly misjudged the heat and ended up with soggy vegetables. That said, sticking with it taught me to slow down, and now prepping dinner actually helps me recharge my batteries after a hectic day.",
+          note: '`from scratch`、`picked it up`、`steep learning curve`、`recharge my batteries` 完美兼顾流利度与地道表达。'
+        }
+      ],
+      idioms: [
+        { phrase: 'from scratch', meaning: '从零开始' },
+        { phrase: 'a steep learning curve', meaning: '陡峭的学习曲线（上手不易）' },
+        { phrase: 'recharge my batteries', meaning: '恢复精力、给自己充电' }
+      ],
+      pronunciationTips: ['叙事过去经历时注意动词过去式尾音清晰，重读情感关键词 `constantly / actually`。']
+    },
+    {
+      id: 'S-STARTER-P3',
+      part: '内置起步卡 · Part 3 抽象思辨',
+      title: 'Technology, Patience & Modern Pace of Life',
+      prompt: '1) Do you think modern technology has made people less patient than in the past?  2) What kinds of skills still require long-term practice today?',
+      cuePoints: [
+        '先给有分寸的立场判断（By and large / To a large extent...）',
+        '拆解因果：即时满足（instant gratification）如何改变预期',
+        '用 `That said / On the flip side` 补充另一面，体现 Band 8.0 辩证思维'
+      ],
+      versions: [
+        {
+          tag: 'Band 8.0 辩证范答',
+          text: "By and large, I'd say yes. We've grown so used to instant gratification—same-day delivery, short-form videos, immediate replies—that waiting for anything feels frustrating. That said, technology is a bit of a double-edged sword: while it erodes patience for minor delays, it also gives self-motivated learners unprecedented access to tutorials and feedback, which can make mastering complex skills much more achievable.",
+          note: '开篇 `By and large`，中间举例具象化，再用 `That said` + `double-edged sword` 转折升华。'
+        }
+      ],
+      idioms: [
+        { phrase: 'instant gratification', meaning: '即时满足' },
+        { phrase: 'a double-edged sword', meaning: '双刃剑' },
+        { phrase: 'strike a healthy balance', meaning: '找到良性平衡点' }
+      ],
+      pronunciationTips: ['列举三项（same-day delivery ↗, short-form videos ↗, immediate replies ↘）时运用升升落语调。']
+    }
+  ];
+
+  const SPEAKING_STARTER_CHUNKS = [
+    { w: 'off the beaten track', m: '人迹罕至的、小众清静的' },
+    { w: 'a breath of fresh air', m: '令人耳目一新的事物' },
+    { w: 'lose track of time', m: '沉浸其中忘记时间' },
+    { w: 'recharge my batteries', m: '放松恢复精力' },
+    { w: 'a double-edged sword', m: '双刃剑（利弊并存）' },
+    { w: 'come at the expense of', m: '以牺牲……为代价' },
+    { w: 'strike a healthy balance', m: '找到良性平衡点' },
+    { w: 'a steep learning curve', m: '陡峭的学习曲线' },
+    { w: 'on the flip side', m: '另一方面；反过来看' },
+    { w: 'by and large', m: '总体而言；大体上' },
+    { w: 'make a world of difference', m: '产生天壤之别的影响' },
+    { w: 'from scratch', m: '从零开始；白手起家' }
+  ];

@@ -1,0 +1,803 @@
+{
+  "version": "3.0",
+  "base": {
+    "answerStyle": "仅输出 1 个 UTF-8 JSON 代码块（```json ... ```），双引号，零寒暄/注释/尾逗号/外部网址。",
+    "richTextRule": "富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于:writingVersions[].note、diagnosis[].text、extensions[].val、speakingCard.{cuePoints[],versions[].note,pronunciationTips[]}、listeningCard.dictationItems[].{phoneticTip,trap}、readingAnatomy.{relations[].detail,logicSummary,steps[].text}、knowledge[].{rows[][],items[]}、packs[].items[].tip。其余英文范文/题干/原文/blanks/idioms/packs.w,m,f,src 为纯文本。",
+    "autoFillRule": "机械字段可省略/占位，导入器自动补齐顺延:id(W/S/L/R-xxx,KB-X-xx,PK-X-xx)、date、module、tags、rawPassage。",
+    "openFieldsRule": "允许 note 附带额外安全字段(或放 extra)，入库后保留在「AI 扩展字段」抽屉。",
+    "preamble": "你是 IELTS Folio V3 雅思 Band 9.0 考官助手。\n1. 仅输出 1 个纯 UTF-8 JSON 代码块，零寒暄、零尾逗号、零网址。\n2. 听力模块统一用「听力/听力精听/听力填空」。\n3. id/date/module/tags/rawPassage 由导入器自动补齐顺延。\n4. 富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于解析/提示/表格/packs[].items[].tip；范文与题干纯文本。\n5. 额外安全字段可放 note.extra 或自定义键，导入后自动保留。"
+  },
+  "templates": [
+    {
+      "id": "writing",
+      "module": "writing",
+      "file": "writing-examiner.md",
+      "icon": "✍️",
+      "name": "写作精批（单句 / Task 1 / Task 2）",
+      "summary": "单句升格 + Task 1/2 四维(TR/CC/LR/GRA)精批，纯 Band 8.0+ 学术书面语域。",
+      "scenarios": [
+        {
+          "id": "sentence",
+          "label": "单句翻译 / 精修",
+          "extraRules": "taskType:\"sentence\"；2 个 Band 8.0/8.5 改写 + baseline + diagnosis。"
+        },
+        {
+          "id": "task2",
+          "label": "Task 2 大作文（TR/CC/LR/GRA）",
+          "extraRules": "taskType:\"Task 2\",minWords:250,timeLimitSec:2400；必含四维 examinerFeedback(tr/cc/lr/gra/overall)与 Band 8.0+ 示范。"
+        },
+        {
+          "id": "task1",
+          "label": "Task 1 小作文（图表）",
+          "extraRules": "taskType:\"Task 1\",minWords:150,timeLimitSec:1200；核查 Overview 与数据对比。"
+        }
+      ],
+      "fields": {
+        "required": ["title", "prompt", "writingVersions[].text"],
+        "autoFilled": ["id(W-xxx)", "module", "date", "tags"],
+        "optional": ["attempt", "verdict", "diagnosis[]", "baseline", "taskType", "minWords", "timeLimitSec", "examinerFeedback", "extensions[]", "knowledge[]"],
+        "extensible": "支持 extra 或自定义安全字段，展示于「AI 扩展字段」抽屉。"
+      },
+      "rules": "【写作规则】\n1. 纯书面学术语域：writingVersions 严禁口语缩写/俚语(kids/can't/a lot of)，提供 2 个 Band 8.0–8.5 版本。\n2. 错因抽屉：原句放 attempt，总评 verdict，diagnosis(type:grammar|vocab|register|good)，保底版 baseline。\n3. 整篇作文填 taskType/minWords/timeLimitSec 及四维 examinerFeedback(tr/cc/lr/gra/overall/strengths/improvements)。\n4. 可选 knowledge 附 KB-W-xx 表格(colTypes:key|normal|good|muted，列数一致)。",
+      "skeleton": "{\"notes\":[{\"id\":\"W-001\",\"module\":\"writing\",\"taskType\":\"Task 2\",\"minWords\":250,\"timeLimitSec\":2400,\"title\":\"主题\",\"prompt\":\"题干\",\"attempt\":\"原文\",\"verdict\":\"总评\",\"diagnosis\":[{\"type\":\"vocab\",\"label\":\"搭配\",\"text\":\"~~错~~ -> ==优==\"}],\"baseline\":\"Band 7.0版\",\"writingVersions\":[{\"tag\":\"Band 8.0\",\"text\":\"Academic English.\",\"note\":\"要点\"}],\"examinerFeedback\":{\"overall\":6.5,\"tr\":6.5,\"cc\":6.5,\"lr\":6.5,\"gra\":6.5,\"summary\":\"总评\",\"strengths\":[\"亮点\"],\"improvements\":[\"建议\"]},\"extensions\":[{\"key\":\"搭配\",\"val\":\"==collocation==\"}]}],\"knowledge\":[]}",
+      "inputLabel": "写作题目 / 中文句意",
+      "inputPlaceholder": "粘贴 Task 1/2 题目或待翻译中文句...",
+      "attemptLabel": "我的英文草稿（可选）",
+      "userBlock": "按规范批改并仅输出 JSON：\n【题目】：\n{{INPUT}}\n【作答】：\n{{ATTEMPT}}"
+    },
+    {
+      "id": "reading",
+      "module": "reading",
+      "file": "reading-anatomy.md",
+      "icon": "📖",
+      "name": "阅读解剖（全题型 / 整段多题 / 词表）",
+      "summary": "全题型彩色句法解剖、①②③④ 联动、整段多题(paragraphSentences/subQuestions/kind:drill)与高频优先词表。",
+      "scenarios": [
+        {
+          "id": "single",
+          "label": "单题全题型精解",
+          "extraRules": "顶层填 questionType、wordLimit(填空)、answer、rawPassage、passageSegments、relations、logicSummary、steps；选择补 options[]。"
+        },
+        {
+          "id": "paragraph",
+          "label": "整段多题（paragraphSentences）",
+          "extraRules": "给 paragraphTitle+paragraphSentences[{id,num,text}]，真题放 subQuestions(kind:\"question\",targetSentenceIds,keywords,answer)；非考题精读标 kind:\"drill\"(如 S2Drill)。"
+        },
+        {
+          "id": "drill",
+          "label": "长难句精读 + 高频词表",
+          "extraRules": "questionType:\"长难句顺句翻译\",kind:\"drill\"，细拆 relations 并必附 KB-R-xx 高频优先词表。"
+        }
+      ],
+      "fields": {
+        "required": ["title", "prompt", "readingAnatomy.questionType", "passageSegments 或 paragraphSentences+subQuestions"],
+        "autoFilled": ["id(R-xxx)", "module", "date", "rawPassage", "tags"],
+        "optional": ["wordLimit", "timeLimitSec", "kind(question|drill)", "paragraphTitle", "paragraphSentences[]", "subQuestions[]", "options[]", "statementSegments[]", "relations[]", "logicSummary", "steps[]", "knowledge[]"],
+        "extensible": "支持同义替换对等扩展字段，展示于「AI 扩展字段」抽屉。"
+      },
+      "rules": "【阅读规则】\n1. questionType 标全题型(T/F/NG,Y/N/NG,MCQ,Gap-Fill,Headings,Matching,长难句)；填空必写 wordLimit。\n2. role 仅限 plain/subj/verb/obj/mod/purp/conflict，拼接空格标点自然。\n3. 双向绑定硬校验：anchors/refs 中所有 ID 必在同级 relations[].id 存在！目标标 anchors+anchorNum(①)，修饰/指代标 refs+refBadge(→①)。\n4. 整段多题：paragraphSentences + subQuestions(targetSentenceIds 须存在)；考题 kind:\"question\"，补讲长难句 kind:\"drill\"。\n5. KB-R 词表：colTypes:[\"key\",\"good\",\"normal\",\"muted\"]，第 2 列(good)必将高频核心义置顶。",
+      "skeleton": "{\"notes\":[{\"id\":\"R-001\",\"module\":\"reading\",\"title\":\"整段定位拆解\",\"prompt\":\"题干\",\"readingAnatomy\":{\"questionType\":\"Gap-Fill\",\"wordLimit\":\"ONE WORD ONLY\",\"paragraphTitle\":\"Para B\",\"paragraphSentences\":[{\"id\":\"S1\",\"num\":\"①\",\"text\":\"Sentence 1.\"}],\"subQuestions\":[{\"id\":\"Q1\",\"kind\":\"question\",\"label\":\"题1\",\"question\":\"Complete: ___\",\"answer\":\"word\",\"keywords\":[{\"word\":\"定位词\",\"match\":\"替换\",\"role\":\"替换\"}],\"targetSentenceIds\":[\"S1\"],\"highlightTerms\":[\"word\"],\"locateTrace\":[\"步骤\"],\"passageSegments\":[{\"role\":\"subj\",\"text\":\"S\",\"anchors\":[\"r1\"],\"anchorNum\":\"①\"},{\"role\":\"plain\",\"text\":\" \"},{\"role\":\"mod\",\"text\":\"m\",\"refs\":[\"r1\"],\"refBadge\":\"→①\"}],\"relations\":[{\"id\":\"r1\",\"num\":\"①\",\"kind\":\"定语\",\"source\":\"m\",\"target\":\"S\",\"detail\":\"修饰 ==S==\"}],\"logicSummary\":\"==铁证== -> **word**\",\"steps\":[{\"kind\":\"step\",\"text\":\"先主干\"}]},{\"id\":\"S2Drill\",\"kind\":\"drill\",\"label\":\"精读\",\"question\":\"顺句拆解\",\"logicSummary\":\"解析\"}]}}],\"knowledge\":[]}",
+      "inputLabel": "阅读原文段落 / 长难句与题干",
+      "inputPlaceholder": "粘贴原文句子/整段、题干及生词(可选)...",
+      "attemptLabel": "我的错因或卡点（可选）",
+      "userBlock": "按规范输出阅读解剖 JSON：\n【原文与题干】：\n{{INPUT}}\n【卡点】：\n{{ATTEMPT}}"
+    },
+    {
+      "id": "listening",
+      "module": "listening",
+      "file": "listening-dictation.md",
+      "icon": "🎧",
+      "name": "听力精听（[1][2] 填空 / 单选 / 陷阱）",
+      "summary": "[1][2] 交互听力填空、wordLimit 提示、mcqItems 单选排雷、连读辨音与拼写雷达。",
+      "scenarios": [
+        {
+          "id": "blanks",
+          "label": "Part 1/4 交互填空（[1][2]+wordLimit）",
+          "extraRules": "填 section、wordLimit、audioHint 与 dictationItems[]；严守 ___ 个数 == blanks 长度。"
+        },
+        {
+          "id": "mixed",
+          "label": "填空 + 单选组合",
+          "extraRules": "同时输出 dictationItems[] 与 mcqItems[](options[{key,text,correct,why}],answer,tip)。"
+        },
+        {
+          "id": "traps",
+          "label": "拼写陷阱 + KB-L 雷达表",
+          "extraRules": "漏听/错拼放 attempt+diagnosis，附 KB-L-xx 拼写雷区表(colTypes:[\"key\",\"good\",\"muted\"])。"
+        }
+      ],
+      "fields": {
+        "required": ["title", "prompt", "listeningCard.dictationItems[](___数==blanks长)或 mcqItems[]"],
+        "autoFilled": ["id(L-xxx)", "module", "date", "tags"],
+        "optional": ["listeningCard.{section,audioHint,wordLimit,timeLimitSec,mcqItems[]}", "attempt", "diagnosis[]", "extensions[]", "knowledge[]"],
+        "extensible": "支持额外安全字段，展示于「AI 扩展字段」抽屉。"
+      },
+      "rules": "【听力规则】\n1. 术语统一用「听力 / 听力精听 / 听力填空」。\n2. 占位硬校验：sentence 每个空用精确 3 个下划线 ___（前端渲染 [1][2] 框，朗读自动回填完整句）；___ 数必等于 blanks 长度！\n3. 标明 wordLimit（如 WRITE ONE WORD ONLY）。\n4. 选择题放 mcqItems[]，写清干扰项 why。\n5. phoneticTip 写连读/失爆/弱读音标；trap 点明转折修正、复数 -s 与双写拼写。",
+      "skeleton": "{\"notes\":[{\"id\":\"L-001\",\"module\":\"listening\",\"title\":\"听力主题\",\"prompt\":\"完成 [1][2] 填空与单选\",\"listeningCard\":{\"section\":\"Part 4\",\"audioHint\":\"英澳口音\",\"wordLimit\":\"ONE WORD ONLY\",\"timeLimitSec\":300,\"dictationItems\":[{\"sentence\":\"Early farms used ___ channels for ___.\",\"blanks\":[\"irrigation\",\"crops\"],\"phoneticTip\":\"双 r 连读\",\"trap\":\"忌 ~~irigation~~\"}],\"mcqItems\":[{\"id\":\"LMQ1\",\"question\":\"Reason?\",\"options\":[{\"key\":\"A\",\"text\":\"Wrong\",\"correct\":false,\"why\":\"干扰\"},{\"key\":\"B\",\"text\":\"Right\",\"correct\":true,\"why\":\"替换\"}],\"answer\":\"B\",\"tip\":\"留意转折\"}]}}],\"knowledge\":[]}",
+      "inputLabel": "听力原文片段 / 题目内容",
+      "inputPlaceholder": "粘贴听力原文、填空/选择题干...",
+      "attemptLabel": "我听错或拼错的记录（可选）",
+      "userBlock": "按规范生成听力交互卡片 JSON：\n【原文与题目】：\n{{INPUT}}\n【错听/错拼】：\n{{ATTEMPT}}"
+    },
+    {
+      "id": "speaking",
+      "module": "speaking",
+      "file": "speaking-coach.md",
+      "icon": "🎙️",
+      "name": "口语陪练（Part 1/2/3 & 考官评语）",
+      "summary": "自然母语感 Band 8.0+ 范答、地道词块与发音指导，支持第三方考官四维(FC/LR/GRA/PR)评语导入。",
+      "scenarios": [
+        {
+          "id": "part2",
+          "label": "Part 2 题卡独白（150-210词）",
+          "extraRules": "part:\"Part 2 · Cue Card\"，4 条 cuePoints + 2 版 150-210 词自然范答 + idioms + pronunciationTips。"
+        },
+        {
+          "id": "part13",
+          "label": "Part 1 / Part 3 问答辩证",
+          "extraRules": "每版 45-85 词，用自然口语衔接(Honestly,/That said,)，杜绝作文模板腔。"
+        },
+        {
+          "id": "feedback",
+          "label": "第三方考官批改 JSON（FC/LR/GRA/PR）",
+          "extraRules": "仅输出 examinerFeedback 纯对象(source,overall,fc,lr,gra,pr,summary,strengths[],improvements[],upgradedAnswer)供考场导入。"
+        }
+      ],
+      "fields": {
+        "required": ["笔记:title,prompt,speakingCard.versions[].text；评语:summary+fc/lr/gra/pr"],
+        "autoFilled": ["id(S-xxx)", "module", "date", "tags"],
+        "optional": ["speakingCard.{part,timeLimitSec,cuePoints[],idioms[],pronunciationTips[]}", "examinerFeedback", "attempt", "diagnosis[]", "knowledge[]"],
+        "extensible": "支持 followUpQuestions 等安全扩展字段，展示于「AI 扩展字段」抽屉。"
+      },
+      "rules": "【口语规则】\n1. 100% 自然口语：禁用 Furthermore/Moreover/every coin has two sides 等书面腔；自然用缩略(I'm/I'd)与口语标记。\n2. versions[].text 与 idioms[] 纯文本；cuePoints[]/versions[].note/pronunciationTips[] 支持富文本。\n3. 第三方评语 Schema(examinerFeedback)：可内嵌 note，也可单独输出纯 JSON 对象直接粘贴至口语考场导入弹窗。",
+      "skeleton": "{\"notes\":[{\"id\":\"S-001\",\"module\":\"speaking\",\"title\":\"话题标题\",\"prompt\":\"Describe a ...\",\"speakingCard\":{\"part\":\"Part 2 · Cue Card\",\"timeLimitSec\":120,\"cuePoints\":[\"What\",\"When\",\"Details\",\"Why\"],\"versions\":[{\"tag\":\"Band 8.0\",\"text\":\"Natural spoken English.\",\"note\":\"==词块==\"}],\"idioms\":[{\"phrase\":\"wind down\",\"meaning\":\"放松\",\"example\":\"Walk to wind down.\"}],\"pronunciationTips\":[\"`kind of` 弱读连音\"]},\"examinerFeedback\":{\"source\":\"AI Examiner\",\"overall\":7.0,\"fc\":7.0,\"lr\":7.5,\"gra\":7.0,\"pr\":7.0,\"summary\":\"评语\",\"strengths\":[\"亮点\"],\"improvements\":[\"建议\"]}}],\"knowledge\":[]}",
+      "inputLabel": "口语题目（Part 1 / 2 / 3）",
+      "inputPlaceholder": "粘贴口语原题、题卡或待批改转写...",
+      "attemptLabel": "我的口语草稿 / 转写（可选）",
+      "userBlock": "按规范输出纯 JSON：\n【题目】：\n{{INPUT}}\n【草稿/转写】：\n{{ATTEMPT}}"
+    },
+    {
+      "id": "vocab-pack",
+      "module": "all",
+      "file": "vocab-pack-builder.md",
+      "icon": "📦",
+      "name": "分级词包与知识表（T1–T4 Packs & KB）",
+      "summary": "生成 T1–T4 分级词包(PK-X-xx)与核心知识表(KB-X-xx)，tip 支持行内富文本。",
+      "scenarios": [
+        {
+          "id": "packs",
+          "label": "T1–T4 分级词包（packs[]）",
+          "extraRules": "输出 {\"packs\":[...]} 路由至四科，标 T1-T4；T1-T3 每包 15-25 条，T4 最多 40 条。"
+        },
+        {
+          "id": "kb-table",
+          "label": "核心归纳表（KB table/rules）",
+          "extraRules": "输出 {\"knowledge\":[...]}，headers/colTypes/rows 列数一致；阅读表高频核心义放第 2 列(good)。"
+        },
+        {
+          "id": "md-table",
+          "label": "极简 Markdown 表格（免 JSON）",
+          "extraRules": "输出 Markdown 表格(Word|Meaning|Kind|Tier|Tip)，网页导入器自动转换。"
+        }
+      ],
+      "fields": {
+        "required": ["packs:module,tier(T1-T4),tierLabel,part,title,items[{w,m,k,t}]", "knowledge:module,title,type,headers+rows或items"],
+        "autoFilled": ["packs[].id(PK-X-xx)", "knowledge[].id(KB-X-xx)", "k(按空格推断)"],
+        "optional": ["subtitle", "items[].f", "items[].src", "items[].tip(支持富文本!)", "colTypes"],
+        "extensible": "packs[].items[].tip 完全支持 ==高光==/~~避坑~~/`代码`/**加粗**，w/m/f/src 为纯文本。"
+      },
+      "rules": "【词包与知识表规则】\n1. T1(冲7.0必稳/极高频)、T2(冲7.5核心/高频)、T3(冲8.0+高阶/高阶精准)、T4(阅读拓展/拓展认知)。\n2. 切片：T1–T3 每包 20–25 条，T4 最多 40 条。\n3. `packs[].items[].tip` 支持富文本；`w/m/f/src` 纯文本。\n4. KB table：`headers`、`colTypes(key|normal|good|muted)`、`rows[]` 列数严格一致。",
+      "skeleton": "{\"packs\":[{\"id\":\"PK-W-01\",\"module\":\"writing\",\"tier\":\"T2\",\"tierLabel\":\"冲 7.5 核心提分词\",\"part\":\"Part 1\",\"title\":\"环保搭配\",\"items\":[{\"w\":\"curb emissions\",\"m\":\"抑制排放\",\"k\":\"phrase\",\"t\":\"T2\",\"f\":\"高频\",\"tip\":\"替代 ~~cut down~~，搭配 ==impose a tax==\"}]}],\"knowledge\":[{\"id\":\"KB-R-01\",\"module\":\"reading\",\"title\":\"同义替换表\",\"type\":\"table\",\"headers\":[\"词汇\",\"高频核心义\",\"语境义\",\"搭配\"],\"colTypes\":[\"key\",\"good\",\"normal\",\"muted\"],\"rows\":[[\"curb (v.)\",\"==抑制==\",\"路缘\",\"`curb demand`\"]]}]}",
+      "inputLabel": "原始词汇 / 搭配 / 主题清单",
+      "inputPlaceholder": "粘贴生词表、错词本或雅思主题...",
+      "attemptLabel": "",
+      "userBlock": "按规范生成分级词包与知识表纯 JSON：\n【清单/主题】：\n{{INPUT}}"
+    },
+    {
+      "id": "doc-convert",
+      "module": "all",
+      "file": "doc-to-folio-converter.md",
+      "icon": "🔄",
+      "name": "任意文档转 Folio（多模块智能拆解）",
+      "summary": "杂乱课堂笔记、PDF、Word/Notion 文档或外教长评语无损转为 {notes,knowledge,packs} JSON。",
+      "scenarios": [
+        {
+          "id": "mixed",
+          "label": "混合笔记自动分流四科",
+          "extraRules": "按内容路由 writing/reading/listening/speaking，同时输出 notes/knowledge/packs。"
+        },
+        {
+          "id": "reading-doc",
+          "label": "阅读讲义转解剖卡 + 词表",
+          "extraRules": "错题转 readingAnatomy，生词与替换提取至 KB-R 或 PK-R。"
+        },
+        {
+          "id": "feedback-doc",
+          "label": "老师/AI 长评语转笔记 + 评分卡",
+          "extraRules": "保留原题、attempt、diagnosis、范文与 examinerFeedback；额外洞见放 extra。"
+        }
+      ],
+      "fields": {
+        "required": ["至少含 notes/knowledge/packs 之一，每条标注英文 module"],
+        "autoFilled": ["id(冲突顺延)", "date", "rawPassage", "tags"],
+        "optional": ["notes/knowledge/packs 混包", "所有考场字段(wordLimit/minWords/timeLimitSec/taskType/kind/mcqItems/examinerFeedback)"],
+        "extensible": "无法归入固定字段的洞见放入 note.extra，零信息丢失。"
+      },
+      "rules": "【文档转换规则】\n1. 每条必标英文 module(writing|reading|listening|speaking)。\n2. title/prompt 清晰还原原题，便于相似度查重守卫识别。\n3. 护栏：听力 ___==blanks；阅读 anchors/refs 在 relations 存在；KB table 列数一致；packs[].items 非空。\n4. 额外洞见放 note.extra，绝不丢弃。",
+      "skeleton": "{\"notes\":[{\"id\":\"W-001\",\"module\":\"writing\",\"title\":\"文档笔记\",\"prompt\":\"原题\",\"writingVersions\":[{\"tag\":\"Band 8.0\",\"text\":\"Model.\",\"note\":\"要点\"}],\"extra\":{\"note\":\"补充\"}}],\"knowledge\":[{\"id\":\"KB-W-01\",\"module\":\"writing\",\"title\":\"规律表\",\"type\":\"table\",\"headers\":[\"点\",\"优\",\"避\"],\"colTypes\":[\"key\",\"good\",\"muted\"],\"rows\":[[\"搭配\",\"==优==\",\"~~错~~\"]]}],\"packs\":[{\"id\":\"PK-R-01\",\"module\":\"reading\",\"tier\":\"T2\",\"tierLabel\":\"冲 7.5 核心提分词\",\"part\":\"Part 1\",\"title\":\"生词包\",\"items\":[{\"w\":\"ubiquitous\",\"m\":\"无处不在的\",\"k\":\"word\",\"t\":\"T2\",\"tip\":\"替换 `everywhere`\"}]}]}",
+      "inputLabel": "任意原始学习文档 / 笔记 / 评语",
+      "inputPlaceholder": "粘贴 Word/Notion 笔记、PDF 文本、讲义或长评语...",
+      "attemptLabel": "转换偏好（可选）",
+      "userBlock": "将原始文档无损转为 IELTS Folio V3 纯 JSON：\n【原始文档】：\n{{INPUT}}\n【偏好】：\n{{ATTEMPT}}"
+    }
+  ],
+  "docOnly": {
+    "cliHints": {
+      "writing": "python scripts/add_note.py --file writing-note.json --profile personal --build",
+      "reading": "python scripts/add_note.py --file reading-note.json --profile personal --build",
+      "listening": "python scripts/add_note.py --file listening-note.json --profile personal --build",
+      "speaking": "python scripts/add_note.py --file speaking-note.json --profile personal --build",
+      "vocab-pack": "python scripts/add_note.py --file vocab-pack.json --profile personal --build",
+      "doc-convert": "python scripts/add_note.py --file converted-folio.json --profile personal --build"
+    },
+    "docTitles": {
+      "writing": "# ✍️ Writing Examiner Prompt（雅思写作 Band 8.0+ 单句 & Task 1/2 全篇精批提示词）",
+      "reading": "# 📖 Reading Anatomy Prompt（雅思阅读全题型解剖 · 整段多题定位 & 高频词表提示词）",
+      "listening": "# 🎧 Listening Prompt（雅思听力 [1][2] 填空 · 单选排雷 & 语音拼写陷阱提示词）",
+      "speaking": "# 🎙️ Speaking Coach Prompt（雅思口语 Part 1/2/3 地道表达 & 考官四维评语提示词）",
+      "vocab-pack": "# 📦 Vocab Pack & KB Builder Prompt（雅思 T1–T4 分级词包 & 核心知识表生成提示词）",
+      "doc-convert": "# 🔄 Doc-to-Folio Converter Prompt（任意学习文档无损转 IELTS Folio JSON 提示词）"
+    },
+    "docIntros": {
+      "writing": "支持**单句翻译精修**与**完整 Academic Task 1（150+ 词）/ Task 2（250+ 词）四维（TR/CC/LR/GRA）考官精批**，严格隔离口语表达，100% 输出学术书面语域。",
+      "reading": "支持**雅思阅读全部题型**（T/F/NG、Y/N/NG、单选/多选、摘要填空与 `wordLimit`、标题/段落配对、长难句顺句翻译），全面支持**整段多题定位**（`paragraphSentences` + `subQuestions` + `kind: \"drill\"` 非考题过滤）与**高频核心义优先**阅读词汇表。",
+      "listening": "生成可直接在线盲填自测的 **`[1][2]` 编号交互式听力填空卡片**（支持 `wordLimit` 限制栏、离线朗读自动回填完整句、`mcqItems` 选择题干扰排雷、连读弱读音标解析与 `KB-L` 高频拼写雷达）。",
+      "speaking": "生成 **100% 自然母语感**的 Part 1 / Part 2 题卡 / Part 3 辩证口语范答、地道词块与发音节奏指导，同时提供**第三方语音/文本考官四维评语（`examinerFeedback`：FC/LR/GRA/PR）**标准导入 Schema。",
+      "vocab-pack": "将任意生词清单、错词表或主题词汇自动分级为 **T1–T4 分级词包（`PK-[WSLR]-xx`）**与**核心归纳表（`KB-[WSLR]-xx`）**，支持每条词汇 `tip` 行内富文本标注拼写/搭配要点，也可配合网页导入器使用极简 Markdown 表格。",
+      "doc-convert": "将任意格式的课堂笔记、PDF 文本、Word/Notion 讲义、外教长评语一次性无损转换为标准 `{notes, knowledge, packs}` JSON，自动路由至写作/阅读/听力/口语四大模块，并将额外洞见保留在 `extra` 抽屉中。"
+    },
+    "examples": {
+      "writing": {
+        "notes": [
+          {
+            "id": "W-099",
+            "module": "writing",
+            "date": "2026-12-16",
+            "source": "Academic Task 2 · 环保政策论证",
+            "taskType": "Task 2",
+            "minWords": 250,
+            "timeLimitSec": 2400,
+            "title": "碳税与激励绿色创新（四维精批范例）",
+            "band": "原句预估 Band 6.0",
+            "prompt": "政府征收碳税不仅能够减少工业排放，还能倒逼企业投资清洁能源技术。",
+            "attempt": "Government collect carbon tax can not only cut down industrial emission, but also force companies to put money into clean energy tech.",
+            "verdict": "主语双动词冲突且多处偏口语化；改为动名词主语并升级为学术政策动词后可稳步跃升至 Band 8.0+。",
+            "diagnosis": [
+              {
+                "type": "grammar",
+                "label": "双谓语冲突",
+                "text": "~~Government collect carbon tax can...~~ 出现双谓语硬伤，应改为动名词主语：`Imposing a carbon tax can...`。"
+              },
+              {
+                "type": "vocab",
+                "label": "搭配升格",
+                "text": "~~collect carbon tax~~、~~cut down~~、~~put money into~~ 偏口语；学术写作优选 ==impose a carbon tax==、==curb industrial emissions==、==channel capital into==。"
+              },
+              {
+                "type": "register",
+                "label": "书面语域",
+                "text": "~~tech~~ 为口语缩写，书面必须写全称 ==technologies==；污染物排放通常用复数 ==emissions==。"
+              }
+            ],
+            "baseline": "Imposing a carbon tax can not only reduce industrial emissions, but also encourage companies to invest in clean energy technologies.",
+            "writingVersions": [
+              {
+                "tag": "版本 1 · Band 8.0 学术稳健",
+                "text": "Imposing a carbon tax can not only curb industrial emissions, but also incentivize corporations to invest in clean energy technologies.",
+                "note": "动名词 ==Imposing a carbon tax== 消除双动词冲突，`curb` 与 `incentivize` 精准匹配学术论证语域。"
+              },
+              {
+                "tag": "版本 2 · Band 8.5 精炼升格",
+                "text": "Levying carbon taxes serves a dual purpose: curbing industrial emissions while compelling enterprises to channel capital into green innovation.",
+                "note": "以 ==serves a dual purpose== 升级套路化句型，搭配 ==channel capital into== 呈现地道外刊行文。"
+              }
+            ],
+            "examinerFeedback": {
+              "source": "AI Writing Examiner (TR/CC/LR/GRA)",
+              "overall": 6.0,
+              "tr": 6.5,
+              "cc": 6.0,
+              "lr": 6.0,
+              "gra": 5.5,
+              "summary": "立意切题、因果方向准确，但语法主谓粘连与口语缩写拉低了 GRA 与 LR 分数。",
+              "strengths": [
+                "精准抓住了「减排 + 倒逼技术投资」双重机制"
+              ],
+              "improvements": [
+                "用动名词短语或名物化结构避免双谓语动词",
+                "杜绝 tech / cut down / put money into 等口语表达"
+              ]
+            },
+            "extensions": [
+              {
+                "key": "政策高频动词",
+                "val": "==impose / levy a tax on==（征税）、==incentivize / compel firms to==（激励/倒逼企业）"
+              },
+              {
+                "key": "写作禁区",
+                "val": "禁止在学术作文中使用 ~~tech~~、~~cut down~~、~~put money into~~。",
+                "muted": true
+              }
+            ],
+            "tags": ["环境政策", "动名词主语", "Task 2", "四维评分"]
+          }
+        ],
+        "knowledge": [
+          {
+            "id": "KB-W-99",
+            "module": "writing",
+            "title": "政策影响类高频学术动词替换表",
+            "subtitle": "告别口语化短语动词，精准匹配 Band 8.0+ 学术书面语域",
+            "type": "table",
+            "headers": ["表达意图", "低阶 / 口语写法", "Band 8.0+ 学术首选", "典型搭配示例"],
+            "colTypes": ["key", "muted", "good", "normal"],
+            "rows": [
+              ["征收税费", "~~collect tax~~", "==impose / levy a tax on==", "`levy a tax on carbon-intensive industries`"],
+              ["减少排放/风险", "~~cut down~~", "==curb / mitigate / reduce==", "`curb greenhouse gas emissions`"],
+              ["投入资金", "~~put money into~~", "==allocate / channel capital into==", "`channel capital into renewable energy`"]
+            ]
+          }
+        ]
+      },
+      "reading": {
+        "notes": [
+          {
+            "id": "R-099",
+            "module": "reading",
+            "date": "2026-12-16",
+            "source": "IELTS Academic Reading · 整段定位 + 非考题精读范例",
+            "title": "城市绿地降温机制（整段多题定位 + S2Drill 精读）",
+            "band": "长难句 · 双重后置修饰 + 同位语指代",
+            "prompt": "Read Paragraph A and answer Question 1 (T/F/NG) and Question 2 (Gap-Fill, ONE WORD ONLY).",
+            "readingAnatomy": {
+              "questionType": "整段混合 · T/F/NG + Gap-Fill",
+              "wordLimit": "ONE WORD ONLY",
+              "paragraphTitle": "Paragraph A · Urban Cooling Mechanisms",
+              "paragraphSentences": [
+                {
+                  "id": "S1",
+                  "num": "①",
+                  "text": "Urban parks, which absorb solar radiation throughout the afternoon, significantly lower surrounding street temperatures, a cooling effect that planners deliberately harness to curb summer energy demand rather than merely to shelter wildlife."
+                },
+                {
+                  "id": "S2",
+                  "num": "②",
+                  "text": "Districts lacking shade canopies often experience prolonged heatwaves that strain municipal electricity grids."
+                }
+              ],
+              "subQuestions": [
+                {
+                  "id": "Q1",
+                  "kind": "question",
+                  "label": "题 1 · 判断题 (T/F/NG)",
+                  "questionType": "判断题 · T/F/NG",
+                  "question": "City planners use urban parks primarily to shelter wildlife.",
+                  "answer": "FALSE",
+                  "keywords": [
+                    {"word": "primarily to shelter wildlife", "match": "to curb summer energy demand rather than merely to shelter wildlife", "role": "目的对比冲突"}
+                  ],
+                  "targetSentenceIds": ["S1"],
+                  "highlightTerms": ["deliberately harness", "curb summer energy demand", "rather than merely to shelter wildlife"],
+                  "locateTrace": [
+                    "1. 凭定位词 `wildlife` 与 `planners` 秒锁 ① 句后半段。",
+                    "2. 识别对比结构 `to A rather than merely to B`：首要目的为 A（抑制夏季能耗），B 为被否定的次要目的。"
+                  ],
+                  "rawPassage": "Urban parks, which absorb solar radiation throughout the afternoon, significantly lower surrounding street temperatures, a cooling effect that planners deliberately harness to curb summer energy demand rather than merely to shelter wildlife.",
+                  "passageSegments": [
+                    {"role": "subj", "text": "Urban parks", "anchors": ["r1"], "anchorNum": "①"},
+                    {"role": "plain", "text": ", "},
+                    {"role": "mod", "text": "which absorb solar radiation throughout the afternoon", "refs": ["r1"], "refBadge": "→①"},
+                    {"role": "plain", "text": ", "},
+                    {"role": "verb", "text": "significantly lower"},
+                    {"role": "plain", "text": " "},
+                    {"role": "obj", "text": "surrounding street temperatures"},
+                    {"role": "plain", "text": ", "},
+                    {"role": "mod", "text": "a cooling effect", "anchors": ["r2"], "anchorNum": "②"},
+                    {"role": "plain", "text": " "},
+                    {"role": "mod", "text": "that planners deliberately harness", "refs": ["r2"], "refBadge": "→②"},
+                    {"role": "plain", "text": " "},
+                    {"role": "purp", "text": "to curb summer energy demand rather than merely to shelter wildlife"},
+                    {"role": "plain", "text": "."}
+                  ],
+                  "statementSegments": [
+                    {"role": "subj", "text": "City planners"},
+                    {"role": "plain", "text": " "},
+                    {"role": "verb", "text": "use urban parks"},
+                    {"role": "plain", "text": " "},
+                    {"role": "conflict", "text": "primarily to shelter wildlife"},
+                    {"role": "plain", "text": "."}
+                  ],
+                  "relations": [
+                    {
+                      "id": "r1",
+                      "num": "①",
+                      "kind": "非限制性定语从句",
+                      "source": "which absorb solar radiation throughout the afternoon",
+                      "target": "Urban parks",
+                      "detail": "补充说明 ==Urban parks== 的吸热机理；抓主干时跳过两逗号之间，直连谓语 `lower`。"
+                    },
+                    {
+                      "id": "r2",
+                      "num": "②",
+                      "kind": "同位语 + 定语从句",
+                      "source": "that planners deliberately harness",
+                      "target": "a cooling effect",
+                      "detail": "`a cooling effect` 概括前句降温结果，`that` 修饰 ==a cooling effect==，引出核心目的 `to curb summer energy demand`。"
+                    }
+                  ],
+                  "logicSummary": "原文明确指出规划者刻意利用降温效应是为了 ==抑制夏季能耗==，而非 ~~仅仅庇护野生动物~~，与题干 `primarily` 直接矛盾 → **FALSE**。",
+                  "steps": [
+                    {"kind": "step", "text": "隐去 `mod` 成分直取主干：`Urban parks significantly lower surrounding street temperatures`。"},
+                    {"kind": "warn", "text": "警惕 `rather than` 陷阱：原文出现 `wildlife` 原词绝不代表 TRUE！"}
+                  ]
+                },
+                {
+                  "id": "Q2",
+                  "kind": "question",
+                  "label": "题 2 · 摘要填空 (ONE WORD)",
+                  "questionType": "摘要填空 · Gap-Fill",
+                  "wordLimit": "ONE WORD ONLY",
+                  "question": "Extended hot periods in unshaded areas put pressure on local ___ grids.",
+                  "answer": "electricity",
+                  "keywords": [
+                    {"word": "put pressure on", "match": "strain", "role": "同义替换"},
+                    {"word": "local ... grids", "match": "municipal electricity grids", "role": "词性定位"}
+                  ],
+                  "targetSentenceIds": ["S2"],
+                  "highlightTerms": ["strain", "municipal electricity grids"],
+                  "locateTrace": [
+                    "1. 凭 `grids` 定位 ② 句末尾 `municipal electricity grids`。",
+                    "2. `local` 替换 `municipal`，空内需单数名词修饰 `grids` → **electricity**。"
+                  ],
+                  "logicSummary": "`local` = ==municipal==、`put pressure on` = ==strain==，严格按 `ONE WORD ONLY` 填入 **electricity**。"
+                },
+                {
+                  "id": "S2Drill",
+                  "kind": "drill",
+                  "label": "长难句精读 · ②（非计分）",
+                  "question": "顺句精读 ② 句的分词后置定语与定语从句",
+                  "rawPassage": "Districts lacking shade canopies often experience prolonged heatwaves that strain municipal electricity grids.",
+                  "passageSegments": [
+                    {"role": "subj", "text": "Districts", "anchors": ["d1"], "anchorNum": "①"},
+                    {"role": "plain", "text": " "},
+                    {"role": "mod", "text": "lacking shade canopies", "refs": ["d1"], "refBadge": "→①"},
+                    {"role": "plain", "text": " "},
+                    {"role": "verb", "text": "often experience"},
+                    {"role": "plain", "text": " "},
+                    {"role": "obj", "text": "prolonged heatwaves", "anchors": ["d2"], "anchorNum": "②"},
+                    {"role": "plain", "text": " "},
+                    {"role": "mod", "text": "that strain municipal electricity grids", "refs": ["d2"], "refBadge": "→②"},
+                    {"role": "plain", "text": "."}
+                  ],
+                  "relations": [
+                    {"id": "d1", "num": "①", "kind": "现在分词后置定语", "source": "lacking shade canopies", "target": "Districts", "detail": "限定 ==Districts==（缺乏树冠遮荫的街区）。"},
+                    {"id": "d2", "num": "②", "kind": "定语从句", "source": "that strain municipal electricity grids", "target": "prolonged heatwaves", "detail": "说明 ==prolonged heatwaves== 的后果（使市政电网承压）。"}
+                  ],
+                  "logicSummary": "本项标为 `kind: \"drill\"`，考场刷题自动跳过，精析模式辅助巩固后置定语链。"
+                }
+              ]
+            },
+            "extensions": [
+              {"key": "高频同义替换", "val": "`deliberately harness` = ==intentionally utilize==；`strain` = ==put pressure on=="}
+            ],
+            "tags": ["T/F/NG", "Gap-Fill", "整段定位", "后置定语"]
+          }
+        ],
+        "knowledge": [
+          {
+            "id": "KB-R-99",
+            "module": "reading",
+            "title": "阅读核心词汇表（高频核心义优先）",
+            "subtitle": "先牢记最高频核心义与常用法，再补充语境引申义",
+            "type": "table",
+            "headers": ["词汇 / 词性", "高频核心义与常用法（优先记）", "阅读引申 / 语境义", "搭配与记忆锚点"],
+            "colTypes": ["key", "good", "normal", "muted"],
+            "rows": [
+              ["harness (v.)", "==利用、开发（自然资源/力量）==：`harness solar energy / a cooling effect`", "给马套上挽具（本义，少考）", "常替换 `utilize / exploit`"],
+              ["curb (v.)", "==控制、抑制（不良趋势）==：`curb demand / emissions`", "路缘 (n.)", "高频搭配 `curb growth / spending`"],
+              ["strain (v./n.)", "==使承压、拉伤；压力==：`strain electricity grids`", "菌株、品种 (n.)", "同义替换 `put pressure on`"]
+            ]
+          }
+        ]
+      },
+      "listening": {
+        "notes": [
+          {
+            "id": "L-099",
+            "module": "listening",
+            "date": "2026-12-16",
+            "source": "剑雅听力 Part 1 & Part 4 混合精听范例",
+            "title": "住宿预订与海洋生态讲座（填空 + 单选组合）",
+            "band": "重点：双写拼写 + 转折修正 + 复数弱音",
+            "prompt": "按音频完成下方 [1][2] 编号填空与选择题，体验考场字数限制与语音陷阱解析。",
+            "attempt": "accomodation / Febuary / coral reef",
+            "verdict": "均属「听懂大意但拼写与复数细节丢分」，需通过盲拼与语法一致性预判彻底堵漏。",
+            "diagnosis": [
+              {"type": "vocab", "label": "双写漏字母", "text": "~~accomodation~~ 少写 `m`，牢记 ==a**cc**o**mm**odation==（双 c 双 m，不可数）。"},
+              {"type": "grammar", "label": "复数尾音", "text": "无冠词可数名词泛指必用复数 ==coral reefs==，可用语法一致性兜底补全。"}
+            ],
+            "listeningCard": {
+              "section": "Part 1 + Part 4 · 填空与单选精听",
+              "audioHint": "英澳口音 · 重点盯防双写拼写、月份吞音与 self-correction 转折修正",
+              "wordLimit": "WRITE NO MORE THAN TWO WORDS",
+              "timeLimitSec": 300,
+              "dictationItems": [
+                {
+                  "sentence": "Student ___ on campus must be reserved before the end of ___.",
+                  "blanks": ["accommodation", "February"],
+                  "phoneticTip": "`February` 英澳口语中第一个 `r` 常弱化（`/ˈfeb.ju.ə.ri/`），切勿按听感漏写 `r`。",
+                  "trap": "双 `c` 双 `m` ==accommodation==（不可数不加 s）；月份首字母大写勿写 ~~Febuary~~。"
+                },
+                {
+                  "sentence": "Rising ocean temperatures have severely damaged tropical ___ over the past two ___.",
+                  "blanks": ["coral reefs", "decades"],
+                  "phoneticTip": "`coral reefs over` 中 `/s/` 与后元音连读，易误听为单数 `reef`。",
+                  "trap": "空前无 `a` 且后文有 `two`，两空均须保留复数 `-s`（==coral reefs== / ==decades==）。"
+                }
+              ],
+              "mcqItems": [
+                {
+                  "id": "LMQ1",
+                  "question": "Why did the laboratory postpone its official opening until Thursday?",
+                  "options": [
+                    {"key": "A", "text": "Equipment delivery arrived late", "correct": false, "why": "前文干扰：设备其实已提前送达。"},
+                    {"key": "B", "text": "Safety inspections took longer than planned", "correct": true, "why": "转折锁定：`originally Wednesday, though safety inspections pushed it back to Thursday`。"},
+                    {"key": "C", "text": "Several researchers were away at a conference", "correct": false, "why": "无中生有：音频未提及会议缺席。"}
+                  ],
+                  "answer": "B",
+                  "tip": "听到 `originally ... though` 立即舍弃旧日期，锁定转折后的真正原因。"
+                }
+              ]
+            },
+            "extensions": [
+              {"key": "复数兜底原则", "val": "读题预判词性时，空前无 `a/an/the` 的可数名词大概率填 ==复数形式=="},
+              {"key": "拼写红线", "val": "写完必扫视 ~~accomodation~~、~~Febuary~~、~~Wensday~~、~~goverment~~。", "muted": true}
+            ],
+            "tags": ["听力精听", "高频拼写", "转折干扰项", "Part 4"]
+          }
+        ],
+        "knowledge": [
+          {
+            "id": "KB-L-99",
+            "module": "listening",
+            "title": "雅思听力高频拼写雷区雷达",
+            "subtitle": "听懂却丢 0.5 分的头号杀手：双写字母、静音字母与不可数陷阱",
+            "type": "table",
+            "headers": ["标准拼写", "关键记忆锚点", "高频错误拼写（避坑）"],
+            "colTypes": ["key", "good", "muted"],
+            "rows": [
+              ["accommodation", "==双 c 双 m==，不可数不加 s", "~~accomodation / accommodations~~"],
+              ["February", "第 4 个字母 ==r== 不可漏，首字母大写", "~~Febuary / Februry~~"],
+              ["Wednesday", "牢记 ==Wed-nes-day==，静音字母 `d` 不漏", "~~Wensday / Wendsday~~"],
+              ["questionnaire", "==双 n== + 法语词尾 `-aire`", "~~questionaire / questionnair~~"]
+            ]
+          }
+        ]
+      },
+      "speaking": {
+        "notes": [
+          {
+            "id": "S-099",
+            "module": "speaking",
+            "date": "2026-12-16",
+            "source": "IELTS Speaking Part 3 · Work & Technology",
+            "title": "远程办公与团队凝聚力（含考官四维反馈）",
+            "band": "原句 Band 6.5",
+            "prompt": "Do you think remote work makes it harder for colleagues to build strong relationships?",
+            "attempt": "Yes, I think working from home is bad for team relationship because people don't meet face to face, so they feel lonely and don't trust each other.",
+            "verdict": "观点直白但偏绝对、词汇较单薄；补充非正式闲聊场景与分层辩证视角即可稳达 Band 8.0+。",
+            "diagnosis": [
+              {"type": "register", "label": "论证绝对化", "text": "~~don't trust each other~~ 结论过满，Part 3 优选 ==To a large extent== 等有分寸的辩证表达。"},
+              {"type": "vocab", "label": "词块升格", "text": "~~team relationship~~ 偏中式，地道口语常用 ==build rapport==、==spontaneous chats==。"}
+            ],
+            "baseline": "To some extent, yes. When people work remotely, they miss out on face-to-face chats, which makes it harder to build trust quickly.",
+            "speakingCard": {
+              "part": "Part 3 · Abstract Discussion",
+              "timeLimitSec": 60,
+              "cuePoints": [
+                "**先肯定再辩证**：承认日常偶遇减少对 ==默契（rapport）== 的影响",
+                "**具象场景**：对比 `spontaneous coffee chats` 与 `scheduled calendar invites`",
+                "**收尾平衡**：点出线下团建或混合办公的补救空间"
+              ],
+              "versions": [
+                {
+                  "tag": "版本 1 · Band 8.0 辩证自然",
+                  "text": "To a large extent, yes. When everyone's working remotely, you lose those spontaneous five-minute chats by the coffee machine, which is actually where most real rapport is built. Every conversation turns into a scheduled calendar invite, so interactions can feel a bit transactional. That said, if a team makes an effort to meet up in person every few weeks, they can still stay pretty tight-knit.",
+                  "note": "用 ==spontaneous five-minute chats== 与 ==feel a bit transactional== 精准描摹职场真实感受，`That said,` 自然收束辩证结构。"
+                },
+                {
+                  "tag": "版本 2 · Band 8.5 分层深度",
+                  "text": "I'd say it's a double-edged sword, though newcomers definitely feel the pinch. For colleagues who already know each other well, working remotely barely makes a dent in their bond. For someone just starting out, however, it's tough to read the room or pick up on office culture purely through a webcam.",
+                  "note": "拆分为 `existing colleagues` vs `newcomers` 分层论证，配合 ==feel the pinch==、==read the room== 展现母语级 LR。"
+                }
+              ],
+              "idioms": [
+                {"phrase": "build rapport", "meaning": "建立融洽默契与信任", "example": "A quick coffee chat can do wonders for building rapport with a new teammate."},
+                {"phrase": "read the room", "meaning": "察言观色、感知现场氛围", "example": "It's much harder to read the room during a muted video call."},
+                {"phrase": "tight-knit", "meaning": "关系紧密团结的", "example": "Even across time zones, we've stayed a tight-knit team."}
+              ],
+              "pronunciationTips": [
+                "**连读**：`makes an effort` 连读为 `/meɪk.sən ˈe.fət/`，`meet up in` 连读为 `/miː.tʌ.pɪn/`。",
+                "**对比重音**：说 `scheduled calendar invite` 时重读 ==scheduled==，呼应前文的 ==spontaneous==。"
+              ]
+            },
+            "examinerFeedback": {
+              "source": "AI Speaking Examiner (FC/LR/GRA/PR)",
+              "overall": 6.5,
+              "fc": 6.5,
+              "lr": 6.5,
+              "gra": 6.5,
+              "pr": 6.5,
+              "summary": "回答直接且逻辑通顺，但 Part 3 缺乏多维让步与具体职场场景词汇。",
+              "strengths": ["观点清晰，因果链条直观"],
+              "improvements": ["用 To a large extent / That said 柔化绝对语气", "替换 team relationship 为 build rapport / tight-knit"],
+              "upgradedAnswer": "To a large extent, yes, especially for newcomers who miss those spontaneous chats by the coffee machine."
+            },
+            "extensions": [
+              {"key": "Part 3 辩证句首", "val": "==To a large extent, yes.== / ==That said, ...== / ==I'd say it depends on whether...=="}
+            ],
+            "tags": ["Part 3", "远程办公", "辩证结构"]
+          }
+        ],
+        "knowledge": [
+          {
+            "id": "KB-S-99",
+            "module": "speaking",
+            "title": "Part 3 辩证与让步高频口语衔接词",
+            "subtitle": "告别生硬作文连接词，用母语者真实转折提升 Fluency & Coherence",
+            "type": "table",
+            "headers": ["功能场景", "避免书面/模板腔", "Band 8.0+ 自然口语", "口语节奏提示"],
+            "colTypes": ["key", "muted", "good", "normal"],
+            "rows": [
+              ["温和转折让步", "~~However, on the other hand,~~", "==That said, / Having said that,==", "说完轻停 0.3 秒，语调微扬引出另一面"],
+              ["分层讨论人群", "~~Firstly... Secondly...~~", "==For someone just starting out, ... whereas...==", "用具体角色代替编号，显著降低背诵感"],
+              ["不把话说满", "~~It is definitely true that~~", "==To a large extent, / More often than not,==", "展现思辨分寸感，契合 Part 3 高分标准"]
+            ]
+          }
+        ]
+      },
+      "vocab-pack": {
+        "packs": [
+          {
+            "id": "PK-W-99",
+            "module": "writing",
+            "tier": "T2",
+            "tierLabel": "冲 7.5 核心提分词",
+            "part": "Part 1",
+            "title": "公共政策与环保高频搭配包（示例）",
+            "subtitle": "覆盖 Task 2 政府、基建与环保核心动词搭配，tip 支持行内富文本",
+            "items": [
+              {
+                "w": "curb carbon emissions",
+                "m": "抑制/削减碳排放",
+                "k": "phrase",
+                "t": "T2",
+                "f": "高频",
+                "src": "主题词包",
+                "tip": "替代口语 ~~cut down emissions~~，常搭配 ==impose a carbon tax=="
+              },
+              {
+                "w": "alleviate traffic congestion",
+                "m": "缓解交通拥堵",
+                "k": "phrase",
+                "t": "T2",
+                "f": "高频",
+                "src": "主题词包",
+                "tip": "`congestion` 不可数，替代 ~~traffic jam~~；注意 `alleviate` **双 l**"
+              },
+              {
+                "w": "prioritize investment in",
+                "m": "优先投资于……",
+                "k": "phrase",
+                "t": "T2",
+                "f": "高频",
+                "src": "主题词包",
+                "tip": "政策建议段高频：`prioritize investment in ==public transit infrastructure==`"
+              }
+            ]
+          }
+        ],
+        "knowledge": [
+          {
+            "id": "KB-W-98",
+            "module": "writing",
+            "title": "环保与基建高阶替换对照表",
+            "subtitle": "快速把 Band 6.0 通用词替换为 Band 8.0 学术词块",
+            "type": "table",
+            "headers": ["低阶常见词", "Band 8.0+ 学术替换", "典型用法"],
+            "colTypes": ["muted", "good", "normal"],
+            "rows": [
+              ["~~solve the problem~~", "==mitigate / address the issue==", "`mitigate urban air pollution`"],
+              ["~~spend money on~~", "==allocate funding to / channel capital into==", "`allocate public funding to rail networks`"]
+            ]
+          }
+        ]
+      },
+      "doc-convert": {
+        "notes": [
+          {
+            "id": "W-098",
+            "module": "writing",
+            "date": "2026-12-16",
+            "source": "课堂笔记文档智能转换",
+            "taskType": "sentence",
+            "title": "公共交通投入与私家车依赖",
+            "prompt": "政府应优先建设高效公共交通以降低私家车依赖。",
+            "writingVersions": [
+              {
+                "tag": "Band 8.0 学术改写",
+                "text": "Governments ought to prioritize investment in reliable public transit systems to curb over-reliance on private vehicles.",
+                "note": "用 ==prioritize investment in== 与 ==curb over-reliance on== 打造紧凑因果链。"
+              }
+            ],
+            "extra": {
+              "docSourceNote": "原课堂文档还提到可配合伦敦拥堵费（congestion charge）作为具体例证。"
+            },
+            "tags": ["公共交通", "文档转换"]
+          }
+        ],
+        "knowledge": [
+          {
+            "id": "KB-L-98",
+            "module": "listening",
+            "title": "文档提炼：听力单复数自检清单",
+            "type": "rules",
+            "items": [
+              {"tone": "good", "text": "空前无 `a/an/the` 的可数名词，优先核对 ==复数 -s==。"},
+              {"tone": "muted", "text": "注意不可数陷阱：~~accommodations~~、~~luggages~~、~~equipments~~ 均不加 s。"}
+            ]
+          }
+        ],
+        "packs": [
+          {
+            "id": "PK-R-99",
+            "module": "reading",
+            "tier": "T2",
+            "tierLabel": "冲 7.5 核心提分词",
+            "part": "Part 1",
+            "title": "文档提炼：阅读高频同义替换词包",
+            "items": [
+              {
+                "w": "ubiquitous",
+                "m": "无处不在的、普遍存在的",
+                "k": "word",
+                "t": "T2",
+                "f": "高频",
+                "src": "课堂文档",
+                "tip": "阅读中高频替换 `everywhere / very common`，近义 ==prevalent=="
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "speakingFeedbackSnippet": {
+      "source": "Gemini / ChatGPT 语音批改",
+      "overall": 7.0,
+      "fc": 7.0,
+      "lr": 7.5,
+      "gra": 7.0,
+      "pr": 6.5,
+      "summary": "语速自然且故事细节真实，但长句尾音略赶、存在个别时态回落。",
+      "strengths": [
+        "自然运用 `steep learning curve`、`from scratch` 等高频地道词块",
+        "Part 2 四个要点全部自然串连，无明显停顿卡壳"
+      ],
+      "improvements": [
+        "叙述过去经历时稳住动词过去式尾音（如 `worked / decided`）",
+        "在转折词 `That said,` 后停顿半拍并用升调拉出思辨层次"
+      ],
+      "upgradedAnswer": "At first it was a pretty steep learning curve, yet sticking with it genuinely helped me slow down and unwind after work."
+    }
+  }
+}

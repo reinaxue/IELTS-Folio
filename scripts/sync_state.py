@@ -1,0 +1,789 @@
+#!/usr/bin/env python3
+"""Losslessly merge exported IELTS Folio V3 browser JSON/HTML state back into data/<profile>/.
+
+Pure Python 3 standard library only (zero third-party dependencies).
+
+Supports:
+    - V3 compact tuple SRS (`[level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?]`)
+      AND legacy object SRS (backward-compatible lossless merge).
+    - Minimal bounded V3 history: permanent `dailyLog` (`examDone`/`vocabDone`/`byMod`),
+      `noteMemory` (`bestScore`, latest 1 `lastAttempt`, `highlights`, `examinerFeedback`),
+      `kbMemory`, `studyPlan`, `uiMemory` (merging per-note `activeDrafts` & `partLastStudied`).
+    - Transparent expansion of `v3-tuple` custom packs (`PK-*-CUSTOM`) when syncing from an exported HTML file.
+    - Refuses `--profile demo` unless `--allow-demo` is explicitly passed.
+    - Validates the merged profile via `scripts/validate.py` before touching disk.
+
+Usage:
+    python scripts/sync_state.py --from backup.json --profile personal
+    python scripts/sync_state.py --from backup.json --profile personal --dry-run
+    python scripts/sync_state.py --from backup.json --profile personal --build
+    python scripts/sync_state.py --from ielts-folio-2026-12-16.html --profile personal --meta-only --build
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+from datetime import date, datetime, timezone
+import json
+from pathlib import Path
+import re
+import sys
+from typing import Any
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRIPT_DIR.parent
+
+if __package__:
+    from . import build as build_mod
+    from . import validate as validate_mod
+else:
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    import build as build_mod
+    import validate as validate_mod
+
+DATA_STORE_RE = re.compile(
+    r'<script[^>]*\bid=["\']ielts-data-store["\'][^>]*>(.*?)</script>',
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _ts_str(obj: Any, *keys: str) -> str:
+    if not isinstance(obj, dict):
+        return ""
+    for k in keys:
+        val = obj.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _iso_date_to_day_epoch(iso_str: str) -> int:
+    if not iso_str:
+        return 0
+    try:
+        dt = datetime.strptime(iso_str[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        return int(dt.timestamp() // 86400)
+    except ValueError:
+        return 0
+
+
+def _iso_to_epoch_sec(val: Any) -> int:
+    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+        return val
+    if not isinstance(val, str) or not val.strip():
+        return 0
+    s = val.strip()
+    try:
+        if len(s) == 10:
+            dt = datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except ValueError:
+        return 0
+
+
+def _load_backup_payload(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    if not path.is_file():
+        return None, f"Backup file not found: {path}"
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        return None, f"Failed to read {path}: {exc}"
+
+    if path.suffix.lower() in (".html", ".htm") or "<script" in raw[:4000].lower():
+        match = DATA_STORE_RE.search(raw)
+        if not match:
+            return None, f"Could not find <script id='ielts-data-store'> inside {path}"
+        json_text = match.group(1).strip().replace(r"<\/script", "</script")
+    else:
+        json_text = raw.strip()
+
+    try:
+        parsed = json.loads(json_text)
+    except json.JSONDecodeError as exc:
+        return None, f"Invalid JSON in {path} (line {exc.lineno}, col {exc.colno}): {exc.msg}"
+
+    if not isinstance(parsed, dict):
+        return None, f"Backup payload in {path} must be a JSON object"
+    return parsed, None
+
+
+# =============================================================================
+# Lossless V3 Compact Tuple + Legacy Object SRS Merger
+# =============================================================================
+
+
+def _unpack_srs_entry(val: Any) -> dict[str, Any] | None:
+    """Normalize either a V3 compact tuple or legacy object SRS entry into a common dict."""
+    if isinstance(val, list) and 4 <= len(val) <= 7:
+        level = int(val[0]) if isinstance(val[0], (int, float)) else 1
+        due_day = int(val[1]) if isinstance(val[1], (int, float)) else 0
+        streak = int(val[2]) if isinstance(val[2], (int, float)) else 0
+        wrong = int(val[3]) if isinstance(val[3], (int, float)) else 0
+        typos: list[str] = []
+        if len(val) >= 5 and isinstance(val[4], list):
+            typos = [str(t).strip() for t in val[4] if isinstance(t, str) and t.strip()]
+        meaning = str(val[5]) if len(val) >= 6 and isinstance(val[5], str) else ""
+        upd_sec = _iso_to_epoch_sec(val[6]) if len(val) >= 7 else 0
+        return {
+            "is_tuple": True,
+            "level": max(1, min(6, level)),
+            "due_day": max(0, due_day),
+            "streak": max(0, streak),
+            "wrong": max(0, wrong),
+            "typos": typos[:3],
+            "m": meaning,
+            "upd_sec": upd_sec,
+            "raw": val,
+        }
+    if isinstance(val, dict):
+        level = int(val.get("level") or 1)
+        due_day = _iso_date_to_day_epoch(str(val.get("due") or ""))
+        streak = int(val.get("streak") or 0)
+        wrong = int(val.get("wrong") or 0)
+        typos = [
+            str(t).strip()
+            for t in (val.get("recentTypos") or [])
+            if isinstance(t, str) and t.strip()
+        ]
+        meaning = str(val.get("m") or "")
+        upd_sec = _iso_to_epoch_sec(val.get("updatedAt") or val.get("updated") or "")
+        return {
+            "is_tuple": False,
+            "level": max(1, min(6, level)),
+            "due_day": max(0, due_day),
+            "streak": max(0, streak),
+            "wrong": max(0, wrong),
+            "typos": typos[:3],
+            "m": meaning,
+            "upd_sec": upd_sec,
+            "raw": val,
+        }
+    return None
+
+
+def _pack_srs_tuple(
+    level: int,
+    due_day: int,
+    streak: int,
+    wrong: int,
+    typos: list[str],
+    meaning: str,
+    upd_sec: int,
+) -> list[Any]:
+    """Encode an SRS record into compact V3 tuple `[level, dueDayEpoch, streak, wrong, typos?, m?, updSec?]`."""
+    row: list[Any] = [
+        max(1, min(6, int(level))),
+        max(0, int(due_day)),
+        max(0, int(streak)),
+        max(0, int(wrong)),
+        typos[:3] if typos else None,
+        meaning if meaning else None,
+        int(upd_sec) if upd_sec > 0 else None,
+    ]
+    while len(row) > 4 and row[-1] is None:
+        row.pop()
+    return row
+
+
+def _merge_srs(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    inc_is_newer: bool = True,
+) -> dict[str, Any]:
+    """Merge V3 compact tuple SRS and/or legacy object SRS losslessly."""
+    merged = copy.deepcopy(existing) if isinstance(existing, dict) else {}
+    if not isinstance(incoming, dict):
+        return merged
+
+    for key, inc_raw in incoming.items():
+        inc = _unpack_srs_entry(inc_raw)
+        if inc is None:
+            continue
+        cur_raw = merged.get(key)
+        cur = _unpack_srs_entry(cur_raw) if cur_raw is not None else None
+        if cur is None:
+            merged[key] = copy.deepcopy(inc_raw)
+            continue
+
+        # Decide winner by explicit entry timestamp when available, otherwise global state timestamp
+        if inc["upd_sec"] != cur["upd_sec"]:
+            inc_wins = inc["upd_sec"] > cur["upd_sec"]
+        elif inc["due_day"] != cur["due_day"] and not (inc["upd_sec"] or cur["upd_sec"]):
+            inc_wins = inc_is_newer
+        else:
+            inc_wins = inc_is_newer
+
+        winner = inc if inc_wins else cur
+        loser = cur if inc_wins else inc
+
+        typos: list[str] = []
+        for src_typos in (winner["typos"], loser["typos"]):
+            for t in src_typos:
+                if t and t not in typos:
+                    typos.append(t)
+        typos = typos[:3]
+        wrong = max(cur["wrong"], inc["wrong"])
+        meaning = winner["m"] or loser["m"]
+        upd_sec = max(cur["upd_sec"], inc["upd_sec"])
+
+        if inc["is_tuple"] or cur["is_tuple"]:
+            merged[key] = _pack_srs_tuple(
+                level=winner["level"],
+                due_day=winner["due_day"],
+                streak=winner["streak"],
+                wrong=wrong,
+                typos=typos,
+                meaning=meaning,
+                upd_sec=upd_sec,
+            )
+        else:
+            out_dict = copy.deepcopy(winner["raw"])
+            out_dict["wrong"] = wrong
+            if typos:
+                out_dict["recentTypos"] = typos
+            if meaning and not out_dict.get("m"):
+                out_dict["m"] = meaning
+            merged[key] = out_dict
+    return merged
+
+
+def _merge_daily_log(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    merged = copy.deepcopy(existing) if isinstance(existing, dict) else {}
+    if not isinstance(incoming, dict):
+        return merged
+    for day, inc in incoming.items():
+        if not isinstance(inc, dict):
+            continue
+        cur = merged.get(day)
+        if not isinstance(cur, dict):
+            merged[day] = copy.deepcopy(inc)
+            continue
+        out = copy.deepcopy(cur)
+        for num_k in (
+            "done",
+            "correct",
+            "minutes",
+            "examDone",
+            "vocabDone",
+            "notesReviewed",
+            "examsCompleted",
+        ):
+            cv = cur.get(num_k)
+            iv = inc.get(num_k)
+            if isinstance(cv, (int, float)) and not isinstance(cv, bool) and isinstance(iv, (int, float)) and not isinstance(iv, bool):
+                out[num_k] = max(cv, iv)
+            elif isinstance(iv, (int, float)) and not isinstance(iv, bool):
+                out[num_k] = iv
+        cur_bm = cur.get("byMod") if isinstance(cur.get("byMod"), dict) else {}
+        inc_bm = inc.get("byMod") if isinstance(inc.get("byMod"), dict) else {}
+        if cur_bm or inc_bm:
+            bm: dict[str, int] = {}
+            for m in set(cur_bm.keys()) | set(inc_bm.keys()):
+                bm[m] = max(int(cur_bm.get(m) or 0), int(inc_bm.get(m) or 0))
+            out["byMod"] = bm
+        merged[day] = out
+    return merged
+
+
+def _merge_examiner_feedback_obj(cur_fb: Any, inc_fb: Any, inc_is_newer: bool) -> Any:
+    if not isinstance(inc_fb, dict):
+        return copy.deepcopy(cur_fb)
+    if not isinstance(cur_fb, dict):
+        return copy.deepcopy(inc_fb)
+    cur_ts = _ts_str(cur_fb, "updatedAt", "ts")
+    inc_ts = _ts_str(inc_fb, "updatedAt", "ts")
+    if cur_ts or inc_ts:
+        return copy.deepcopy(inc_fb) if inc_ts >= cur_ts else copy.deepcopy(cur_fb)
+    return copy.deepcopy(inc_fb) if inc_is_newer else copy.deepcopy(cur_fb)
+
+
+def _merge_note_memory(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    inc_is_newer: bool = True,
+) -> dict[str, Any]:
+    """Merge V3 minimal bounded `noteMemory` preserving bestScore, latest attempt, highlights & examinerFeedback."""
+    merged = copy.deepcopy(existing) if isinstance(existing, dict) else {}
+    if not isinstance(incoming, dict):
+        return merged
+    for key, inc in incoming.items():
+        if not isinstance(inc, dict):
+            continue
+        cur = merged.get(key)
+        if not isinstance(cur, dict):
+            merged[key] = copy.deepcopy(inc)
+            continue
+        cur_ts = _ts_str(cur, "updatedAt", "lastReviewed", "updated")
+        inc_ts = _ts_str(inc, "updatedAt", "lastReviewed", "updated")
+        use_inc = (inc_ts >= cur_ts) if (cur_ts or inc_ts) else inc_is_newer
+        winner = copy.deepcopy(inc) if use_inc else copy.deepcopy(cur)
+        loser = cur if use_inc else inc
+
+        # Preserve highest bestScore
+        cs, is_ = cur.get("bestScore"), inc.get("bestScore")
+        if isinstance(cs, (int, float)) and not isinstance(cs, bool) and isinstance(is_, (int, float)) and not isinstance(is_, bool):
+            winner["bestScore"] = max(cs, is_)
+        elif winner.get("bestScore") is None and loser.get("bestScore") is not None:
+            winner["bestScore"] = loser["bestScore"]
+
+        # Preserve max reviewCount
+        cr, ir = cur.get("reviewCount"), inc.get("reviewCount")
+        if isinstance(cr, int) and isinstance(ir, int):
+            winner["reviewCount"] = max(cr, ir)
+        elif winner.get("reviewCount") is None and loser.get("reviewCount") is not None:
+            winner["reviewCount"] = loser["reviewCount"]
+
+        # Deduplicated union of highlights
+        hl_seen: set[tuple[Any, Any, Any]] = set()
+        hl_out: list[dict[str, Any]] = []
+        for src in (winner.get("highlights"), loser.get("highlights")):
+            if isinstance(src, list):
+                for h in src:
+                    if not isinstance(h, dict):
+                        continue
+                    sig = (h.get("start"), h.get("end"), h.get("text"))
+                    if sig not in hl_seen:
+                        hl_seen.add(sig)
+                        hl_out.append(copy.deepcopy(h))
+        if hl_out:
+            winner["highlights"] = hl_out
+
+        # Timestamp-safe merge of third-party examinerFeedback
+        if cur.get("examinerFeedback") or inc.get("examinerFeedback"):
+            winner["examinerFeedback"] = _merge_examiner_feedback_obj(
+                cur.get("examinerFeedback"), inc.get("examinerFeedback"), use_inc
+            )
+
+        # Keep latest 1 lastAttempt (if winner doesn't have one, fall back to loser)
+        if winner.get("lastAttempt") is None and loser.get("lastAttempt") is not None:
+            winner["lastAttempt"] = copy.deepcopy(loser["lastAttempt"])
+
+        merged[key] = winner
+    return merged
+
+
+def _merge_timestamped_map(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    inc_is_newer: bool = True,
+) -> dict[str, Any]:
+    merged = copy.deepcopy(existing) if isinstance(existing, dict) else {}
+    if not isinstance(incoming, dict):
+        return merged
+    for key, inc in incoming.items():
+        if not isinstance(inc, dict):
+            continue
+        cur = merged.get(key)
+        if not isinstance(cur, dict):
+            merged[key] = copy.deepcopy(inc)
+            continue
+        cur_ts = _ts_str(cur, "updatedAt", "lastReviewed", "updated")
+        inc_ts = _ts_str(inc, "updatedAt", "lastReviewed", "updated")
+        use_inc = (inc_ts >= cur_ts) if (cur_ts or inc_ts) else inc_is_newer
+        winner = copy.deepcopy(inc) if use_inc else copy.deepcopy(cur)
+        loser = cur if use_inc else inc
+        if isinstance(cur.get("reviewedCount"), int) and isinstance(inc.get("reviewedCount"), int):
+            winner["reviewedCount"] = max(cur["reviewedCount"], inc["reviewedCount"])
+        elif winner.get("reviewedCount") is None and loser.get("reviewedCount") is not None:
+            winner["reviewedCount"] = loser["reviewedCount"]
+        merged[key] = winner
+    return merged
+
+
+def _merge_ui_memory(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    inc_is_newer: bool,
+) -> dict[str, Any]:
+    cur = copy.deepcopy(existing) if isinstance(existing, dict) else {}
+    inc = copy.deepcopy(incoming) if isinstance(incoming, dict) else {}
+    base = {**cur, **inc} if inc_is_newer else {**inc, **cur}
+
+    # Merge per-note activeDrafts by updatedAt
+    if isinstance(cur.get("activeDrafts"), dict) or isinstance(inc.get("activeDrafts"), dict):
+        base["activeDrafts"] = _merge_timestamped_map(
+            cur.get("activeDrafts") or {}, inc.get("activeDrafts") or {}, inc_is_newer=inc_is_newer
+        )
+    # Merge per-module partLastStudied
+    if isinstance(cur.get("partLastStudied"), dict) or isinstance(inc.get("partLastStudied"), dict):
+        c_pls = cur.get("partLastStudied") if isinstance(cur.get("partLastStudied"), dict) else {}
+        i_pls = inc.get("partLastStudied") if isinstance(inc.get("partLastStudied"), dict) else {}
+        base["partLastStudied"] = {**c_pls, **i_pls} if inc_is_newer else {**i_pls, **c_pls}
+    return base
+
+
+def _merge_deleted_custom(existing: Any, incoming: Any) -> list[dict[str, str]]:
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, str]] = []
+    for src in (existing, incoming):
+        if not isinstance(src, list):
+            continue
+        for item in src:
+            if isinstance(item, dict) and item.get("mod") and item.get("w"):
+                sig = (str(item["mod"]), str(item["w"]).strip().lower())
+                if sig not in seen:
+                    seen.add(sig)
+                    out.append({"mod": str(item["mod"]), "w": str(item["w"]).strip()})
+    return out
+
+
+def _write_json_file(path: Path, data: Any) -> None:
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    with path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+
+
+def sync_state(
+    backup_path: Path,
+    profile: str,
+    data_dir: Path | None = None,
+    meta_only: bool = False,
+    dry_run: bool = False,
+) -> tuple[bool, list[str], dict[str, Any]]:
+    """Merge browser backup JSON/HTML state losslessly into data/<profile>/."""
+    backup, load_err = _load_backup_payload(backup_path)
+    if load_err or backup is None:
+        return False, [load_err or "Failed to parse backup"], {}
+
+    meta_raw, module_files, disk_errors = validate_mod.load_profile_from_disk(profile, data_dir=data_dir)
+    if disk_errors or meta_raw is None:
+        return False, disk_errors or [f"Failed to load profile '{profile}'"], {}
+
+    updated_meta = copy.deepcopy(meta_raw)
+    updated_modules = copy.deepcopy(module_files)
+    inc_meta = backup.get("meta") if isinstance(backup.get("meta"), dict) else {}
+
+    cur_ts = _ts_str(updated_meta, "stateUpdatedAt", "lastUpdated")
+    inc_ts = _ts_str(inc_meta, "stateUpdatedAt", "lastUpdated")
+    inc_is_newer = (not cur_ts) or (inc_ts >= cur_ts)
+
+    # 1. Merge V3 lean meta state fields
+    if "masteredIds" in inc_meta and isinstance(inc_meta["masteredIds"], list):
+        cur_m = updated_meta.get("masteredIds") if isinstance(updated_meta.get("masteredIds"), list) else []
+        if inc_is_newer:
+            updated_meta["masteredIds"] = list(dict.fromkeys(str(x) for x in inc_meta["masteredIds"]))
+        else:
+            updated_meta["masteredIds"] = list(
+                dict.fromkeys([str(x) for x in cur_m] + [str(x) for x in inc_meta["masteredIds"]])
+            )
+
+    if isinstance(inc_meta.get("srs"), dict):
+        updated_meta["srs"] = _merge_srs(
+            updated_meta.get("srs") or {}, inc_meta["srs"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc_meta.get("dailyLog"), dict):
+        updated_meta["dailyLog"] = _merge_daily_log(
+            updated_meta.get("dailyLog") or {}, inc_meta["dailyLog"]
+        )
+
+    if isinstance(inc_meta.get("noteMemory"), dict):
+        updated_meta["noteMemory"] = _merge_note_memory(
+            updated_meta.get("noteMemory") or {}, inc_meta["noteMemory"], inc_is_newer=inc_is_newer
+        )
+
+    # Migrate legacy speakingFeedback into minimal noteMemory[topicId].examinerFeedback
+    if isinstance(inc_meta.get("speakingFeedback"), dict):
+        nm = updated_meta.setdefault("noteMemory", {})
+        for tid, fb in inc_meta["speakingFeedback"].items():
+            if not isinstance(fb, dict):
+                continue
+            entry = nm.setdefault(tid, {})
+            entry["examinerFeedback"] = _merge_examiner_feedback_obj(
+                entry.get("examinerFeedback"), fb, inc_is_newer
+            )
+
+    if isinstance(inc_meta.get("kbMemory"), dict):
+        updated_meta["kbMemory"] = _merge_timestamped_map(
+            updated_meta.get("kbMemory") or {}, inc_meta["kbMemory"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc_meta.get("studyPlan"), dict):
+        if inc_is_newer or not isinstance(updated_meta.get("studyPlan"), dict):
+            updated_meta["studyPlan"] = copy.deepcopy(inc_meta["studyPlan"])
+
+    if isinstance(inc_meta.get("uiMemory"), dict):
+        updated_meta["uiMemory"] = _merge_ui_memory(
+            updated_meta.get("uiMemory") or {}, inc_meta["uiMemory"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc_meta.get("todayStats"), dict):
+        cur_ts_obj = updated_meta.get("todayStats") if isinstance(updated_meta.get("todayStats"), dict) else {}
+        inc_ts_obj = inc_meta["todayStats"]
+        if str(inc_ts_obj.get("date") or "") > str(cur_ts_obj.get("date") or ""):
+            updated_meta["todayStats"] = copy.deepcopy(inc_ts_obj)
+        elif str(inc_ts_obj.get("date") or "") == str(cur_ts_obj.get("date") or ""):
+            updated_meta["todayStats"] = {
+                "date": inc_ts_obj.get("date") or cur_ts_obj.get("date") or date.today().isoformat(),
+                "done": max(int(cur_ts_obj.get("done") or 0), int(inc_ts_obj.get("done") or 0)),
+                "correct": max(int(cur_ts_obj.get("correct") or 0), int(inc_ts_obj.get("correct") or 0)),
+                "goal": int(inc_ts_obj.get("goal") or cur_ts_obj.get("goal") or 25),
+            }
+
+    merged_del_cw = _merge_deleted_custom(
+        updated_meta.get("deletedCustomWords"), inc_meta.get("deletedCustomWords")
+    )
+    if merged_del_cw:
+        updated_meta["deletedCustomWords"] = merged_del_cw
+
+    if isinstance(inc_meta.get("notebookId"), str) and inc_meta["notebookId"].strip():
+        updated_meta.setdefault("notebookId", inc_meta["notebookId"].strip())
+    if isinstance(inc_meta.get("defaultTheme"), str) and inc_meta["defaultTheme"] in validate_mod.VALID_THEMES:
+        if inc_is_newer:
+            updated_meta["defaultTheme"] = inc_meta["defaultTheme"]
+
+    updated_meta["version"] = "3.0"
+    updated_meta["profile"] = profile
+    updated_meta["lastUpdated"] = max(
+        str(updated_meta.get("lastUpdated") or ""),
+        str(inc_meta.get("lastUpdated") or ""),
+        date.today().isoformat(),
+    )
+    updated_meta["stateUpdatedAt"] = max(cur_ts, inc_ts, _utc_now_iso())
+
+    touched_modules: set[str] = set()
+    notes_added = 0
+    notes_updated = 0
+    kb_merged = 0
+    custom_words_merged = 0
+
+    # 2. Optionally merge new/edited notes, knowledge, and PK-*-CUSTOM words (expanding v3-tuple HTML packs cleanly)
+    if not meta_only:
+        if isinstance(backup.get("notes"), list):
+            for note in backup["notes"]:
+                if not isinstance(note, dict):
+                    continue
+                mod = note.get("module")
+                nid = note.get("id")
+                if mod not in validate_mod.MODULES or not isinstance(nid, str):
+                    continue
+                mod_notes = updated_modules[mod].setdefault("notes", [])
+                existing_idx = next((i for i, x in enumerate(mod_notes) if x.get("id") == nid), -1)
+                if existing_idx < 0:
+                    mod_notes.append(copy.deepcopy(note))
+                    notes_added += 1
+                    touched_modules.add(mod)
+                elif inc_is_newer and mod_notes[existing_idx] != note:
+                    mod_notes[existing_idx] = copy.deepcopy(note)
+                    notes_updated += 1
+                    touched_modules.add(mod)
+
+        if isinstance(backup.get("knowledge"), list):
+            for card in backup["knowledge"]:
+                if not isinstance(card, dict):
+                    continue
+                mod = card.get("module")
+                kid = card.get("id")
+                if mod not in validate_mod.MODULES or not isinstance(kid, str):
+                    continue
+                mod_kb = updated_modules[mod].setdefault("knowledge", [])
+                existing_idx = next((i for i, x in enumerate(mod_kb) if x.get("id") == kid), -1)
+                if existing_idx < 0:
+                    mod_kb.append(copy.deepcopy(card))
+                    kb_merged += 1
+                    touched_modules.add(mod)
+                elif inc_is_newer and mod_kb[existing_idx] != card:
+                    mod_kb[existing_idx] = copy.deepcopy(card)
+                    kb_merged += 1
+                    touched_modules.add(mod)
+
+        del_cw_set = {(x["mod"], x["w"].lower()) for x in merged_del_cw}
+        if isinstance(backup.get("packs"), list):
+            for raw_pk in backup["packs"]:
+                if not isinstance(raw_pk, dict):
+                    continue
+                pk = build_mod.expand_pack_v3_tuple(raw_pk)
+                pid = str(pk.get("id") or "")
+                mod = pk.get("module")
+                if not pid.endswith("-CUSTOM") or mod not in validate_mod.MODULES:
+                    continue
+                mod_packs = updated_modules[mod].setdefault("packs", [])
+                cur_pk = next((p for p in mod_packs if p.get("id") == pid), None)
+                inc_items = [
+                    copy.deepcopy(it)
+                    for it in (pk.get("items") or [])
+                    if isinstance(it, dict)
+                    and it.get("w")
+                    and (mod, str(it["w"]).strip().lower()) not in del_cw_set
+                ]
+                if cur_pk is None:
+                    if inc_items:
+                        new_pk = copy.deepcopy(pk)
+                        new_pk["items"] = inc_items
+                        mod_packs.insert(0, new_pk)
+                        custom_words_merged += len(inc_items)
+                        touched_modules.add(mod)
+                else:
+                    merged_items: list[dict[str, Any]] = []
+                    seen_w: set[str] = set()
+                    for it in inc_items + (cur_pk.get("items") or []):
+                        if not isinstance(it, dict) or not it.get("w"):
+                            continue
+                        wk = str(it["w"]).strip().lower()
+                        if (mod, wk) in del_cw_set or wk in seen_w:
+                            continue
+                        seen_w.add(wk)
+                        merged_items.append(copy.deepcopy(it))
+                    if merged_items:
+                        cur_pk["items"] = merged_items
+                    else:
+                        updated_modules[mod]["packs"] = [p for p in mod_packs if p.get("id") != pid]
+                    custom_words_merged += len(inc_items)
+                    touched_modules.add(mod)
+
+    val_errors, stats = validate_mod.validate_profile_data(
+        updated_meta,
+        updated_modules,
+        expected_profile=profile,
+        profile_label=profile,
+    )
+    if val_errors:
+        return False, val_errors, {}
+
+    if not dry_run:
+        profile_dir = (data_dir or validate_mod.DATA_DIR) / profile
+        _write_json_file(profile_dir / "meta.json", updated_meta)
+        for mod_name in sorted(touched_modules):
+            _write_json_file(profile_dir / f"{mod_name}.json", updated_modules[mod_name])
+
+    nm_dict = updated_meta.get("noteMemory") or {}
+    fb_count = sum(1 for v in nm_dict.values() if isinstance(v, dict) and v.get("examinerFeedback"))
+    summary = {
+        "profile": profile,
+        "dry_run": dry_run,
+        "meta_only": meta_only,
+        "srs_entries": len(updated_meta.get("srs") or {}),
+        "daily_log_days": len(updated_meta.get("dailyLog") or {}),
+        "note_memory_entries": len(nm_dict),
+        "kb_memory_entries": len(updated_meta.get("kbMemory") or {}),
+        "examiner_feedback_entries": fb_count,
+        "has_study_plan": isinstance(updated_meta.get("studyPlan"), dict),
+        "notes_added": notes_added,
+        "notes_updated": notes_updated,
+        "kb_merged": kb_merged,
+        "custom_words_merged": custom_words_merged,
+        "touched_modules": sorted(touched_modules),
+        "totals": stats,
+    }
+    return True, [], summary
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Merge exported browser IELTS Folio V3 JSON/HTML state back into data/<profile>/."
+    )
+    parser.add_argument(
+        "--from",
+        dest="from_path",
+        required=True,
+        help="Path to exported browser JSON backup (.json) or exported standalone HTML (.html).",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=validate_mod.PROFILES,
+        default="personal",
+        help="Target profile (default: personal; refuses 'demo' unless --allow-demo is passed).",
+    )
+    parser.add_argument(
+        "--allow-demo",
+        action="store_true",
+        help="Explicitly allow writing synced state into data/demo/ (disabled by default for privacy safety).",
+    )
+    parser.add_argument(
+        "--meta-only",
+        action="store_true",
+        help="Only merge state fields into meta.json without updating module notes/knowledge/custom packs.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate and display merge summary without modifying files on disk.",
+    )
+    parser.add_argument(
+        "--data-dir",
+        default=None,
+        help="Optional custom base data directory (default: data/).",
+    )
+    parser.add_argument(
+        "--build",
+        action="store_true",
+        help="Rebuild standalone offline HTML after syncing.",
+    )
+    parser.add_argument(
+        "--out",
+        default=None,
+        help="Optional custom output HTML path when --build is enabled.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    validate_mod.configure_utf8_stdio()
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if args.profile == "demo" and not args.allow_demo:
+        print(
+            "[FAIL] Refusing to sync browser state into public 'demo' profile without --allow-demo "
+            "(use --profile personal for private study progress).",
+            file=sys.stderr,
+        )
+        return 1
+
+    data_dir = Path(args.data_dir) if args.data_dir else None
+    ok, errors, summary = sync_state(
+        backup_path=Path(args.from_path),
+        profile=args.profile,
+        data_dir=data_dir,
+        meta_only=args.meta_only,
+        dry_run=args.dry_run,
+    )
+    if not ok:
+        print(f"[FAIL] state sync failed for profile '{args.profile}':", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
+
+    tag = "[DRY-RUN OK]" if args.dry_run else "[OK]"
+    print(
+        f"{tag} synced state into profile '{args.profile}': "
+        f"SRS={summary['srs_entries']}, dailyLog={summary['daily_log_days']}d, "
+        f"noteMemory={summary['note_memory_entries']}, kbMemory={summary['kb_memory_entries']}, "
+        f"examinerFeedback={summary['examiner_feedback_entries']}, "
+        f"studyPlan={'yes' if summary['has_study_plan'] else 'no'}, "
+        f"+notes={summary['notes_added']}, ~notes={summary['notes_updated']}, "
+        f"kb={summary['kb_merged']}, customWords={summary['custom_words_merged']}."
+    )
+
+    if args.build and not args.dry_run:
+        build_ok, target_path, build_errors = build_mod.build_profile(
+            args.profile, out_path=args.out, data_dir=data_dir
+        )
+        if not build_ok or target_path is None:
+            print("[FAIL] build failed after state sync:", file=sys.stderr)
+            for err in build_errors:
+                print(f"  - {err}", file=sys.stderr)
+            return 1
+        size_kb = target_path.stat().st_size / 1024
+        print(
+            f"[OK] built standalone offline HTML for '{args.profile}' -> {target_path} "
+            f"({size_kb:.1f} KiB, 0 external URLs)"
+        )
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
