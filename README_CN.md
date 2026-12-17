@@ -1,5 +1,15 @@
 <p align="center">
-  <img src="./assets/hero-banner.svg" alt="IELTS Folio — 雅思四科离线精进笔记本" width="100%" />
+  <a href="https://reinaxue.github.io/IELTS-Folio/" title="点击直达 IELTS Folio V3 在线交互 Demo（免安装）">
+    <img src="./assets/v3-live-preview.png" alt="IELTS Folio V3 — 点击打开在线交互 Demo" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://reinaxue.github.io/IELTS-Folio/"><img src="https://img.shields.io/badge/%E2%96%B6%20%E7%AB%8B%E5%8D%B3%E5%9C%A8%E7%BA%BF%E4%BD%93%E9%AA%8C%20Demo%EF%BC%88%E5%85%8D%E5%AE%89%E8%A3%85%EF%BC%89-224d3c?style=for-the-badge" alt="立即在线体验 Demo" /></a>
+  &nbsp;
+  <a href="./README.md"><img src="https://img.shields.io/badge/English%20Docs-4a6b5d?style=for-the-badge" alt="English Docs" /></a>
+  &nbsp;
+  <a href="#-零基础上手流程图无需懂代码"><img src="https://img.shields.io/badge/%E2%9A%A1%200%E4%BB%A3%E7%A0%8110%E7%A7%92%E4%B8%8A%E6%89%8B-8a6432?style=for-the-badge" alt="零基础上手" /></a>
 </p>
 
 <p align="center">
@@ -11,7 +21,7 @@
   &nbsp;·&nbsp;
   <a href="./README.md"><strong>📖 English Docs</strong></a>
   &nbsp;·&nbsp;
-  <a href="#-零基础上手流程图无需懂代码"><strong>⚡ 零基础上手</strong></a>
+  <a href="#-实机交互演示点击直达在线-demo"><strong>🎬 实机动态演示</strong></a>
   &nbsp;·&nbsp;
   <a href="./prompts/"><strong>🤖 6 大 AI 提示词</strong></a>
   &nbsp;·&nbsp;
@@ -46,14 +56,16 @@
 
 ---
 
-## 🖼️ 界面预览
+## 🎬 实机交互演示（点击直达在线 Demo）
 
 <p align="center">
-  <img src="./assets/ui-showcase.svg" alt="IELTS Folio 写作与阅读界面预览" width="100%" />
+  <a href="https://reinaxue.github.io/IELTS-Folio/" title="点击打开 IELTS Folio V3 在线交互 Demo">
+    <img src="./assets/v3-demo-walkthrough.gif" alt="IELTS Folio V3 实机交互动态演示（点击打开在线 Demo）" width="100%" />
+  </a>
 </p>
 
 > **点击下方链接，直接跳转到在线 Demo 的对应模块体验：**
-> [✍️ 写作（Band 8.0+ 置顶）](https://reinaxue.github.io/IELTS-Folio/?tab=writing) · [📖 阅读（①②③④ 修饰指代联动）](https://reinaxue.github.io/IELTS-Folio/?tab=reading) · [🗣️ 口语（Part 2/3 语料卡）](https://reinaxue.github.io/IELTS-Folio/?tab=speaking) · [🎧 听力（`___` 交互填空）](https://reinaxue.github.io/IELTS-Folio/?tab=listening)
+> [🎯 今日待攻克作战板](https://reinaxue.github.io/IELTS-Folio/?tab=focus) · [✍️ 写作（Band 8.0+ 置顶）](https://reinaxue.github.io/IELTS-Folio/?tab=writing) · [📖 阅读（CD-IELTS 分屏 & ①②③④ 解剖）](https://reinaxue.github.io/IELTS-Folio/?tab=reading) · [🎧 听力（离线盲拼回炉）](https://reinaxue.github.io/IELTS-Folio/?tab=listening&view=train) · [🗣️ 口语（计时录音 & 草稿纸）](https://reinaxue.github.io/IELTS-Folio/?tab=speaking&view=train)
 
 ---
 

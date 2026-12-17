@@ -1,5 +1,15 @@
 <p align="center">
-  <img src="./assets/hero-banner.svg" alt="IELTS Folio — Band 8.0+ First Offline IELTS Study Notebook" width="100%" />
+  <a href="https://reinaxue.github.io/IELTS-Folio/" title="Click to launch IELTS Folio V3 Live Interactive Demo">
+    <img src="./assets/v3-live-preview.png" alt="IELTS Folio V3 — Click to Launch Live Interactive Demo" width="100%" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://reinaxue.github.io/IELTS-Folio/"><img src="https://img.shields.io/badge/%E2%96%B6%20Launch%20Live%20Online%20Demo%20(No%20Install)-224d3c?style=for-the-badge" alt="Launch Live Online Demo" /></a>
+  &nbsp;
+  <a href="./README_CN.md"><img src="https://img.shields.io/badge/%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87%E6%96%87%E6%A1%A3-4a6b5d?style=for-the-badge" alt="简体中文文档" /></a>
+  &nbsp;
+  <a href="#-zero-coding-quick-start-flowchart"><img src="https://img.shields.io/badge/%E2%9A%A1%2010s%20Zero--Code%20Start-8a6432?style=for-the-badge" alt="Quick Start" /></a>
 </p>
 
 <p align="center">
@@ -11,7 +21,7 @@
   &nbsp;·&nbsp;
   <a href="./README_CN.md"><strong>📖 简体中文文档</strong></a>
   &nbsp;·&nbsp;
-  <a href="#-zero-coding-quick-start-flowchart"><strong>⚡ Quick Start</strong></a>
+  <a href="#-live-interactive-walkthrough-click-to-try"><strong>🎬 Live Walkthrough</strong></a>
   &nbsp;·&nbsp;
   <a href="./prompts/"><strong>🤖 6 AI Prompts</strong></a>
   &nbsp;·&nbsp;
@@ -46,14 +56,16 @@ Every IELTS learner knows the trap: your notebook is covered in red-ink mistakes
 
 ---
 
-## 🖼️ Visual Tour
+## 🎬 Live Interactive Walkthrough (Click to Try)
 
 <p align="center">
-  <img src="./assets/ui-showcase.svg" alt="IELTS Folio Writing and Reading UI Showcase" width="100%" />
+  <a href="https://reinaxue.github.io/IELTS-Folio/" title="Click to launch IELTS Folio V3 Live Interactive Demo">
+    <img src="./assets/v3-demo-walkthrough.gif" alt="IELTS Folio V3 Interactive Walkthrough — Click to Launch Live Demo" width="100%" />
+  </a>
 </p>
 
 > **Try jumping straight into any interactive module on the Live Demo:**
-> [✍️ Writing (Band 8.0+)](https://reinaxue.github.io/IELTS-Folio/?tab=writing) · [📖 Reading (`①②③④` Anatomy)](https://reinaxue.github.io/IELTS-Folio/?tab=reading) · [🗣️ Speaking (Part 2/3 Cards)](https://reinaxue.github.io/IELTS-Folio/?tab=speaking) · [🎧 Listening (`___` Gap-Fill)](https://reinaxue.github.io/IELTS-Folio/?tab=listening)
+> [🎯 Focus & Pacing Dashboard](https://reinaxue.github.io/IELTS-Folio/?tab=focus) · [✍️ Writing (Band 8.0+)](https://reinaxue.github.io/IELTS-Folio/?tab=writing) · [📖 Reading (CD-IELTS Split & `①②③④` Anatomy)](https://reinaxue.github.io/IELTS-Folio/?tab=reading) · [🎧 Listening (Offline Blind Spelling)](https://reinaxue.github.io/IELTS-Folio/?tab=listening&view=train) · [🗣️ Speaking (Timed Cue & Mic)](https://reinaxue.github.io/IELTS-Folio/?tab=speaking&view=train)
 
 ---
 
