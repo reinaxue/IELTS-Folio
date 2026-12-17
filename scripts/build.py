@@ -28,6 +28,7 @@ from pathlib import Path
 import re
 import sys
 from typing import Any
+import uuid
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
@@ -1143,6 +1144,7 @@ def ensure_profile_initialized(profile: str, data_dir: Path | None = None) -> li
         meta_data = json.loads(demo_meta_path.read_text(encoding="utf-8"))
         meta_data["version"] = "3.0"
         meta_data["profile"] = profile
+        meta_data["notebookId"] = f"nb_{uuid.uuid4().hex[:12]}"
         meta_data["lastUpdated"] = date.today().isoformat()
         meta_data["masteredIds"] = []
         meta_path.write_text(json.dumps(meta_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

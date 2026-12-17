@@ -238,41 +238,25 @@
     let res = attempt(raw);
     if (res.ok) return { ok: true, value: res.value, repairs };
 
-    // 2. Extract fenced code block(s)
+    // 2. Extract fenced code block(s) first; only fall back to outermost {...}/[...] if fences yield 0 valid JSON blocks
     const fenceMatches = [];
+    const seenFences = new Set();
     const fenceRe = /```(?:json|jsonc|javascript|js)?\s*([\s\S]*?)```/gi;
     let fm;
     while ((fm = fenceRe.exec(raw)) !== null) {
-      if (fm[1] && fm[1].trim()) fenceMatches.push(fm[1].trim());
-    }
-
-    const candidates = fenceMatches.length ? fenceMatches : [];
-    // Also extract outermost {...} or [...]
-    const firstObj = raw.indexOf('{');
-    const lastObj = raw.lastIndexOf('}');
-    const firstArr = raw.indexOf('[');
-    const lastArr = raw.lastIndexOf(']');
-    if (firstArr >= 0 && lastArr > firstArr && (firstObj < 0 || firstArr < firstObj)) {
-      candidates.push(raw.slice(firstArr, lastArr + 1));
-    }
-    if (firstObj >= 0 && lastObj > firstObj) {
-      candidates.push(raw.slice(firstObj, lastObj + 1));
-    }
-    if (!candidates.length) candidates.push(raw);
-
-    const parsedItems = [];
-    for (let ci = 0; ci < candidates.length; ci++) {
-      let cand = candidates[ci].trim();
-      const fromFence = fenceMatches.length > 0 && ci < fenceMatches.length;
-      let r1 = attempt(cand, fromFence ? '自动剥离 Markdown 代码块围栏' : (cand.length < raw.length ? '自动提取正文中的 JSON 片段' : ''));
-      if (r1.ok) {
-        parsedItems.push(r1.value);
-        if (!fromFence) break;
-        continue;
+      const inner = fm[1] ? fm[1].trim() : '';
+      if (inner && !seenFences.has(inner)) {
+        seenFences.add(inner);
+        fenceMatches.push(inner);
       }
+    }
+
+    const parseCandidate = (cand, fromFence) => {
+      const r1 = attempt(cand, fromFence ? '自动剥离 Markdown 代码块围栏' : (cand.length < raw.length ? '自动提取正文中的 JSON 片段' : ''));
+      if (r1.ok) return r1.value;
       // 3. Apply tolerant fixes: smart quotes, trailing commas, comments
       let fixed = cand;
-      let fixedNotes = [];
+      const fixedNotes = [];
       if (/[“”‘’]/.test(fixed)) {
         fixed = fixed.replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
         fixedNotes.push('自动修复中文弯引号');
@@ -282,10 +266,36 @@
         fixed = cleaned;
         fixedNotes.push('自动清理注释或多余尾逗号');
       }
-      let r2 = attempt(fixed, (fromFence ? '剥离代码块围栏并' : '') + (fixedNotes.join('、') || '容错修复 JSON'));
-      if (r2.ok) {
-        parsedItems.push(r2.value);
-        if (!fromFence) break;
+      const r2 = attempt(fixed, (fromFence ? '剥离代码块围栏并' : '') + (fixedNotes.join('、') || '容错修复 JSON'));
+      return r2.ok ? r2.value : null;
+    };
+
+    const parsedItems = [];
+    for (let ci = 0; ci < fenceMatches.length; ci++) {
+      const val = parseCandidate(fenceMatches[ci], true);
+      if (val !== null) parsedItems.push(val);
+    }
+
+    if (!parsedItems.length) {
+      const fallbacks = [];
+      const firstObj = raw.indexOf('{');
+      const lastObj = raw.lastIndexOf('}');
+      const firstArr = raw.indexOf('[');
+      const lastArr = raw.lastIndexOf(']');
+      if (firstArr >= 0 && lastArr > firstArr && (firstObj < 0 || firstArr < firstObj)) {
+        fallbacks.push(raw.slice(firstArr, lastArr + 1));
+      }
+      if (firstObj >= 0 && lastObj > firstObj) {
+        fallbacks.push(raw.slice(firstObj, lastObj + 1));
+      }
+      if (!fallbacks.length) fallbacks.push(raw);
+
+      for (let fi = 0; fi < fallbacks.length; fi++) {
+        const val = parseCandidate(fallbacks[fi].trim(), false);
+        if (val !== null) {
+          parsedItems.push(val);
+          break;
+        }
       }
     }
 

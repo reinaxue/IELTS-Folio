@@ -8,9 +8,9 @@ echo ========================================================
 echo.
 
 set "PY_CMD="
-where python >nul 2>&1 && set "PY_CMD=python"
+python -c "import sys; assert sys.version_info >= (3, 9)" >nul 2>&1 && set "PY_CMD=python"
 if "%PY_CMD%"=="" (
-  where py >nul 2>&1 && set "PY_CMD=py -3"
+  py -3 -c "import sys; assert sys.version_info >= (3, 9)" >nul 2>&1 && set "PY_CMD=py -3"
 )
 
 if "%PY_CMD%"=="" (
