@@ -402,6 +402,41 @@ def _merge_timestamped_map(
     return merged
 
 
+def _merge_study_plan(
+    existing: Any,
+    incoming: Any,
+    inc_is_newer: bool,
+) -> dict[str, Any]:
+    """Losslessly merge studyPlan preserving planStartDate and per-module stageOverrides."""
+    if not isinstance(incoming, dict):
+        return copy.deepcopy(existing) if isinstance(existing, dict) else {}
+    if not isinstance(existing, dict):
+        return copy.deepcopy(incoming)
+
+    winner = copy.deepcopy(incoming) if inc_is_newer else copy.deepcopy(existing)
+    loser = existing if inc_is_newer else incoming
+
+    # Preserve planStartDate if winner omitted it while examDate remained the same
+    w_start = str(winner.get("planStartDate") or "").strip()
+    l_start = str(loser.get("planStartDate") or "").strip()
+    if not w_start and l_start and winner.get("examDate") == loser.get("examDate"):
+        winner["planStartDate"] = l_start
+
+    # Merge stageOverrides per module without dropping untouched modules
+    l_ov = loser.get("stageOverrides") if isinstance(loser.get("stageOverrides"), dict) else {}
+    w_ov = winner.get("stageOverrides") if isinstance(winner.get("stageOverrides"), dict) else {}
+    if l_ov or w_ov:
+        merged_ov: dict[str, str] = {}
+        for m in validate_mod.MODULES:
+            val = w_ov.get(m) if m in w_ov and w_ov.get(m) is not None else l_ov.get(m)
+            if isinstance(val, str) and val in validate_mod.VALID_STAGE_OVERRIDES:
+                merged_ov[m] = val
+        if merged_ov:
+            winner["stageOverrides"] = merged_ov
+
+    return winner
+
+
 def _merge_ui_memory(
     existing: dict[str, Any],
     incoming: dict[str, Any],
@@ -511,8 +546,9 @@ def sync_state(
         )
 
     if isinstance(inc_meta.get("studyPlan"), dict):
-        if inc_is_newer or not isinstance(updated_meta.get("studyPlan"), dict):
-            updated_meta["studyPlan"] = copy.deepcopy(inc_meta["studyPlan"])
+        updated_meta["studyPlan"] = _merge_study_plan(
+            updated_meta.get("studyPlan"), inc_meta["studyPlan"], inc_is_newer=inc_is_newer
+        )
 
     if isinstance(inc_meta.get("uiMemory"), dict):
         updated_meta["uiMemory"] = _merge_ui_memory(

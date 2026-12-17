@@ -2,6 +2,79 @@
   // Tiered Vocabulary & Phrase Packs Explorer (view === 'packs')
   // Performance invariant: ONLY renders 1 active Part (25-40 items) at once!
   // =========================================================================
+  function buildPackPlanSignature(data, mod, cp) {
+    const plan = typeof getStudyPlan === 'function' ? getStudyPlan(data) : null;
+    const scope = plan ? String(plan.vocabScope || '') : '';
+    const exam = plan ? String(plan.examDate || '') : '';
+    const start = plan ? String(plan.planStartDate || '') : '';
+    const ov = (plan && plan.stageOverrides && plan.stageOverrides[mod]) ? String(plan.stageOverrides[mod]) : 'auto';
+    const tier = cp && cp.activeTier ? String(cp.activeTier) : '';
+    return `${scope}|${exam}|${start}|${ov}|${tier}`;
+  }
+
+  function resolveCheckpointPackForModule(data, mod, cp) {
+    if (!data || !Array.isArray(data.packs)) return null;
+    const modPacks = data.packs.filter(p => p && p.module === mod && Array.isArray(p.items) && p.items.length > 0);
+    if (!modPacks.length) return null;
+    const targetId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+    if (targetId) {
+      const exact = modPacks.find(p => p.id === targetId);
+      if (exact) return exact;
+    }
+    const activeTier = cp && cp.activeTier ? cp.activeTier : null;
+    if (activeTier) {
+      const tierPacks = getModulePacksFiltered(data, mod, activeTier).filter(p => Array.isArray(p.items) && p.items.length > 0);
+      if (tierPacks.length) {
+        const unf = findNextUnfinishedPack(tierPacks, mod, data.srs || {});
+        return unf ? unf.pack : tierPacks[0];
+      }
+    }
+    return null;
+  }
+
+  function alignPackUiToCheckpoint(data, mod, opts) {
+    const ui = packUiState[mod];
+    if (!ui || typeof getModuleCheckpoint !== 'function') return null;
+    const cp = (opts && opts.checkpoint) || getModuleCheckpoint(data, mod);
+    if (!cp || !cp.activeTier) return cp;
+    if (typeof ui.manualTierLock !== 'boolean') ui.manualTierLock = false;
+
+    const force = Boolean(opts && opts.force);
+    const moduleChanged = Boolean(opts && opts.moduleChanged);
+    const sig = buildPackPlanSignature(data, mod, cp);
+    const planChanged = Boolean(ui._cpPlanSig && ui._cpPlanSig !== sig);
+
+    if (force) {
+      ui.manualTierLock = false;
+      ui._manualPartPick = false;
+    }
+
+    const isFreshCustom = !force && !moduleChanged && !planChanged && ui._cpAligned && String(ui.partId || '').endsWith('-CUSTOM');
+    if (isFreshCustom) return cp;
+
+    const shouldAlign = force || !ui._cpAligned || (planChanged && !ui.manualTierLock) || (moduleChanged && !ui.manualTierLock);
+    if (shouldAlign) {
+      const tierPacks = getModulePacksFiltered(data, mod, cp.activeTier);
+      if (tierPacks.length) {
+        ui.tier = cp.activeTier;
+        const targetPk = resolveCheckpointPackForModule(data, mod, cp);
+        let idx = targetPk ? tierPacks.findIndex(p => p.id === targetPk.id) : -1;
+        if (idx < 0) {
+          const nextUnf = findNextUnfinishedPack(tierPacks, mod, data.srs || {});
+          idx = nextUnf ? nextUnf.index : 0;
+        }
+        ui.partId = tierPacks[idx].id;
+        ui.partPage = Math.floor(idx / PART_PAGE_SIZE);
+        ui._manualPartPick = false;
+      }
+      ui._cpAligned = true;
+      ui._cpPlanSig = sig;
+    } else if (planChanged) {
+      ui._cpPlanSig = sig;
+    }
+    return cp;
+  }
+
   function persistPartLastStudied(mod) {
     const ui = packUiState[mod];
     if (!ui) return;
@@ -159,6 +232,9 @@
     }).length;
     const activePct = activeItems.length ? Math.round((activeSolid / activeItems.length) * 100) : 0;
 
+    const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+    const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+
     const partChipsHtml = pagePacks.map(pk => {
       const pkItems = pk.items || [];
       const mastered = pkItems.filter(it => {
@@ -166,9 +242,10 @@
         return r && (r.level || 0) >= 3;
       }).length;
       const isAct = pk.id === activePack.id;
+      const isCp = Boolean(cpPartId && pk.id === cpPartId);
       return `
-        <button type="button" class="part-chip ${isAct ? 'active' : ''}" data-select-part="${escapeHtml(pk.id)}" title="${escapeHtml(pk.title)}">
-          <span class="tier-dot tier-dot-${escapeHtml(pk.tier || 'T1')}"></span>
+        <button type="button" class="part-chip ${isAct ? 'active' : ''} ${isCp ? 'is-checkpoint' : ''}" data-select-part="${escapeHtml(pk.id)}" title="${escapeHtml(pk.title)}${isCp ? '（📍 当前计划节奏点）' : ''}">
+          ${isCp ? '<span class="part-cp-pin" aria-hidden="true">📍</span>' : `<span class="tier-dot tier-dot-${escapeHtml(pk.tier || 'T1')}"></span>`}
           <span>${escapeHtml(pk.part || pk.id)}</span>
           <span class="part-chip-prog">${mastered}/${pkItems.length}</span>
         </button>
@@ -191,12 +268,15 @@
 
     const savedLast = (data.uiMemory && data.uiMemory.partLastStudied && data.uiMemory.partLastStudied[mod]) || null;
     const nextUnfinished = findNextUnfinishedPack(filteredPacks, mod, data.srs);
+    const hasCpInFiltered = Boolean(cpPartId && cpPartId !== activePack.id && filteredPacks.some(p => p.id === cpPartId));
+    const activeIsCp = Boolean(cpPartId && activePack.id === cpPartId);
 
     return `
       <div class="part-selector-box">
         <div class="part-selector-head">
           <span>选择分包（每次仅渲染当前 1 组 25–40 词，保持极速响应）</span>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            ${hasCpInFiltered ? `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-pack-jump-cp">📍 回到节奏点（${escapeHtml((cp && cp.activePartLabel) || '当前组')}）</button>` : ''}
             ${savedLast && savedLast.partId && savedLast.partId !== activePack.id ? `<button type="button" class="btn btn-sm" id="btn-pack-resume-last">📍 续学上次 Part</button>` : ''}
             ${nextUnfinished && nextUnfinished.pack.id !== activePack.id ? `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-pack-next-unfinished">⏭️ 跳至下一个未清零 Part（${escapeHtml(nextUnfinished.pack.part)}）</button>` : ''}
             <span>共 ${filteredPacks.length} 组</span>
@@ -211,6 +291,7 @@
           <div>
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
               <span class="pack-tier-tag t-${escapeHtml(activePack.tier || 'T1')}">${escapeHtml(activePack.tier || 'T1')} · ${escapeHtml(activePack.tierLabel || '')}</span>
+              ${activeIsCp ? `<span class="trainer-stage-badge is-synced">📍 今日计划节奏点</span>` : ''}
               <span class="card-id">${escapeHtml(activePack.id)}</span>
               <span style="font-size:12px;color:var(--ink-faint);">${escapeHtml(activePack.part || '')}</span>
             </div>
@@ -238,6 +319,7 @@
 
   function renderPacksView(data, mod) {
     const ui = packUiState[mod];
+    const cp = alignPackUiToCheckpoint(data, mod);
     const modPacks = data.packs.filter(p => p.module === mod);
     const countTier = t => {
       if (t === 'all') return modPacks.reduce((a, p) => a + (p.items ? p.items.length : 0), 0);
@@ -257,6 +339,8 @@
     ];
     if (hasT4) tierTabs.push({ id: 'T4', label: '⚪ T4 阅读混眼熟', cnt: countTier('T4') });
 
+    const showReturnStageChip = Boolean(cp && cp.activeTier && (ui.manualTierLock || ui.tier !== cp.activeTier) && countTier(cp.activeTier) > 0);
+
     return `
       <div class="pack-controls">
         <div class="tier-pills">
@@ -266,6 +350,11 @@
               <span class="tier-pill-cnt">${t.cnt}</span>
             </button>
           `).join('')}
+          ${showReturnStageChip ? `
+            <button type="button" class="tier-pill is-plan-return" id="btn-pack-return-stage" title="取消手动筛选，恢复自动对齐当前学习计划阶段与节奏点 Part">
+              <span>📍 回到计划阶段 (${escapeHtml(cp.activeTier)})</span>
+            </button>
+          ` : ''}
         </div>
         <div class="pack-search-row">
           <input type="text" class="search-input" id="pack-search-input" value="${escapeHtml(ui.query)}" placeholder="在本模块词库中搜索单词、词组或中文释义...（Ctrl+K）">
@@ -288,15 +377,29 @@
     const emptyTrain = regionEl.querySelector('#btn-pack-empty-train');
     if (emptyTrain) emptyTrain.addEventListener('click', () => navigateTo(mod, 'train'));
 
+    const jumpCpBtn = regionEl.querySelector('#btn-pack-jump-cp');
+    if (jumpCpBtn) {
+      jumpCpBtn.addEventListener('click', () => {
+        const data = getMergedData();
+        const cp = alignPackUiToCheckpoint(data, mod, { force: true });
+        persistPartLastStudied(mod);
+        refreshPackDynamicRegion(mod);
+        if (cp) showToast(`已定位至当前节奏点：${cp.activeTier}${cp.activePartLabel ? ' · ' + cp.activePartLabel : ''}`);
+      });
+    }
+
     const resumeBtn = regionEl.querySelector('#btn-pack-resume-last');
     if (resumeBtn) {
       resumeBtn.addEventListener('click', () => {
         const data = getMergedData();
         const saved = data.uiMemory && data.uiMemory.partLastStudied && data.uiMemory.partLastStudied[mod];
         if (saved && saved.partId) {
+          const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
           ui.tier = saved.tier || 'all';
           ui.partId = saved.partId;
           ui.partPage = Number(saved.partPage) || 0;
+          ui.manualTierLock = Boolean(cp && cp.activeTier && ui.tier !== cp.activeTier);
+          ui._manualPartPick = true;
           renderAll();
         }
       });
@@ -311,6 +414,7 @@
         if (found) {
           ui.partId = found.pack.id;
           ui.partPage = Math.floor(found.index / PART_PAGE_SIZE);
+          ui._manualPartPick = true;
           persistPartLastStudied(mod);
           refreshPackDynamicRegion(mod);
           showToast(`已跳至未清零分包：${found.pack.part}`);
@@ -330,6 +434,7 @@
     regionEl.querySelectorAll('[data-select-part]').forEach(btn => {
       btn.addEventListener('click', () => {
         ui.partId = btn.dataset.selectPart;
+        ui._manualPartPick = true;
         persistPartLastStudied(mod);
         refreshPackDynamicRegion(mod);
       });
@@ -342,6 +447,7 @@
         const filtered = getModulePacksFiltered(data, mod, ui.tier);
         const firstOnPage = filtered[ui.partPage * PART_PAGE_SIZE];
         if (firstOnPage) ui.partId = firstOnPage.id;
+        ui._manualPartPick = true;
         persistPartLastStudied(mod);
         refreshPackDynamicRegion(mod);
       });
@@ -388,12 +494,22 @@
 
     regionEl.querySelectorAll('[data-pack-srs]').forEach(btn => {
       btn.addEventListener('click', () => {
+        const prevData = getMergedData();
+        const prevCp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(prevData, mod) : null;
+        const prevTier = prevCp ? prevCp.activeTier : null;
         const lv = Number(btn.dataset.packSrs);
         setSrsRating(mod, btn.dataset.w, btn.dataset.m, lv, true);
         persistPartLastStudied(mod);
         const data = getMergedData();
         renderSidebar(data);
         refreshPackDynamicRegion(mod);
+        if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip(mod);
+        if (prevTier && typeof getModuleCheckpoint === 'function') {
+          const nextCp = getModuleCheckpoint(data, mod);
+          if (nextCp && nextCp.activeTier && nextCp.activeTier !== prevTier && !nextCp.isManualOverride) {
+            showToast(`🎉 恭喜攻克 ${prevTier}！本模块已自动解锁下一阶段 ${nextCp.activeTier}`);
+          }
+        }
       });
     });
   }
@@ -410,13 +526,44 @@
     const ui = packUiState[mod];
     container.querySelectorAll('[data-pack-tier]').forEach(btn => {
       btn.addEventListener('click', () => {
-        ui.tier = btn.dataset.packTier;
+        const nextTier = btn.dataset.packTier;
+        const data = getMergedData();
+        const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+        ui.tier = nextTier;
         ui.partId = null;
         ui.partPage = 0;
+        ui._manualPartPick = false;
+        if (cp && cp.activeTier && nextTier !== cp.activeTier) {
+          ui.manualTierLock = true;
+        } else {
+          ui.manualTierLock = false;
+          if (cp && cp.activeTier && nextTier === cp.activeTier) {
+            const tierPacks = getModulePacksFiltered(data, mod, nextTier);
+            const targetPk = resolveCheckpointPackForModule(data, mod, cp);
+            if (targetPk) {
+              const idx = tierPacks.findIndex(p => p.id === targetPk.id);
+              if (idx >= 0) {
+                ui.partId = targetPk.id;
+                ui.partPage = Math.floor(idx / PART_PAGE_SIZE);
+              }
+            }
+          }
+        }
         persistPartLastStudied(mod);
         renderAll();
       });
     });
+
+    const returnStageBtn = document.getElementById('btn-pack-return-stage');
+    if (returnStageBtn) {
+      returnStageBtn.addEventListener('click', () => {
+        const data = getMergedData();
+        const cp = alignPackUiToCheckpoint(data, mod, { force: true });
+        persistPartLastStudied(mod);
+        renderAll();
+        if (cp) showToast(`已回到计划阶段 ${cp.activeTier}${cp.activePartLabel ? ' · ' + cp.activePartLabel : ''}`);
+      });
+    }
 
     const searchInp = document.getElementById('pack-search-input');
     if (searchInp) {
@@ -445,6 +592,15 @@
 
   function launchTrainerForPack(mod, packId) {
     const data = getMergedData();
+    const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+    const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+    const isDiverged = Boolean(cpPartId && packId !== cpPartId);
+    if (trainerState && trainerState[mod]) {
+      trainerState[mod]._cpAutoAligned = true;
+      trainerState[mod]._cpNeedsRefresh = false;
+      trainerState[mod].manualSourceLock = isDiverged;
+      if (cp) trainerState[mod]._cpPlanSig = buildPackPlanSignature(data, mod, cp);
+    }
     if (mod === 'listening') {
       trainerState.listening.source = 'pack';
       trainerState.listening.packId = packId;

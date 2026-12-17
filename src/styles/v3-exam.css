@@ -1479,3 +1479,579 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 @media (max-width: 640px) {
   .sp-adaptive-grid { grid-template-columns: 1fr; }
 }
+
+/* ==========================================================================
+   7. V4 Sequential Roadmap, Daily Execution Checklist & Module Checkpoint Strip
+   ========================================================================== */
+.roadmap-box {
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.roadmap-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.roadmap-head-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.roadmap-title {
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.roadmap-head-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.rm-live-summary {
+  font-size: 11.8px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.rm-agg-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 99px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  white-space: nowrap;
+}
+.rm-agg-pill.is-behind {
+  background: var(--clay-bg);
+  border-color: var(--clay-border);
+  color: var(--clay);
+}
+.rm-agg-pill.is-ahead,
+.rm-agg-pill.is-done {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+.rm-agg-pill.is-unset {
+  background: var(--paper);
+  border-color: var(--line);
+  color: var(--ink-faint);
+}
+.rm-mod-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.rm-mod-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.rm-mod-pill.is-ahead,
+.rm-mod-pill.is-done {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--accent-deep);
+}
+.rm-mod-pill.is-behind {
+  background: var(--ochre-bg);
+  border-color: var(--ochre-border);
+  color: var(--ochre);
+}
+
+.roadmap-track {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.roadmap-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-faint);
+  font-weight: 700;
+  font-size: 15px;
+  flex-shrink: 0;
+  user-select: none;
+}
+.roadmap-node {
+  flex: 1 1 0;
+  min-width: 0;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.roadmap-node.is-active {
+  border-color: var(--accent);
+  border-width: 1.5px;
+  box-shadow: 0 0 0 2px var(--accent-wash);
+}
+.roadmap-node.is-active.is-overdue {
+  border-color: var(--ochre);
+  box-shadow: 0 0 0 2px var(--ochre-bg);
+}
+.roadmap-node.is-done {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+}
+.roadmap-node.is-upcoming {
+  opacity: 0.88;
+}
+.roadmap-node.is-sprint {
+  border-style: dashed;
+  border-color: var(--ochre-border);
+}
+.roadmap-node.is-sprint.is-active {
+  border-style: solid;
+  border-color: var(--clay);
+  background: var(--clay-bg);
+}
+.rm-node-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rm-node-title {
+  font-size: 12.8px;
+  font-weight: 800;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.rm-state-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 99px;
+  white-space: nowrap;
+}
+.rm-state-badge.is-active {
+  background: var(--accent);
+  color: #fbfcf9;
+}
+[data-theme="dark"] .rm-state-badge.is-active {
+  background: #3d6b52;
+  color: #eef5f0;
+}
+.rm-state-badge.is-done {
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-deep);
+}
+.rm-state-badge.is-upcoming {
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  color: var(--ink-faint);
+}
+.rm-node-dates {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent-deep);
+  font-variant-numeric: tabular-nums;
+}
+.roadmap-node.is-upcoming .rm-node-dates {
+  color: var(--ink-muted);
+}
+.rm-progress-track {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--line-soft);
+  overflow: hidden;
+}
+.rm-progress-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.roadmap-node.is-sprint .rm-progress-fill {
+  background: var(--clay);
+}
+.rm-node-meta {
+  font-size: 11.2px;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+.rm-node-mods {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+.rm-here-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--subtle);
+  border: 1px solid var(--line-soft);
+  color: var(--ink);
+  white-space: nowrap;
+}
+.roadmap-node.is-active .rm-here-chip {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  color: var(--accent-deep);
+}
+
+/* Daily Execution Checklist */
+.daily-checklist-box {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cl-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.cl-title {
+  font-size: 13.8px;
+  color: var(--ink);
+  margin-right: 8px;
+}
+.cl-sub {
+  font-size: 11.8px;
+  color: var(--ink-faint);
+}
+.cl-done-summary {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+.cl-done-summary.is-all-done {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+.cl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.checklist-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--subtle);
+  border: 1px solid var(--line-soft);
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+.checklist-row.is-behind {
+  border-left: 3px solid var(--ochre);
+}
+.checklist-row.is-completed {
+  background: var(--accent-bg);
+  border-color: var(--accent-border);
+  border-left: 3px solid var(--accent);
+}
+.cl-check-icon {
+  font-size: 17px;
+  line-height: 1;
+  color: var(--ink-faint);
+  flex-shrink: 0;
+  width: 20px;
+  text-align: center;
+  user-select: none;
+}
+.checklist-row.is-completed .cl-check-icon {
+  color: var(--accent-deep);
+}
+.cl-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.cl-line-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.cl-mod-name {
+  font-size: 13.2px;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.cl-stage-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--paper);
+  border: 1px solid var(--line-strong);
+  color: var(--accent-deep);
+  white-space: nowrap;
+}
+.cl-part-meta {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.cl-line-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 11.8px;
+  color: var(--ink-muted);
+}
+.cl-pace-note {
+  font-weight: 600;
+  color: var(--ink-faint);
+}
+.cl-pace-note.is-done,
+.cl-pace-note.is-ahead {
+  color: var(--accent-deep);
+}
+.cl-pace-note.is-behind {
+  color: var(--ochre);
+}
+.cl-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.cl-counter {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: 99px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.cl-counter.is-done {
+  background: var(--paper);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+  font-weight: 700;
+}
+.cl-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Compact Module Checkpoint Strip (Rendered at top of each 4-skill module) */
+.mod-checkpoint-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 9px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  border: 1px solid var(--accent-border);
+  border-left: 3.5px solid var(--accent);
+  box-shadow: var(--shadow);
+  font-size: 12.5px;
+}
+.mod-checkpoint-strip.is-behind {
+  border-color: var(--ochre-border);
+  border-left-color: var(--ochre);
+}
+.mod-checkpoint-strip.is-done {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+}
+.mcs-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 9px;
+  min-width: 0;
+  flex: 1;
+}
+.mcs-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.mcs-stage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 99px;
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-deep);
+  white-space: nowrap;
+}
+.mcs-stage-pill.t-T2 {
+  background: var(--slate-bg);
+  border-color: var(--slate-border);
+  color: var(--slate);
+}
+.mcs-stage-pill.t-T3 {
+  background: var(--ochre-bg);
+  border-color: var(--ochre-border);
+  color: var(--ochre);
+}
+.mcs-stage-pill.t-T4 {
+  background: var(--subtle);
+  border-color: var(--line-strong);
+  color: var(--ink-muted);
+}
+.mcs-status {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+.mcs-status.is-behind {
+  color: var(--clay);
+}
+.mcs-status.is-done,
+.mcs-status.is-ahead {
+  color: var(--accent-deep);
+}
+.mcs-stage-sel {
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line-strong);
+  background: var(--subtle);
+  color: var(--ink);
+  cursor: pointer;
+  outline: none;
+}
+.mcs-stage-sel:focus {
+  border-color: var(--accent);
+}
+
+/* Packs Checkpoint Ring & Return-to-Plan Pill */
+.part-chip.is-checkpoint {
+  border-color: var(--ochre);
+  box-shadow: 0 0 0 2px var(--ochre-bg);
+  font-weight: 700;
+}
+.part-chip.is-checkpoint:not(.active) {
+  color: var(--ink);
+}
+.part-chip.is-checkpoint.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-border);
+  color: #fbfcf9;
+}
+[data-theme="dark"] .part-chip.is-checkpoint.active {
+  color: #eef5f0;
+}
+.part-cp-pin {
+  margin-right: 2px;
+  font-size: 11px;
+}
+.tier-pill.is-plan-return {
+  background: var(--ochre-bg);
+  border-color: var(--ochre);
+  color: var(--ochre);
+  font-weight: 700;
+}
+.tier-pill.is-plan-return:hover {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+
+/* Trainer Stage Context Badge */
+.trainer-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.8px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-deep);
+}
+.trainer-stage-badge.is-diverged {
+  background: var(--ochre-bg);
+  border-color: var(--ochre-border);
+  color: var(--ochre);
+}
+
+@media (max-width: 960px) {
+  .roadmap-track {
+    flex-direction: column;
+  }
+  .roadmap-arrow {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .checklist-row {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .cl-right {
+    width: 100%;
+    justify-content: space-between;
+    padding-left: 31px;
+    margin-top: 2px;
+  }
+  .mod-checkpoint-strip {
+    align-items: flex-start;
+  }
+  .mcs-right {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}
+@media print {
+  .mcs-stage-sel,
+  .cl-actions {
+    display: none !important;
+  }
+}

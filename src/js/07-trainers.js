@@ -1,6 +1,172 @@
   // =========================================================================
-  // 4-Module Targeted Trainers (🎯 专项训练) V3
+  // 4-Module Targeted Trainers (🎯 专项训练) V3 + V4 Checkpoint Auto-Alignment
   // =========================================================================
+  function resetModuleAutoAlign(modOpt) {
+    const targets = (modOpt && MODULE_ORDER.includes(modOpt)) ? [modOpt] : MODULE_ORDER;
+    targets.forEach(m => {
+      if (typeof packUiState !== 'undefined' && packUiState && packUiState[m]) {
+        packUiState[m].manualTierLock = false;
+        packUiState[m]._manualPartPick = false;
+        packUiState[m]._cpAligned = false;
+        packUiState[m]._cpPlanSig = '';
+      }
+      if (typeof trainerState !== 'undefined' && trainerState && trainerState[m]) {
+        trainerState[m].manualSourceLock = false;
+        trainerState[m]._cpAutoAligned = false;
+        trainerState[m]._cpPlanSig = '';
+        trainerState[m]._cpNeedsRefresh = true;
+      }
+    });
+  }
+
+  function applyTrainerCheckpoint(data, mod, cp, opts) {
+    const st = trainerState[mod];
+    if (!st) return null;
+    const cpPart = typeof resolveCheckpointPackForModule === 'function'
+      ? resolveCheckpointPackForModule(data, mod, cp)
+      : ((cp && cp.activePart) || null);
+    const forceMode = Boolean(opts && opts.forceMode);
+    const forceReinit = Boolean(opts && opts.forceReinit);
+
+    if (mod === 'listening') {
+      if (cpPart) {
+        const changed = st.source !== 'pack' || st.packId !== cpPart.id || !st.queue.length;
+        st.source = 'pack';
+        st.packId = cpPart.id;
+        if (changed || forceReinit) initListeningQueue(data);
+      } else if (forceReinit) {
+        initListeningQueue(data);
+      }
+    } else if (mod === 'reading') {
+      if (cpPart) {
+        if (forceMode) st.mode = 'vocab';
+        const changed = st.source !== 'pack' || st.packId !== cpPart.id || !st.items.length;
+        st.source = 'pack';
+        st.packId = cpPart.id;
+        if (changed || forceReinit) initReadingVocab(data);
+      } else if (forceReinit) {
+        initReadingVocab(data);
+      }
+    } else if (mod === 'writing') {
+      if (cpPart) {
+        if (forceMode) st.mode = 'collocation';
+        const changed = st.source !== 'pack' || st.packId !== cpPart.id || !st.items.length;
+        st.source = 'pack';
+        st.packId = cpPart.id;
+        if (changed || forceReinit) initWritingCollocations(data);
+      } else if (forceReinit) {
+        initWritingCollocations(data);
+      }
+    } else if (mod === 'speaking') {
+      if (!st.isRecording) {
+        const prevPk = st.packId;
+        if (cpPart) st.packId = cpPart.id;
+        if (!st.activePhrases.length || prevPk !== st.packId || forceReinit) {
+          drawSpeakingPhrases(data);
+        }
+      }
+    }
+
+    st._cpAutoAligned = true;
+    st._cpNeedsRefresh = false;
+    if (typeof buildPackPlanSignature === 'function') {
+      st._cpPlanSig = buildPackPlanSignature(data, mod, cp);
+    }
+    return cpPart;
+  }
+
+  function ensureTrainerAutoAligned(data, mod) {
+    if (typeof getModuleCheckpoint !== 'function') return null;
+    const cp = getModuleCheckpoint(data, mod);
+    if (!cp || !cp.activeTier) return cp;
+    const st = trainerState[mod];
+    if (!st) return cp;
+
+    // Never clobber an active Listening exam wrong-words re-drill
+    if (mod === 'listening' && st.source === 'customErrors' && Array.isArray(st.customErrorItems) && st.customErrorItems.length) {
+      return cp;
+    }
+
+    const sig = typeof buildPackPlanSignature === 'function' ? buildPackPlanSignature(data, mod, cp) : `${cp.activeTier}`;
+    const planChanged = Boolean(st._cpPlanSig && st._cpPlanSig !== sig);
+    const midSession = (mod === 'listening' && st.sessionTotal > 0 && st.queue.length > 0) ||
+      (mod === 'speaking' && Boolean(st.isRecording));
+
+    if (!st.manualSourceLock && (!st._cpAutoAligned || planChanged || (st._cpNeedsRefresh && !midSession))) {
+      applyTrainerCheckpoint(data, mod, cp, { forceMode: false, forceReinit: planChanged });
+    } else if (planChanged) {
+      st._cpPlanSig = sig;
+    }
+    return cp;
+  }
+
+  function syncModuleToCheckpoint(mod, preferredView) {
+    if (!MODULE_ORDER.includes(mod)) return preferredView || 'notes';
+    const data = getMergedData();
+    const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+
+    if (typeof alignPackUiToCheckpoint === 'function') {
+      alignPackUiToCheckpoint(data, mod, { force: true, checkpoint: cp });
+      if (typeof persistPartLastStudied === 'function') persistPartLastStudied(mod);
+    }
+
+    const st = trainerState[mod];
+    let cpPart = null;
+    if (st) {
+      st.manualSourceLock = false;
+      cpPart = applyTrainerCheckpoint(data, mod, cp, {
+        forceMode: preferredView === 'train' || !preferredView,
+        forceReinit: true
+      });
+    }
+
+    if (preferredView === 'packs' || preferredView === 'notes' || preferredView === 'kb') {
+      return preferredView;
+    }
+    if (preferredView === 'train') {
+      const hasAnyPack = Boolean(cpPart) || data.packs.some(p => p.module === mod);
+      return (hasAnyPack || mod === 'listening' || mod === 'speaking') ? 'train' : 'packs';
+    }
+    return cpPart ? 'train' : 'packs';
+  }
+
+  function renderTrainerStageBadgeHtml(mod, cp) {
+    if (!cp || !cp.activeTier) return '';
+    const st = trainerState[mod];
+    const cpPartId = (cp.activePart && cp.activePart.id) || cp.activePartId || null;
+    const cpPartText = cp.activePartLabel || (cp.activePart && cp.activePart.part) || '';
+    let isSynced = false;
+    if (st && cpPartId) {
+      if (mod === 'speaking') isSynced = st.packId === cpPartId;
+      else isSynced = st.source === 'pack' && st.packId === cpPartId;
+    } else if (!cpPartId) {
+      isSynced = true;
+    }
+    const label = cpPartText
+      ? `🧭 当前节奏点：${cp.activeTier} · ${cpPartText}`
+      : `🧭 当前阶段：${cp.activeTier}`;
+    if (isSynced) {
+      return `<div class="trainer-stage-badge is-synced" style="align-self:flex-start;"><span>${escapeHtml(label)}</span></div>`;
+    }
+    return `
+      <div class="trainer-stage-badge is-diverged" style="align-self:flex-start;">
+        <span>${escapeHtml(label)}（已手动切换词源）</span>
+        <button type="button" class="btn btn-sm" data-trainer-snap-cp="${escapeHtml(mod)}" style="padding:1px 8px;font-size:11px;">📍 切回节奏点</button>
+      </div>
+    `;
+  }
+
+  function bindTrainerStageBadge(container, mod) {
+    container.querySelectorAll('[data-trainer-snap-cp]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const targetMod = btn.dataset.trainerSnapCp || mod;
+        syncModuleToCheckpoint(targetMod, 'train');
+        renderAll();
+        showToast('已切回当前计划节奏点！');
+      });
+    });
+  }
+
   // --- 3A. Listening Blind Spelling Trainer ---
   function extractListeningRadarItems(data) {
     const items = [];
@@ -74,6 +240,8 @@
   function renderListeningTrainer(data) {
     const st = trainerState.listening;
     const modPacks = data.packs.filter(p => p.module === 'listening');
+    const cp = ensureTrainerAutoAligned(data, 'listening');
+    const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
     if (!st.queue.length && st.sessionTotal === 0) initListeningQueue(data);
 
     const cur = st.queue[0] || null;
@@ -102,7 +270,7 @@
       ` : ''}
       ${st.source === 'pack' && modPacks.length ? `
         <select class="filter-select" id="listen-pack-sel">
-          ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('')}
+          ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>${p.id === cpPartId ? '📍 ' : ''}${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('')}
         </select>
       ` : ''}
       <button type="button" class="btn btn-sm" id="btn-listen-restart">重新洗牌本组</button>
@@ -213,6 +381,7 @@
           </div>
           <button type="button" class="btn btn-primary btn-sm" id="btn-listen-enter-exam">🎓 进入听力仿真考场</button>
         </div>
+        ${renderTrainerStageBadgeHtml('listening', cp)}
         <div class="trainer-source-bar">${sourceOptionsHtml}</div>
         ${stageHtml}
       </div>
@@ -276,15 +445,30 @@
 
   function bindListeningTrainer(container, data) {
     const st = trainerState.listening;
+    bindTrainerStageBadge(container, 'listening');
     const enterExam = document.getElementById('btn-listen-enter-exam');
     if (enterExam) enterExam.addEventListener('click', () => openExamSession('listening', 'bundle'));
 
     const srcSel = document.getElementById('listen-source-sel');
-    if (srcSel) srcSel.addEventListener('change', () => { st.source = srcSel.value; initListeningQueue(data); renderAll(); });
+    if (srcSel) srcSel.addEventListener('change', () => {
+      st.source = srcSel.value;
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'listening') : null;
+      const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+      st.manualSourceLock = !(st.source === 'pack' && cpPartId && st.packId === cpPartId);
+      initListeningQueue(data);
+      renderAll();
+    });
     const batchSel = document.getElementById('listen-batch-sel');
-    if (batchSel) batchSel.addEventListener('change', () => { st.starterBatch = batchSel.value; initListeningQueue(data); renderAll(); });
+    if (batchSel) batchSel.addEventListener('change', () => { st.starterBatch = batchSel.value; st.manualSourceLock = true; initListeningQueue(data); renderAll(); });
     const packSel = document.getElementById('listen-pack-sel');
-    if (packSel) packSel.addEventListener('change', () => { st.packId = packSel.value; initListeningQueue(data); renderAll(); });
+    if (packSel) packSel.addEventListener('change', () => {
+      st.packId = packSel.value;
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'listening') : null;
+      const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+      st.manualSourceLock = Boolean(cpPartId && st.packId !== cpPartId);
+      initListeningQueue(data);
+      renderAll();
+    });
 
     const restartBtn = document.getElementById('btn-listen-restart');
     if (restartBtn) restartBtn.addEventListener('click', () => {
@@ -296,7 +480,7 @@
     const againBtn = document.getElementById('btn-listen-again');
     if (againBtn) againBtn.addEventListener('click', () => { initListeningQueue(data); renderAll(); });
     const useStarterBtn = document.getElementById('btn-listen-use-starter');
-    if (useStarterBtn) useStarterBtn.addEventListener('click', () => { st.source = 'starter60'; initListeningQueue(data); renderAll(); });
+    if (useStarterBtn) useStarterBtn.addEventListener('click', () => { st.source = 'starter60'; st.manualSourceLock = true; initListeningQueue(data); renderAll(); });
 
     const cnToggle = document.getElementById('btn-listen-toggle-cn');
     if (cnToggle) cnToggle.addEventListener('click', () => { st.showHintCn = !st.showHintCn; renderAll(); });
@@ -479,6 +663,8 @@
     const modPacks = data.packs.filter(p => p.module === 'reading');
     const kbVocab = extractReadingKbVocab(data);
     const readingNotes = data.notes.filter(n => n.module === 'reading' && n.readingAnatomy);
+    const cp = ensureTrainerAutoAligned(data, 'reading');
+    const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
 
     if (st.mode === 'vocab' && !st.items.length) initReadingVocab(data);
     if (st.mode === 'match' && !st.matchRound.length) initReadingMatchRound(data);
@@ -495,6 +681,7 @@
     if (st.mode === 'vocab') {
       const cur = st.items[st.idx] || null;
       const sourceBar = `
+        ${renderTrainerStageBadgeHtml('reading', cp)}
         <div class="trainer-source-bar">
           <select class="filter-select" id="read-source-sel">
             <option value="pack" ${st.source === 'pack' ? 'selected' : ''}>阅读分级词包（${modPacks.length} 组）</option>
@@ -503,7 +690,7 @@
           </select>
           ${st.source === 'pack' && modPacks.length ? `
             <select class="filter-select" id="read-pack-sel">
-              ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('')}
+              ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>${p.id === cpPartId ? '📍 ' : ''}${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('')}
             </select>
           ` : ''}
           <div class="speed-group" style="margin-left:auto;">
@@ -713,6 +900,7 @@
 
   function bindReadingTrainer(container, data) {
     const st = trainerState.reading;
+    bindTrainerStageBadge(container, 'reading');
     container.querySelectorAll('[data-r-mode]').forEach(btn => {
       btn.addEventListener('click', () => {
         if (st.matchResetTimer) { clearTimeout(st.matchResetTimer); st.matchResetTimer = null; }
@@ -733,9 +921,23 @@
     });
 
     const srcSel = document.getElementById('read-source-sel');
-    if (srcSel) srcSel.addEventListener('change', () => { st.source = srcSel.value; initReadingVocab(data); renderAll(); });
+    if (srcSel) srcSel.addEventListener('change', () => {
+      st.source = srcSel.value;
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'reading') : null;
+      const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+      st.manualSourceLock = !(st.source === 'pack' && cpPartId && st.packId === cpPartId);
+      initReadingVocab(data);
+      renderAll();
+    });
     const pkSel = document.getElementById('read-pack-sel');
-    if (pkSel) pkSel.addEventListener('change', () => { st.packId = pkSel.value; initReadingVocab(data); renderAll(); });
+    if (pkSel) pkSel.addEventListener('change', () => {
+      st.packId = pkSel.value;
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'reading') : null;
+      const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+      st.manualSourceLock = Boolean(cpPartId && st.packId !== cpPartId);
+      initReadingVocab(data);
+      renderAll();
+    });
 
     container.querySelectorAll('[data-speak]').forEach(btn => btn.addEventListener('click', () => {
       if (typeof speakWord === 'function') speakWord(btn.dataset.speak, { rate: 1.0 });
@@ -903,6 +1105,8 @@
     const noteCollocs = extractWritingNoteCollocations(data);
     const transNotes = data.notes.filter(n => n.module === 'writing' && n.prompt && n.writingVersions && n.writingVersions.length);
     const activeTransPool = transNotes.length ? transNotes : WRITING_TRANSLATION_FALLBACK;
+    const cp = ensureTrainerAutoAligned(data, 'writing');
+    const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
 
     if (st.mode === 'collocation' && !st.items.length) initWritingCollocations(data);
 
@@ -918,6 +1122,7 @@
     if (st.mode === 'collocation') {
       const cur = st.items[st.idx] || null;
       const sourceBar = `
+        ${renderTrainerStageBadgeHtml('writing', cp)}
         <div class="trainer-source-bar">
           <select class="filter-select" id="write-source-sel">
             <option value="pack" ${st.source === 'pack' ? 'selected' : ''}>写作分级词包（${modPacks.length} 组）</option>
@@ -926,7 +1131,7 @@
           </select>
           ${st.source === 'pack' && modPacks.length ? `
             <select class="filter-select" id="write-pack-sel">
-              ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('')}
+              ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>${p.id === cpPartId ? '📍 ' : ''}${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('')}
             </select>
           ` : ''}
           <button type="button" class="btn btn-sm" id="btn-write-shuffle" style="margin-left:auto;">随机洗牌</button>
@@ -1101,6 +1306,7 @@
 
   function bindWritingTrainer(container, data) {
     const st = trainerState.writing;
+    bindTrainerStageBadge(container, 'writing');
     const openEx = document.getElementById('btn-write-open-exam');
     if (openEx) openEx.addEventListener('click', () => openExamSession('writing', 'bundle'));
 
@@ -1113,9 +1319,23 @@
     });
 
     const srcSel = document.getElementById('write-source-sel');
-    if (srcSel) srcSel.addEventListener('change', () => { st.source = srcSel.value; initWritingCollocations(data); renderAll(); });
+    if (srcSel) srcSel.addEventListener('change', () => {
+      st.source = srcSel.value;
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'writing') : null;
+      const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+      st.manualSourceLock = !(st.source === 'pack' && cpPartId && st.packId === cpPartId);
+      initWritingCollocations(data);
+      renderAll();
+    });
     const pkSel = document.getElementById('write-pack-sel');
-    if (pkSel) pkSel.addEventListener('change', () => { st.packId = pkSel.value; initWritingCollocations(data); renderAll(); });
+    if (pkSel) pkSel.addEventListener('change', () => {
+      st.packId = pkSel.value;
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'writing') : null;
+      const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+      st.manualSourceLock = Boolean(cpPartId && st.packId !== cpPartId);
+      initWritingCollocations(data);
+      renderAll();
+    });
     const shufBtn = document.getElementById('btn-write-shuffle');
     if (shufBtn) shufBtn.addEventListener('click', () => {
       st.items = shuffleArray(st.items);
@@ -1246,21 +1466,59 @@
   function drawSpeakingPhrases(data) {
     const st = trainerState.speaking;
     const modPacks = data.packs.filter(p => p.module === 'speaking');
-    if (modPacks.length && (!st.packId || !modPacks.some(p => p.id === st.packId))) {
-      st.packId = modPacks[0].id;
+    const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'speaking') : null;
+    const activeTier = (cp && cp.activeTier) ? cp.activeTier : null;
+    const tierPacks = activeTier
+      ? modPacks.filter(p => p.tier === activeTier || (String(p.id || '').endsWith('-CUSTOM') && (p.items || []).some(it => it.t === activeTier)))
+      : [];
+
+    if (!st.manualSourceLock && tierPacks.length) {
+      const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+      const targetPk = (cpPartId && tierPacks.find(p => p.id === cpPartId)) || tierPacks[0];
+      if (targetPk) st.packId = targetPk.id;
+    } else if (modPacks.length && (!st.packId || !modPacks.some(p => p.id === st.packId))) {
+      st.packId = (tierPacks[0] || modPacks[0]).id;
     }
-    let pool = [];
+
+    const pool = [];
+    const seen = new Set();
+    const pushPhrase = (w, m) => {
+      const key = String(w || '').trim().toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      pool.push({ w, m: m || '' });
+    };
+
     if (st.packId) {
       const pk = modPacks.find(p => p.id === st.packId);
-      if (pk && pk.items && pk.items.length) pool = pk.items.map(it => ({ w: it.w, m: it.m }));
+      if (pk && pk.items && pk.items.length) {
+        const items = (!st.manualSourceLock && activeTier && String(pk.id || '').endsWith('-CUSTOM'))
+          ? pk.items.filter(it => it.t === activeTier)
+          : pk.items;
+        items.forEach(it => pushPhrase(it.w, it.m));
+      }
     }
-    if (pool.length < 4) {
-      data.notes.filter(n => n.module === 'speaking' && n.speakingCard && n.speakingCard.idioms).forEach(n => {
-        n.speakingCard.idioms.forEach(id => pool.push({ w: id.phrase, m: id.meaning }));
+    if (pool.length < 4 && tierPacks.length) {
+      tierPacks.forEach(pk => {
+        (pk.items || []).forEach(it => {
+          if (!String(pk.id || '').endsWith('-CUSTOM') || !activeTier || it.t === activeTier) {
+            pushPhrase(it.w, it.m);
+          }
+        });
+      });
+    }
+    if (pool.length < 4 && modPacks.length) {
+      modPacks.forEach(pk => {
+        (pk.items || []).forEach(it => pushPhrase(it.w, it.m));
       });
     }
     if (pool.length < 4) {
-      SPEAKING_STARTER_CHUNKS.forEach(c => pool.push({ w: c.w, m: c.m }));
+      data.notes.filter(n => n.module === 'speaking' && n.speakingCard && n.speakingCard.idioms).forEach(n => {
+        n.speakingCard.idioms.forEach(id => pushPhrase(id.phrase, id.meaning));
+      });
+    }
+    if (pool.length < 4) {
+      SPEAKING_STARTER_CHUNKS.forEach(c => pushPhrase(c.w, c.m));
     }
     st.activePhrases = shuffleArray(pool).slice(0, 4);
     st.usedPhrases = new Set();
@@ -1283,6 +1541,8 @@
   function renderSpeakingTrainer(data) {
     const st = trainerState.speaking;
     const modPacks = data.packs.filter(p => p.module === 'speaking');
+    const cp = ensureTrainerAutoAligned(data, 'speaking');
+    const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
     const cards = getSpeakingCuePool(data);
     if (st.cardIdx >= cards.length) st.cardIdx = 0;
     const card = cards[st.cardIdx];
@@ -1348,13 +1608,15 @@
 
         ${refHintHtml}
 
+        ${renderTrainerStageBadgeHtml('speaking', cp)}
+
         <div class="trainer-source-bar">
           <select class="filter-select" id="speak-card-sel" style="max-width:100%;">
             ${cards.map((c, ci) => `<option value="${ci}" ${ci === st.cardIdx ? 'selected' : ''}>${escapeHtml(c.id)} · ${escapeHtml(c.title)}</option>`).join('')}
           </select>
           ${modPacks.length ? `
             <select class="filter-select" id="speak-pack-sel">
-              ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>词块库：${escapeHtml(p.tier)} · ${escapeHtml(p.part)} (${p.items.length})</option>`).join('')}
+              ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>词块库：${p.id === cpPartId ? '📍 ' : ''}${escapeHtml(p.tier)} · ${escapeHtml(p.part)} (${p.items.length})</option>`).join('')}
             </select>
           ` : ''}
           ${supportsTTS ? `<button type="button" class="btn btn-sm" id="btn-sp-examiner-tts">🔊 考官读题</button>` : ''}
@@ -1443,6 +1705,7 @@
 
   function bindSpeakingTrainer(container, data) {
     const st = trainerState.speaking;
+    bindTrainerStageBadge(container, 'speaking');
     const cards = getSpeakingCuePool(data);
     const card = cards[st.cardIdx] || cards[0];
 
@@ -1454,7 +1717,14 @@
     const cardSel = document.getElementById('speak-card-sel');
     if (cardSel) cardSel.addEventListener('change', () => { cleanupSpeakingResources(); st.cardIdx = Number(cardSel.value); renderAll(); });
     const packSel = document.getElementById('speak-pack-sel');
-    if (packSel) packSel.addEventListener('change', () => { st.packId = packSel.value; drawSpeakingPhrases(data); renderAll(); });
+    if (packSel) packSel.addEventListener('change', () => {
+      st.packId = packSel.value;
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'speaking') : null;
+      const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
+      st.manualSourceLock = Boolean(cpPartId && st.packId !== cpPartId);
+      drawSpeakingPhrases(data);
+      renderAll();
+    });
     const drawBtn = document.getElementById('btn-speak-draw');
     if (drawBtn) drawBtn.addEventListener('click', () => {
       if (st.isRecording) { showToast('录音进行中，停止后再换词块'); return; }
@@ -1492,6 +1762,7 @@
           btn.classList.add('is-used');
           if (enEl) enEl.textContent = '✓ ' + w;
           setSrsRating('speaking', w, m, 3, true, true);
+          if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking');
           showToast(`已成功调用词块「${w}」！`);
         }
         const cntEl = document.getElementById('sp-used-count');

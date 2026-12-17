@@ -32,6 +32,229 @@
     `;
   }
 
+  function buildModuleStageSummaryText(checkpoints) {
+    const order = ['listening', 'reading', 'writing', 'speaking'];
+    const shortCn = { listening: '听', reading: '读', writing: '写', speaking: '说' };
+    const fullCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+    const byTier = {};
+    order.forEach(m => {
+      const cp = checkpoints[m];
+      if (!cp) return;
+      const t = cp.activeTier || 'T1';
+      if (!byTier[t]) byTier[t] = [];
+      byTier[t].push(m);
+    });
+    const tiers = Object.keys(byTier).sort((a, b) => b.localeCompare(a));
+    if (tiers.length === 1) {
+      return `四科均在 ${tiers[0]}`;
+    }
+    const parts = tiers.map((t, idx) => {
+      const mods = byTier[t];
+      const names = mods.length === 1 ? fullCn[mods[0]] : mods.map(m => shortCn[m]).join('/');
+      return idx === 0 ? `${names}已进 ${t}` : `${names}在 ${t}`;
+    });
+    return parts.join(' · ');
+  }
+
+  function renderSequentialRoadmapHtml(p) {
+    const rm = p.roadmap;
+    const cps = p.checkpoints || {};
+    if (!rm || !Array.isArray(rm.nodes)) return '';
+
+    const modMeta = {
+      listening: { icon: '🎧', short: '听', name: '听力' },
+      reading: { icon: '📖', short: '读', name: '阅读' },
+      writing: { icon: '✍️', short: '写', name: '写作' },
+      speaking: { icon: '🗣️', short: '说', name: '口语' }
+    };
+    const modOrder = ['listening', 'reading', 'writing', 'speaking'];
+    const summaryText = buildModuleStageSummaryText(cps);
+
+    // Aggregate pace pill across 4 modules
+    const statuses = modOrder.map(m => cps[m] && cps[m].paceStatus).filter(Boolean);
+    let aggCls = 'is-ontrack';
+    let aggText = '📍 节奏吻合';
+    if (!rm.hasSchedule) {
+      aggCls = 'is-unset';
+      aggText = '⏳ 设考期解锁排期';
+    } else if (statuses.every(s => s === 'done')) {
+      aggCls = 'is-done';
+      aggText = '✓ 词库全阶段通关';
+    } else if (statuses.some(s => s === 'behind')) {
+      aggCls = 'is-behind';
+      aggText = '⚠️ 部分科目待追赶';
+    } else if (statuses.some(s => s === 'ahead')) {
+      aggCls = 'is-ahead';
+      aggText = '🚀 进度超前计划';
+    }
+
+    const livePillsHtml = modOrder.map(m => {
+      const cp = cps[m];
+      if (!cp) return '';
+      const mm = modMeta[m];
+      const isAdv = cp.stageIdx > 1 || (cp.stageIdx > 0 && rm.hasSchedule && !rm.inSprint && cp.stageIdx > rm.calendarStageIdx);
+      const cls = cp.paceStatus === 'done' ? 'is-done' : (isAdv ? 'is-ahead' : (cp.paceStatus === 'behind' ? 'is-behind' : ''));
+      const tag = cp.isManualOverride ? `${cp.activeTier}⚙` : (isAdv ? `${cp.activeTier}↑` : cp.activeTier);
+      return `<span class="rm-mod-pill ${cls}" title="${escapeHtml(mm.name)}：${escapeHtml(cp.stageLabel)} · ${escapeHtml(cp.paceLabel)}">${mm.icon} ${mm.short} ${escapeHtml(tag)}</span>`;
+    }).join('');
+
+    const nodesHtml = rm.nodes.map((node, idx) => {
+      const isActive = node.status === 'active';
+      const isDone = node.status === 'done';
+      const isSprint = Boolean(node.isSprint);
+      const nodeCls = [
+        'roadmap-node',
+        isActive ? 'is-active' : (isDone ? 'is-done' : 'is-upcoming'),
+        isSprint ? 'is-sprint' : '',
+        node.isOverdue ? 'is-overdue' : ''
+      ].filter(Boolean).join(' ');
+
+      const badgeHtml = isActive
+        ? `<span class="rm-state-badge is-active">📍 当前节奏点</span>`
+        : (isDone
+          ? `<span class="rm-state-badge is-done">✓ 已通关</span>`
+          : `<span class="rm-state-badge is-upcoming">${isSprint ? '冲刺阶段' : '待解锁'}</span>`);
+
+      const modsHere = isSprint
+        ? (rm.inSprint ? modOrder : [])
+        : modOrder.filter(m => cps[m] && cps[m].activeTier === node.tier && !rm.inSprint);
+
+      const modsHereHtml = modsHere.length ? `
+        <div class="rm-node-mods">
+          ${modsHere.map(m => {
+            const cp = cps[m];
+            const partTxt = (cp && cp.activePartLabel) ? ` ${cp.activePartLabel}` : '';
+            return `<span class="rm-here-chip" title="${escapeHtml(modMeta[m].name)}当前进度">${modMeta[m].icon} ${modMeta[m].short}${escapeHtml(partTxt)}</span>`;
+          }).join('')}
+        </div>
+      ` : '';
+
+      const subInfo = isSprint
+        ? `<div class="rm-node-meta">全真模考连刷 · 错词回炉清零${rm.hasSchedule ? `（考前 ${node.days} 天）` : ''}</div>`
+        : `<div class="rm-node-meta">${node.totalItems ? `已触达 ${node.touchedItems}/${node.totalItems} 词 · 摆脱生疏 ${node.nonWeakPct}%` : `${escapeHtml(node.subtitle)}（导入词库后自动追踪）`}</div>`;
+
+      const pctWidth = isDone ? 100 : Math.min(100, Math.max(0, node.pct || 0));
+      const arrowHtml = idx < rm.nodes.length - 1 ? `<div class="roadmap-arrow" aria-hidden="true">→</div>` : '';
+
+      return `
+        <div class="${nodeCls}" data-rm-tier="${escapeHtml(node.tier)}">
+          <div class="rm-node-top">
+            <span class="rm-node-title">${node.dot} ${escapeHtml(node.label)}</span>
+            ${badgeHtml}
+          </div>
+          <div class="rm-node-dates">${escapeHtml(node.dateRangeLabel)}${rm.hasSchedule && node.days > 0 ? ` · ${node.days}天` : ''}</div>
+          <div class="rm-progress-track"><div class="rm-progress-fill" style="width:${pctWidth}%"></div></div>
+          ${subInfo}
+          ${modsHereHtml}
+        </div>
+        ${arrowHtml}
+      `;
+    }).join('');
+
+    return `
+      <div class="roadmap-box" id="pacing-roadmap-box">
+        <div class="roadmap-head">
+          <div class="roadmap-head-left">
+            <strong class="roadmap-title">🗺️ 序贯阶段路线图（${escapeHtml(rm.pathLabel)}）</strong>
+            <span class="rm-agg-pill ${aggCls}">${escapeHtml(aggText)}</span>
+          </div>
+          <div class="roadmap-head-right">
+            <span class="rm-live-summary">${escapeHtml(summaryText)}</span>
+            <div class="rm-mod-pills">${livePillsHtml}</div>
+          </div>
+        </div>
+        <div class="roadmap-track">${nodesHtml}</div>
+      </div>
+    `;
+  }
+
+  function renderDailyChecklistHtml(p) {
+    const cps = p.checkpoints || {};
+    const orderedMods = p.hasRealScores ? p.priorityOrder : ['listening', 'reading', 'writing', 'speaking'];
+    const modMeta = {
+      listening: { icon: '🎧', name: '听力', shortDrill: '盲拼纠错 + 精听填空' },
+      reading: { icon: '📖', name: '阅读', shortDrill: '语境识词 + 分屏精析' },
+      writing: { icon: '✍️', name: '写作', shortDrill: '高分搭配 + 限时机考' },
+      speaking: { icon: '🗣️', name: '口语', shortDrill: '词块脱口 + 计时开口' }
+    };
+
+    let completedCount = 0;
+    const rowsHtml = orderedMods.map(m => {
+      const cp = cps[m];
+      if (!cp) return '';
+      if (cp.todayCompleted) completedCount++;
+      const mm = modMeta[m];
+      const stageTag = cp.isManualOverride
+        ? `手动 (${cp.activeTier})`
+        : (cp.stageIdx > 0 ? `阶段 ${cp.stageIdx} (${cp.activeTier})` : cp.activeTier);
+      const partProgressStr = cp.totalStageParts > 0
+        ? (cp.hasExamDate
+          ? `计划应达 Part ${String(cp.expectedPartIdx).padStart(2, '0')} / 当前 ${cp.activePartLabel || ('Part ' + String(cp.activePartIdx).padStart(2, '0'))}`
+          : `当前 ${cp.activePartLabel || ('Part ' + String(cp.activePartIdx).padStart(2, '0'))} / 共 ${cp.totalStageParts} 组`)
+        : '按专项实战推进';
+      const paceBadgeCls = cp.todayCompleted
+        ? 'is-done'
+        : (cp.paceStatus === 'behind' ? 'is-behind' : (cp.paceStatus === 'ahead' ? 'is-ahead' : ''));
+      const calStageIdx = p.roadmap ? p.roadmap.calendarStageIdx : 1;
+      let clPaceNote = '';
+      if (cp.paceStatus === 'done') {
+        clPaceNote = `✓ ${cp.activeTier} 本阶段已通关`;
+      } else if (cp.todayCompleted) {
+        clPaceNote = '✓ 今日节奏已达标';
+      } else if (!cp.hasExamDate) {
+        clPaceNote = cp.totalStageParts ? `已触达 ${cp.touchedPct}%` : '按建议稳步推进';
+      } else if (cp.stageIdx > 0 && !cp.isSprint && cp.stageIdx > calStageIdx) {
+        clPaceNote = `🚀 已提前晋级 ${cp.activeTier}`;
+      } else if (cp.paceStatus === 'ahead') {
+        clPaceNote = `超前 +${Math.abs(cp.deltaWords)} 词`;
+      } else if (cp.paceStatus === 'behind') {
+        clPaceNote = `落后 ${Math.max(1, Math.abs(cp.deltaWords))} 词`;
+      } else {
+        clPaceNote = cp.deltaWords < 0 ? `今日待学 ${Math.abs(cp.deltaWords)} 词` : '节奏吻合';
+      }
+      const rowCls = `checklist-row${cp.todayCompleted ? ' is-completed' : ''}${!cp.todayCompleted && cp.paceStatus === 'behind' ? ' is-behind' : ''}`;
+      const trainBtnLabel = cp.activePartLabel ? `▶ 直达本组训练` : `▶ 专项训练`;
+
+      return `
+        <div class="${rowCls}" data-checklist-mod="${m}">
+          <div class="cl-check-icon" aria-label="${cp.todayCompleted ? '今日已达标' : '待完成'}">${cp.todayCompleted ? '☑' : '☐'}</div>
+          <div class="cl-body">
+            <div class="cl-line-top">
+              <strong class="cl-mod-name">${mm.icon} ${mm.name}</strong>
+              <span class="cl-stage-pill">${escapeHtml(stageTag)}</span>
+              <span class="intensity-pill is-${cp.tierId}">${cp.tierBadge} · ${cp.dailyMinutes}m</span>
+              <span class="cl-part-meta">${escapeHtml(partProgressStr)}</span>
+            </div>
+            <div class="cl-line-sub">
+              <span>今日约 <strong>${cp.dailyTargetWords}</strong> 词 · ${escapeHtml(mm.shortDrill)}</span>
+              <span class="cl-pace-note ${paceBadgeCls}">${escapeHtml(clPaceNote)}</span>
+            </div>
+          </div>
+          <div class="cl-right">
+            <span class="cl-counter ${cp.todayCompleted ? 'is-done' : ''}" title="由今日各模块有效练习自动统计，无需手动勾选">今日已练 <strong>${cp.todayDone}/${cp.dailyTargetWords}</strong></span>
+            <div class="cl-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-cp-jump-train="${m}">${trainBtnLabel}</button>
+              <button type="button" class="btn btn-sm" data-cp-jump-exam="${m}">🎓 进考场</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="daily-checklist-box" id="daily-checklist-box">
+        <div class="cl-head">
+          <div>
+            <strong class="cl-title">📋 今日节奏打卡清单</strong>
+            <span class="cl-sub">按提分短板排序 · 练习达标自动转绿，零额外操作</span>
+          </div>
+          <span class="cl-done-summary ${completedCount === 4 ? 'is-all-done' : ''}">${completedCount} / 4 科今日达标</span>
+        </div>
+        <div class="cl-list">${rowsHtml}</div>
+      </div>
+    `;
+  }
+
   function renderPacingSection(data) {
     const p = computePacingMetrics(data);
     const plan = p.plan;
@@ -96,9 +319,10 @@
     `;
 
     const scopeScopes = ['T1', 'T1+T2', 'T1-T3', 'ALL'];
-    const scopeLabels = { T1: '仅 T1', 'T1+T2': 'T1+T2 核心', 'T1-T3': 'T1–T3 高阶', ALL: '全部词库' };
-    const coveredCount = p.dueReviewCount + p.consolidatingCount + p.solidCount;
+    const scopeLabels = { T1: '仅 T1', 'T1+T2': '先 T1 → 再 T2', 'T1-T3': '先 T1 → T2 → T3', ALL: '全库 T1–T4' };
     const scopePct = p.totalScopeItems ? Math.min(100, Math.round(((p.totalScopeItems - p.unseenCount) / p.totalScopeItems) * 100)) : 0;
+    const roadmapHtml = renderSequentialRoadmapHtml(p);
+    const checklistHtml = renderDailyChecklistHtml(p);
 
     return `
       <section class="pacing-card">
@@ -137,12 +361,16 @@
 
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-muted);">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span>倒推词库范围：</span>
+            <span>序贯攻克路径：</span>
             ${scopeScopes.map(sc => `<button type="button" class="goal-chip ${plan.vocabScope === sc ? 'active' : ''}" data-quick-scope="${sc}">${scopeLabels[sc]}</button>`).join('')}
           </div>
           <span>范围内共 ${p.totalScopeItems} 词 · 未学 ${p.unseenCount} · 待复习 ${p.dueReviewCount} · 巩固中 ${p.consolidatingCount} · 稳固 ${p.solidCount}（已触达 ${scopePct}%）</span>
         </div>
         <div class="progress-track"><div class="progress-fill" style="width:${scopePct}%"></div></div>
+
+        ${roadmapHtml}
+        ${checklistHtml}
+
         <div style="font-size:12.5px;color:var(--ink-muted);">📌 <strong>今日四科实战建议：</strong>${escapeHtml(p.examDrillQuotaText)}（当前待复习精析 ${p.pendingNotes} 篇）</div>
 
         ${overloadHtml}
@@ -386,9 +614,21 @@
     container.querySelectorAll('[data-quick-scope]').forEach(btn => {
       btn.addEventListener('click', () => {
         const curPlan = getStudyPlan(getMergedData());
-        saveStudyPlan({ ...curPlan, vocabScope: btn.dataset.quickScope });
+        saveStudyPlan({ ...curPlan, vocabScope: btn.dataset.quickScope, _keepStartDate: true });
+        if (typeof resetModuleAutoAlign === 'function') resetModuleAutoAlign();
         renderAll();
-        showToast(`已切换倒推词库范围为：${btn.dataset.quickScope}`);
+        showToast(`已切换序贯词库路径为：${VOCAB_SCOPE_PATH_LABELS[btn.dataset.quickScope] || btn.dataset.quickScope}`);
+      });
+    });
+
+    container.querySelectorAll('[data-cp-jump-train]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        jumpToModuleCheckpoint(btn.dataset.cpJumpTrain, 'train');
+      });
+    });
+    container.querySelectorAll('[data-cp-jump-exam]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        openExamSession(btn.dataset.cpJumpExam, 'bundle');
       });
     });
 
@@ -398,7 +638,7 @@
         if (btn.dataset.pacingAct === 'exam') {
           openExamSession(mod, 'bundle');
         } else {
-          navigateTo(mod, 'train');
+          jumpToModuleCheckpoint(mod, 'train');
         }
       });
     });
@@ -417,10 +657,10 @@
       btn.addEventListener('click', () => openExamSession(btn.dataset.jumpExam, 'bundle'));
     });
     container.querySelectorAll('[data-jump-train]').forEach(btn => {
-      btn.addEventListener('click', () => navigateTo(btn.dataset.jumpTrain, 'train'));
+      btn.addEventListener('click', () => jumpToModuleCheckpoint(btn.dataset.jumpTrain, 'train'));
     });
     container.querySelectorAll('[data-jump-packs]').forEach(btn => {
-      btn.addEventListener('click', () => navigateTo(btn.dataset.jumpPacks, 'packs'));
+      btn.addEventListener('click', () => jumpToModuleCheckpoint(btn.dataset.jumpPacks, 'packs'));
     });
     container.querySelectorAll('[data-speak]').forEach(btn => {
       btn.addEventListener('click', e => { e.stopPropagation(); speakWord(btn.dataset.speak, 1.0); });
@@ -515,16 +755,28 @@
     // Smart context-aware vocabScope recommendation (auto-applies unless user manually locked scope)
     const scopeSel = document.getElementById('sp-vocab-scope');
     const scopeHintEl = document.getElementById('sp-scope-rec-hint');
-    const rec = recommendVocabScope(draft, getMergedData());
+    const mergedSnap = getMergedData();
+    const rec = recommendVocabScope(draft, mergedSnap);
     if (scopeSel && allowAutoScope && !spScopeManualOverride) {
       scopeSel.value = rec.scope;
     }
     if (scopeHintEl && scopeSel) {
       const curScope = scopeSel.value;
+      const savedPlan = getStudyPlan(mergedSnap);
+      const previewPlan = {
+        ...savedPlan,
+        ...draft,
+        planStartDate: draft.examDate === savedPlan.examDate ? savedPlan.planStartDate : '',
+        vocabScope: curScope
+      };
+      const rmPreview = computeSequentialRoadmap(mergedSnap, previewPlan);
+      const schedLine = rmPreview.hasSchedule
+        ? `<div style="margin-top:3px;color:var(--ink-muted);">🗺️ <strong>序贯排期预览：</strong>${rmPreview.nodes.map(nd => `${nd.isSprint ? '冲刺' : nd.tier}（${nd.dateRangeLabel}）`).join(' → ')}</div>`
+        : '';
       if (curScope === rec.scope) {
-        scopeHintEl.innerHTML = `<span style="color:var(--accent-deep);font-weight:600;">✨ 已按条件推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)}`;
+        scopeHintEl.innerHTML = `<span style="color:var(--accent-deep);font-weight:600;">✨ 已按条件推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)}${schedLine}`;
       } else {
-        scopeHintEl.innerHTML = `<span style="color:var(--ochre);font-weight:600;">💡 综合推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} <button type="button" class="btn btn-sm" id="btn-sp-apply-rec-scope" style="padding:1px 7px;font-size:11px;margin-left:4px;">采用推荐</button>`;
+        scopeHintEl.innerHTML = `<span style="color:var(--ochre);font-weight:600;">💡 综合推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} <button type="button" class="btn btn-sm" id="btn-sp-apply-rec-scope" style="padding:1px 7px;font-size:11px;margin-left:4px;">采用推荐</button>${schedLine}`;
         const applyRecBtn = document.getElementById('btn-sp-apply-rec-scope');
         if (applyRecBtn) {
           applyRecBtn.addEventListener('click', () => {
@@ -656,9 +908,10 @@
           sprintBufferDays: Number(document.getElementById('sp-sprint-days').value)
         };
         saveStudyPlan(plan);
+        if (typeof resetModuleAutoAlign === 'function') resetModuleAutoAlign();
         closeStudyPlanModal();
         renderAll();
-        showToast('已更新考试计划并重新计算倒推节奏！');
+        showToast('已更新考试计划并重新排定序贯路线图与今日节奏！');
       });
     }
   })();

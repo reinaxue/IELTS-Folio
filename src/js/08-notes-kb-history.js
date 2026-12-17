@@ -897,6 +897,113 @@
   }
 
   // =========================================================================
+  // Compact Module Checkpoint Strip (🧭 本科节奏点条)
+  // =========================================================================
+  let lastRenderedModule = null;
+
+  function buildModuleCheckpointStripInner(data, mod) {
+    if (typeof getModuleCheckpoint !== 'function' || !MODULE_ORDER.includes(mod)) return '';
+    const cp = getModuleCheckpoint(data, mod);
+    if (!cp || !cp.activeTier) return '';
+
+    const stageMain = cp.stageLabel || (cp.stageIdx > 0 ? `阶段 ${cp.stageIdx} · 攻克 ${cp.activeTier}` : `攻克 ${cp.activeTier}`);
+    const deadlineText = cp.stageEndShort ? ` · 截至 ${cp.stageEndShort}` : '';
+    const intensityText = `${cp.tierBadge || '⚖️ 均衡'} · ${cp.dailyMinutes || 20}m/天`;
+
+    const toneCls = (cp.todayCompleted || cp.paceStatus === 'done')
+      ? 'is-done'
+      : (cp.paceStatus === 'behind' ? 'is-behind' : (cp.paceStatus === 'ahead' ? 'is-ahead' : ''));
+
+    let statusText = String(cp.paceLabel || '').trim();
+    if (cp.todayCompleted && !statusText.includes('已达标')) {
+      statusText = statusText ? `✓ 今日节奏已达标 · ${statusText}` : '✓ 今日节奏已达标';
+    } else if (!statusText) {
+      statusText = cp.activePartLabel ? `当前 ${cp.activePartLabel}` : `已触达 ${cp.touchedPct || 0}%`;
+    }
+
+    const tierOpts = ['T1', 'T2', 'T3'];
+    if (mod === 'reading' || (Array.isArray(cp.availableTiers) && cp.availableTiers.includes('T4'))) {
+      tierOpts.push('T4');
+    }
+    const selVal = cp.isManualOverride && cp.overrideValue ? cp.overrideValue : 'auto';
+    const partLabel = cp.activePartLabel || (cp.activePart && cp.activePart.part) || '';
+    const ctaTargetText = partLabel ? `${cp.activeTier} ${partLabel}` : cp.activeTier;
+
+    return `
+      <div class="mod-checkpoint-strip ${toneCls}" data-cp-mod="${escapeHtml(mod)}">
+        <div class="mcs-left">
+          <span class="mcs-stage-pill t-${escapeHtml(cp.activeTier)}">🧭 ${escapeHtml(stageMain)}${escapeHtml(deadlineText)}</span>
+          <span class="intensity-pill is-${escapeHtml(cp.tierId || 'balanced')}">${escapeHtml(intensityText)}</span>
+          <span class="mcs-status ${toneCls}">${escapeHtml(statusText)}</span>
+          <select class="mcs-stage-sel" id="mod-cp-stage-select" title="切换本模块攻克阶段（跟随计划自动推进，或手动指定词库分级）" aria-label="本模块阶段选择">
+            <option value="auto" ${selVal === 'auto' ? 'selected' : ''}>跟随计划(自动)</option>
+            ${tierOpts.map(t => `<option value="${t}" ${selVal === t ? 'selected' : ''}>${t}${TIER_META[t] ? ' · ' + escapeHtml(TIER_META[t].short.replace(/^T\d\s*/, '')) : ''}</option>`).join('')}
+          </select>
+        </div>
+        <div class="mcs-right">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-mod-cp-cta" title="锁定本模块今日计划节奏点并立即开启训练">▶ 直达今日节奏点（${escapeHtml(ctaTargetText)}）</button>
+          <button type="button" class="btn btn-sm" id="btn-mod-cp-packs" title="在分级词库中直接定位到本组词表">📦 看本组词表</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderModuleCheckpointStrip(data, mod) {
+    const inner = buildModuleCheckpointStripInner(data, mod);
+    if (!inner) return '';
+    return `<div id="mod-checkpoint-strip-slot">${inner}</div>`;
+  }
+
+  function bindModuleCheckpointStrip(mod) {
+    const stageSel = document.getElementById('mod-cp-stage-select');
+    if (stageSel) {
+      stageSel.addEventListener('change', () => {
+        if (typeof setModuleStageOverride === 'function') {
+          setModuleStageOverride(mod, stageSel.value);
+        }
+      });
+    }
+    const ctaBtn = document.getElementById('btn-mod-cp-cta');
+    if (ctaBtn) {
+      ctaBtn.addEventListener('click', () => {
+        const data = getMergedData();
+        const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+        const hasTrainerPack = Boolean(cp && cp.activePart) || mod === 'listening' || mod === 'speaking';
+        const targetView = hasTrainerPack ? 'train' : 'packs';
+        if (typeof jumpToModuleCheckpoint === 'function') {
+          jumpToModuleCheckpoint(mod, targetView);
+        } else if (typeof syncModuleToCheckpoint === 'function') {
+          const resolved = syncModuleToCheckpoint(mod, targetView);
+          navigateTo(mod, resolved || targetView);
+        } else {
+          navigateTo(mod, targetView);
+        }
+      });
+    }
+    const packsBtn = document.getElementById('btn-mod-cp-packs');
+    if (packsBtn) {
+      packsBtn.addEventListener('click', () => {
+        if (typeof jumpToModuleCheckpoint === 'function') {
+          jumpToModuleCheckpoint(mod, 'packs');
+        } else if (typeof syncModuleToCheckpoint === 'function') {
+          syncModuleToCheckpoint(mod, 'packs');
+          navigateTo(mod, 'packs');
+        } else {
+          navigateTo(mod, 'packs');
+        }
+      });
+    }
+  }
+
+  function refreshModuleCheckpointStrip(mod) {
+    const slot = document.getElementById('mod-checkpoint-strip-slot');
+    if (!slot || !MODULE_ORDER.includes(mod)) return;
+    const data = getMergedData();
+    slot.innerHTML = buildModuleCheckpointStripInner(data, mod);
+    bindModuleCheckpointStrip(mod);
+  }
+
+  // =========================================================================
   // Master Render Function (Lean 4-Tab Architecture: notes | kb | packs | train)
   // =========================================================================
   function renderAll() {
@@ -933,6 +1040,7 @@
     if (updEl) updEl.textContent = '更新于 ' + (data.meta.lastUpdated || getTodayIso());
 
     if (currentModule === 'focus') {
+      lastRenderedModule = 'focus';
       const fPlan = getStudyPlan(data);
       const fTarget = calcIeltsOverall(fPlan.targets) || fPlan.targetOverall || 8.0;
       document.getElementById('module-title').textContent = `🎯 今日待攻克 · 倒推节奏与 Band ${fTarget.toFixed(1)} 作战板`;
@@ -944,11 +1052,24 @@
       return;
     }
 
+    const moduleChanged = lastRenderedModule !== currentModule;
+    lastRenderedModule = currentModule;
+    if (moduleChanged && MODULE_ORDER.includes(currentModule)) {
+      if (typeof alignPackUiToCheckpoint === 'function') {
+        alignPackUiToCheckpoint(data, currentModule, { moduleChanged: true });
+      }
+      if (trainerState && trainerState[currentModule] && !trainerState[currentModule].manualSourceLock) {
+        trainerState[currentModule]._cpNeedsRefresh = true;
+      }
+    }
+
     const mod = data.modules[currentModule];
     renderTagFilter(data);
     document.getElementById('module-title').textContent = mod.name;
     document.getElementById('module-desc').textContent = mod.desc;
     if (subTabsBar) subTabsBar.style.display = 'flex';
+
+    const cpStripHtml = renderModuleCheckpointStrip(data, currentModule);
 
     const isNotesOnly = currentView === 'notes';
     const isKbOnly = currentView === 'kb';
@@ -964,26 +1085,31 @@
     if (tagSel) tagSel.style.display = isNotesOnly ? '' : 'none';
 
     if (currentView === 'packs') {
-      container.innerHTML = renderPacksView(data, currentModule);
+      container.innerHTML = cpStripHtml + renderPacksView(data, currentModule);
+      bindModuleCheckpointStrip(currentModule);
       bindPacksView(container, currentModule);
       return;
     }
 
     if (currentView === 'train') {
       if (currentModule === 'listening') {
-        container.innerHTML = renderListeningTrainer(data);
+        container.innerHTML = cpStripHtml + renderListeningTrainer(data);
+        bindModuleCheckpointStrip(currentModule);
         bindListeningTrainer(container, data);
       } else if (currentModule === 'reading') {
-        container.innerHTML = renderReadingTrainer(data);
+        container.innerHTML = cpStripHtml + renderReadingTrainer(data);
+        bindModuleCheckpointStrip(currentModule);
         bindReadingTrainer(container, data);
         bindReadingAnatomyInteractions(container);
         bindCommonMasteryButtons(container, data);
       } else if (currentModule === 'writing') {
-        container.innerHTML = renderWritingTrainer(data);
+        container.innerHTML = cpStripHtml + renderWritingTrainer(data);
+        bindModuleCheckpointStrip(currentModule);
         bindWritingTrainer(container, data);
         bindCommonMasteryButtons(container, data);
       } else if (currentModule === 'speaking') {
-        container.innerHTML = renderSpeakingTrainer(data);
+        container.innerHTML = cpStripHtml + renderSpeakingTrainer(data);
+        bindModuleCheckpointStrip(currentModule);
         bindSpeakingTrainer(container, data);
       }
       return;
@@ -1001,9 +1127,9 @@
         return true;
       });
       if (filteredKb.length) {
-        container.innerHTML = `<div class="card-stack">${filteredKb.map(kb => buildKbCard(kb, data)).join('')}</div>`;
+        container.innerHTML = cpStripHtml + `<div class="card-stack">${filteredKb.map(kb => buildKbCard(kb, data)).join('')}</div>`;
       } else {
-        container.innerHTML = `
+        container.innerHTML = cpStripHtml + `
           <div class="empty-state">
             <h3>该模块暂无知识库专题</h3>
             <p>可点击侧栏「+ 粘贴 / 导入内容」直接粘贴 Markdown 表格或 AI JSON 生成知识库卡片。</p>
@@ -1014,6 +1140,7 @@
           </div>
         `;
       }
+      bindModuleCheckpointStrip(currentModule);
       const epBtn = document.getElementById('btn-empty-paste');
       if (epBtn) epBtn.addEventListener('click', () => { if (typeof openPasteModal === 'function') openPasteModal(); });
       const epsBtn = document.getElementById('btn-empty-prompt-studio');
@@ -1083,7 +1210,8 @@
       `;
     }
 
-    container.innerHTML = html;
+    container.innerHTML = cpStripHtml + html;
+    bindModuleCheckpointStrip(currentModule);
 
     const filterAttBtn = document.getElementById('btn-filter-attempted');
     if (filterAttBtn && statusSel) {
@@ -1254,6 +1382,7 @@
         }
         recordTodayActivity(acc >= 70, 'listening', 2, { examDone: true });
         renderSidebar(getMergedData());
+        refreshModuleCheckpointStrip('listening');
         showToast(`听力拼写核对完成：${ok} / ${total} 正确（已同步至 6 档 SRS 与本题记录）`);
       };
 

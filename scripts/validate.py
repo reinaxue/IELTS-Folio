@@ -42,6 +42,7 @@ VALID_RULE_TONES = {"good", "muted"}
 VALID_PACK_TIERS = {"T1", "T2", "T3", "T4"}
 VALID_PACK_KINDS = {"word", "phrase"}
 VALID_VOCAB_SCOPES = {"T1", "T1+T2", "T1-T3", "ALL"}
+VALID_STAGE_OVERRIDES = {"auto", "T1", "T2", "T3", "T4"}
 VALID_SUBQUESTION_KINDS = {"question", "drill"}
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -801,19 +802,32 @@ def validate_meta_and_modules(
         if not isinstance(sp, dict):
             errors.append(f"{sctx}: must be an object")
         else:
-            if "examDate" in sp and sp["examDate"] not in ("", None):
-                ed = sp["examDate"]
-                if not isinstance(ed, str) or not DATE_RE.match(ed):
-                    errors.append(f"{sctx}.examDate: must match YYYY-MM-DD or be empty, got {ed!r}")
-                else:
-                    try:
-                        datetime.strptime(ed, "%Y-%m-%d")
-                    except ValueError:
-                        errors.append(f"{sctx}.examDate: '{ed}' is not a valid calendar date")
+            for date_k in ("examDate", "planStartDate"):
+                if date_k in sp and sp[date_k] not in ("", None):
+                    dv = sp[date_k]
+                    if not isinstance(dv, str) or not DATE_RE.match(dv):
+                        errors.append(f"{sctx}.{date_k}: must match YYYY-MM-DD or be empty, got {dv!r}")
+                    else:
+                        try:
+                            datetime.strptime(dv, "%Y-%m-%d")
+                        except ValueError:
+                            errors.append(f"{sctx}.{date_k}: '{dv}' is not a valid calendar date")
             if "vocabScope" in sp and sp["vocabScope"] not in VALID_VOCAB_SCOPES:
                 errors.append(
                     f"{sctx}.vocabScope: must be one of {sorted(VALID_VOCAB_SCOPES)}, got {sp['vocabScope']!r}"
                 )
+            if "stageOverrides" in sp and sp["stageOverrides"] is not None:
+                ov = sp["stageOverrides"]
+                if not isinstance(ov, dict):
+                    errors.append(f"{sctx}.stageOverrides: must be an object")
+                else:
+                    for mk, mv in ov.items():
+                        if mk not in MODULES:
+                            errors.append(f"{sctx}.stageOverrides.{mk}: unknown module")
+                        elif mv is not None and (not isinstance(mv, str) or mv not in VALID_STAGE_OVERRIDES):
+                            errors.append(
+                                f"{sctx}.stageOverrides.{mk}: must be one of {sorted(VALID_STAGE_OVERRIDES)}, got {mv!r}"
+                            )
             for num_k, lo, hi in (
                 ("targetOverall", 4, 9),
                 ("studyDaysPerWeek", 1, 7),
