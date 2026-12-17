@@ -12,6 +12,170 @@
     dailyMinutesBudget: 90
   };
 
+  // Recommended 4-skill default breakdown per Overall goal (L/R receptive boost + IELTS 0.25 rounding)
+  const OVERALL_TARGET_PRESETS = {
+    '6.0': { targets: { listening: 6.5, reading: 6.5, writing: 5.5, speaking: 5.5 }, vocabScope: 'T1', label: '稳 6.0 基础策略' },
+    '6.5': { targets: { listening: 7.0, reading: 7.0, writing: 6.0, speaking: 6.0 }, vocabScope: 'T1', label: '冲 6.5 稳健策略' },
+    '7.0': { targets: { listening: 7.5, reading: 7.5, writing: 6.5, speaking: 6.5 }, vocabScope: 'T1+T2', label: '保 7.0 经典策略' },
+    '7.5': { targets: { listening: 8.0, reading: 8.0, writing: 7.0, speaking: 7.0 }, vocabScope: 'T1+T2', label: '冲 7.5 均衡提分策略' },
+    '8.0': { targets: { listening: 8.5, reading: 8.5, writing: 7.5, speaking: 7.5 }, vocabScope: 'T1+T2', label: '冲 8.0 高分策略' },
+    '8.5': { targets: { listening: 9.0, reading: 9.0, writing: 8.0, speaking: 8.0 }, vocabScope: 'T1-T3', label: '冲 8.5 顶尖策略' }
+  };
+
+  function getPresetForOverall(overallVal) {
+    const key = Number(overallVal).toFixed(1);
+    if (OVERALL_TARGET_PRESETS[key]) return OVERALL_TARGET_PRESETS[key];
+    const base = Math.min(8.5, Math.max(6.0, Math.round((Number(overallVal) || 7.5) * 2) / 2));
+    const rec = Math.min(9.0, base + 0.5);
+    const prod = Math.max(5.0, base - 0.5);
+    return {
+      targets: { listening: rec, reading: rec, writing: prod, speaking: prod },
+      vocabScope: base <= 6.5 ? 'T1' : (base >= 8.5 ? 'T1-T3' : 'T1+T2'),
+      label: `冲 ${base.toFixed(1)} 推荐策略`
+    };
+  }
+
+  function buildModuleDrillAction(mod, tierId, phaseId) {
+    const isSprint = phaseId === 'sprint';
+    const map = {
+      listening: {
+        intense: isSprint ? '1 套全真机考填空 + 25 词错拼回炉清零' : '1 组编号精听填空 + 25 词高频易错盲拼死磕',
+        focus: isSprint ? '1 套计时精听 + 15 词盲拼攻坚' : '1 组精听填空 + 15 词盲拼训练',
+        steady: '15 词盲拼 + 1 组音频精听巩固',
+        maintain: '10 词易错盲拼保持拼写手感',
+        balanced: '15 词盲拼 + 1 组听力填空练习'
+      },
+      reading: {
+        intense: isSprint ? '2 篇 CD-IELTS 限时分屏 + 错题精析回溯' : '1–2 篇分屏模考 + 长难句解剖 + 30 词同义识词',
+        focus: isSprint ? '1–2 篇限时分屏 + 重点长难句复盘' : '1 篇分屏模考 + 20 词语境识词与同义配对',
+        steady: '1 篇阅读精析 + 15 词同义速配',
+        maintain: '隔日 1 篇限时泛读 + 10 词语境快认',
+        balanced: '1 篇阅读分屏/精析 + 15 词同义识词'
+      },
+      writing: {
+        intense: isSprint ? '1 篇 Task 2 限时机考 + AI 四维精批订正' : '1 篇 Task 2 分屏实战 + 15 组高分搭配手敲 + 句型升格',
+        focus: '1 篇分屏写作/2 句中译英 + 10 组搭配手敲',
+        steady: '2 句 Band 8.0+ 中译英 + 8 组学术搭配手敲',
+        maintain: '每周 2 篇保手感 + 5 组搭配快刷',
+        balanced: '2 句中译英精修 + 10 组搭配手敲'
+      },
+      speaking: {
+        intense: isSprint ? '2 轮 Part 2/3 连贯模考 + 录音导出精批' : '1 轮 Part 2 (1:00→2:00) 录音 + 导出给 AI 四维精批复盘',
+        focus: '1 轮 Part 2 计时录音 + 6 个高分词块脱口而出',
+        steady: '1 题 2 分钟开口打卡 + 4 个高分词块巩固',
+        maintain: '每日 1 题 1 分钟快答保持流利度',
+        balanced: '1 轮计时开口录音 + 5 个高分词块打卡'
+      }
+    };
+    return (map[mod] && (map[mod][tierId] || map[mod].balanced)) || '按节奏完成今日练习';
+  }
+
+  // Auto-adjust per-module practice intensity, time share & vocab quota based on real score gaps
+  function computeModuleIntensityPlans(targets, currentScores, dailyMinutesBudget, phaseId, dailyNewQuota, unseenByMod) {
+    const mods = ['listening', 'reading', 'writing', 'speaking'];
+    const filledGaps = [];
+    const rawGaps = {};
+    mods.forEach(m => {
+      const t = Number(targets && targets[m]) || 7.5;
+      const cRaw = currentScores ? currentScores[m] : null;
+      const c = (cRaw !== null && cRaw !== undefined && cRaw !== '' && !isNaN(Number(cRaw))) ? Number(cRaw) : null;
+      const gap = c !== null ? Math.round((t - c) * 10) / 10 : null;
+      rawGaps[m] = { target: t, current: c, gap };
+      if (gap !== null) filledGaps.push(gap);
+    });
+
+    const hasRealScores = filledGaps.length > 0;
+    const avgFilledGap = hasRealScores
+      ? Math.max(0.25, filledGaps.reduce((a, b) => a + Math.max(0, b), 0) / filledGaps.length)
+      : 0.5;
+
+    const plans = {};
+    let weightSum = 0;
+    mods.forEach(m => {
+      const info = rawGaps[m];
+      let tierId = 'balanced';
+      let tierLabel = '标准均衡';
+      let tierBadge = '⚖️ 均衡';
+      let weight = 1.0;
+
+      if (hasRealScores) {
+        const effGap = info.gap !== null ? info.gap : avgFilledGap;
+        if (info.gap === null) {
+          tierId = 'steady';
+          tierLabel = '未填分 · 常规推进';
+          tierBadge = '📈 常规';
+          weight = 0.95;
+        } else if (effGap >= 1.5) {
+          tierId = 'intense';
+          tierLabel = '强攻提分（高强）';
+          tierBadge = '🔥 强攻';
+          weight = Math.min(2.4, 1.65 + (effGap - 1.5) * 0.35);
+        } else if (effGap >= 1.0) {
+          tierId = 'focus';
+          tierLabel = '重点提分（中高）';
+          tierBadge = '⚡ 重点';
+          weight = 1.3;
+        } else if (effGap > 0) {
+          tierId = 'steady';
+          tierLabel = '稳步冲刺（标准）';
+          tierBadge = '📈 稳进';
+          weight = 1.0;
+        } else {
+          tierId = 'maintain';
+          tierLabel = '已达标 · 保持手感';
+          tierBadge = '🛡️ 保分';
+          weight = 0.55;
+        }
+      }
+      weightSum += weight;
+      plans[m] = {
+        mod: m,
+        target: info.target,
+        current: info.current,
+        gap: info.gap,
+        tierId,
+        tierLabel,
+        tierBadge,
+        weight
+      };
+    });
+
+    const budget = Math.max(20, Number(dailyMinutesBudget) || 90);
+    const totalNew = Math.max(0, Number(dailyNewQuota) || 0);
+    let weightedUnseenSum = 0;
+    mods.forEach(m => {
+      const u = (unseenByMod && unseenByMod[m]) ? unseenByMod[m] : 0;
+      weightedUnseenSum += u * plans[m].weight;
+    });
+
+    mods.forEach(m => {
+      const mp = plans[m];
+      mp.sharePct = Math.round((mp.weight / Math.max(0.01, weightSum)) * 100);
+      mp.dailyMinutes = Math.max(5, Math.round((budget * mp.weight) / Math.max(0.01, weightSum)));
+      const u = (unseenByMod && unseenByMod[m]) ? unseenByMod[m] : 0;
+      mp.dailyNewWords = (totalNew > 0 && u > 0 && weightedUnseenSum > 0)
+        ? Math.max(1, Math.round((totalNew * u * mp.weight) / weightedUnseenSum))
+        : 0;
+      mp.drillPlan = buildModuleDrillAction(m, mp.tierId, phaseId || 'foundation');
+    });
+
+    // Normalize sharePct rounding drift so 4 shares sum cleanly to 100%
+    const sumPct = mods.reduce((a, m) => a + plans[m].sharePct, 0);
+    if (sumPct !== 100) {
+      const topMod = mods.slice().sort((a, b) => plans[b].weight - plans[a].weight)[0];
+      plans[topMod].sharePct += (100 - sumPct);
+    }
+
+    const priorityOrder = mods.slice().sort((a, b) => {
+      const ga = plans[a].gap !== null ? plans[a].gap : -0.1;
+      const gb = plans[b].gap !== null ? plans[b].gap : -0.1;
+      if (gb !== ga) return gb - ga;
+      return plans[b].weight - plans[a].weight;
+    });
+
+    return { hasRealScores, plans, priorityOrder };
+  }
+
   // Estimated study cost per item (minutes) by module
   const MOD_ITEM_MIN_COST = {
     listening: 0.65,
@@ -288,22 +452,42 @@
       }
     }
 
-    // Target vs Current Gap Analysis (IELTS 0.25 rounding)
+    // Target vs Current Gap Analysis + Gap-Driven Per-Module Intensity Allocation
     const targetOverallCalc = calcIeltsOverall(plan.targets) || plan.targetOverall;
     const currentOverallCalc = calcIeltsOverall(plan.currentScores);
+    const adaptive = computeModuleIntensityPlans(
+      plan.targets,
+      plan.currentScores,
+      plan.dailyMinutesBudget,
+      phaseId,
+      dailyNewQuota,
+      unseenByMod
+    );
+    const modulePlans = adaptive.plans;
+    const hasRealScores = adaptive.hasRealScores;
+    const priorityOrder = adaptive.priorityOrder;
+
     const skillGaps = {};
     let weakestMod = null;
-    let maxGap = -99;
+    let maxGap = 0;
     MODULE_ORDER.forEach(m => {
-      const tgt = plan.targets[m];
-      const cur = plan.currentScores[m];
-      const gap = (cur !== null && cur !== undefined) ? Math.round((tgt - cur) * 10) / 10 : null;
-      skillGaps[m] = { target: tgt, current: cur, gap };
-      if (gap !== null && gap > maxGap) {
-        maxGap = gap;
+      const mp = modulePlans[m];
+      skillGaps[m] = { target: mp.target, current: mp.current, gap: mp.gap };
+      if (mp.gap !== null && mp.gap > maxGap) {
+        maxGap = mp.gap;
         weakestMod = m;
       }
     });
+
+    if (hasRealScores) {
+      const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+      const top2 = priorityOrder.filter(m => (modulePlans[m].gap || 0) > 0).slice(0, 2);
+      if (top2.length) {
+        examDrillQuotaText = top2.map(m => `${modCn[m]}（${modulePlans[m].tierBadge} · 约 ${modulePlans[m].dailyMinutes}m）：${modulePlans[m].drillPlan}`).join('；');
+      } else {
+        examDrillQuotaText = '四科当前均已达标！每日按轻量保分节奏各保持 15–20 分钟全真手感即可';
+      }
+    }
 
     return {
       plan,
@@ -340,6 +524,9 @@
       targetOverallCalc,
       currentOverallCalc,
       skillGaps,
-      weakestMod
+      weakestMod,
+      hasRealScores,
+      modulePlans,
+      priorityOrder
     };
   }

@@ -62,20 +62,32 @@
     const gapHtml = `
       <div>
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
-          <span class="mini-label" style="margin:0;">目标分数 vs 模考差距分析（雅思 0.25 进位总分：目标 ${p.targetOverallCalc.toFixed(1)}${p.currentOverallCalc !== null ? ` · 当前 ${p.currentOverallCalc.toFixed(1)}` : ''}）</span>
-          ${p.weakestMod ? `<span style="font-size:11.5px;color:var(--clay);font-weight:600;">优先提分短板：${modLabels[p.weakestMod]}</span>` : ''}
+          <span class="mini-label" style="margin:0;">目标分数 vs 模考差距与强度自动分配（雅思 0.25 进位总分：目标 ${p.targetOverallCalc.toFixed(1)}${p.currentOverallCalc !== null ? ` · 当前 ${p.currentOverallCalc.toFixed(1)}` : ''}）</span>
+          ${p.hasRealScores
+            ? `<span style="font-size:11.5px;color:${p.weakestMod ? 'var(--clay)' : 'var(--accent-deep)'};font-weight:600;">${p.weakestMod ? `✨ 已按分差自动倾斜强度 · 主攻短板：${modLabels[p.weakestMod]}` : '✨ 当前四科均达标 · 已切入轻量保分节奏'}</span>`
+            : `<span style="font-size:11.5px;color:var(--ink-faint);">填写最近真实分数后，自动调节四科练习强度与时长占比</span>`}
         </div>
         <div class="gap-grid">
           ${['listening', 'reading', 'writing', 'speaking'].map(m => {
             const g = p.skillGaps[m];
+            const mp = p.modulePlans[m];
             const deltaText = g.gap === null
               ? '未填模考分'
               : (g.gap <= 0 ? '已达标 ✓' : `需提 +${g.gap.toFixed(1)}`);
             return `
               <div class="gap-chip">
-                <span style="font-weight:700;color:var(--ink);">${modLabels[m]} · 目标 ${g.target.toFixed(1)}</span>
-                <span style="color:var(--ink-faint);">当前：${g.current !== null ? g.current.toFixed(1) : '—'}</span>
-                <span class="gap-delta ${g.gap !== null && g.gap <= 0 ? 'is-met' : ''}">${deltaText}</span>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                  <span style="font-weight:700;color:var(--ink);">${modLabels[m]} · 目标 ${g.target.toFixed(1)}</span>
+                  <span class="intensity-pill is-${mp.tierId}">${mp.tierBadge}</span>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                  <span style="color:var(--ink-faint);">当前：${g.current !== null ? g.current.toFixed(1) : '—'}</span>
+                  <span class="gap-delta ${g.gap !== null && g.gap <= 0 ? 'is-met' : ''}">${deltaText}</span>
+                </div>
+                <div class="intensity-mini-bar" title="建议每日占比 ${mp.sharePct}%（约 ${mp.dailyMinutes} 分钟）">
+                  <div class="intensity-mini-fill is-${mp.tierId}" style="width:${Math.min(100, Math.round(mp.sharePct * 2.2))}%"></div>
+                </div>
+                <div style="font-size:11px;color:var(--ink-muted);">建议 <strong>${mp.dailyMinutes}m/天</strong>（${mp.sharePct}%）${mp.dailyNewWords > 0 ? ` · 新词约 ${mp.dailyNewWords}` : ''}</div>
               </div>
             `;
           }).join('')}
@@ -208,40 +220,39 @@
     const masterCnt = srsVals.filter(e => e && (e.level || 0) >= 5).length;
     const pendingNotes = data.notes.filter(n => !data.masteredSet.has(n.id));
 
-    const modCardsSpec = [
-      {
+    const pacing = computePacingMetrics(data);
+    const modCardsMap = {
+      listening: {
         mod: 'listening',
         title: '🎧 听力 · CD-IELTS 仿真 & 盲拼死磕',
-        band: '冲 8.5',
         desc: '持久音频条不中断 + [1][2] 表格/笔记填空 + 句级插值朗读 + 逐字红绿纠错回炉。',
         cta: '进入听力模考'
       },
-      {
+      reading: {
         mod: 'reading',
         title: '📖 阅读 · 左右分屏考场 & 语境识词',
-        band: '冲 8.5',
         desc: '官网可拖拽双栏 + 荧光高亮批注 + 右键划除干扰项 + 实时词数红线 + 精析回溯。',
         cta: '进入阅读模考'
       },
-      {
+      writing: {
         mod: 'writing',
         title: '✍️ 写作 · 机考分屏实战 & 搭配手敲',
-        band: '冲 7.5',
         desc: 'Task 1/2 内置题 & 单句翻译 + 实时词数与拼写检查开关 + 最近作答回放 + 一键复制考官批改 Prompt。',
         cta: '进入写作模考'
       },
-      {
+      speaking: {
         mod: 'speaking',
         title: '🗣️ 口语 · 1:00→2:00 仿真 & 第三方批改闭环',
-        band: '冲 7.5',
         desc: '考官朗读/盲听 + Part 2 草稿纸 + 提示音自动连计时 + 本题最新录音缓存 + 外部批改参考提示卡。',
         cta: '进入口语模考'
       }
-    ];
+    };
+    const orderedModSpecs = (pacing.hasRealScores ? pacing.priorityOrder : ['listening', 'reading', 'writing', 'speaking']).map(m => modCardsMap[m]);
 
     const gridHtml = `
       <div class="focus-grid">
-        ${modCardsSpec.map(spec => {
+        ${orderedModSpecs.map(spec => {
+          const mp = pacing.modulePlans[spec.mod];
           const modDue = dueAll.filter(e => e.mod === spec.mod).length;
           const modNotesTodo = pendingNotes.filter(n => n.module === spec.mod).length;
           const modPackItems = data.packs.filter(p => p.module === spec.mod).reduce((a, p) => a + (p.items ? p.items.length : 0), 0);
@@ -249,7 +260,13 @@
             <div class="focus-mod-card">
               <div class="focus-mod-head">
                 <div class="focus-mod-name">${spec.title}</div>
-                <span class="focus-band-pill">${spec.band}</span>
+                <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                  <span class="intensity-pill is-${mp.tierId}">${mp.tierBadge} · ${mp.dailyMinutes}m</span>
+                  <span class="focus-band-pill">冲 ${mp.target.toFixed(1)}</span>
+                </div>
+              </div>
+              <div class="focus-mod-plan-line">
+                <strong>今日计划：</strong>${escapeHtml(mp.drillPlan)}
               </div>
               <div class="focus-mod-desc">${spec.desc}</div>
               <div class="focus-mod-stats">
@@ -442,15 +459,95 @@
 
   // Study Plan Modal Controller
   const studyPlanModal = document.getElementById('study-plan-modal');
+
+  function readModalTargetsAndCurrent() {
+    const readNum = (id, fb) => {
+      const el = document.getElementById(id);
+      const v = el ? String(el.value || '').trim() : '';
+      if (v === '') return fb;
+      const n = Number(v);
+      return isNaN(n) ? fb : n;
+    };
+    const targets = {
+      listening: readNum('sp-t-listening', 8.0),
+      reading: readNum('sp-t-reading', 8.0),
+      writing: readNum('sp-t-writing', 7.0),
+      speaking: readNum('sp-t-speaking', 7.0)
+    };
+    const currentScores = {
+      listening: readNum('sp-c-listening', null),
+      reading: readNum('sp-c-reading', null),
+      writing: readNum('sp-c-writing', null),
+      speaking: readNum('sp-c-speaking', null)
+    };
+    const dailyMinutesBudget = readNum('sp-daily-mins', 90);
+    return { targets, currentScores, dailyMinutesBudget };
+  }
+
+  function applyOverallTargetPreset(overallVal, alsoSyncScope) {
+    const preset = getPresetForOverall(overallVal);
+    const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = String(val); };
+    setVal('sp-t-listening', preset.targets.listening.toFixed(1));
+    setVal('sp-t-reading', preset.targets.reading.toFixed(1));
+    setVal('sp-t-writing', preset.targets.writing.toFixed(1));
+    setVal('sp-t-speaking', preset.targets.speaking.toFixed(1));
+    if (alsoSyncScope) setVal('sp-vocab-scope', preset.vocabScope);
+    updateStudyPlanModalPreview();
+  }
+
+  function updateStudyPlanModalPreview() {
+    const overallSel = document.getElementById('sp-target-overall');
+    const selectedOverall = Number(overallSel && overallSel.value) || 8.0;
+    const preset = getPresetForOverall(selectedOverall);
+    const { targets, currentScores, dailyMinutesBudget } = readModalTargetsAndCurrent();
+    const calcOverall = calcIeltsOverall(targets);
+    const labelEl = document.getElementById('sp-targets-label');
+    if (labelEl) {
+      const calcTxt = calcOverall !== null ? `当前四科折算总分 ${calcOverall.toFixed(1)}` : '';
+      labelEl.textContent = `四科目标分（${preset.label}：L ${preset.targets.listening.toFixed(1)} / R ${preset.targets.reading.toFixed(1)} / W ${preset.targets.writing.toFixed(1)} / S ${preset.targets.speaking.toFixed(1)}${calcTxt ? ` · ${calcTxt}` : ''}，可自由微调）`;
+    }
+
+    const previewEl = document.getElementById('sp-adaptive-preview');
+    if (!previewEl) return;
+    const adaptive = computeModuleIntensityPlans(targets, currentScores, dailyMinutesBudget, 'foundation', 0, null);
+    const modCn = { listening: '听力 L', reading: '阅读 R', writing: '写作 W', speaking: '口语 S' };
+    if (!adaptive.hasRealScores) {
+      previewEl.innerHTML = `<span style="color:var(--ink-faint);">💡 填写任意单科最近真实分数后，下方将实时演示如何按分差自动调节四科训练强度与每日时长配比。</span>`;
+      return;
+    }
+    const curOverall = calcIeltsOverall(currentScores);
+    previewEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+        <strong style="color:var(--accent-deep);">⚡ 已按真实分差自动调节四科强度${curOverall !== null ? `（当前总分 ${curOverall.toFixed(1)} → 目标 ${(calcOverall || selectedOverall).toFixed(1)}）` : ''}</strong>
+        <span style="font-size:11.5px;color:var(--ink-faint);">总预算 ${dailyMinutesBudget} 分钟/天</span>
+      </div>
+      <div class="sp-adaptive-grid">
+        ${adaptive.priorityOrder.map(m => {
+          const mp = adaptive.plans[m];
+          const gapStr = mp.gap === null ? '未填' : (mp.gap <= 0 ? '已达标' : `差 +${mp.gap.toFixed(1)}`);
+          return `
+            <div class="sp-adaptive-item">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:4px;">
+                <strong>${modCn[m]}</strong>
+                <span class="intensity-pill is-${mp.tierId}">${mp.tierBadge}</span>
+              </div>
+              <div style="font-size:11px;color:var(--ink-muted);">${gapStr} · 占比 <strong>${mp.sharePct}%</strong>（约 ${mp.dailyMinutes}m/天）</div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
   function openStudyPlanModal() {
     const plan = getStudyPlan(getMergedData());
     const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val !== null && val !== undefined ? String(val) : ''; };
     setVal('sp-exam-date', plan.examDate || '');
     setVal('sp-target-overall', plan.targetOverall.toFixed(1));
-    setVal('sp-t-listening', plan.targets.listening);
-    setVal('sp-t-reading', plan.targets.reading);
-    setVal('sp-t-writing', plan.targets.writing);
-    setVal('sp-t-speaking', plan.targets.speaking);
+    setVal('sp-t-listening', plan.targets.listening.toFixed(1));
+    setVal('sp-t-reading', plan.targets.reading.toFixed(1));
+    setVal('sp-t-writing', plan.targets.writing.toFixed(1));
+    setVal('sp-t-speaking', plan.targets.speaking.toFixed(1));
     setVal('sp-c-listening', plan.currentScores.listening !== null ? plan.currentScores.listening : '');
     setVal('sp-c-reading', plan.currentScores.reading !== null ? plan.currentScores.reading : '');
     setVal('sp-c-writing', plan.currentScores.writing !== null ? plan.currentScores.writing : '');
@@ -459,6 +556,7 @@
     setVal('sp-daily-mins', plan.dailyMinutesBudget);
     setVal('sp-days-week', plan.studyDaysPerWeek);
     setVal('sp-sprint-days', plan.sprintBufferDays);
+    updateStudyPlanModalPreview();
     if (studyPlanModal) studyPlanModal.classList.add('open');
   }
   function closeStudyPlanModal() {
@@ -469,9 +567,26 @@
     const btnClose = document.getElementById('btn-close-plan');
     const btnCancel = document.getElementById('btn-cancel-plan');
     const btnSave = document.getElementById('btn-save-plan');
+    const overallSel = document.getElementById('sp-target-overall');
+    const resetPresetBtn = document.getElementById('btn-sp-reset-preset');
     if (btnClose) btnClose.addEventListener('click', closeStudyPlanModal);
     if (btnCancel) btnCancel.addEventListener('click', closeStudyPlanModal);
     if (studyPlanModal) studyPlanModal.addEventListener('click', e => { if (e.target === studyPlanModal) closeStudyPlanModal(); });
+    if (overallSel) {
+      overallSel.addEventListener('change', () => {
+        applyOverallTargetPreset(overallSel.value, true);
+      });
+    }
+    if (resetPresetBtn) {
+      resetPresetBtn.addEventListener('click', () => {
+        applyOverallTargetPreset(overallSel ? overallSel.value : 8.0, true);
+        showToast('已按目标总分恢复四科推荐配分');
+      });
+    }
+    ['sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking', 'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking', 'sp-daily-mins'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('input', updateStudyPlanModalPreview);
+    });
     if (btnSave) {
       btnSave.addEventListener('click', () => {
         const readNumOrNull = id => {

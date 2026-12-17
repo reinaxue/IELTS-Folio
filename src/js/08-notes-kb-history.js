@@ -933,8 +933,10 @@
     if (updEl) updEl.textContent = '更新于 ' + (data.meta.lastUpdated || getTodayIso());
 
     if (currentModule === 'focus') {
-      document.getElementById('module-title').textContent = '🎯 今日待攻克 · 倒推节奏与 Band 8.0 作战板';
-      document.getElementById('module-desc').textContent = '按目标考试日期自动倒推每日新词、SRS 稳态复习与四科仿真模考，坚持轨迹一目了然。';
+      const fPlan = getStudyPlan(data);
+      const fTarget = calcIeltsOverall(fPlan.targets) || fPlan.targetOverall || 8.0;
+      document.getElementById('module-title').textContent = `🎯 今日待攻克 · 倒推节奏与 Band ${fTarget.toFixed(1)} 作战板`;
+      document.getElementById('module-desc').textContent = '按目标考试日期与真实分差自动调节四科强度、SRS 稳态复习与仿真模考，坚持轨迹一目了然。';
       if (subTabsBar) subTabsBar.style.display = 'none';
       if (notesToolbar) notesToolbar.style.display = 'none';
       container.innerHTML = renderFocusDashboard(data);
