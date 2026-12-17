@@ -176,6 +176,130 @@
     return { hasRealScores, plans, priorityOrder };
   }
 
+  // Context-aware default vocabScope recommendation from goals, real scores, examDate & time budget
+  function recommendVocabScope(planDraft, data) {
+    const p = planDraft || {};
+    const targets = p.targets || DEFAULT_STUDY_PLAN.targets;
+    const currentScores = p.currentScores || {};
+    const calcTgt = calcIeltsOverall(targets) || Number(p.targetOverall) || 8.0;
+    const calcCur = calcIeltsOverall(currentScores);
+    const curVals = ['listening', 'reading', 'writing', 'speaking']
+      .map(m => currentScores[m])
+      .filter(v => v !== null && v !== undefined && v !== '' && !isNaN(Number(v)))
+      .map(Number);
+    const avgCur = calcCur !== null ? calcCur : (curVals.length ? curVals.reduce((a, b) => a + b, 0) / curVals.length : null);
+    const budget = Math.max(20, Number(p.dailyMinutesBudget) || 90);
+    const daysPerWeek = Math.min(7, Math.max(1, Number(p.studyDaysPerWeek) || 6));
+    const sprintDays = Math.min(30, Math.max(0, p.sprintBufferDays !== undefined ? Number(p.sprintBufferDays) : 7));
+    const today = getTodayIso();
+    const daysLeft = p.examDate ? daysBetweenIso(today, p.examDate) : null;
+
+    const scopeNames = {
+      T1: '仅 T1 必稳盘',
+      'T1+T2': 'T1 + T2 核心盘',
+      'T1-T3': 'T1 – T3 高阶盘',
+      ALL: '全部词库（含 T4）'
+    };
+
+    // Count real unseen items per scope if user has a full wordbook; else use realistic standard benchmarks
+    const realCounts = { T1: 0, 'T1+T2': 0, 'T1-T3': 0, ALL: 0 };
+    const srsMap = (data && data.srs) || {};
+    const seenKeys = new Set();
+    if (data && Array.isArray(data.packs)) {
+      data.packs.forEach(pk => {
+        if (!pk || !Array.isArray(pk.items)) return;
+        pk.items.forEach(it => {
+          if (!it || !it.w) return;
+          const k = srsKey(pk.module, it.w);
+          if (seenKeys.has(k) || srsMap[k]) return;
+          seenKeys.add(k);
+          const t = String(it.t || pk.tier || 'T1').toUpperCase();
+          realCounts.ALL++;
+          if (t === 'T1') { realCounts.T1++; realCounts['T1+T2']++; realCounts['T1-T3']++; }
+          else if (t === 'T2') { realCounts['T1+T2']++; realCounts['T1-T3']++; }
+          else if (t === 'T3') { realCounts['T1-T3']++; }
+        });
+      });
+    }
+    const useReal = realCounts.ALL >= 300;
+    const estCounts = useReal ? realCounts : { T1: 1600, 'T1+T2': 3000, 'T1-T3': 4100, ALL: 5200 };
+
+    // 1. Desired ceiling based on target overall, reading target & current baseline
+    let desired = 'T1+T2';
+    let baseReason = `目标总分 ${calcTgt.toFixed(1)}，优先覆盖核心提分词`;
+    if (calcTgt <= 6.5) {
+      desired = 'T1';
+      baseReason = `目标 ${calcTgt.toFixed(1)}，先稳吃 T1 高频基本盘性价比最高`;
+    } else if (avgCur !== null && avgCur <= 5.5) {
+      desired = 'T1';
+      baseReason = `当前摸底约 ${avgCur.toFixed(1)}，先锁定 T1 打牢地基再扩 T2 更高效`;
+    } else if (calcTgt >= 8.5 && (Number(targets.reading) || 8.0) >= 8.5) {
+      desired = 'ALL';
+      baseReason = `冲击 ${calcTgt.toFixed(1)} 且阅读目标 ${Number(targets.reading).toFixed(1)}，建议覆盖全库`;
+    } else if (calcTgt >= 8.0) {
+      desired = 'T1-T3';
+      baseReason = `冲击 ${calcTgt.toFixed(1)} 高分段，建议推进至 T3 精准词`;
+    }
+
+    // 2. Guard against overload using actual remaining exam days & daily time budget
+    const ladder = ['T1', 'T1+T2', 'T1-T3', 'ALL'];
+    let idx = ladder.indexOf(desired);
+    if (idx < 0) idx = 1;
+
+    if (daysLeft !== null && daysLeft >= 0) {
+      if (daysLeft <= Math.max(14, sprintDays + 5)) {
+        return {
+          scope: 'T1',
+          label: scopeNames.T1,
+          reason: `距考仅 ${daysLeft} 天，建议锁定 T1 基本盘保底零失误，避免临考负荷爆表`
+        };
+      }
+      const usableDays = Math.max(1, Math.round(Math.max(1, daysLeft - sprintDays) * (daysPerWeek / 7)));
+      const drillMin = daysLeft <= 28 ? 35 : 25;
+      const vocabMin = Math.max(20, budget - drillMin);
+      const maxNewPerDay = Math.max(15, Math.round(vocabMin / 0.92));
+      const capacity = Math.round(usableDays * maxNewPerDay * 1.15);
+
+      const originalIdx = idx;
+      while (idx > 0 && estCounts[ladder[idx]] > capacity) {
+        idx--;
+      }
+      const chosen = ladder[idx];
+      if (idx < originalIdx) {
+        return {
+          scope: chosen,
+          label: scopeNames[chosen],
+          reason: `距考 ${daysLeft} 天 / ${budget}m/天，已自动收束至 ${scopeNames[chosen]} 防过载`
+        };
+      }
+      return {
+        scope: chosen,
+        label: scopeNames[chosen],
+        reason: `${baseReason}（距考 ${daysLeft} 天 / ${budget}m/天负荷合理）`
+      };
+    }
+
+    // No exam date yet: still respect low daily budget
+    if (budget < 70 && idx > 1) {
+      idx = 1;
+      return {
+        scope: 'T1+T2',
+        label: scopeNames['T1+T2'],
+        reason: `每日预算 ${budget} 分钟偏紧凑，优先聚焦 T1+T2 核心盘不贪多`
+      };
+    }
+    if (budget < 45 && idx > 0) {
+      idx = 0;
+      return {
+        scope: 'T1',
+        label: scopeNames.T1,
+        reason: `每日预算 ${budget} 分钟，先锁定 T1 高频基本盘确保稳步推进`
+      };
+    }
+    const chosen = ladder[idx];
+    return { scope: chosen, label: scopeNames[chosen], reason: baseReason };
+  }
+
   // Estimated study cost per item (minutes) by module
   const MOD_ITEM_MIN_COST = {
     listening: 0.65,

@@ -459,6 +459,7 @@
 
   // Study Plan Modal Controller
   const studyPlanModal = document.getElementById('study-plan-modal');
+  let spScopeManualOverride = false;
 
   function readModalTargetsAndCurrent() {
     const readNum = (id, fb) => {
@@ -480,8 +481,12 @@
       writing: readNum('sp-c-writing', null),
       speaking: readNum('sp-c-speaking', null)
     };
+    const examDate = ((document.getElementById('sp-exam-date') && document.getElementById('sp-exam-date').value) || '').trim();
+    const targetOverall = Number((document.getElementById('sp-target-overall') && document.getElementById('sp-target-overall').value) || 8.0);
     const dailyMinutesBudget = readNum('sp-daily-mins', 90);
-    return { targets, currentScores, dailyMinutesBudget };
+    const studyDaysPerWeek = readNum('sp-days-week', 6);
+    const sprintBufferDays = readNum('sp-sprint-days', 7);
+    return { examDate, targetOverall, targets, currentScores, dailyMinutesBudget, studyDaysPerWeek, sprintBufferDays };
   }
 
   function applyOverallTargetPreset(overallVal, alsoSyncScope) {
@@ -491,20 +496,44 @@
     setVal('sp-t-reading', preset.targets.reading.toFixed(1));
     setVal('sp-t-writing', preset.targets.writing.toFixed(1));
     setVal('sp-t-speaking', preset.targets.speaking.toFixed(1));
-    if (alsoSyncScope) setVal('sp-vocab-scope', preset.vocabScope);
-    updateStudyPlanModalPreview();
+    if (alsoSyncScope) spScopeManualOverride = false;
+    updateStudyPlanModalPreview(Boolean(alsoSyncScope));
   }
 
-  function updateStudyPlanModalPreview() {
-    const overallSel = document.getElementById('sp-target-overall');
-    const selectedOverall = Number(overallSel && overallSel.value) || 8.0;
+  function updateStudyPlanModalPreview(allowAutoScope) {
+    const draft = readModalTargetsAndCurrent();
+    const selectedOverall = draft.targetOverall || 8.0;
     const preset = getPresetForOverall(selectedOverall);
-    const { targets, currentScores, dailyMinutesBudget } = readModalTargetsAndCurrent();
+    const { targets, currentScores, dailyMinutesBudget } = draft;
     const calcOverall = calcIeltsOverall(targets);
     const labelEl = document.getElementById('sp-targets-label');
     if (labelEl) {
       const calcTxt = calcOverall !== null ? `当前四科折算总分 ${calcOverall.toFixed(1)}` : '';
       labelEl.textContent = `四科目标分（${preset.label}：L ${preset.targets.listening.toFixed(1)} / R ${preset.targets.reading.toFixed(1)} / W ${preset.targets.writing.toFixed(1)} / S ${preset.targets.speaking.toFixed(1)}${calcTxt ? ` · ${calcTxt}` : ''}，可自由微调）`;
+    }
+
+    // Smart context-aware vocabScope recommendation (auto-applies unless user manually locked scope)
+    const scopeSel = document.getElementById('sp-vocab-scope');
+    const scopeHintEl = document.getElementById('sp-scope-rec-hint');
+    const rec = recommendVocabScope(draft, getMergedData());
+    if (scopeSel && allowAutoScope && !spScopeManualOverride) {
+      scopeSel.value = rec.scope;
+    }
+    if (scopeHintEl && scopeSel) {
+      const curScope = scopeSel.value;
+      if (curScope === rec.scope) {
+        scopeHintEl.innerHTML = `<span style="color:var(--accent-deep);font-weight:600;">✨ 已按条件推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)}`;
+      } else {
+        scopeHintEl.innerHTML = `<span style="color:var(--ochre);font-weight:600;">💡 综合推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} <button type="button" class="btn btn-sm" id="btn-sp-apply-rec-scope" style="padding:1px 7px;font-size:11px;margin-left:4px;">采用推荐</button>`;
+        const applyRecBtn = document.getElementById('btn-sp-apply-rec-scope');
+        if (applyRecBtn) {
+          applyRecBtn.addEventListener('click', () => {
+            spScopeManualOverride = false;
+            scopeSel.value = rec.scope;
+            updateStudyPlanModalPreview(false);
+          });
+        }
+      }
     }
 
     const previewEl = document.getElementById('sp-adaptive-preview');
@@ -556,7 +585,8 @@
     setVal('sp-daily-mins', plan.dailyMinutesBudget);
     setVal('sp-days-week', plan.studyDaysPerWeek);
     setVal('sp-sprint-days', plan.sprintBufferDays);
-    updateStudyPlanModalPreview();
+    spScopeManualOverride = false;
+    updateStudyPlanModalPreview(false);
     if (studyPlanModal) studyPlanModal.classList.add('open');
   }
   function closeStudyPlanModal() {
@@ -569,6 +599,7 @@
     const btnSave = document.getElementById('btn-save-plan');
     const overallSel = document.getElementById('sp-target-overall');
     const resetPresetBtn = document.getElementById('btn-sp-reset-preset');
+    const scopeSel = document.getElementById('sp-vocab-scope');
     if (btnClose) btnClose.addEventListener('click', closeStudyPlanModal);
     if (btnCancel) btnCancel.addEventListener('click', closeStudyPlanModal);
     if (studyPlanModal) studyPlanModal.addEventListener('click', e => { if (e.target === studyPlanModal) closeStudyPlanModal(); });
@@ -580,12 +611,22 @@
     if (resetPresetBtn) {
       resetPresetBtn.addEventListener('click', () => {
         applyOverallTargetPreset(overallSel ? overallSel.value : 8.0, true);
-        showToast('已按目标总分恢复四科推荐配分');
+        showToast('已按目标总分恢复四科推荐配分与词库范围');
       });
     }
-    ['sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking', 'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking', 'sp-daily-mins'].forEach(id => {
+    if (scopeSel) {
+      scopeSel.addEventListener('change', () => {
+        spScopeManualOverride = true;
+        updateStudyPlanModalPreview(false);
+      });
+    }
+    ['sp-exam-date', 'sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking', 'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking', 'sp-daily-mins', 'sp-days-week', 'sp-sprint-days'].forEach(id => {
       const el = document.getElementById(id);
-      if (el) el.addEventListener('input', updateStudyPlanModalPreview);
+      if (el) {
+        const handler = () => updateStudyPlanModalPreview(true);
+        el.addEventListener('input', handler);
+        el.addEventListener('change', handler);
+      }
     });
     if (btnSave) {
       btnSave.addEventListener('click', () => {
