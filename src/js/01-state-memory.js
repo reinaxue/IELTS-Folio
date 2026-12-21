@@ -387,6 +387,7 @@
       addedKnowledge: [],
       editedKnowledge: {},
       deletedKnowledgeIds: [],
+      deletedTipIds: [],
       importedPacks: null,
       customWords: [],
       deletedCustomWords: [],
@@ -456,6 +457,7 @@
         addedKnowledge: Array.isArray(parsed.addedKnowledge) ? parsed.addedKnowledge : [],
         editedKnowledge: (parsed.editedKnowledge && typeof parsed.editedKnowledge === 'object') ? parsed.editedKnowledge : {},
         deletedKnowledgeIds: Array.isArray(parsed.deletedKnowledgeIds) ? parsed.deletedKnowledgeIds : [],
+        deletedTipIds: Array.isArray(parsed.deletedTipIds) ? parsed.deletedTipIds : [],
         importedPacks,
         customWords: Array.isArray(parsed.customWords) ? parsed.customWords : [],
         deletedCustomWords: Array.isArray(parsed.deletedCustomWords) ? parsed.deletedCustomWords : [],
@@ -858,13 +860,35 @@
     const mergedState = mergeBakedAndLocalState(baseData.meta, localState);
 
     const deletedKbSet = new Set(mergedState.deletedKnowledgeIds || []);
+    const deletedTipSet = new Set(localState.deletedTipIds || []);
     const editedKbMap = localState.editedKnowledge || {};
     const mergedKb = [];
     const kbMap = new Map();
-    const upsertMergedKb = k => {
+    const mergeTipsItemsUnion = (baseItems, localItems) => {
+      const out = [];
+      const seen = new Set();
+      (Array.isArray(localItems) ? localItems : []).forEach(it => {
+        if (!it || typeof it !== 'object' || !it.id || !it.text || deletedTipSet.has(it.id) || seen.has(it.id)) return;
+        seen.add(it.id);
+        out.push({ ...it });
+      });
+      (Array.isArray(baseItems) ? baseItems : []).forEach(it => {
+        if (!it || typeof it !== 'object' || !it.id || !it.text || deletedTipSet.has(it.id) || seen.has(it.id)) return;
+        seen.add(it.id);
+        out.push({ ...it });
+      });
+      return sortTipItems(out);
+    };
+    const upsertMergedKb = (k, isFromBase) => {
       if (!k || !k.id || deletedKbSet.has(k.id)) return;
-      const finalKb = editedKbMap[k.id] ? editedKbMap[k.id] : k;
+      const localOverride = isFromBase ? editedKbMap[k.id] : null;
+      let finalKb = localOverride || k;
       if (!finalKb || !finalKb.id || deletedKbSet.has(finalKb.id)) return;
+      if (finalKb.type === 'tips') {
+        const baseItems = isFromBase ? k.items : (kbMap.has(finalKb.id) ? mergedKb[kbMap.get(finalKb.id)].items : []);
+        const localItems = localOverride ? localOverride.items : (isFromBase ? [] : finalKb.items);
+        finalKb = { ...finalKb, items: mergeTipsItemsUnion(baseItems, localItems) };
+      }
       if (kbMap.has(finalKb.id)) {
         mergedKb[kbMap.get(finalKb.id)] = finalKb;
       } else {
@@ -872,10 +896,10 @@
         mergedKb.push(finalKb);
       }
     };
-    (baseData.knowledge || []).forEach(upsertMergedKb);
-    (localState.addedKnowledge || []).forEach(upsertMergedKb);
+    (baseData.knowledge || []).forEach(k => upsertMergedKb(k, true));
+    (localState.addedKnowledge || []).forEach(k => upsertMergedKb(k, false));
     Object.keys(editedKbMap).forEach(kid => {
-      if (!kbMap.has(kid) && editedKbMap[kid]) upsertMergedKb(editedKbMap[kid]);
+      if (!kbMap.has(kid) && editedKbMap[kid]) upsertMergedKb(editedKbMap[kid], false);
     });
 
     const deletedCustomSet = new Set(
@@ -1284,6 +1308,10 @@
     if (idx >= 0) items[idx] = cleanTip;
     else items.unshift(cleanTip);
 
+    if (Array.isArray(localState.deletedTipIds)) {
+      localState.deletedTipIds = localState.deletedTipIds.filter(id => id !== tipId);
+    }
+
     baseCard.id = tipsId;
     baseCard.module = mod;
     baseCard.type = 'tips';
@@ -1299,6 +1327,8 @@
     if (!card || !Array.isArray(card.items)) return false;
     const nextItems = card.items.filter(it => it && it.id !== tipId);
     if (nextItems.length === card.items.length) return false;
+    if (!Array.isArray(localState.deletedTipIds)) localState.deletedTipIds = [];
+    if (!localState.deletedTipIds.includes(tipId)) localState.deletedTipIds.push(tipId);
     saveKbCard({ ...card, items: nextItems });
     return true;
   }
@@ -1347,6 +1377,10 @@
       }
     });
     if (!inserted) nextItems.unshift(mergedTip);
+    if (!Array.isArray(localState.deletedTipIds)) localState.deletedTipIds = [];
+    picked.slice(1).forEach(p => {
+      if (p.id && !localState.deletedTipIds.includes(p.id)) localState.deletedTipIds.push(p.id);
+    });
     saveKbCard({ ...card, items: sortTipItems(nextItems) });
     return { tip: mergedTip, count: picked.length };
   }
