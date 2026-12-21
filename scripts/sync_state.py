@@ -47,6 +47,7 @@ DATA_STORE_RE = re.compile(
     r'<script[^>]*\bid=["\']ielts-data-store["\'][^>]*>(.*?)</script>',
     re.IGNORECASE | re.DOTALL,
 )
+_RICH_SYNTAX_RE = re.compile(r"(==|~~|\*\*|`)")
 
 
 def _utc_now_iso() -> str:
@@ -474,6 +475,146 @@ def _merge_deleted_custom(existing: Any, incoming: Any) -> list[dict[str, str]]:
     return out
 
 
+def _normalize_tip_text(text: Any) -> str:
+    cleaned = _RICH_SYNTAX_RE.sub("", str(text or "")).lower()
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _merge_deleted_knowledge_ids(
+    existing: Any,
+    incoming: Any,
+    re_present_ids: set[str] | None = None,
+) -> list[str]:
+    """Union deletedKnowledgeIds tombstones, clearing any ID explicitly re-present in newer incoming knowledge."""
+    clear = re_present_ids or set()
+    out: list[str] = []
+    seen: set[str] = set()
+    for src in (existing, incoming):
+        if not isinstance(src, list):
+            continue
+        for item in src:
+            if not isinstance(item, str):
+                continue
+            kid = item.strip()
+            if not kid or kid in clear or kid in seen:
+                continue
+            seen.add(kid)
+            out.append(kid)
+    return out
+
+
+def _merge_tips_card(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    inc_is_newer: bool = True,
+) -> dict[str, Any]:
+    """Smart item-level merge for `type == 'tips'` cards (e.g. KB-[WSLR]-TIPS) by item id (fallback normalized text)."""
+    cur_card_sec = _iso_to_epoch_sec(existing.get("updatedAt"))
+    inc_card_sec = _iso_to_epoch_sec(incoming.get("updatedAt"))
+    cur_card_str = _ts_str(existing, "updatedAt")
+    inc_card_str = _ts_str(incoming, "updatedAt")
+    if cur_card_sec != inc_card_sec:
+        card_inc_wins = inc_card_sec > cur_card_sec
+    elif cur_card_str != inc_card_str:
+        card_inc_wins = inc_card_str > cur_card_str
+    else:
+        card_inc_wins = inc_is_newer
+
+    primary_card = incoming if card_inc_wins else existing
+    secondary_card = existing if card_inc_wins else incoming
+    merged = copy.deepcopy(primary_card)
+
+    for opt_k in ("subtitle", "source"):
+        if not merged.get(opt_k) and secondary_card.get(opt_k):
+            merged[opt_k] = secondary_card[opt_k]
+    if "pinned" not in merged and isinstance(secondary_card.get("pinned"), bool):
+        merged["pinned"] = secondary_card["pinned"]
+
+    p_tags = primary_card.get("tags") if isinstance(primary_card.get("tags"), list) else []
+    s_tags = secondary_card.get("tags") if isinstance(secondary_card.get("tags"), list) else []
+    if p_tags or s_tags:
+        merged["tags"] = list(dict.fromkeys(str(t) for t in (p_tags + s_tags) if isinstance(t, str)))
+
+    best_card_ts = max(cur_card_str, inc_card_str)
+    if best_card_ts:
+        merged["updatedAt"] = best_card_ts
+
+    merged_items: list[dict[str, Any]] = []
+    by_id: dict[str, int] = {}
+    by_text: dict[str, int] = {}
+
+    def _register(idx: int, item: dict[str, Any]) -> None:
+        tid = str(item.get("id") or "").strip()
+        nt = _normalize_tip_text(item.get("text"))
+        if tid:
+            by_id[tid] = idx
+        if nt:
+            by_text[nt] = idx
+
+    def _absorb(src_items: Any, src_is_incoming: bool) -> None:
+        if not isinstance(src_items, list):
+            return
+        for raw_it in src_items:
+            if not isinstance(raw_it, dict):
+                continue
+            tid = str(raw_it.get("id") or "").strip()
+            txt = str(raw_it.get("text") or "").strip()
+            if not tid or not txt:
+                continue
+            nt = _normalize_tip_text(txt)
+            hit_idx = by_id.get(tid)
+            if hit_idx is None and nt:
+                hit_idx = by_text.get(nt)
+
+            if hit_idx is None:
+                idx = len(merged_items)
+                cloned = copy.deepcopy(raw_it)
+                merged_items.append(cloned)
+                _register(idx, cloned)
+                continue
+
+            cur_it = merged_items[hit_idx]
+            c_sec = _iso_to_epoch_sec(cur_it.get("updatedAt"))
+            s_sec = _iso_to_epoch_sec(raw_it.get("updatedAt"))
+            c_str = _ts_str(cur_it, "updatedAt")
+            s_str = _ts_str(raw_it, "updatedAt")
+
+            if c_sec != s_sec:
+                src_wins = s_sec > c_sec
+            elif c_str != s_str:
+                src_wins = s_str > c_str
+            else:
+                src_wins = src_is_incoming if card_inc_wins else (not src_is_incoming)
+
+            winner = copy.deepcopy(raw_it) if src_wins else copy.deepcopy(cur_it)
+            loser = cur_it if src_wins else raw_it
+
+            for opt_k in ("tag", "source"):
+                if opt_k not in winner and loser.get(opt_k):
+                    winner[opt_k] = loser[opt_k]
+            if "tone" not in winner and loser.get("tone") in validate_mod.VALID_RULE_TONES:
+                winner["tone"] = loser["tone"]
+            if "pinned" not in winner and isinstance(loser.get("pinned"), bool):
+                winner["pinned"] = loser["pinned"]
+
+            best_it_ts = max(c_str, s_str)
+            if best_it_ts:
+                winner["updatedAt"] = best_it_ts
+
+            merged_items[hit_idx] = winner
+            _register(hit_idx, winner)
+
+    if card_inc_wins:
+        _absorb(incoming.get("items"), src_is_incoming=True)
+        _absorb(existing.get("items"), src_is_incoming=False)
+    else:
+        _absorb(existing.get("items"), src_is_incoming=False)
+        _absorb(incoming.get("items"), src_is_incoming=True)
+
+    merged["items"] = merged_items
+    return merged
+
+
 def _write_json_file(path: Path, data: Any) -> None:
     text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     with path.open("w", encoding="utf-8", newline="\n") as fh:
@@ -574,6 +715,23 @@ def sync_state(
     if merged_del_cw:
         updated_meta["deletedCustomWords"] = merged_del_cw
 
+    inc_kb_list = backup.get("knowledge") if isinstance(backup.get("knowledge"), list) else []
+    re_present_kb_ids: set[str] = set()
+    if inc_is_newer:
+        for card in inc_kb_list:
+            if isinstance(card, dict) and isinstance(card.get("id"), str) and card["id"].strip():
+                re_present_kb_ids.add(card["id"].strip())
+
+    merged_del_kb = _merge_deleted_knowledge_ids(
+        updated_meta.get("deletedKnowledgeIds"),
+        inc_meta.get("deletedKnowledgeIds"),
+        re_present_ids=re_present_kb_ids,
+    )
+    if merged_del_kb:
+        updated_meta["deletedKnowledgeIds"] = merged_del_kb
+    else:
+        updated_meta.pop("deletedKnowledgeIds", None)
+
     if isinstance(inc_meta.get("notebookId"), str) and inc_meta["notebookId"].strip():
         updated_meta.setdefault("notebookId", inc_meta["notebookId"].strip())
     if isinstance(inc_meta.get("defaultTheme"), str) and inc_meta["defaultTheme"] in validate_mod.VALID_THEMES:
@@ -593,6 +751,8 @@ def sync_state(
     notes_added = 0
     notes_updated = 0
     kb_merged = 0
+    kb_deleted = 0
+    tips_merged = 0
     custom_words_merged = 0
 
     # 2. Optionally merge new/edited notes, knowledge, and PK-*-CUSTOM words (expanding v3-tuple HTML packs cleanly)
@@ -616,24 +776,62 @@ def sync_state(
                     notes_updated += 1
                     touched_modules.add(mod)
 
-        if isinstance(backup.get("knowledge"), list):
-            for card in backup["knowledge"]:
+        del_kb_set = set(merged_del_kb)
+        if inc_is_newer and del_kb_set:
+            for mod_name in validate_mod.MODULES:
+                mod_kb = updated_modules[mod_name].get("knowledge")
+                if not isinstance(mod_kb, list):
+                    continue
+                kept_kb = [c for c in mod_kb if not (isinstance(c, dict) and c.get("id") in del_kb_set)]
+                removed_cnt = len(mod_kb) - len(kept_kb)
+                if removed_cnt > 0:
+                    updated_modules[mod_name]["knowledge"] = kept_kb
+                    kb_deleted += removed_cnt
+                    touched_modules.add(mod_name)
+
+        if inc_kb_list:
+            for card in inc_kb_list:
                 if not isinstance(card, dict):
                     continue
                 mod = card.get("module")
                 kid = card.get("id")
-                if mod not in validate_mod.MODULES or not isinstance(kid, str):
+                if mod not in validate_mod.MODULES or not isinstance(kid, str) or not kid.strip():
+                    continue
+                kid = kid.strip()
+                if not inc_is_newer and kid in del_kb_set:
                     continue
                 mod_kb = updated_modules[mod].setdefault("knowledge", [])
-                existing_idx = next((i for i, x in enumerate(mod_kb) if x.get("id") == kid), -1)
+                existing_idx = next((i for i, x in enumerate(mod_kb) if isinstance(x, dict) and x.get("id") == kid), -1)
                 if existing_idx < 0:
                     mod_kb.append(copy.deepcopy(card))
                     kb_merged += 1
+                    if card.get("type") == "tips":
+                        tips_merged += 1
                     touched_modules.add(mod)
-                elif inc_is_newer and mod_kb[existing_idx] != card:
-                    mod_kb[existing_idx] = copy.deepcopy(card)
-                    kb_merged += 1
-                    touched_modules.add(mod)
+                else:
+                    cur_card = mod_kb[existing_idx]
+                    if cur_card.get("type") == "tips" and card.get("type") == "tips":
+                        merged_tips = _merge_tips_card(cur_card, card, inc_is_newer=inc_is_newer)
+                        if merged_tips != cur_card:
+                            mod_kb[existing_idx] = merged_tips
+                            kb_merged += 1
+                            tips_merged += 1
+                            touched_modules.add(mod)
+                    else:
+                        c_sec = _iso_to_epoch_sec(cur_card.get("updatedAt"))
+                        i_sec = _iso_to_epoch_sec(card.get("updatedAt"))
+                        c_str = _ts_str(cur_card, "updatedAt")
+                        i_str = _ts_str(card, "updatedAt")
+                        if c_sec != i_sec:
+                            card_inc_wins = i_sec > c_sec
+                        elif c_str != i_str:
+                            card_inc_wins = i_str > c_str
+                        else:
+                            card_inc_wins = inc_is_newer
+                        if card_inc_wins and cur_card != card:
+                            mod_kb[existing_idx] = copy.deepcopy(card)
+                            kb_merged += 1
+                            touched_modules.add(mod)
 
         del_cw_set = {(x["mod"], x["w"].lower()) for x in merged_del_cw}
         if isinstance(backup.get("packs"), list):
@@ -709,6 +907,9 @@ def sync_state(
         "notes_added": notes_added,
         "notes_updated": notes_updated,
         "kb_merged": kb_merged,
+        "kb_deleted": kb_deleted,
+        "tips_merged": tips_merged,
+        "deleted_knowledge_ids": len(merged_del_kb),
         "custom_words_merged": custom_words_merged,
         "touched_modules": sorted(touched_modules),
         "totals": stats,
@@ -800,7 +1001,8 @@ def main(argv: list[str] | None = None) -> int:
         f"examinerFeedback={summary['examiner_feedback_entries']}, "
         f"studyPlan={'yes' if summary['has_study_plan'] else 'no'}, "
         f"+notes={summary['notes_added']}, ~notes={summary['notes_updated']}, "
-        f"kb={summary['kb_merged']}, customWords={summary['custom_words_merged']}."
+        f"kb={summary['kb_merged']} (tips={summary['tips_merged']}, -kb={summary['kb_deleted']}), "
+        f"customWords={summary['custom_words_merged']}."
     )
 
     if args.build and not args.dry_run:

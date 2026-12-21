@@ -584,6 +584,43 @@
   ],
   "knowledge": [
     {
+      "id": "KB-R-TIPS",
+      "module": "reading",
+      "title": "💡 随手技巧流",
+      "subtitle": "刷题提炼的阅读定位、判断逻辑与配速技巧 · 置顶条同步至考前锦囊",
+      "type": "tips",
+      "updatedAt": "2026-12-21T08:00:00Z",
+      "items": [
+        {
+          "id": "tip_r_01",
+          "text": "遇到 `to A rather than merely to B` 或 `not so much B as A`，==A 永远是首要目的/正解==，~~B 则是单选题与 T/F/NG 最高频干扰项~~。",
+          "tone": "good",
+          "tag": "T/F/NG",
+          "source": "R-002",
+          "pinned": true,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        },
+        {
+          "id": "tip_r_02",
+          "text": "长难句先砍两逗号之间的插入语与 `which / that` 后置定语，直连 ==主语 + 主句谓语==；再用 `which` 后谓语单复数（如 `were`）反推真正先行词。",
+          "tone": "good",
+          "tag": "长难句",
+          "source": "R-001",
+          "pinned": true,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        },
+        {
+          "id": "tip_r_03",
+          "text": "填空题严守字数底线：`ONE WORD ONLY` 碰到原文 `seasoned timber` 必须删修饰词只填核心名词 ==`timber`==，切忌 ~~多抄形容词导致整题判错~~。",
+          "tone": "muted",
+          "tag": "定位词",
+          "source": "R-003",
+          "pinned": false,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        }
+      ]
+    },
+    {
       "id": "KB-R-01",
       "module": "reading",
       "title": "阅读高频同义替换积累表（Paraphrasing）",

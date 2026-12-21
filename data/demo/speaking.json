@@ -178,6 +178,43 @@
   ],
   "knowledge": [
     {
+      "id": "KB-S-TIPS",
+      "module": "speaking",
+      "title": "💡 随手技巧流",
+      "subtitle": "考场自然口语衔接、Part 2/3 展开技巧与发音提醒 · 置顶条同步至考前锦囊",
+      "type": "tips",
+      "updatedAt": "2026-12-21T08:00:00Z",
+      "items": [
+        {
+          "id": "tip_s_01",
+          "text": "Part 2 开口禁用背诵腔 ~~Today I want to talk about...~~，换成 ==`If I had to pick one spot, it would definitely be...`== 瞬间拉近母语自然感。",
+          "tone": "good",
+          "tag": "Part2串题",
+          "source": "S-001",
+          "pinned": true,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        },
+        {
+          "id": "tip_s_02",
+          "text": "Part 3 抽象追问用「**先分寸判断 → 再拆原因 → 转折让步**」三步走：`By and large...` → `comes at the expense of...` → ==`That said, ...`==，忌一两句硬收尾。",
+          "tone": "good",
+          "tag": "Part3拓展",
+          "source": "S-002",
+          "pinned": true,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        },
+        {
+          "id": "tip_s_03",
+          "text": "卡壳时绝不连续发 ~~err / um~~，改用意群自然停顿配合 `Honestly, off the top of my head...` 留出 1 秒构思窗口，保住 Fluency。",
+          "tone": "muted",
+          "tag": "发音流利",
+          "source": "口语节奏复盘",
+          "pinned": false,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        }
+      ]
+    },
+    {
       "id": "KB-S-01",
       "module": "speaking",
       "title": "雅思口语 Band 8.0+ 自然地道词块速查表",
@@ -239,6 +276,22 @@
           "替代平淡的 `keep a balance`，流利思辨加分"
         ]
       ]
+    },
+    {
+      "id": "KB-S-02",
+      "module": "speaking",
+      "title": "Part 2 串题万能骨架（人物 / 地点 / 经历三合一）",
+      "subtitle": "用 1 个真实高画面感素材横向迁移 8+ 道题卡，彻底告别考场背稿",
+      "type": "note",
+      "pinned": true,
+      "tags": [
+        "Part2串题",
+        "地道词块",
+        "发音流利"
+      ],
+      "source": "S-001 延伸整理",
+      "updatedAt": "2026-12-21T08:00:00Z",
+      "body": "### 1. 四段式 2 分钟黄金节奏\n- **开篇定锚（15 秒）**：用 ==`If I had to pick one..., it would definitely be...`== 直接点题，交代时间与缘起（如 `stumbled upon it a couple of years ago`），避开 ~~Today I'd like to talk about~~。\n- **感官细节（45 秒）**：挑 1 个视觉 + 1 个听觉细节立住画面（如 `rustling of leaves`、`tucked away off the beaten track`），立刻与模板答案拉开差距。\n- **核心事件 / 互动（40 秒）**：讲一件具体小事（带着咖啡看书 / 偶遇一位健谈的老人），自然带出过去时态变化。\n- **情绪共鸣收尾（20 秒）**：落脚到减压与个人成长，用 ==`a breath of fresh air`==、`recharge my batteries` 或 `lose track of time` 优雅收束。\n\n### 2. 一材多用串题映射\n- **地点题**（安静去处 / 城市绿地 / 喜欢的建筑）→ 聚焦玻璃温室氛围与环境对比。\n- **人物题**（有趣的长辈 / 给你建议的人）→ 聚焦在温室里认识的退休植物学园丁。\n- **经历/物品题**（放松的周末 / 值得回味的一本书）→ 聚焦某个周日清晨在温室里读完的一本旧书。\n\n### 3. 考场流利度底线\n- 1 分钟备稿纸只写 **6–8 个词块关键词**（不写整句），讲时通过**对比重音**（如 `hectic` vs `leafy`）和意群停顿展现自然语调。"
     }
   ],
   "packs": [

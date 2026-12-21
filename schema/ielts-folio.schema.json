@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://ielts-folio.local/schema/v3.json",
-  "title": "IELTS Folio V3 Data Schema",
-  "description": "Structured schema for IELTS Folio V3 (Lean Edition) notes, knowledge cards, tiered vocabulary/phrase packs, exam fields, compact tuple SRS, and minimal bounded study memory across Writing, Speaking, Listening, and Reading.",
+  "title": "IELTS Folio Data Schema (V3–V5)",
+  "description": "Structured schema for IELTS Folio notes, knowledge cards (table/rules/note/tips including KB-[WSLR]-TIPS), tiered vocabulary/phrase packs, exam fields, compact tuple SRS, and minimal bounded study memory across Writing, Speaking, Listening, and Reading.",
   "type": "object",
   "required": ["meta", "modules", "notes", "knowledge"],
   "$defs": {
@@ -24,6 +24,20 @@
         "improvements": { "type": "array", "items": { "type": "string" } },
         "upgradedAnswer": { "type": "string" },
         "raw": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      }
+    },
+    "tipItem": {
+      "type": "object",
+      "description": "Single quick-tip entry inside a type='tips' knowledge stream (e.g. KB-[WSLR]-TIPS).",
+      "required": ["id", "text"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "text": { "type": "string", "minLength": 1 },
+        "tone": { "type": "string", "enum": ["good", "muted"] },
+        "tag": { "type": "string" },
+        "source": { "type": "string" },
+        "pinned": { "type": "boolean" },
         "updatedAt": { "type": "string" }
       }
     }
@@ -182,7 +196,12 @@
         },
         "speakingFeedback": { "type": "object" },
         "uiMemory": { "type": "object" },
-        "deletedCustomWords": { "type": "array" }
+        "deletedCustomWords": { "type": "array" },
+        "deletedKnowledgeIds": {
+          "type": "array",
+          "description": "Deleted knowledge card IDs used as sync tombstones.",
+          "items": { "type": "string", "minLength": 1 }
+        }
       }
     },
     "modules": {
@@ -479,11 +498,16 @@
         "type": "object",
         "required": ["id", "module", "title", "type"],
         "properties": {
-          "id": { "type": "string", "pattern": "^KB-[WSLR]-\\d{2,}$" },
+          "id": { "type": "string", "pattern": "^KB-[WSLR]-(?:\\d{2,}|TIPS)$" },
           "module": { "type": "string", "enum": ["writing", "speaking", "listening", "reading"] },
-          "title": { "type": "string" },
+          "title": { "type": "string", "minLength": 1 },
           "subtitle": { "type": "string" },
-          "type": { "type": "string", "enum": ["table", "rules"] },
+          "type": { "type": "string", "enum": ["table", "rules", "note", "tips"] },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "pinned": { "type": "boolean" },
+          "source": { "type": "string" },
+          "updatedAt": { "type": "string" },
+          "body": { "type": "string", "description": "Freeform multi-paragraph markdown-lite note body for type='note' cards (supports ==highlight==, ~~muted~~, `code`, **bold**, - bullets, ### headings)." },
           "headers": { "type": "array", "items": { "type": "string" } },
           "colTypes": { "type": "array", "items": { "type": "string", "enum": ["key", "normal", "good", "muted"] } },
           "rows": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
@@ -496,14 +520,42 @@
                   "type": "object",
                   "required": ["text"],
                   "properties": {
+                    "id": { "type": "string", "minLength": 1 },
                     "tone": { "type": "string", "enum": ["good", "muted"] },
-                    "text": { "type": "string" }
+                    "text": { "type": "string" },
+                    "tag": { "type": "string" },
+                    "source": { "type": "string" },
+                    "pinned": { "type": "boolean" },
+                    "updatedAt": { "type": "string" }
                   }
                 }
               ]
             }
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "type": { "const": "note" } } },
+            "then": {
+              "required": ["body"],
+              "properties": {
+                "body": { "type": "string", "minLength": 1 }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "type": { "const": "tips" } } },
+            "then": {
+              "required": ["items"],
+              "properties": {
+                "items": {
+                  "type": "array",
+                  "items": { "$ref": "#/$defs/tipItem" }
+                }
+              }
+            }
+          }
+        ]
       }
     },
     "packs": {

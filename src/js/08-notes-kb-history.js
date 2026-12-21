@@ -617,6 +617,7 @@
     const actionButtonsHtml = `
       <div class="card-top-actions">
         <button type="button" class="btn btn-accent-soft btn-sm" data-exam-note-id="${escapeHtml(n.id)}" data-exam-note-mod="${escapeHtml(n.module)}" title="切换至 CD-IELTS 仿真宽屏考场作答本题">📝 考场作答</button>
+        <button type="button" class="card-icon-btn" data-quick-tip-mod="${escapeHtml(n.module)}" data-quick-tip-src="${escapeHtml(n.id)}" title="顺手记一条本题技巧或心得">💡 记心得</button>
         <button type="button" class="card-icon-btn" data-edit-id="${escapeHtml(n.id)}" title="在线编辑本条笔记">编辑</button>
         <button type="button" class="card-icon-btn btn-danger-ghost" data-delete-id="${escapeHtml(n.id)}" title="删除本条笔记">删除</button>
         <button type="button" class="mastery-btn ${isMastered ? 'checked' : ''}" data-master-id="${escapeHtml(n.id)}">
@@ -716,24 +717,93 @@
     });
   }
 
+  // Per-module KB Filter State (tag + pinnedOnly)
+  const kbFilterState = {
+    writing: { tag: 'all', pinnedOnly: false },
+    speaking: { tag: 'all', pinnedOnly: false },
+    listening: { tag: 'all', pinnedOnly: false },
+    reading: { tag: 'all', pinnedOnly: false }
+  };
+
+  function getKbFilter(mod) {
+    if (!kbFilterState[mod]) kbFilterState[mod] = { tag: 'all', pinnedOnly: false };
+    return kbFilterState[mod];
+  }
+
+  function renderNoteBodySafe(rawText) {
+    if (typeof formatNoteBody === 'function') return formatNoteBody(rawText);
+    const lines = String(rawText || '').replace(/\r\n/g, '\n').split('\n');
+    const out = [];
+    let inUl = false;
+    let inOl = false;
+    const closeLists = () => {
+      if (inUl) { out.push('</ul>'); inUl = false; }
+      if (inOl) { out.push('</ol>'); inOl = false; }
+    };
+    lines.forEach(line => {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        closeLists();
+        return;
+      }
+      if (/^#{1,4}\s+/.test(trimmed)) {
+        closeLists();
+        out.push(`<h4 class="kb-note-h">${formatRich(trimmed.replace(/^#{1,4}\s+/, ''))}</h4>`);
+      } else if (/^[-*•]\s+/.test(trimmed)) {
+        if (inOl) { out.push('</ol>'); inOl = false; }
+        if (!inUl) { out.push('<ul class="kb-note-ul">'); inUl = true; }
+        out.push(`<li>${formatRich(trimmed.replace(/^[-*•]\s+/, ''))}</li>`);
+      } else if (/^\d+[.)、]\s+/.test(trimmed)) {
+        if (inUl) { out.push('</ul>'); inUl = false; }
+        if (!inOl) { out.push('<ol class="kb-note-ol">'); inOl = true; }
+        out.push(`<li>${formatRich(trimmed.replace(/^\d+[.)、]\s+/, ''))}</li>`);
+      } else {
+        closeLists();
+        out.push(`<p class="kb-note-p">${formatRich(trimmed)}</p>`);
+      }
+    });
+    closeLists();
+    return `<div class="kb-note-body">${out.join('')}</div>`;
+  }
+
   function buildKbCard(kb, data) {
     const kMem = (data && data.kbMemory && data.kbMemory[kb.id]) || {};
+    const typeLabel = kb.type === 'note'
+      ? '📝 专题笔记'
+      : (kb.type === 'table' ? '📊 对照表格' : '📋 法则清单');
+
     let bodyHtml = '';
     if (kb.type === 'table') {
+      const headers = Array.isArray(kb.headers) ? kb.headers : [];
+      const rows = Array.isArray(kb.rows) ? kb.rows : [];
       const colTypes = kb.colTypes || [];
       const colCls = idx => colTypes[idx] ? `col-${escapeHtml(colTypes[idx])}` : '';
       bodyHtml = `
         <div style="overflow-x:auto;">
           <table class="data-table">
-            <thead><tr>${kb.headers.map((h, i) => `<th class="${colCls(i)}">${escapeHtml(h)}</th>`).join('')}</tr></thead>
-            <tbody>${kb.rows.map(r => `<tr>${r.map((c, i) => `<td class="${colCls(i)}">${formatRich(c)}</td>`).join('')}</tr>`).join('')}</tbody>
+            <thead><tr>${headers.map((h, i) => `<th class="${colCls(i)}">${escapeHtml(h)}</th>`).join('')}</tr></thead>
+            <tbody>${rows.map(r => `<tr>${(Array.isArray(r) ? r : []).map((c, i) => `<td class="${colCls(i)}">${formatRich(c)}</td>`).join('')}</tr>`).join('')}</tbody>
           </table>
         </div>
       `;
+    } else if (kb.type === 'note') {
+      const noteHtml = kb.body ? renderNoteBodySafe(kb.body) : '';
+      const extraItems = (Array.isArray(kb.items) && kb.items.length) ? `
+        <ul class="rule-list" style="margin-top:10px;">
+          ${kb.items.map(it => {
+            const isObj = it && typeof it === 'object';
+            const text = isObj ? it.text : it;
+            const tone = isObj && it.tone === 'muted' ? 'rule-muted' : '';
+            return `<li class="rule-item ${tone}">${formatRich(text)}</li>`;
+          }).join('')}
+        </ul>
+      ` : '';
+      bodyHtml = noteHtml + extraItems;
     } else if (kb.type === 'rules') {
+      const items = Array.isArray(kb.items) ? kb.items : [];
       bodyHtml = `
         <ul class="rule-list">
-          ${kb.items.map(it => {
+          ${items.map(it => {
             const isObj = it && typeof it === 'object';
             const text = isObj ? it.text : it;
             const tone = isObj && it.tone === 'muted' ? 'rule-muted' : '';
@@ -743,15 +813,32 @@
       `;
     }
 
+    const tagsHtml = (Array.isArray(kb.tags) && kb.tags.length) ? `
+      <div class="kb-card-tags">
+        ${kb.tags.map(t => `<button type="button" class="tag-chip" data-kb-tag-chip="${escapeHtml(t)}"># ${escapeHtml(t)}</button>`).join('')}
+      </div>
+    ` : '';
+
+    const metaBits = [typeLabel, kb.id];
+    if (kb.source) metaBits.push(`来源：${kb.source}`);
+    if (kb.updatedAt) metaBits.push(`更新 ${String(kb.updatedAt).slice(0, 10)}`);
+    else if (kMem.lastReviewed) metaBits.push(`上次复习 ${kMem.lastReviewed}`);
+
     return `
-      <section class="kb-card">
+      <section class="kb-card ${kb.pinned ? 'is-pinned' : ''}" data-kb-id="${escapeHtml(kb.id)}">
         <div class="kb-head">
-          <div>
-            <div class="kb-kicker">知识库 · ${escapeHtml(kb.id)}${kMem.lastReviewed ? ` · 上次复习 ${escapeHtml(kMem.lastReviewed)}` : ''}</div>
+          <div style="min-width:0;flex:1;">
+            <div class="kb-kicker">
+              ${kb.pinned ? '<span class="kb-pin-badge">📌 考前置顶</span> ' : ''}${escapeHtml(metaBits.join(' · '))}
+            </div>
             <div class="kb-title">${escapeHtml(kb.title)}</div>
             ${kb.subtitle ? `<div class="kb-subtitle">${escapeHtml(kb.subtitle)}</div>` : ''}
+            ${tagsHtml}
           </div>
-          <div style="display:flex;gap:6px;flex-shrink:0;">
+          <div class="kb-card-actions" style="display:flex;gap:5px;flex-wrap:wrap;flex-shrink:0;align-items:flex-start;">
+            <button type="button" class="card-icon-btn ${kb.pinned ? 'is-active' : ''}" data-kb-pin="${escapeHtml(kb.id)}" title="${kb.pinned ? '取消考前置顶' : '考前置顶到锦囊'}">${kb.pinned ? '📌 已置顶' : '📌 置顶'}</button>
+            <button type="button" class="card-icon-btn" data-kb-edit="${escapeHtml(kb.id)}" title="在线编辑本知识卡">✏️ 编辑</button>
+            <button type="button" class="card-icon-btn btn-danger-ghost" data-kb-delete="${escapeHtml(kb.id)}" title="删除本知识卡">🗑️ 删除</button>
             <button type="button" class="mastery-btn ${kMem.bookmarked ? 'checked' : ''}" data-kb-bookmark="${escapeHtml(kb.id)}">${kMem.bookmarked ? '★ 已收藏' : '☆ 收藏'}</button>
             <button type="button" class="mastery-btn ${kMem.mastered ? 'checked' : ''}" data-kb-master="${escapeHtml(kb.id)}">${kMem.mastered ? '✓ 已熟记' : '○ 标熟记'}</button>
           </div>
@@ -759,6 +846,520 @@
         ${bodyHtml}
       </section>
     `;
+  }
+
+  function buildPinnedTipsStripHtml(data, mod) {
+    if (typeof getPinnedDigest !== 'function' || !MODULE_ORDER.includes(mod)) return '';
+    const digest = getPinnedDigest(data, mod);
+    const total = digest.tips.length + digest.cards.length;
+    if (total === 0) return '';
+
+    const tipsHtml = digest.tips.map(t => {
+      const icon = t.tone === 'muted' ? '⚠️ ' : '📌 ';
+      const bodyHtml = typeof formatTipBody === 'function' ? formatTipBody(t.text, icon) : `${icon}${formatRich(t.text)}`;
+      return `
+      <div class="pinned-tips-item ${t.tone === 'muted' ? 'is-muted' : ''}">
+        <div style="flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;">
+          <div style="flex:1;min-width:180px;">${bodyHtml}</div>
+          ${t.tag ? `<span class="compact-tag-pill"># ${escapeHtml(t.tag)}</span>` : ''}
+          ${t.source ? `<span class="kb-source-pill">${escapeHtml(t.source)}</span>` : ''}
+        </div>
+      </div>
+    `;
+    }).join('');
+
+    const cardsHtml = digest.cards.map(c => `
+      <div class="pinned-tips-item" style="cursor:pointer;" data-pinned-jump-card="${escapeHtml(c.id)}" data-pinned-jump-mod="${escapeHtml(mod)}" title="点击跳转至知识库查看完整卡片">
+        <div style="flex:1;min-width:0;">
+          <strong>${c.type === 'note' ? '📝' : (c.type === 'table' ? '📊' : '📋')} ${escapeHtml(c.title)}</strong>
+          ${c.subtitle ? `<span style="color:var(--ink-muted);margin-left:6px;font-size:12px;">${escapeHtml(c.subtitle)}</span>` : ''}
+        </div>
+        <span style="font-size:11.5px;color:var(--accent);font-weight:600;flex-shrink:0;">查看 →</span>
+      </div>
+    `).join('');
+
+    return `
+      <details class="pinned-tips-strip" id="mod-pinned-tips-strip">
+        <summary>
+          <span>📌 本科考前锦囊（${total} 条置顶技巧 · 点击考前 10 秒速览）</span>
+          <span style="font-size:11.5px;font-weight:600;opacity:0.85;">展开 / 收起 ▾</span>
+        </summary>
+        <div class="pinned-tips-strip-body">
+          ${tipsHtml}
+          ${cardsHtml}
+          <div style="display:flex;justify-content:flex-end;gap:6px;flex-wrap:wrap;padding-top:2px;">
+            <button type="button" class="btn btn-accent-soft btn-sm" data-pinned-quick-add="${escapeHtml(mod)}">+ 💡 记一条</button>
+            <button type="button" class="btn btn-sm" data-pinned-go-kb="${escapeHtml(mod)}">去知识库管理 →</button>
+          </div>
+        </div>
+      </details>
+    `;
+  }
+
+  function bindPinnedTipsStrip(container, mod) {
+    container.querySelectorAll('[data-pinned-go-kb]').forEach(btn => {
+      btn.addEventListener('click', () => navigateTo(btn.dataset.pinnedGoKb || mod, 'kb'));
+    });
+    container.querySelectorAll('[data-pinned-quick-add]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (typeof openQuickNoteModal === 'function') {
+          openQuickNoteModal({ mode: 'tip', mod: btn.dataset.pinnedQuickAdd || mod });
+        }
+      });
+    });
+    container.querySelectorAll('[data-pinned-jump-card]').forEach(row => {
+      row.addEventListener('click', () => {
+        const targetMod = row.dataset.pinnedJumpMod || mod;
+        const targetKbId = row.dataset.pinnedJumpCard;
+        navigateTo(targetMod, 'kb');
+        setTimeout(() => {
+          const el = document.querySelector(`.kb-card[data-kb-id="${targetKbId}"]`);
+          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 30);
+      });
+    });
+  }
+
+  let kbMergeState = { active: false, mod: null, selected: new Set() };
+
+  function resetKbMergeState() {
+    kbMergeState.active = false;
+    kbMergeState.mod = null;
+    kbMergeState.selected.clear();
+  }
+
+  function renderKbView(data, mod, q) {
+    if (kbMergeState.active && kbMergeState.mod !== mod) {
+      resetKbMergeState();
+    }
+    const filter = getKbFilter(mod);
+    const tipsCard = typeof getTipsCard === 'function' ? getTipsCard(data, mod) : null;
+    const allTips = (tipsCard && Array.isArray(tipsCard.items))
+      ? tipsCard.items.filter(it => it && typeof it === 'object' && it.id && it.text)
+      : [];
+    const allCards = (data.knowledge || []).filter(kb => kb && kb.module === mod && kb.type !== 'tips');
+
+    // Collect distinct tags across tips & KB cards in this module
+    const tagSet = new Set();
+    allTips.forEach(t => { if (t.tag) tagSet.add(t.tag); });
+    allCards.forEach(c => { if (Array.isArray(c.tags)) c.tags.forEach(t => { if (t) tagSet.add(t); }); });
+    const allTags = Array.from(tagSet);
+    if (filter.tag !== 'all' && !tagSet.has(filter.tag)) filter.tag = 'all';
+
+    // Filter & sort tips (pinned floated to top)
+    const filteredTips = allTips.filter(t => {
+      if (filter.pinnedOnly && !t.pinned) return false;
+      if (filter.tag !== 'all' && t.tag !== filter.tag) return false;
+      if (q) {
+        const hay = `${t.text || ''} ${t.tag || ''} ${t.source || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    }).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+
+    // Filter & sort topic/knowledge cards (pinned/bookmarked first)
+    const kbMem = data.kbMemory || {};
+    const filteredCards = allCards.filter(kb => {
+      const kMem = kbMem[kb.id] || {};
+      if (filter.pinnedOnly && !kb.pinned && !kMem.bookmarked) return false;
+      if (filter.tag !== 'all' && !(Array.isArray(kb.tags) && kb.tags.includes(filter.tag))) return false;
+      if (q && !JSON.stringify(kb).toLowerCase().includes(q)) return false;
+      return true;
+    }).sort((a, b) => {
+      const sa = (a.pinned ? 2 : 0) + (kbMem[a.id] && kbMem[a.id].bookmarked ? 1 : 0);
+      const sb = (b.pinned ? 2 : 0) + (kbMem[b.id] && kbMem[b.id].bookmarked ? 1 : 0);
+      return sb - sa;
+    });
+
+    const toolbarHtml = `
+      <div class="kb-toolbar-bar">
+        <div class="kb-toolbar-top">
+          <div class="kb-toolbar-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-kb-add-tip">+ 💡 记一条便签</button>
+            <button type="button" class="btn btn-accent-soft btn-sm" id="btn-kb-add-card">+ 📝 新建专题卡</button>
+            <button type="button" class="btn btn-sm" id="btn-kb-export-md">⬇️ 导出本科笔记 (.md)</button>
+            <button type="button" class="mode-pill ${filter.pinnedOnly ? 'active' : ''}" id="btn-kb-pinned-only">📌 仅看置顶/收藏</button>
+          </div>
+          ${(filter.tag !== 'all' || filter.pinnedOnly || q) ? '<button type="button" class="btn btn-sm" id="btn-kb-reset-filters">重置筛选</button>' : ''}
+        </div>
+        ${allTags.length ? `
+          <div class="kb-tag-pills">
+            <button type="button" class="kb-tag-pill ${filter.tag === 'all' ? 'active' : ''}" data-kb-tag="all">全部标签</button>
+            ${allTags.map(t => `<button type="button" class="kb-tag-pill ${filter.tag === t ? 'active' : ''}" data-kb-tag="${escapeHtml(t)}"># ${escapeHtml(t)}</button>`).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+
+    const tipsIdLabel = typeof kbTipsId === 'function' ? kbTipsId(mod) : ('KB-' + (MODULE_PREFIX[mod] || 'W') + '-TIPS');
+    if (kbMergeState.active && filteredTips.length < 2) {
+      resetKbMergeState();
+    }
+    const visibleTipIdSet = new Set(filteredTips.map(t => t.id));
+    if (kbMergeState.active) {
+      Array.from(kbMergeState.selected).forEach(id => {
+        if (!visibleTipIdSet.has(id)) kbMergeState.selected.delete(id);
+      });
+    }
+    const inMergeMode = kbMergeState.active && kbMergeState.mod === mod;
+    const selectedCount = inMergeMode ? kbMergeState.selected.size : 0;
+
+    const tipsRowsHtml = filteredTips.length
+      ? filteredTips.map(t => {
+          const tipIcon = t.pinned ? '📌 ' : (t.tone === 'muted' ? '⚠️ ' : '💡 ');
+          const tipHtml = typeof formatTipBody === 'function' ? formatTipBody(t.text, tipIcon) : `${tipIcon}${formatRich(t.text)}`;
+          const isSel = inMergeMode && kbMergeState.selected.has(t.id);
+          return `
+          <div class="kb-tip-row ${t.pinned ? 'is-pinned' : ''} ${t.tone === 'muted' ? 'is-muted' : ''} ${inMergeMode ? 'is-selectable' : ''} ${isSel ? 'is-selected' : ''}" data-tip-id="${escapeHtml(t.id)}">
+            ${inMergeMode ? `<label class="kb-tip-select-wrap" title="勾选参与合并"><input type="checkbox" class="kb-tip-select-cb" data-tip-select="${escapeHtml(t.id)}" ${isSel ? 'checked' : ''}></label>` : ''}
+            <div class="kb-tip-main">
+              <div class="kb-tip-text">${tipHtml}</div>
+              ${(t.tag || t.source || t.updatedAt) ? `
+                <div class="kb-tip-meta">
+                  ${t.tag ? `<button type="button" class="compact-tag-pill" style="cursor:pointer;" data-kb-tag-chip="${escapeHtml(t.tag)}"># ${escapeHtml(t.tag)}</button>` : ''}
+                  ${t.source ? `<span class="kb-source-pill">来源：${escapeHtml(t.source)}</span>` : ''}
+                  ${t.updatedAt ? `<span>${escapeHtml(String(t.updatedAt).slice(0, 10))}</span>` : ''}
+                </div>
+              ` : ''}
+            </div>
+            ${inMergeMode ? '' : `
+              <div class="kb-tip-actions">
+                <button type="button" class="card-icon-btn ${t.pinned ? 'is-active' : ''}" data-tip-pin="${escapeHtml(t.id)}" title="${t.pinned ? '取消考前置顶' : '考前置顶到锦囊'}">📌</button>
+                <button type="button" class="card-icon-btn" data-tip-edit="${escapeHtml(t.id)}" title="编辑此条便签">✏️</button>
+                <button type="button" class="card-icon-btn" data-tip-promote="${escapeHtml(t.id)}" title="升级为专题笔记卡">⬆️</button>
+                <button type="button" class="card-icon-btn btn-danger-ghost" data-tip-del="${escapeHtml(t.id)}" title="删除此条便签">🗑️</button>
+              </div>
+            `}
+          </div>
+        `;
+        }).join('')
+      : `<div style="font-size:12.5px;color:var(--ink-faint);padding:4px 2px;">${allTips.length ? '当前筛选条件下无匹配便签（点击上方「全部标签」或关闭「仅看置顶」查看全部）。' : '支持 ==高亮表达==、~~避坑错例~~、`高分词块`、**加粗**；也可用右上角「💡 笔记」或 Alt+N 在任意页面随时记录。'}</div>`;
+
+    const tipsBarHtml = inMergeMode
+      ? `
+        <div class="kb-merge-bar" id="kb-merge-bar">
+          <span class="kb-merge-hint">☑️ 多选合并模式：已勾选 <strong id="kb-merge-count">${selectedCount}</strong> 条（点击便签自由勾选，按列表顺序合并）</span>
+          <div class="kb-merge-actions">
+            <button type="button" class="btn btn-sm" id="btn-kb-merge-select-all">全选当前 (${filteredTips.length})</button>
+            <button type="button" class="btn btn-sm" id="btn-kb-merge-clear">清空</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-kb-merge-confirm" ${selectedCount < 2 ? 'disabled' : ''}>🔗 合并已选 (${selectedCount})</button>
+            <button type="button" class="btn btn-sm" id="btn-kb-merge-cancel">取消</button>
+          </div>
+        </div>
+      `
+      : `
+        <div class="kb-tip-inline-add">
+          <input type="text" class="kb-inline-input" id="kb-inline-tip-input" placeholder="3 秒记一条本科小技巧或避坑点，按 Enter 秒存...">
+          <label class="qn-check-label" title="置顶到考前锦囊">
+            <input type="checkbox" id="kb-inline-tip-pin">
+            <span>📌 置顶</span>
+          </label>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-kb-inline-tip-save">存入</button>
+        </div>
+      `;
+
+    const tipsStreamHtml = `
+      <section class="kb-tips-card" id="kb-tips-stream">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:15px;color:var(--ink);">💡 本科随手技巧流</strong>
+            <span class="kb-source-pill">${escapeHtml(tipsIdLabel)} · ${filteredTips.length}${filteredTips.length !== allTips.length ? ` / ${allTips.length}` : ''} 条</span>
+            ${filteredTips.length >= 2 && !inMergeMode ? `<button type="button" class="btn btn-sm" id="btn-kb-enter-merge" style="padding:2px 9px;font-size:11.5px;" title="自由勾选想要合并的便签，合并为 1 条完整多行便签">☑️ 多选合并</button>` : ''}
+          </div>
+          <span style="font-size:12px;color:var(--ink-faint);">标 📌 置顶后将自动汇聚至首页、模考与刷题考前锦囊</span>
+        </div>
+        ${tipsBarHtml}
+        <div class="kb-tips-list">${tipsRowsHtml}</div>
+      </section>
+    `;
+
+    const cardsSectionHtml = filteredCards.length
+      ? `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 12px;">
+          <strong style="font-size:14.5px;color:var(--ink);">📚 专题笔记 & 知识卡片（${filteredCards.length}）</strong>
+        </div>
+        <div class="card-stack">${filteredCards.map(kb => buildKbCard(kb, data)).join('')}</div>
+      `
+      : `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 12px;">
+          <strong style="font-size:14.5px;color:var(--ink);">📚 专题笔记 & 知识卡片（0）</strong>
+        </div>
+        <div class="empty-state" style="padding:26px 18px;">
+          <h3>${allCards.length ? '当前筛选条件下无匹配专题卡' : '本科暂无专题笔记或知识卡片'}</h3>
+          <p>${allCards.length ? '可重置筛选查看本科全部专题卡，或直接新建一张专题笔记卡。' : '点击「+ 📝 新建专题卡」自由记录 Markdown 笔记/法则/表格，或用「📥 导入」粘贴 AI 提炼结果。'}</p>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-empty-kb-card">+ 📝 新建专题笔记卡</button>
+            <button type="button" class="btn btn-sm" id="btn-empty-paste">📥 智能导入</button>
+            <button type="button" class="btn btn-sm" id="btn-empty-prompt-studio">🤖 AI 提示词工坊</button>
+          </div>
+        </div>
+      `;
+
+    return toolbarHtml + tipsStreamHtml + cardsSectionHtml;
+  }
+
+  function bindKbView(container, mod) {
+    const filter = getKbFilter(mod);
+
+    const addTipBtn = document.getElementById('btn-kb-add-tip');
+    if (addTipBtn) addTipBtn.addEventListener('click', () => {
+      if (typeof openQuickNoteModal === 'function') openQuickNoteModal({ mode: 'tip', mod });
+    });
+
+    const addCardBtn = document.getElementById('btn-kb-add-card');
+    if (addCardBtn) addCardBtn.addEventListener('click', () => {
+      if (typeof openQuickNoteModal === 'function') openQuickNoteModal({ mode: 'card', mod });
+    });
+
+    const emptyCardBtn = document.getElementById('btn-empty-kb-card');
+    if (emptyCardBtn) emptyCardBtn.addEventListener('click', () => {
+      if (typeof openQuickNoteModal === 'function') openQuickNoteModal({ mode: 'card', mod });
+    });
+
+    const exportMdBtn = document.getElementById('btn-kb-export-md');
+    if (exportMdBtn) exportMdBtn.addEventListener('click', () => {
+      if (typeof exportModuleNotesMarkdown === 'function') exportModuleNotesMarkdown(getMergedData(), mod);
+    });
+
+    const pinnedOnlyBtn = document.getElementById('btn-kb-pinned-only');
+    if (pinnedOnlyBtn) pinnedOnlyBtn.addEventListener('click', () => {
+      filter.pinnedOnly = !filter.pinnedOnly;
+      renderAll();
+    });
+
+    const resetBtn = document.getElementById('btn-kb-reset-filters');
+    if (resetBtn) resetBtn.addEventListener('click', () => {
+      filter.tag = 'all';
+      filter.pinnedOnly = false;
+      const si = document.getElementById('search-input');
+      if (si) si.value = '';
+      renderAll();
+    });
+
+    container.querySelectorAll('[data-kb-tag]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        filter.tag = btn.dataset.kbTag || 'all';
+        renderAll();
+      });
+    });
+
+    container.querySelectorAll('[data-kb-tag-chip]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const t = btn.dataset.kbTagChip;
+        filter.tag = filter.tag === t ? 'all' : t;
+        renderAll();
+      });
+    });
+
+    // Selective multi-checkbox merge mode
+    const enterMergeBtn = document.getElementById('btn-kb-enter-merge');
+    if (enterMergeBtn) {
+      enterMergeBtn.addEventListener('click', () => {
+        kbMergeState.active = true;
+        kbMergeState.mod = mod;
+        kbMergeState.selected.clear();
+        renderAll();
+      });
+    }
+
+    if (kbMergeState.active && kbMergeState.mod === mod) {
+      const syncMergeUi = () => {
+        const cnt = kbMergeState.selected.size;
+        const cntEl = document.getElementById('kb-merge-count');
+        const confirmBtn = document.getElementById('btn-kb-merge-confirm');
+        if (cntEl) cntEl.textContent = String(cnt);
+        if (confirmBtn) {
+          confirmBtn.disabled = cnt < 2;
+          confirmBtn.textContent = `🔗 合并已选 (${cnt})`;
+        }
+      };
+
+      const toggleRowSelection = (tipId, rowEl, cbEl, forceVal) => {
+        if (!tipId) return;
+        const next = typeof forceVal === 'boolean' ? forceVal : !kbMergeState.selected.has(tipId);
+        if (next) kbMergeState.selected.add(tipId);
+        else kbMergeState.selected.delete(tipId);
+        if (rowEl) rowEl.classList.toggle('is-selected', next);
+        if (cbEl) cbEl.checked = next;
+        syncMergeUi();
+      };
+
+      container.querySelectorAll('#kb-tips-stream .kb-tip-row[data-tip-id]').forEach(row => {
+        const tid = row.dataset.tipId;
+        const cb = row.querySelector('[data-tip-select]');
+        if (cb) {
+          cb.addEventListener('change', e => {
+            e.stopPropagation();
+            toggleRowSelection(tid, row, cb, cb.checked);
+          });
+        }
+        row.addEventListener('click', e => {
+          if (e.target.closest('button') || e.target.closest('input') || e.target.closest('label')) return;
+          toggleRowSelection(tid, row, cb);
+        });
+      });
+
+      const selAllBtn = document.getElementById('btn-kb-merge-select-all');
+      if (selAllBtn) {
+        selAllBtn.addEventListener('click', () => {
+          container.querySelectorAll('#kb-tips-stream .kb-tip-row[data-tip-id]').forEach(row => {
+            const tid = row.dataset.tipId;
+            const cb = row.querySelector('[data-tip-select]');
+            toggleRowSelection(tid, row, cb, true);
+          });
+        });
+      }
+
+      const clearSelBtn = document.getElementById('btn-kb-merge-clear');
+      if (clearSelBtn) {
+        clearSelBtn.addEventListener('click', () => {
+          container.querySelectorAll('#kb-tips-stream .kb-tip-row[data-tip-id]').forEach(row => {
+            const tid = row.dataset.tipId;
+            const cb = row.querySelector('[data-tip-select]');
+            toggleRowSelection(tid, row, cb, false);
+          });
+        });
+      }
+
+      const cancelMergeBtn = document.getElementById('btn-kb-merge-cancel');
+      if (cancelMergeBtn) {
+        cancelMergeBtn.addEventListener('click', () => {
+          resetKbMergeState();
+          renderAll();
+        });
+      }
+
+      const confirmMergeBtn = document.getElementById('btn-kb-merge-confirm');
+      if (confirmMergeBtn) {
+        confirmMergeBtn.addEventListener('click', () => {
+          const orderedSelected = Array.from(container.querySelectorAll('#kb-tips-stream .kb-tip-row[data-tip-id]'))
+            .map(el => el.dataset.tipId)
+            .filter(id => id && kbMergeState.selected.has(id));
+          if (orderedSelected.length < 2) {
+            showToast('请至少勾选 2 条便签再合并');
+            return;
+          }
+          if (!window.confirm(`确认将勾选的 ${orderedSelected.length} 条便签按当前顺序合并为 1 条完整多行便签吗？（原标签与置顶状态保留）`)) return;
+          if (typeof mergeQuickTips === 'function') {
+            const res = mergeQuickTips(mod, orderedSelected);
+            if (res) {
+              resetKbMergeState();
+              renderAll();
+              showToast(`已将选中的 ${res.count} 条便签合并为 1 条完整便签！`);
+            }
+          }
+        });
+      }
+    }
+
+    // Inline 3-second Quick Tip capture bar
+    const inlineInput = document.getElementById('kb-inline-tip-input');
+    const inlinePin = document.getElementById('kb-inline-tip-pin');
+    const inlineSave = document.getElementById('btn-kb-inline-tip-save');
+    const submitInlineTip = () => {
+      if (!inlineInput) return;
+      const raw = inlineInput.value.trim();
+      if (!raw) { showToast('请输入一条小技巧或避坑点'); inlineInput.focus(); return; }
+      const text = typeof sanitizeTerms === 'function' ? sanitizeTerms(raw) : raw;
+      const pinned = Boolean(inlinePin && inlinePin.checked);
+      const tag = filter.tag !== 'all' ? filter.tag : '';
+      if (typeof upsertQuickTip === 'function') {
+        upsertQuickTip(mod, { text, pinned, tag, tone: 'good' });
+      }
+      renderAll();
+      showToast(pinned ? '已存入并置顶到本科考前锦囊！' : '已秒存到本科随手技巧流！');
+      setTimeout(() => {
+        const nextInp = document.getElementById('kb-inline-tip-input');
+        if (nextInp) nextInp.focus();
+      }, 20);
+    };
+    if (inlineSave) inlineSave.addEventListener('click', submitInlineTip);
+    if (inlineInput) {
+      inlineInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault();
+          submitInlineTip();
+        }
+      });
+    }
+
+    // Tip row actions: pin / edit / promote / delete
+    container.querySelectorAll('[data-tip-pin]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const res = typeof toggleTipPin === 'function' ? toggleTipPin(mod, btn.dataset.tipPin) : null;
+        renderAll();
+        if (res) showToast(res.pinned ? '已置顶至考前锦囊' : '已取消置顶');
+      });
+    });
+    container.querySelectorAll('[data-tip-edit]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (typeof openQuickNoteModal === 'function') {
+          openQuickNoteModal({ mode: 'tip', mod, editTipId: btn.dataset.tipEdit });
+        }
+      });
+    });
+    container.querySelectorAll('[data-tip-promote]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (typeof promoteTipToNoteCard === 'function') {
+          promoteTipToNoteCard(mod, btn.dataset.tipPromote);
+        }
+      });
+    });
+    container.querySelectorAll('[data-tip-del]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (typeof deleteQuickTip === 'function') {
+          deleteQuickTip(mod, btn.dataset.tipDel);
+          renderAll();
+          showToast('已删除该条便签');
+        }
+      });
+    });
+
+    // KB card actions: pin / edit / delete / bookmark / master
+    container.querySelectorAll('[data-kb-pin]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const res = typeof toggleKbCardPin === 'function' ? toggleKbCardPin(btn.dataset.kbPin) : null;
+        renderAll();
+        if (res) showToast(res.pinned ? `已置顶 ${res.id} 至考前锦囊` : `已取消置顶 ${res.id}`);
+      });
+    });
+    container.querySelectorAll('[data-kb-edit]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (typeof openQuickNoteModal === 'function') {
+          openQuickNoteModal({ mode: 'card', mod, editCardId: btn.dataset.kbEdit });
+        }
+      });
+    });
+    container.querySelectorAll('[data-kb-delete]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.kbDelete;
+        if (!window.confirm(`确认删除知识卡片 ${id} 吗？（导出最新 HTML 后将永久固化删除）`)) return;
+        if (typeof deleteKbCard === 'function') deleteKbCard(id);
+        renderAll();
+        showToast(`已删除知识卡片 ${id}`);
+      });
+    });
+    container.querySelectorAll('[data-kb-bookmark]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.kbBookmark;
+        const cur = (getMergedData().kbMemory && getMergedData().kbMemory[id]) || {};
+        updateKbMemory(id, { bookmarked: !cur.bookmarked });
+        renderAll();
+      });
+    });
+    container.querySelectorAll('[data-kb-master]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.kbMaster;
+        const cur = (getMergedData().kbMemory && getMergedData().kbMemory[id]) || {};
+        updateKbMemory(id, { mastered: !cur.mastered, _incReview: true });
+        renderAll();
+      });
+    });
+
+    const epBtn = document.getElementById('btn-empty-paste');
+    if (epBtn) epBtn.addEventListener('click', () => { if (typeof openPasteModal === 'function') openPasteModal(); });
+    const epsBtn = document.getElementById('btn-empty-prompt-studio');
+    if (epsBtn) epsBtn.addEventListener('click', () => { if (typeof openPromptStudioModal === 'function') openPromptStudioModal(mod); });
   }
 
   function bindReadingAnatomyInteractions(container) {
@@ -1092,24 +1693,29 @@
     }
 
     if (currentView === 'train') {
+      const pinnedStripHtml = buildPinnedTipsStripHtml(data, currentModule);
       if (currentModule === 'listening') {
-        container.innerHTML = cpStripHtml + renderListeningTrainer(data);
+        container.innerHTML = cpStripHtml + pinnedStripHtml + renderListeningTrainer(data);
         bindModuleCheckpointStrip(currentModule);
+        bindPinnedTipsStrip(container, currentModule);
         bindListeningTrainer(container, data);
       } else if (currentModule === 'reading') {
-        container.innerHTML = cpStripHtml + renderReadingTrainer(data);
+        container.innerHTML = cpStripHtml + pinnedStripHtml + renderReadingTrainer(data);
         bindModuleCheckpointStrip(currentModule);
+        bindPinnedTipsStrip(container, currentModule);
         bindReadingTrainer(container, data);
         bindReadingAnatomyInteractions(container);
         bindCommonMasteryButtons(container, data);
       } else if (currentModule === 'writing') {
-        container.innerHTML = cpStripHtml + renderWritingTrainer(data);
+        container.innerHTML = cpStripHtml + pinnedStripHtml + renderWritingTrainer(data);
         bindModuleCheckpointStrip(currentModule);
+        bindPinnedTipsStrip(container, currentModule);
         bindWritingTrainer(container, data);
         bindCommonMasteryButtons(container, data);
       } else if (currentModule === 'speaking') {
-        container.innerHTML = cpStripHtml + renderSpeakingTrainer(data);
+        container.innerHTML = cpStripHtml + pinnedStripHtml + renderSpeakingTrainer(data);
         bindModuleCheckpointStrip(currentModule);
+        bindPinnedTipsStrip(container, currentModule);
         bindSpeakingTrainer(container, data);
       }
       return;
@@ -1121,46 +1727,9 @@
     const tagFilter = tagSel ? tagSel.value : 'all';
 
     if (isKbOnly) {
-      const filteredKb = data.knowledge.filter(kb => {
-        if (kb.module !== currentModule) return false;
-        if (q && !JSON.stringify(kb).toLowerCase().includes(q)) return false;
-        return true;
-      });
-      if (filteredKb.length) {
-        container.innerHTML = cpStripHtml + `<div class="card-stack">${filteredKb.map(kb => buildKbCard(kb, data)).join('')}</div>`;
-      } else {
-        container.innerHTML = cpStripHtml + `
-          <div class="empty-state">
-            <h3>该模块暂无知识库专题</h3>
-            <p>可点击侧栏「+ 粘贴 / 导入内容」直接粘贴 Markdown 表格或 AI JSON 生成知识库卡片。</p>
-            <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-              <button type="button" class="btn btn-primary btn-sm" id="btn-empty-paste">+ 粘贴 / 导入内容</button>
-              <button type="button" class="btn btn-sm" id="btn-empty-prompt-studio">🤖 AI 提示词工坊</button>
-            </div>
-          </div>
-        `;
-      }
+      container.innerHTML = cpStripHtml + renderKbView(data, currentModule, q);
       bindModuleCheckpointStrip(currentModule);
-      const epBtn = document.getElementById('btn-empty-paste');
-      if (epBtn) epBtn.addEventListener('click', () => { if (typeof openPasteModal === 'function') openPasteModal(); });
-      const epsBtn = document.getElementById('btn-empty-prompt-studio');
-      if (epsBtn) epsBtn.addEventListener('click', () => { if (typeof openPromptStudioModal === 'function') openPromptStudioModal(currentModule); });
-      container.querySelectorAll('[data-kb-bookmark]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const id = btn.dataset.kbBookmark;
-          const cur = (getMergedData().kbMemory && getMergedData().kbMemory[id]) || {};
-          updateKbMemory(id, { bookmarked: !cur.bookmarked });
-          renderAll();
-        });
-      });
-      container.querySelectorAll('[data-kb-master]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const id = btn.dataset.kbMaster;
-          const cur = (getMergedData().kbMemory && getMergedData().kbMemory[id]) || {};
-          updateKbMemory(id, { mastered: !cur.mastered, _incReview: true });
-          renderAll();
-        });
-      });
+      bindKbView(container, currentModule);
       return;
     }
 
@@ -1210,8 +1779,10 @@
       `;
     }
 
-    container.innerHTML = cpStripHtml + html;
+    const pinnedStripHtml = buildPinnedTipsStripHtml(data, currentModule);
+    container.innerHTML = cpStripHtml + pinnedStripHtml + html;
     bindModuleCheckpointStrip(currentModule);
+    bindPinnedTipsStrip(container, currentModule);
 
     const filterAttBtn = document.getElementById('btn-filter-attempted');
     if (filterAttBtn && statusSel) {
@@ -1246,6 +1817,20 @@
       btn.addEventListener('click', e => {
         e.stopPropagation();
         openExamSession(btn.dataset.examNoteMod, 'single', btn.dataset.examNoteId);
+      });
+    });
+
+    // Note Card Quick Review Tip Hook (💡 记心得)
+    container.querySelectorAll('[data-quick-tip-src]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        if (typeof openQuickNoteModal === 'function') {
+          openQuickNoteModal({
+            mode: 'tip',
+            mod: btn.dataset.quickTipMod || currentModule,
+            source: btn.dataset.quickTipSrc || ''
+          });
+        }
       });
     });
 

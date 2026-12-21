@@ -66,6 +66,43 @@
   ],
   "knowledge": [
     {
+      "id": "KB-L-TIPS",
+      "module": "listening",
+      "title": "💡 随手技巧流",
+      "subtitle": "刷题随手记下的听力高频提分技巧与排雷提醒 · 置顶条同步至考前锦囊",
+      "type": "tips",
+      "updatedAt": "2026-12-21T08:00:00Z",
+      "items": [
+        {
+          "id": "tip_l_01",
+          "text": "听到 `originally / used to / actually / wait a second` 立刻划掉前值，锁定 ==转折后的最终修正答案==，拒绝 ~~先入为主秒写干扰项~~。",
+          "tone": "good",
+          "tag": "干扰项/转折",
+          "source": "L-001",
+          "pinned": true,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        },
+        {
+          "id": "tip_l_02",
+          "text": "审题预判空格词性时，若空前无 `a/an/the` 且语法指向可数泛指，优先警惕 ==复数尾音 `-s`==（连读时常被吞音，用语法一致性兜底）。",
+          "tone": "good",
+          "tag": "审题预判",
+          "source": "L-001",
+          "pinned": true,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        },
+        {
+          "id": "tip_l_03",
+          "text": "填完检查必扫双写与静音字母：忌 ~~accomodation~~ / ~~Febuary~~ / ~~labratory~~，牢记 `accommodation` **双 c 双 m**、`questionnaire` **双 n + `-aire`**。",
+          "tone": "muted",
+          "tag": "单复数拼写",
+          "source": "听力错拼复盘",
+          "pinned": false,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        }
+      ]
+    },
+    {
       "id": "KB-L-01",
       "module": "listening",
       "title": "听力高频拼写强化雷达",
@@ -127,6 +164,22 @@
           "Part 2/4 设施维护"
         ]
       ]
+    },
+    {
+      "id": "KB-L-02",
+      "module": "listening",
+      "title": "Part 1 & Part 4 失分避坑总复盘",
+      "subtitle": "把「听懂却拿不到分」的 3 类高频隐形失分彻底堵死",
+      "type": "note",
+      "pinned": true,
+      "tags": [
+        "审题预判",
+        "干扰项/转折",
+        "单复数拼写"
+      ],
+      "source": "L-001 专题复盘",
+      "updatedAt": "2026-12-21T08:00:00Z",
+      "body": "### 1. 读题 20 秒黄金动作（先定词性再听音）\n- 先圈出题干字数上限（如 `ONE WORD ONLY`），再给每个空标出**词性 + 单复数 + 逻辑限定**。\n- Part 4 讲座结构紧跟 ==小标题与并列逻辑词==（`firstly / another factor / however`），切忌盯着上一空发呆导致漏听后续 3 题。\n\n### 2. 三大高频干扰项信号\n- **自我修正（Self-correction）**：听到 `sorry, I meant...` / `oh wait, it changed to...` 时，前者几乎 100% 是 ~~诱饵干扰项~~。\n- **时间/状态对比**：问「现在/计划」时，排除 `used to / last year / temporarily closed` 描述的旧信息。\n- **同音近音混淆**：区分 `15 / 50`（重音位置）、`B / P / V` 及字母 `G / J`、`M / N` 的连读报号。\n\n### 3. 交卷前 2 分钟核查清单\n- 逐空复核语法搭配：`a/an` 后不用复数，无冠词可数泛指优先补 ==`-s`==，不可数名词（~~accommodations / equipments~~）严禁加 `s`。\n- 日期、星期、月份、专有名词与邮编全部检查大小写与完整拼写（如 `Wednesday`、`February`）。"
     }
   ],
   "packs": [

@@ -24,18 +24,18 @@ body {
 .sidebar {
   background: var(--sidebar);
   border-right: 1px solid var(--line);
-  padding: 20px 16px 16px;
+  padding: 16px 14px 14px;
   position: sticky;
   top: 0;
   height: 100vh;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 
 .brand {
-  padding: 0 8px 14px;
+  padding: 0 6px 11px;
   border-bottom: 1px solid var(--line);
 }
 .brand-title {
@@ -68,7 +68,7 @@ body {
 .sidebar-collapsible {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
   flex: 1;
 }
 .brand-tag {
@@ -91,14 +91,14 @@ body {
   font-weight: 600;
   letter-spacing: 0.08em;
   color: var(--ink-faint);
-  padding: 0 10px;
-  margin-bottom: 7px;
+  padding: 0 8px;
+  margin-bottom: 5px;
 }
 
 .nav-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .nav-btn {
@@ -107,9 +107,9 @@ body {
   background: transparent;
   color: var(--ink-muted);
   font-family: inherit;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
-  padding: 9px 12px;
+  padding: 8px 11px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   display: flex;
@@ -183,16 +183,16 @@ body {
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  padding: 12px 14px;
+  padding: 10px 12px;
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px 12px;
+  gap: 8px 10px;
 }
 .stat-item { display: flex; flex-direction: column; }
 .stat-num {
-  font-size: 18px;
+  font-size: 16.5px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.2;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
@@ -203,8 +203,8 @@ body {
   margin-top: auto;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding-top: 14px;
+  gap: 6px;
+  padding-top: 10px;
   border-top: 1px solid var(--line);
 }
 
@@ -312,8 +312,8 @@ body {
 
 /* Main Content */
 .main {
-  padding: 34px 44px 76px;
-  max-width: 980px;
+  padding: 28px 36px 72px;
+  max-width: 1020px;
   width: 100%;
   margin: 0 auto;
   min-width: 0;
@@ -322,20 +322,24 @@ body {
 .module-header {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: 14px;
-  margin-bottom: 22px;
-  padding-bottom: 18px;
+  gap: 12px 16px;
+  margin-bottom: 20px;
+  padding-bottom: 16px;
   border-bottom: 1px solid var(--line);
 }
+.module-title-wrap {
+  flex: 1 1 240px;
+  min-width: 0;
+}
 .module-title-wrap h1 {
-  font-size: 24px;
+  font-size: 23px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--ink);
 }
-.module-desc { color: var(--ink-muted); font-size: 13.5px; margin-top: 5px; }
+.module-desc { color: var(--ink-muted); font-size: 13px; margin-top: 4px; }
 .updated-label { font-size: 12px; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
 
 /* Sub-tabs & Modes */

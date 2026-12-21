@@ -146,7 +146,7 @@
     let best = null;
     const incId = String(incoming.id || '').trim();
     const kbBody = k => {
-      const bits = [k.title || '', k.subtitle || ''];
+      const bits = [k.title || '', k.subtitle || '', k.body || ''];
       if (Array.isArray(k.headers)) bits.push(k.headers.join(' '));
       if (Array.isArray(k.rows)) bits.push(k.rows.slice(0, 6).map(r => (Array.isArray(r) ? r.join(' ') : '')).join(' '));
       if (Array.isArray(k.items)) bits.push(k.items.slice(0, 6).map(it => (typeof it === 'object' ? it.text : it) || '').join(' '));
@@ -156,6 +156,7 @@
 
     (existingKbs || []).forEach(ex => {
       if (!ex) return;
+      if (ex.type === 'tips' && incoming.type !== 'tips') return;
       if (incId && ex.id === incId) {
         best = { existing: ex, score: 1.0, pct: 100, reason: `知识库 ID ${incId} 完全相同` };
         return;
@@ -166,6 +167,25 @@
       const score = Math.max(bSim, tSim >= 0.82 ? tSim : 0);
       if (score >= 0.55 && (!best || score > best.score)) {
         best = { existing: ex, score, pct: Math.min(100, Math.round(score * 100)), reason: tSim >= 0.8 ? '专题标题相似' : '知识库内容相似' };
+      }
+    });
+    return best;
+  }
+
+  function findBestTipDuplicate(incomingText, existingTips) {
+    const incNorm = normalizeSimText(incomingText);
+    if (!incNorm) return null;
+    let best = null;
+    (existingTips || []).forEach(ex => {
+      if (!ex || !ex.text) return;
+      const exNorm = normalizeSimText(ex.text);
+      if (incNorm === exNorm) {
+        best = { existing: ex, score: 1.0, pct: 100, reason: '随手技巧流已存在相同便签' };
+        return;
+      }
+      const sim = computeTextSimilarity(incomingText, ex.text);
+      if (sim >= 0.78 && (!best || sim > best.score)) {
+        best = { existing: ex, score: sim, pct: Math.min(100, Math.round(sim * 100)), reason: '随手技巧流已有高度相似便签' };
       }
     });
     return best;
@@ -412,7 +432,7 @@
   function isFeedbackPayload(obj) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
     if (obj.readingAnatomy || obj.listeningCard || obj.speakingCard || obj.writingVersions) return false;
-    if (obj.type === 'table' || obj.type === 'rules' || Array.isArray(obj.items)) return false;
+    if (obj.type === 'table' || obj.type === 'rules' || obj.type === 'note' || obj.type === 'tips' || typeof obj.body === 'string' || Array.isArray(obj.items)) return false;
     const hasCriteria = ['fc', 'lr', 'gra', 'pr', 'tr', 'ta', 'cc'].some(k => obj[k] !== undefined || (obj.scores && obj.scores[k] !== undefined));
     const hasFbKeys = Boolean(obj.summary || obj.improvements || obj.strengths || obj.examinerFeedback);
     return hasCriteria || (hasFbKeys && !obj.prompt && !obj.title);
@@ -689,6 +709,55 @@
     return { note: n, embeddedFeedback, repairs };
   }
 
+  function tryParseBulletListTips(raw, fallbackMod) {
+    const rawLines = String(raw || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    if (!rawLines.length) return [];
+    // Never steal Markdown tables
+    if (rawLines.some(l => /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?$/.test(l))) return [];
+
+    const bulletRe = /^(?:[-*•]\s+|\d+[.)、]\s+)(.+)$/;
+    const contentLines = rawLines.filter(l => !/^#{1,4}\s+/.test(l));
+    if (!contentLines.length) return [];
+
+    const matched = contentLines.filter(l => bulletRe.test(l));
+    if (!matched.length) return [];
+    if (contentLines.length === 1 && matched.length !== 1) return [];
+    if (contentLines.length > 1 && matched.length / contentLines.length < 0.6) return [];
+
+    // Do not hijack pure CSV/TSV word lists like "- accommodation, 住宿"
+    const looksLikeCsv = matched.every(l => {
+      const inner = l.replace(/^(?:[-*•]\s+|\d+[.)、]\s+)/, '').trim();
+      return inner.includes('\t') || /^[A-Za-z][A-Za-z0-9\s'’\/-]{1,42}\s*,\s*\S+/.test(inner);
+    });
+    if (looksLikeCsv) return [];
+
+    const tips = [];
+    matched.forEach(line => {
+      let body = sanitizeTerms(line.replace(/^(?:[-*•]\s+|\d+[.)、]\s+)/, '').trim());
+      if (!body) return;
+      let pinned = false;
+      let tone = 'good';
+      if (/^📌\s*/.test(body)) {
+        pinned = true;
+        body = body.replace(/^📌\s*/, '').trim();
+      }
+      if (/^(?:\[!\]|［!］|⚠️?)\s*/.test(body)) {
+        tone = 'muted';
+        body = body.replace(/^(?:\[!\]|［!］|⚠️?)\s*/, '').trim();
+      }
+      if (!body) return;
+      tips.push({
+        mod: fallbackMod,
+        text: body,
+        tone,
+        pinned,
+        tag: '',
+        source: '智能导入清单'
+      });
+    });
+    return tips;
+  }
+
   function normalizeIncomingKb(rawKb, fallbackMod, usedKbIds) {
     const repairs = [];
     const k = deepSanitizeTerms(rawKb, repairs);
@@ -698,15 +767,72 @@
       repairs.push(`自动补全 module: "${mod}"`);
     }
     if (!k.type) {
-      k.type = (Array.isArray(k.headers) && Array.isArray(k.rows)) ? 'table' : 'rules';
+      if (Array.isArray(k.headers) && Array.isArray(k.rows)) k.type = 'table';
+      else if (typeof k.body === 'string' && k.body.trim()) k.type = 'note';
+      else if (String(k.id || '').toUpperCase().endsWith('-TIPS')) k.type = 'tips';
+      else if (Array.isArray(k.items) && k.items.length && k.items.some(it => it && typeof it === 'object' && ('pinned' in it || 'tag' in it || 'id' in it))) k.type = 'tips';
+      else k.type = 'rules';
       repairs.push(`自动识别知识库类型: ${k.type}`);
     }
+
+    if (typeof k.tags === 'string') {
+      k.tags = k.tags.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+      repairs.push('自动转换 tags 为数组');
+    } else if (Array.isArray(k.tags)) {
+      k.tags = k.tags.map(s => String(s || '').trim()).filter(Boolean);
+    }
+    if (k.pinned !== undefined) k.pinned = Boolean(k.pinned);
+    if (k.source !== undefined) k.source = String(k.source || '').trim();
+
+    if (k.type === 'tips') {
+      const canonicalTipsId = typeof kbTipsId === 'function'
+        ? kbTipsId(mod)
+        : ('KB-' + (MODULE_PREFIX[mod] || 'W') + '-TIPS');
+      if (k.id !== canonicalTipsId) {
+        k.id = canonicalTipsId;
+        repairs.push(`归并至标准技巧流 ID: ${canonicalTipsId}`);
+      }
+      if (!k.title) k.title = '💡 随手技巧流';
+      const now = getNowIso();
+      const rawItems = Array.isArray(k.items) ? k.items : [];
+      k.items = rawItems.map((it, idx) => {
+        if (typeof it === 'string') {
+          const txt = it.trim();
+          return txt ? { id: `tip_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 5)}`, text: txt, tone: 'good', pinned: false, updatedAt: now } : null;
+        }
+        if (it && typeof it === 'object' && String(it.text || '').trim()) {
+          const out = {
+            id: (typeof it.id === 'string' && it.id.trim()) ? it.id.trim() : `tip_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+            text: String(it.text).trim(),
+            tone: it.tone === 'muted' ? 'muted' : 'good',
+            pinned: Boolean(it.pinned),
+            updatedAt: it.updatedAt || now
+          };
+          if (it.tag && String(it.tag).trim()) out.tag = String(it.tag).trim();
+          if (it.source && String(it.source).trim()) out.source = String(it.source).trim();
+          return out;
+        }
+        return null;
+      }).filter(Boolean);
+      return { kb: k, repairs };
+    }
+
+    if (k.type === 'note') {
+      k.body = String(k.body || '').trim();
+      if (!k.body && Array.isArray(k.items) && k.items.length) {
+        k.body = k.items.map(it => '- ' + (typeof it === 'object' ? (it.text || '') : String(it || ''))).join('\n');
+        repairs.push('从 items 自动补全 note.body');
+      }
+    }
+
     if (!k.id || !String(k.id).trim()) {
       k.id = allocateNextKbId(mod, usedKbIds);
       repairs.push(`自动分配知识库 ID: ${k.id}`);
+    } else {
+      k.id = String(k.id).trim();
     }
     if (!k.title) {
-      k.title = `${mod.toUpperCase()} 核心归纳`;
+      k.title = k.type === 'note' ? `${mod.toUpperCase()} 专题笔记` : `${mod.toUpperCase()} 核心归纳`;
       repairs.push('自动补全专题 title');
     }
     return { kb: k, repairs };
@@ -769,7 +895,7 @@
     return opts;
   }
 
-  function analyzeImportPayload(rawText, mdModeOverride) {
+  function analyzeImportPayload(rawText, mdModeOverride, bulletModeOverride) {
     const raw = String(rawText || '').trim();
     if (!raw) return { ok: false, error: '请先粘贴 JSON、Markdown 表格、CSV 词单或考官评语内容' };
 
@@ -781,12 +907,57 @@
     const today = getTodayIso();
     const usedNoteIds = new Set(data.notes.map(n => n.id));
     const usedKbIds = new Set(data.knowledge.map(k => k.id));
+    (localState.deletedKnowledgeIds || []).forEach(id => usedKbIds.add(id));
+    ((baseData.meta && baseData.meta.deletedKnowledgeIds) || []).forEach(id => usedKbIds.add(id));
+
+    const existingTipsByMod = {};
+    MODULE_ORDER.forEach(m => {
+      const tc = typeof getTipsCard === 'function' ? getTipsCard(data, m) : null;
+      existingTipsByMod[m] = (tc && Array.isArray(tc.items)) ? [...tc.items] : [];
+    });
 
     const items = [];
     const globalRepairs = [];
     let format = '';
     let mdTableInfo = null;
     let uidSeq = 1;
+
+    const pushTipItem = (tipObj, extraRepairs) => {
+      const mod = inferModuleFromObj({ module: tipObj.mod || tipObj.module }, fallbackMod);
+      const text = sanitizeTerms(String(tipObj.text || '').trim());
+      if (!text) return;
+      const cleanTip = {
+        mod,
+        id: (typeof tipObj.id === 'string' && tipObj.id.trim()) ? tipObj.id.trim() : '',
+        text,
+        tone: tipObj.tone === 'muted' ? 'muted' : 'good',
+        tag: sanitizeTerms(String(tipObj.tag || '').trim()),
+        source: sanitizeTerms(String(tipObj.source || '').trim()),
+        pinned: Boolean(tipObj.pinned),
+        updatedAt: tipObj.updatedAt || getNowIso()
+      };
+      const pool = existingTipsByMod[mod] || [];
+      const dup = findBestTipDuplicate(cleanTip.text, pool);
+      if (!dup) {
+        pool.push({ id: cleanTip.id || ('pending_' + uidSeq), text: cleanTip.text });
+        existingTipsByMod[mod] = pool;
+      }
+      items.push({
+        uid: 'imp-' + (uidSeq++),
+        kind: 'tip',
+        data: cleanTip,
+        repairs: Array.isArray(extraRepairs) ? extraRepairs : [],
+        duplicate: dup ? {
+          existing: dup.existing,
+          pct: dup.pct,
+          reason: dup.reason,
+          labelExisting: `${typeof kbTipsId === 'function' ? kbTipsId(mod) : ('KB-' + (MODULE_PREFIX[mod] || 'W') + '-TIPS')} 已有便签`,
+          snippetExisting: String(dup.existing.text || '').slice(0, 120),
+          snippetIncoming: cleanTip.text.slice(0, 120)
+        } : null,
+        action: dup ? 'skip' : 'import'
+      });
+    };
 
     const pushNoteItem = rawN => {
       const { note, embeddedFeedback, repairs } = normalizeIncomingNote(rawN, fallbackMod, usedNoteIds, today);
@@ -811,6 +982,12 @@
 
     const pushKbItem = rawK => {
       const { kb, repairs } = normalizeIncomingKb(rawK, fallbackMod, usedKbIds);
+      if (kb.type === 'tips') {
+        (kb.items || []).forEach((t, idx) => {
+          pushTipItem({ ...t, mod: kb.module }, idx === 0 ? repairs : []);
+        });
+        return;
+      }
       const dup = findBestKbDuplicate(kb, data.knowledge);
       items.push({
         uid: 'imp-' + (uidSeq++),
@@ -822,8 +999,8 @@
           pct: dup.pct,
           reason: dup.reason,
           labelExisting: `${dup.existing.id} · ${dup.existing.title}`,
-          snippetExisting: (dup.existing.headers ? dup.existing.headers.join(' | ') : dup.existing.subtitle || dup.existing.title || '').slice(0, 120),
-          snippetIncoming: (kb.headers ? kb.headers.join(' | ') : kb.subtitle || kb.title || '').slice(0, 120)
+          snippetExisting: (dup.existing.headers ? dup.existing.headers.join(' | ') : (dup.existing.body || dup.existing.subtitle || dup.existing.title || '')).slice(0, 120),
+          snippetIncoming: (kb.headers ? kb.headers.join(' | ') : (kb.body || kb.subtitle || kb.title || '')).slice(0, 120)
         } : null,
         action: dup ? 'skip' : 'import'
       });
@@ -894,7 +1071,7 @@
 
         if (isFeedbackPayload(obj)) {
           pushFeedbackItem(normalizeExaminerFeedbackObj(obj, fallbackMod));
-        } else if (obj.type === 'table' || obj.type === 'rules' || (Array.isArray(obj.headers) && Array.isArray(obj.rows))) {
+        } else if (obj.type === 'table' || obj.type === 'rules' || obj.type === 'note' || obj.type === 'tips' || (Array.isArray(obj.headers) && Array.isArray(obj.rows)) || (typeof obj.body === 'string' && obj.body.trim() && !obj.prompt && !obj.writingVersions)) {
           pushKbItem(obj);
         } else if (Array.isArray(obj.items) && obj.items.length && (typeof obj.items[0] === 'object' && obj.items[0] && (obj.items[0].w || Array.isArray(obj.items[0])))) {
           const expanded = typeof expandPack === 'function' ? expandPack(obj) : obj;
@@ -932,9 +1109,11 @@
       }
     }
 
-    // Priority 3: Plain-text / Markdown Examiner Feedback (before CSV so "FC: 7.0, LR: 7.5" isn't misread as CSV vocab)
-    const looksLikeFeedback = /\b(FC|LR|GRA|PR|TR|TA|CC|Overall|Band)\s*[:：=]?\s*\d(?:\.5)?/i.test(raw) ||
-      (/考官|总评|评语|提分建议|流利度|词汇多样性|语法准确/.test(raw) && !raw.includes('\t'));
+    // Priority 3: Plain-text / Markdown Examiner Feedback (before CSV/bullets so "FC: 7.0, LR: 7.5" isn't misread)
+    const hasExplicitScores = /\b(FC|LR|GRA|PR|TR|TA|CC|Overall|Band)\s*[:：=]?\s*\d(?:\.5)?/i.test(raw);
+    const bulletTipsPreview = tryParseBulletListTips(raw, fallbackMod);
+    const looksLikeFeedback = hasExplicitScores ||
+      (/考官|总评|评语|提分建议|流利度|词汇多样性|语法准确/.test(raw) && !raw.includes('\t') && !bulletTipsPreview.length);
     if (!items.length && looksLikeFeedback) {
       const fb = parseExaminerFeedbackText(raw, fallbackMod);
       if (fb) {
@@ -943,7 +1122,39 @@
       }
     }
 
-    // Priority 4: CSV / TSV / Line-separated vocab
+    // Priority 4: Plain Markdown Bullet / Numbered Tips List -> let user decide single vs card vs split (default: single complete tip!)
+    let bulletListInfo = null;
+    let resolvedBulletMode = null;
+    if (!items.length && bulletTipsPreview.length) {
+      bulletListInfo = { count: bulletTipsPreview.length };
+      resolvedBulletMode = bulletModeOverride || (bulletTipsPreview.length > 1 ? 'single-tip' : 'split-tips');
+      if (resolvedBulletMode === 'split-tips') {
+        format = 'Markdown 技巧清单（按行拆分）';
+        bulletTipsPreview.forEach(t => pushTipItem(t));
+      } else if (resolvedBulletMode === 'note-card') {
+        format = 'Markdown 专题笔记卡';
+        const firstLineClean = stripRich(bulletTipsPreview[0].text || '').slice(0, 32) || `${fallbackMod.toUpperCase()} 笔记整理`;
+        pushKbItem({
+          module: fallbackMod,
+          type: 'note',
+          title: firstLineClean,
+          body: sanitizeTerms(raw),
+          source: '智能导入笔记'
+        });
+      } else {
+        format = 'Markdown 完整便签（不拆分）';
+        pushTipItem({
+          mod: fallbackMod,
+          text: sanitizeTerms(raw),
+          tone: 'good',
+          pinned: false,
+          tag: '',
+          source: '智能导入笔记'
+        });
+      }
+    }
+
+    // Priority 5: CSV / TSV / Line-separated vocab
     if (!items.length) {
       const vLines = tryParseVocabLines(raw, fallbackMod);
       if (vLines.length) {
@@ -965,6 +1176,8 @@
       format,
       mdTableInfo,
       mdMode: mdTableInfo ? (mdModeOverride || (mdTableInfo.looksLikeVocab ? 'vocab' : 'kb')) : null,
+      bulletListInfo,
+      bulletMode: resolvedBulletMode,
       globalRepairs,
       items,
       secondConfirmed: false
@@ -983,7 +1196,7 @@
     const riskyDups = dupItems.filter(it => it.action === 'merge' || it.action === 'keep');
     const willWriteCount = cleanItems.length + riskyDups.length;
 
-    const kindBadge = k => ({ note: '📝 笔记', kb: '📚 知识库', vocab: '📦 词条', feedback: '📌 考官评语' }[k] || k);
+    const kindBadge = k => ({ note: '📝 笔记', kb: '📚 知识库', tip: '💡 随手便签', vocab: '📦 词条', feedback: '📌 考官评语' }[k] || k);
 
     const mdToggleHtml = st.mdTableInfo ? `
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">
@@ -991,7 +1204,14 @@
         <button type="button" class="goal-chip ${st.mdMode === 'vocab' ? 'active' : ''}" data-md-mode="vocab">📦 自定义词袋 (${st.mdTableInfo.rows.length} 词)</button>
         <button type="button" class="goal-chip ${st.mdMode === 'kb' ? 'active' : ''}" data-md-mode="kb">📚 知识库表格卡片</button>
       </div>
-    ` : '';
+    ` : (st.bulletListInfo && st.bulletListInfo.count > 1 ? `
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;">
+        <span>多行清单保存方式（由你决定）：</span>
+        <button type="button" class="goal-chip ${st.bulletMode === 'single-tip' ? 'active' : ''}" data-bullet-mode="single-tip">💡 保留为 1 条完整便签</button>
+        <button type="button" class="goal-chip ${st.bulletMode === 'note-card' ? 'active' : ''}" data-bullet-mode="note-card">📝 存为 1 张专题笔记卡</button>
+        <button type="button" class="goal-chip ${st.bulletMode === 'split-tips' ? 'active' : ''}" data-bullet-mode="split-tips">✂️ 按行拆分为 ${st.bulletListInfo.count} 条便签</button>
+      </div>
+    ` : '');
 
     const repairsHtml = allRepairs.length ? `
       <details style="font-size:12px;background:var(--ochre-bg);border:1px solid var(--ochre-border);border-radius:7px;padding:6px 10px;">
@@ -1021,7 +1241,9 @@
           }
           const titleStr = it.kind === 'vocab'
             ? `${it.data.w} — ${it.data.m} (${it.data.mod}/${it.data.tier})`
-            : `${it.data.id} · [${it.data.module}] ${it.data.title}`;
+            : (it.kind === 'tip'
+              ? `[${it.data.mod}] ${it.data.pinned ? '📌 ' : ''}${stripRich(it.data.text).slice(0, 72)}${it.data.tag ? ` (#${it.data.tag})` : ''}`
+              : `${it.data.id} · [${it.data.module}] ${it.data.title}`);
           return `
             <div style="padding:6px 10px;border-radius:7px;background:var(--paper);border:1px solid var(--line-soft);font-size:12.5px;display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <span><strong>${kindBadge(it.kind)}</strong> ${escapeHtml(titleStr)}</span>
@@ -1038,7 +1260,11 @@
         <div style="font-size:12.5px;font-weight:700;color:var(--clay);">⚠️ 检测到 ${dupItems.length} 条疑似重复内容（已默认选「跳过防题目爆炸」，请逐条比对）：</div>
         ${dupItems.map(it => {
           const d = it.duplicate;
-          const incLabel = it.kind === 'vocab' ? `${it.data.w} (${it.data.mod})` : `${it.data.id} · ${it.data.title}`;
+          const incLabel = it.kind === 'vocab'
+            ? `${it.data.w} (${it.data.mod})`
+            : (it.kind === 'tip'
+              ? `[${it.data.mod}] 随手便签`
+              : `${it.data.id} · ${it.data.title}`);
           return `
             <div style="padding:10px 12px;border-radius:8px;background:var(--clay-bg);border:1px solid var(--clay-border);display:flex;flex-direction:column;gap:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:12.5px;">
@@ -1109,6 +1335,15 @@
         }
       });
     });
+    pastePreviewBox.querySelectorAll('[data-bullet-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const res = analyzeImportPayload(st.rawText, null, btn.dataset.bulletMode);
+        if (res.ok) {
+          importPreviewState = res;
+          renderImportPreviewCard();
+        }
+      });
+    });
     pastePreviewBox.querySelectorAll('[data-dup-uid]').forEach(btn => {
       btn.addEventListener('click', () => {
         const target = st.items.find(x => x.uid === btn.dataset.dupUid);
@@ -1146,11 +1381,14 @@
     const data = getMergedData();
     const usedNoteIds = new Set(data.notes.map(n => n.id));
     const usedKbIds = new Set(data.knowledge.map(k => k.id));
+    (localState.deletedKnowledgeIds || []).forEach(id => usedKbIds.add(id));
+    ((baseData.meta && baseData.meta.deletedKnowledgeIds) || []).forEach(id => usedKbIds.add(id));
     const today = getTodayIso();
 
     let addedNotes = 0;
     let mergedNotes = 0;
     let addedKbs = 0;
+    let addedTips = 0;
     let addedVocab = 0;
     let addedFeedbacks = 0;
     let skippedCount = 0;
@@ -1197,11 +1435,26 @@
         } else {
           usedKbIds.add(k.id);
         }
-        localState.addedKnowledge = (localState.addedKnowledge || []).filter(x => x.id !== k.id);
-        localState.addedKnowledge.push(k);
+        if (typeof saveKbCard === 'function') {
+          saveKbCard(k);
+        } else {
+          localState.addedKnowledge = (localState.addedKnowledge || []).filter(x => x.id !== k.id);
+          localState.addedKnowledge.push(k);
+        }
         addedKbs++;
         lastMod = k.module;
         if (!lastView) lastView = 'kb';
+      } else if (it.kind === 'tip') {
+        const t = { ...it.data };
+        if (it.action === 'merge' && it.duplicate && it.duplicate.existing && it.duplicate.existing.id) {
+          t.id = it.duplicate.existing.id;
+        }
+        if (typeof upsertQuickTip === 'function') {
+          upsertQuickTip(t.mod, t);
+          addedTips++;
+          lastMod = t.mod;
+          if (!lastView) lastView = 'kb';
+        }
       } else if (it.kind === 'vocab') {
         const v = it.data;
         const low = v.w.toLowerCase();
@@ -1222,7 +1475,7 @@
       }
     });
 
-    const totalWritten = addedNotes + mergedNotes + addedKbs + addedVocab + addedFeedbacks;
+    const totalWritten = addedNotes + mergedNotes + addedKbs + addedTips + addedVocab + addedFeedbacks;
     if (totalWritten === 0) {
       showToast(`已安全跳过全部 ${skippedCount} 条疑似重复内容，题库未做改动`);
       closePasteModal();
@@ -1245,6 +1498,7 @@
     if (addedNotes) summaryBits.push(`新增笔记 ${addedNotes}`);
     if (mergedNotes) summaryBits.push(`合并旧题 ${mergedNotes}`);
     if (addedKbs) summaryBits.push(`知识库 ${addedKbs}`);
+    if (addedTips) summaryBits.push(`随手便签 ${addedTips}`);
     if (addedVocab) summaryBits.push(`词条 ${addedVocab}`);
     if (addedFeedbacks) summaryBits.push(`考官评语 ${addedFeedbacks}`);
     if (skippedCount) summaryBits.push(`跳过重复 ${skippedCount}`);
@@ -1389,6 +1643,19 @@
         skeleton: '{\n  "packs": [{\n    "module": "writing",\n    "tier": "T2",\n    "items": [{ "w": "curb carbon emissions", "m": "抑制碳排放", "tip": "替代 `decrease`" }]\n  }]\n}',
         inputLabel: '生词列表 / 专题主题（可选）', inputPlaceholder: '输入想整理的主题或生词...', attemptLabel: '',
         userBlock: '【素材 / 主题】：\n{{INPUT}}'
+      },
+      {
+        id: 'tips-notes-extractor', module: 'all', icon: '💡', name: '网课 / 错题提炼技巧卡与随手便签',
+        summary: '将网课讲义、做题复盘或零散技巧提炼为四科随手技巧流（KB-[WSLR]-TIPS）与专题笔记卡（type: "note"）。',
+        scenarios: [
+          { id: 'tips-stream', label: '提炼随手技巧流（KB-X-TIPS）', extraRules: '输出 { "knowledge": [{ "id": "KB-L-TIPS", "module": "listening", "type": "tips", "title": "💡 随手技巧流", "items": [{ "id": "tip_01", "text": "...", "tone": "good", "tag": "审题预判", "pinned": true }] }] }。' },
+          { id: 'topic-note', label: '整理专题笔记卡（type: "note"）', extraRules: '输出 { "knowledge": [{ "module": "reading", "type": "note", "title": "...", "subtitle": "...", "tags": ["..."], "pinned": true, "body": "### 核心步骤\\n- 要点 1..." }] }。' }
+        ],
+        fields: { required: ['knowledge[].module', 'type(tips|note)', 'items[](tips) 或 body(note)'], autoFilled: ['id(KB-X-TIPS / KB-X-NN)', 'updatedAt'], optional: ['tags[]', 'pinned', 'source', 'subtitle'], extensible: '支持 ==高光== / ~~避坑~~ / `词块` / **加粗** 与 ### / - 列表' },
+        rules: '提炼高密度、可考前 10 秒速览的实操技巧与避坑点；高频核心点设 pinned: true，避免空泛鸡汤。',
+        skeleton: '{\n  "knowledge": [\n    {\n      "id": "KB-L-TIPS",\n      "module": "listening",\n      "type": "tips",\n      "title": "💡 随手技巧流",\n      "items": [\n        { "id": "tip_01", "text": "听到 `actually / however` 立刻警惕 ==转折修正==", "tone": "good", "tag": "干扰项/转折", "pinned": true }\n      ]\n    }\n  ]\n}',
+        inputLabel: '网课笔记 / 错题心得 / 备考素材（必填）', inputPlaceholder: '粘贴你的课堂笔记、错题复盘或想提炼的方法论...', attemptLabel: '',
+        userBlock: '【待提炼笔记 / 素材】：\n{{INPUT}}'
       },
       {
         id: 'doc-convert', module: 'all', icon: '🔄', name: '任意文档转 JSON',
@@ -1973,10 +2240,504 @@
   })();
 
   // =========================================================================
-  // 9H. Global Keyboard Shortcuts (Esc, Ctrl+K, /, Trainer Hotkeys) & Boot Init
+  // 9G-2. Dual-Mode Quick Note / Tips & Topic Note Card Modal (#quick-note-modal)
+  // =========================================================================
+  const quickNoteModal = document.getElementById('quick-note-modal');
+  const QN_FALLBACK_PRESET_TAGS = {
+    listening: ['审题预判', '干扰项/转折', '单复数拼写', '同义替换', '地图/多选'],
+    reading: ['定位词', '长难句', 'T/F/NG', '段落配对', '时间分配'],
+    writing: ['Task1图表', 'Task2论点', '高分句型', '中式避坑', '逻辑衔接'],
+    speaking: ['Part1高频', 'Part2串题', 'Part3拓展', '地道词块', '发音流利']
+  };
+  const qnState = { activeMode: 'tip', promoteFrom: null };
+
+  function getQnTagsArray() {
+    const inp = document.getElementById('qn-tags');
+    if (!inp) return [];
+    return inp.value.split(/[,，]/).map(s => s.trim()).filter(Boolean);
+  }
+
+  function setQnTagsArray(arr) {
+    const inp = document.getElementById('qn-tags');
+    if (inp) inp.value = arr.join(', ');
+    syncQnPresetTagActive();
+  }
+
+  function syncQnPresetTagActive() {
+    const curSet = new Set(getQnTagsArray());
+    const box = document.getElementById('qn-preset-tags');
+    if (!box) return;
+    box.querySelectorAll('.qn-preset-chip').forEach(btn => {
+      btn.classList.toggle('active', curSet.has(btn.dataset.qnTag));
+    });
+  }
+
+  function renderQnPresetTags(mod) {
+    const box = document.getElementById('qn-preset-tags');
+    if (!box) return;
+    const pool = (typeof KB_PRESET_TAGS !== 'undefined' && KB_PRESET_TAGS && KB_PRESET_TAGS[mod])
+      ? KB_PRESET_TAGS[mod]
+      : (QN_FALLBACK_PRESET_TAGS[mod] || QN_FALLBACK_PRESET_TAGS.listening);
+    const curSet = new Set(getQnTagsArray());
+    box.innerHTML = pool.map(tag => `
+      <button type="button" class="qn-preset-chip ${curSet.has(tag) ? 'active' : ''}" data-qn-tag="${escapeHtml(tag)}"># ${escapeHtml(tag)}</button>
+    `).join('');
+    box.querySelectorAll('.qn-preset-chip').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const t = btn.dataset.qnTag;
+        const list = getQnTagsArray();
+        const idx = list.indexOf(t);
+        if (idx >= 0) list.splice(idx, 1);
+        else list.push(t);
+        setQnTagsArray(list);
+      });
+    });
+  }
+
+  function updateQnCardTypeHint() {
+    const typeSel = document.getElementById('qn-card-type');
+    const hintEl = document.getElementById('qn-card-body-hint');
+    const bodyEl = document.getElementById('qn-card-body');
+    const t = (typeSel && typeSel.value) || 'note';
+    if (t === 'rules') {
+      if (hintEl) hintEl.textContent = '要点法则清单：每行一条规则；以 [!] 开头的行将自动渲染为避坑警示样式（tone: "muted"）。';
+      if (bodyEl) bodyEl.placeholder = '每行一条要点，例如：\n听到 however / actually 立刻警惕 ==转折修正==\n[!] 避免 ~~accomodation~~ 漏写双 m';
+    } else if (t === 'table') {
+      if (hintEl) hintEl.textContent = '对照表格：每行用 | 分隔列，第 1 行为表头（可写 --- 分隔行），单元格支持 ==高光== / ~~避坑~~ / `词块`。';
+      if (bodyEl) bodyEl.placeholder = '| 常见表达 | Band 8.0 升级 | 避坑提示 |\n| --- | --- | --- |\n| cut down | ==curb / mitigate== | 避开 ~~cut down~~ 口语 |';
+    } else {
+      if (hintEl) hintEl.textContent = '自由多段笔记：支持 ### 小标题、- 列表要点、> 引用、空行分段，以及 ==高光== / ~~避坑~~ / `词块` / **加粗**。';
+      if (bodyEl) bodyEl.placeholder = '### 核心方法\n- 第一步：圈定 ==限定词与否定词==\n- 避坑：切忌 ~~看到原词就秒选~~';
+    }
+  }
+
+  function switchQnMode(mode) {
+    const m = mode === 'card' ? 'card' : 'tip';
+    qnState.activeMode = m;
+    const editModeEl = document.getElementById('qn-edit-mode');
+    if (editModeEl) editModeEl.value = m;
+    const tabTip = document.getElementById('qn-tab-tip');
+    const tabCard = document.getElementById('qn-tab-card');
+    const paneTip = document.getElementById('qn-pane-tip');
+    const paneCard = document.getElementById('qn-pane-card');
+    if (tabTip) {
+      tabTip.classList.toggle('active', m === 'tip');
+      tabTip.setAttribute('aria-selected', m === 'tip' ? 'true' : 'false');
+    }
+    if (tabCard) {
+      tabCard.classList.toggle('active', m === 'card');
+      tabCard.setAttribute('aria-selected', m === 'card' ? 'true' : 'false');
+    }
+    if (paneTip) paneTip.style.display = m === 'tip' ? 'flex' : 'none';
+    if (paneCard) paneCard.style.display = m === 'card' ? 'flex' : 'none';
+  }
+
+  function serializeKbCardBodyForEditor(card) {
+    if (!card) return '';
+    if (card.type === 'rules') {
+      return (Array.isArray(card.items) ? card.items : []).map(it => {
+        const isObj = it && typeof it === 'object';
+        const txt = isObj ? String(it.text || '') : String(it || '');
+        return (isObj && it.tone === 'muted') ? `[!] ${txt}` : txt;
+      }).filter(Boolean).join('\n');
+    }
+    if (card.type === 'table') {
+      const hdrs = Array.isArray(card.headers) ? card.headers : [];
+      const rows = Array.isArray(card.rows) ? card.rows : [];
+      const lines = [];
+      if (hdrs.length) {
+        lines.push('| ' + hdrs.join(' | ') + ' |');
+        lines.push('| ' + hdrs.map(() => '---').join(' | ') + ' |');
+      }
+      rows.forEach(r => {
+        if (Array.isArray(r)) lines.push('| ' + r.join(' | ') + ' |');
+      });
+      return lines.join('\n');
+    }
+    if (typeof card.body === 'string' && card.body.trim()) return card.body;
+    if (Array.isArray(card.items) && card.items.length) {
+      return card.items.map(it => '- ' + (typeof it === 'object' ? (it.text || '') : String(it || ''))).join('\n');
+    }
+    return '';
+  }
+
+  function applyQnRichInsert(kind) {
+    const ta = qnState.activeMode === 'card'
+      ? document.getElementById('qn-card-body')
+      : document.getElementById('qn-tip-text');
+    if (!ta) return;
+    const start = ta.selectionStart || 0;
+    const end = ta.selectionEnd || 0;
+    const val = ta.value || '';
+    const sel = val.slice(start, end);
+
+    let inserted = '';
+    let selOffsetStart = 0;
+    let selOffsetEnd = 0;
+
+    if (kind === 'highlight') {
+      const inner = sel || '高亮表达';
+      inserted = `==${inner}==`;
+      selOffsetStart = 2;
+      selOffsetEnd = 2 + inner.length;
+    } else if (kind === 'muted') {
+      const inner = sel || '避坑错例';
+      inserted = `~~${inner}~~`;
+      selOffsetStart = 2;
+      selOffsetEnd = 2 + inner.length;
+    } else if (kind === 'code') {
+      const inner = sel || '高分词块';
+      inserted = '`' + inner + '`';
+      selOffsetStart = 1;
+      selOffsetEnd = 1 + inner.length;
+    } else if (kind === 'bold') {
+      const inner = sel || '加粗要点';
+      inserted = `**${inner}**`;
+      selOffsetStart = 2;
+      selOffsetEnd = 2 + inner.length;
+    } else if (kind === 'bullet') {
+      if (sel && sel.includes('\n')) {
+        inserted = sel.split('\n').map(l => (l.trim() ? `- ${l.replace(/^[-*•]\s+/, '')}` : l)).join('\n');
+        selOffsetStart = 0;
+        selOffsetEnd = inserted.length;
+      } else {
+        const needsNewline = start > 0 && val[start - 1] !== '\n';
+        const inner = sel || '要点';
+        inserted = (needsNewline ? '\n' : '') + `- ${inner}`;
+        selOffsetStart = (needsNewline ? 1 : 0) + 2;
+        selOffsetEnd = inserted.length;
+      }
+    } else {
+      return;
+    }
+
+    ta.value = val.slice(0, start) + inserted + val.slice(end);
+    ta.focus();
+    try { ta.setSelectionRange(start + selOffsetStart, start + selOffsetEnd); } catch (e) {}
+  }
+
+  function openQuickNoteModal(opts) {
+    if (!quickNoteModal) return;
+    const o = opts || {};
+    const data = getMergedData();
+    const defaultMod = MODULE_ORDER.includes(o.mod)
+      ? o.mod
+      : (MODULE_ORDER.includes(currentModule) ? currentModule : 'listening');
+
+    const titleEl = document.getElementById('qn-modal-title');
+    const editIdEl = document.getElementById('qn-edit-id');
+    const origModEl = document.getElementById('qn-edit-orig-mod');
+    const tabsEl = document.getElementById('qn-mode-tabs');
+    const modSel = document.getElementById('qn-module');
+    const srcEl = document.getElementById('qn-source');
+    const pinEl = document.getElementById('qn-pinned');
+    const tipTextEl = document.getElementById('qn-tip-text');
+    const tipToneEl = document.getElementById('qn-tip-tone');
+    const splitEl = document.getElementById('qn-split-lines');
+    const splitWrapEl = document.getElementById('qn-split-wrap');
+    const cardTitleEl = document.getElementById('qn-card-title');
+    const cardSubEl = document.getElementById('qn-card-subtitle');
+    const cardTypeEl = document.getElementById('qn-card-type');
+    const cardBodyEl = document.getElementById('qn-card-body');
+    const tagsEl = document.getElementById('qn-tags');
+
+    // Reset all fields
+    qnState.promoteFrom = null;
+    if (editIdEl) editIdEl.value = '';
+    if (origModEl) origModEl.value = '';
+    if (modSel) { modSel.value = defaultMod; modSel.disabled = false; }
+    if (srcEl) srcEl.value = o.source || '';
+    if (pinEl) pinEl.checked = Boolean(o.pinned);
+    if (tipTextEl) tipTextEl.value = '';
+    if (tipToneEl) tipToneEl.value = 'good';
+    if (splitEl) splitEl.checked = false;
+    if (splitWrapEl) splitWrapEl.style.display = '';
+    if (cardTitleEl) cardTitleEl.value = '';
+    if (cardSubEl) cardSubEl.value = '';
+    if (cardTypeEl) cardTypeEl.value = 'note';
+    if (cardBodyEl) cardBodyEl.value = '';
+    if (tagsEl) tagsEl.value = '';
+    if (tabsEl) tabsEl.style.display = 'grid';
+
+    let targetMode = o.mode === 'card' ? 'card' : 'tip';
+    let focusTargetId = 'qn-tip-text';
+
+    if (o.editTipId) {
+      const tCard = typeof getTipsCard === 'function' ? getTipsCard(data, defaultMod) : null;
+      const tip = tCard && Array.isArray(tCard.items) ? tCard.items.find(it => it && it.id === o.editTipId) : null;
+      if (tip) {
+        targetMode = 'tip';
+        if (titleEl) titleEl.textContent = '✏️ 编辑随手便签';
+        if (editIdEl) editIdEl.value = tip.id;
+        if (origModEl) origModEl.value = defaultMod;
+        if (tabsEl) tabsEl.style.display = 'none';
+        if (splitWrapEl) splitWrapEl.style.display = 'none';
+        if (tipTextEl) tipTextEl.value = tip.text || '';
+        if (tipToneEl) tipToneEl.value = tip.tone === 'muted' ? 'muted' : 'good';
+        if (srcEl) srcEl.value = tip.source || '';
+        if (pinEl) pinEl.checked = Boolean(tip.pinned);
+        if (tagsEl) tagsEl.value = tip.tag || '';
+        focusTargetId = 'qn-tip-text';
+      }
+    } else if (o.editCardId) {
+      const card = (data.knowledge || []).find(k => k && k.id === o.editCardId);
+      if (card) {
+        targetMode = 'card';
+        if (titleEl) titleEl.textContent = `✏️ 编辑知识卡片 · ${card.id}`;
+        if (editIdEl) editIdEl.value = card.id;
+        if (origModEl) origModEl.value = card.module || defaultMod;
+        if (modSel) modSel.value = card.module || defaultMod;
+        if (tabsEl) tabsEl.style.display = 'none';
+        if (cardTitleEl) cardTitleEl.value = card.title || '';
+        if (cardSubEl) cardSubEl.value = card.subtitle || '';
+        if (cardTypeEl) cardTypeEl.value = ['note', 'rules', 'table'].includes(card.type) ? card.type : 'note';
+        if (cardBodyEl) cardBodyEl.value = serializeKbCardBodyForEditor(card);
+        if (srcEl) srcEl.value = card.source || '';
+        if (pinEl) pinEl.checked = Boolean(card.pinned);
+        if (tagsEl) tagsEl.value = Array.isArray(card.tags) ? card.tags.join(', ') : '';
+        focusTargetId = 'qn-card-body';
+      }
+    } else if (o.promoteTip) {
+      const pt = o.promoteTip;
+      targetMode = 'card';
+      qnState.promoteFrom = { mod: pt.mod || defaultMod, tipId: pt.tipId || pt.id || '' };
+      if (titleEl) titleEl.textContent = '⬆️ 升级便签为专题笔记卡';
+      if (modSel) modSel.value = pt.mod || defaultMod;
+      if (cardTitleEl) cardTitleEl.value = stripRich(pt.text || '').slice(0, 32);
+      if (cardTypeEl) cardTypeEl.value = 'note';
+      if (cardBodyEl) cardBodyEl.value = pt.text || '';
+      if (srcEl) srcEl.value = pt.source || '';
+      if (pinEl) pinEl.checked = Boolean(pt.pinned);
+      if (tagsEl) tagsEl.value = pt.tag || '';
+      focusTargetId = 'qn-card-title';
+    } else {
+      if (titleEl) titleEl.textContent = targetMode === 'card' ? '📝 新建专题笔记卡' : '💡 随手记笔记 / 小技巧';
+      focusTargetId = targetMode === 'card' ? 'qn-card-title' : 'qn-tip-text';
+    }
+
+    switchQnMode(targetMode);
+    updateQnCardTypeHint();
+    renderQnPresetTags((modSel && modSel.value) || defaultMod);
+    quickNoteModal.classList.add('open');
+    setTimeout(() => {
+      try {
+        const el = document.getElementById(focusTargetId);
+        if (el) el.focus();
+      } catch (e) {}
+    }, 25);
+  }
+
+  function closeQuickNoteModal() {
+    if (quickNoteModal) quickNoteModal.classList.remove('open');
+  }
+
+  function saveQuickNoteFromModal() {
+    const mode = qnState.activeMode === 'card' ? 'card' : 'tip';
+    const editId = ((document.getElementById('qn-edit-id') && document.getElementById('qn-edit-id').value) || '').trim();
+    const origMod = ((document.getElementById('qn-edit-orig-mod') && document.getElementById('qn-edit-orig-mod').value) || '').trim();
+    const mod = (document.getElementById('qn-module') && document.getElementById('qn-module').value) || 'listening';
+    const source = sanitizeTerms(((document.getElementById('qn-source') && document.getElementById('qn-source').value) || '').trim());
+    const pinned = Boolean(document.getElementById('qn-pinned') && document.getElementById('qn-pinned').checked);
+    const tags = getQnTagsArray().map(sanitizeTerms).filter(Boolean);
+
+    if (mode === 'tip') {
+      const rawText = sanitizeTerms(((document.getElementById('qn-tip-text') && document.getElementById('qn-tip-text').value) || '').trim());
+      if (!rawText) { showToast('请输入便签内容'); return; }
+      const tone = (document.getElementById('qn-tip-tone') && document.getElementById('qn-tip-tone').value) === 'muted' ? 'muted' : 'good';
+      const splitChecked = Boolean(document.getElementById('qn-split-lines') && document.getElementById('qn-split-lines').checked);
+      const primaryTag = tags[0] || '';
+
+      if (editId) {
+        if (origMod && origMod !== mod && typeof deleteQuickTip === 'function') {
+          deleteQuickTip(origMod, editId);
+        }
+        upsertQuickTip(mod, { id: editId, text: rawText, tone, tag: primaryTag, source, pinned });
+        closeQuickNoteModal();
+        if (examState.active && typeof refreshExamPinnedDrawer === 'function') refreshExamPinnedDrawer();
+        else renderAll();
+        showToast('已更新随手便签！');
+        return;
+      }
+
+      const rawLines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const shouldSplit = splitChecked && rawLines.length > 1;
+      if (shouldSplit) {
+        const cleanedLines = rawLines.map(l => l.replace(/^(?:[-*•]\s+|\d+[.)、]\s+)/, '').trim()).filter(Boolean);
+        // Save in reverse so first pasted line stays on top when newest-first
+        for (let i = cleanedLines.length - 1; i >= 0; i--) {
+          upsertQuickTip(mod, { text: cleanedLines[i], tone, tag: primaryTag, source, pinned });
+        }
+        closeQuickNoteModal();
+        if (examState.active && typeof refreshExamPinnedDrawer === 'function') refreshExamPinnedDrawer();
+        else renderAll();
+        showToast(`已按你的勾选拆分为 ${cleanedLines.length} 条随手便签！`);
+        return;
+      }
+
+      upsertQuickTip(mod, { text: rawText, tone, tag: primaryTag, source, pinned });
+      closeQuickNoteModal();
+      if (examState.active && typeof refreshExamPinnedDrawer === 'function') refreshExamPinnedDrawer();
+      else renderAll();
+      showToast(pinned ? '已存入并置顶到考前锦囊！' : '已存入本科随手技巧流！');
+      return;
+    }
+
+    // Card mode ('note' | 'rules' | 'table')
+    const cardTitle = sanitizeTerms(((document.getElementById('qn-card-title') && document.getElementById('qn-card-title').value) || '').trim());
+    const cardSub = sanitizeTerms(((document.getElementById('qn-card-subtitle') && document.getElementById('qn-card-subtitle').value) || '').trim());
+    const cardType = (document.getElementById('qn-card-type') && document.getElementById('qn-card-type').value) || 'note';
+    const cardBodyRaw = sanitizeTerms(((document.getElementById('qn-card-body') && document.getElementById('qn-card-body').value) || '').trim());
+
+    if (!cardTitle) { showToast('请填写专题卡片标题'); return; }
+    if (!cardBodyRaw) { showToast('请填写卡片正文内容'); return; }
+
+    const data = getMergedData();
+    const origCard = editId ? (data.knowledge || []).find(k => k && k.id === editId) : null;
+    let targetId = editId;
+    if (editId && origMod && origMod !== mod) {
+      if (typeof deleteKbCard === 'function') deleteKbCard(editId);
+      targetId = typeof nextKbId === 'function' ? nextKbId(mod) : allocateNextKbId(mod, new Set(data.knowledge.map(k => k.id)));
+    } else if (!targetId) {
+      targetId = typeof nextKbId === 'function' ? nextKbId(mod, data) : allocateNextKbId(mod, new Set(data.knowledge.map(k => k.id)));
+    }
+
+    const baseCard = {
+      id: targetId,
+      module: mod,
+      title: cardTitle,
+      type: cardType,
+      pinned
+    };
+    if (cardSub) baseCard.subtitle = cardSub;
+    if (tags.length) baseCard.tags = tags;
+    if (source) baseCard.source = source;
+
+    if (cardType === 'rules') {
+      const items = cardBodyRaw.split(/\r?\n/).map(l => l.trim()).filter(Boolean).map(line => {
+        const clean = line.replace(/^[-*•]\s+/, '').trim();
+        if (/^(?:\[!\]|［!］)\s*/.test(clean)) {
+          return { tone: 'muted', text: clean.replace(/^(?:\[!\]|［!］)\s*/, '').trim() };
+        }
+        return { tone: 'good', text: clean };
+      }).filter(it => it.text);
+      if (!items.length) { showToast('请至少填写一条要点法则'); return; }
+      baseCard.items = items;
+    } else if (cardType === 'table') {
+      const splitPipe = line => {
+        let s = line.trim();
+        if (s.startsWith('|')) s = s.slice(1);
+        if (s.endsWith('|')) s = s.slice(0, -1);
+        return s.split('|').map(c => c.trim());
+      };
+      const rawRows = cardBodyRaw.split(/\r?\n/).map(l => l.trim()).filter(l => l.includes('|'));
+      const parsedRows = rawRows.map(splitPipe).filter(cells => cells.length >= 2 && !cells.every(c => /^:?-{2,}:?$/.test(c)));
+      if (parsedRows.length < 2) {
+        showToast('表格格式至少需包含 1 行表头 + 1 行数据（使用 | 分隔列）');
+        return;
+      }
+      const headers = parsedRows[0];
+      const rows = parsedRows.slice(1).map(r => {
+        const copy = [...r];
+        while (copy.length < headers.length) copy.push('');
+        return copy.slice(0, headers.length);
+      });
+      const colTypes = (origCard && Array.isArray(origCard.colTypes) && origCard.colTypes.length === headers.length)
+        ? origCard.colTypes
+        : headers.map((_, idx) => (idx === 0 ? 'key' : 'normal'));
+      baseCard.headers = headers;
+      baseCard.colTypes = colTypes;
+      baseCard.rows = rows;
+    } else {
+      baseCard.body = cardBodyRaw;
+      if (origCard && origCard.type === 'note' && Array.isArray(origCard.items) && origCard.items.length) {
+        baseCard.items = origCard.items;
+      }
+    }
+
+    const saved = saveKbCard(baseCard);
+    const wasPromote = Boolean(qnState.promoteFrom);
+    closeQuickNoteModal();
+    if (examState.active && typeof refreshExamPinnedDrawer === 'function') {
+      refreshExamPinnedDrawer();
+    } else if (currentModule === mod && currentView === 'kb') {
+      renderAll();
+    } else if (!editId && !examState.active) {
+      navigateTo(mod, 'kb');
+    } else {
+      renderAll();
+    }
+    showToast(editId
+      ? `已更新知识卡片 ${saved.id}！`
+      : (wasPromote ? `已将便签升级为专题笔记卡 ${saved.id}！` : `已创建专题卡片 ${saved.id}！`));
+  }
+
+  (function bindQuickNoteModalOnce() {
+    const btnOpen = document.getElementById('btn-open-quick-note');
+    const btnClose = document.getElementById('btn-close-quick-note');
+    const btnCancel = document.getElementById('btn-cancel-quick-note');
+    const btnSave = document.getElementById('btn-save-quick-note');
+    const tabTip = document.getElementById('qn-tab-tip');
+    const tabCard = document.getElementById('qn-tab-card');
+    const modSel = document.getElementById('qn-module');
+    const cardTypeSel = document.getElementById('qn-card-type');
+    const tagsInp = document.getElementById('qn-tags');
+    const tipTextEl = document.getElementById('qn-tip-text');
+    const splitEl = document.getElementById('qn-split-lines');
+
+    if (btnOpen) btnOpen.addEventListener('click', () => { closeMobileMenu(); openQuickNoteModal(); });
+    if (btnClose) btnClose.addEventListener('click', closeQuickNoteModal);
+    if (btnCancel) btnCancel.addEventListener('click', closeQuickNoteModal);
+    if (quickNoteModal) quickNoteModal.addEventListener('click', e => { if (e.target === quickNoteModal) closeQuickNoteModal(); });
+    if (btnSave) btnSave.addEventListener('click', saveQuickNoteFromModal);
+
+    if (tabTip) tabTip.addEventListener('click', () => {
+      switchQnMode('tip');
+      const t = document.getElementById('qn-modal-title');
+      if (t && !(document.getElementById('qn-edit-id') && document.getElementById('qn-edit-id').value)) t.textContent = '💡 随手记笔记 / 小技巧';
+      if (tipTextEl) tipTextEl.focus();
+    });
+    if (tabCard) tabCard.addEventListener('click', () => {
+      switchQnMode('card');
+      const t = document.getElementById('qn-modal-title');
+      if (t && !(document.getElementById('qn-edit-id') && document.getElementById('qn-edit-id').value)) t.textContent = '📝 新建专题笔记卡';
+      const ct = document.getElementById('qn-card-title');
+      if (ct) ct.focus();
+    });
+
+    if (modSel) modSel.addEventListener('change', () => renderQnPresetTags(modSel.value));
+    if (cardTypeSel) cardTypeSel.addEventListener('change', updateQnCardTypeHint);
+    if (tagsInp) tagsInp.addEventListener('input', syncQnPresetTagActive);
+
+    if (quickNoteModal) {
+      quickNoteModal.querySelectorAll('.qn-rich-bar [data-qn-insert]').forEach(btn => {
+        btn.addEventListener('click', () => applyQnRichInsert(btn.dataset.qnInsert));
+      });
+      quickNoteModal.addEventListener('keydown', e => {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          saveQuickNoteFromModal();
+        }
+      });
+    }
+
+    if (tipTextEl && splitEl) {
+      tipTextEl.addEventListener('paste', e => {
+        const editId = (document.getElementById('qn-edit-id') && document.getElementById('qn-edit-id').value || '').trim();
+        if (editId) return;
+        const pasted = (e.clipboardData && e.clipboardData.getData('text')) || '';
+        const lines = pasted.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        if (lines.length >= 2 && lines.filter(l => /^(?:[-*•]\s+|\d+[.)、]\s+)/.test(l)).length >= 2) {
+          splitEl.checked = true;
+        }
+      });
+    }
+  })();
+
+  // =========================================================================
+  // 9H. Global Keyboard Shortcuts (Esc, Ctrl+K, /, Alt+N, Trainer Hotkeys) & Boot Init
   // =========================================================================
   function anyModalIsOpen() {
-    const ids = ['paste-modal', 'prompt-studio-modal', 'add-modal', 'quick-word-modal', 'study-plan-modal', 'speaking-feedback-modal', 'audio-diag-modal'];
+    const ids = ['paste-modal', 'prompt-studio-modal', 'add-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'audio-diag-modal'];
     return ids.some(id => {
       const el = document.getElementById(id);
       return Boolean(el && el.classList.contains('open'));
@@ -1992,7 +2753,10 @@
       closePromptStudioModal();
       closeAddModal();
       closeQuickWordModal();
+      closeQuickNoteModal();
       closeSpeakingFeedbackModal();
+      if (typeof closeSettingsModal === 'function') closeSettingsModal();
+      if (typeof closeAccentPopover === 'function') closeAccentPopover();
       if (typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
       if (typeof closeAudioDiagModal === 'function') closeAudioDiagModal();
       hideHighlightPopover();
@@ -2016,6 +2780,13 @@
     }
 
     if (isTyping || anyModalIsOpen() || examState.active) return;
+
+    // Alt+N opens Quick Note / Tips modal anywhere (outside inputs & exam)
+    if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      openQuickNoteModal();
+      return;
+    }
 
     // '/' focuses search when not typing
     if (e.key === '/') {

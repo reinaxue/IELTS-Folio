@@ -152,6 +152,43 @@
   ],
   "knowledge": [
     {
+      "id": "KB-W-TIPS",
+      "module": "writing",
+      "title": "💡 随手技巧流",
+      "subtitle": "学术写作高分替换、语域避坑与审题提醒 · 置顶条同步至考前锦囊",
+      "type": "tips",
+      "updatedAt": "2026-12-21T08:00:00Z",
+      "items": [
+        {
+          "id": "tip_w_01",
+          "text": "动名词短语作主语一秒消除双谓语病句：用 ==`Imposing a carbon tax can curb...`== 替代 ~~`Government collect tax can...`~~，语法准确度稳上 7.5+。",
+          "tone": "good",
+          "tag": "高分句型",
+          "source": "W-001",
+          "pinned": true,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        },
+        {
+          "id": "tip_w_02",
+          "text": "严查中式高频雷区：忌 ~~increasing people~~（改 ==`an increasing number of residents`==）、忌 ~~method to do~~（改 ==`a means of doing`==）、忌 ~~traffic jam~~（改 `traffic congestion`）。",
+          "tone": "muted",
+          "tag": "中式避坑",
+          "source": "W-002",
+          "pinned": true,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        },
+        {
+          "id": "tip_w_03",
+          "text": "Task 1 图表动笔前先写清 **Overview 总体趋势段**（极值 + 核心变化方向，不堆细碎数字），这是 Task Achievement 突破 7.0 的硬门槛。",
+          "tone": "good",
+          "tag": "Task1图表",
+          "source": "评分标准复盘",
+          "pinned": false,
+          "updatedAt": "2026-12-21T08:00:00Z"
+        }
+      ]
+    },
+    {
       "id": "KB-W-01",
       "module": "writing",
       "title": "way / method / means / form 搭配与语义辨析",

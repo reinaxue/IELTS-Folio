@@ -2,10 +2,10 @@
   "version": "3.0",
   "base": {
     "answerStyle": "仅输出 1 个 UTF-8 JSON 代码块（```json ... ```），双引号，零寒暄/注释/尾逗号/外部网址。",
-    "richTextRule": "富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于:writingVersions[].note、diagnosis[].text、extensions[].val、speakingCard.{cuePoints[],versions[].note,pronunciationTips[]}、listeningCard.dictationItems[].{phoneticTip,trap}、readingAnatomy.{relations[].detail,logicSummary,steps[].text}、knowledge[].{rows[][],items[]}、packs[].items[].tip。其余英文范文/题干/原文/blanks/idioms/packs.w,m,f,src 为纯文本。",
-    "autoFillRule": "机械字段可省略/占位，导入器自动补齐顺延:id(W/S/L/R-xxx,KB-X-xx,PK-X-xx)、date、module、tags、rawPassage。",
+    "richTextRule": "富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于:writingVersions[].note、diagnosis[].text、extensions[].val、speakingCard.{cuePoints[],versions[].note,pronunciationTips[]}、listeningCard.dictationItems[].{phoneticTip,trap}、readingAnatomy.{relations[].detail,logicSummary,steps[].text}、knowledge[].{body,rows[][],items[]}（note.body 额外支持 ### 小标题与 - 列表）、packs[].items[].tip。其余英文范文/题干/原文/blanks/idioms/packs.w,m,f,src 为纯文本。",
+    "autoFillRule": "机械字段可省略/占位，导入器自动补齐顺延:id(W/S/L/R-xxx,KB-X-xx,KB-X-TIPS,PK-X-xx)、date、module、tags、rawPassage。",
     "openFieldsRule": "允许 note 附带额外安全字段(或放 extra)，入库后保留在「AI 扩展字段」抽屉。",
-    "preamble": "你是 IELTS Folio V3 雅思 Band 9.0 考官助手。\n1. 仅输出 1 个纯 UTF-8 JSON 代码块，零寒暄、零尾逗号、零网址。\n2. 听力模块统一用「听力/听力精听/听力填空」。\n3. id/date/module/tags/rawPassage 由导入器自动补齐顺延。\n4. 富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于解析/提示/表格/packs[].items[].tip；范文与题干纯文本。\n5. 额外安全字段可放 note.extra 或自定义键，导入后自动保留。"
+    "preamble": "你是 IELTS Folio V5 雅思 Band 9.0 考官助手。\n1. 仅输出 1 个纯 UTF-8 JSON 代码块，零寒暄、零尾逗号、零网址。\n2. 听力模块统一用「听力/听力精听/听力填空」。\n3. id/date/module/tags/rawPassage 由导入器自动补齐顺延；四科随手技巧流固定 ID 为 KB-[WSLR]-TIPS。\n4. 富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于解析/提示/表格/knowledge.body/knowledge.items/packs[].items[].tip；范文与题干纯文本。\n5. 额外安全字段可放 note.extra 或自定义键，导入后自动保留。"
   },
   "templates": [
     {
@@ -220,15 +220,52 @@
       "fields": {
         "required": ["至少含 notes/knowledge/packs 之一，每条标注英文 module"],
         "autoFilled": ["id(冲突顺延)", "date", "rawPassage", "tags"],
-        "optional": ["notes/knowledge/packs 混包", "所有考场字段(wordLimit/minWords/timeLimitSec/taskType/kind/mcqItems/examinerFeedback)"],
+        "optional": ["notes/knowledge/packs 混包", "knowledge 四类型(tips/note/rules/table)+tags/pinned/source", "所有考场字段(wordLimit/minWords/timeLimitSec/taskType/kind/mcqItems/examinerFeedback)"],
         "extensible": "无法归入固定字段的洞见放入 note.extra，零信息丢失。"
       },
-      "rules": "【文档转换规则】\n1. 每条必标英文 module(writing|reading|listening|speaking)。\n2. title/prompt 清晰还原原题，便于相似度查重守卫识别。\n3. 护栏：听力 ___==blanks；阅读 anchors/refs 在 relations 存在；KB table 列数一致；packs[].items 非空。\n4. 额外洞见放 note.extra，绝不丢弃。",
+      "rules": "【文档转换规则】\n1. 每条必标英文 module(writing|reading|listening|speaking)。\n2. title/prompt 清晰还原原题，便于相似度查重守卫识别。\n3. 护栏：听力 ___==blanks；阅读 anchors/refs 在 relations 存在；KB table 列数一致；KB tips 用 KB-[WSLR]-TIPS 且每条含非空 id/text；KB note 含非空 body；packs[].items 非空。\n4. 额外洞见放 note.extra，绝不丢弃。",
       "skeleton": "{\"notes\":[{\"id\":\"W-001\",\"module\":\"writing\",\"title\":\"文档笔记\",\"prompt\":\"原题\",\"writingVersions\":[{\"tag\":\"Band 8.0\",\"text\":\"Model.\",\"note\":\"要点\"}],\"extra\":{\"note\":\"补充\"}}],\"knowledge\":[{\"id\":\"KB-W-01\",\"module\":\"writing\",\"title\":\"规律表\",\"type\":\"table\",\"headers\":[\"点\",\"优\",\"避\"],\"colTypes\":[\"key\",\"good\",\"muted\"],\"rows\":[[\"搭配\",\"==优==\",\"~~错~~\"]]}],\"packs\":[{\"id\":\"PK-R-01\",\"module\":\"reading\",\"tier\":\"T2\",\"tierLabel\":\"冲 7.5 核心提分词\",\"part\":\"Part 1\",\"title\":\"生词包\",\"items\":[{\"w\":\"ubiquitous\",\"m\":\"无处不在的\",\"k\":\"word\",\"t\":\"T2\",\"tip\":\"替换 `everywhere`\"}]}]}",
       "inputLabel": "任意原始学习文档 / 笔记 / 评语",
       "inputPlaceholder": "粘贴 Word/Notion 笔记、PDF 文本、讲义或长评语...",
       "attemptLabel": "转换偏好（可选）",
-      "userBlock": "将原始文档无损转为 IELTS Folio V3 纯 JSON：\n【原始文档】：\n{{INPUT}}\n【偏好】：\n{{ATTEMPT}}"
+      "userBlock": "将原始文档无损转为 IELTS Folio V5 纯 JSON：\n【原始文档】：\n{{INPUT}}\n【偏好】：\n{{ATTEMPT}}"
+    },
+    {
+      "id": "tips-notes-extractor",
+      "module": "all",
+      "file": "tips-notes-extractor.md",
+      "icon": "💡",
+      "name": "网课 / 错题提炼技巧卡与随手便签",
+      "summary": "将网课笔记、错题复盘或攻略干货无损提炼为四科随手技巧流(KB-[WSLR]-TIPS)与专题笔记卡(type: note / rules / table)。",
+      "scenarios": [
+        {
+          "id": "tips-stream",
+          "label": "💡 随手技巧流（KB-[WSLR]-TIPS）",
+          "extraRules": "按四科拆分为 type:\"tips\" 卡片，固定使用 ID KB-L-TIPS / KB-R-TIPS / KB-W-TIPS / KB-S-TIPS；每条 item 含唯一非空 id、精炼可执行的 text(善用 ==高光== / ~~避坑~~ / `词块`)、tone(good|muted)、tag、source、核心考前必看项标 pinned:true。"
+        },
+        {
+          "id": "topic-note",
+          "label": "📝 专题复盘笔记卡（type: note）",
+          "extraRules": "整理为 type:\"note\" 自由多段专题笔记卡，必含非空 Markdown-lite body(用 ### 分节、- 列要点、==高光== / ~~避坑~~ / `词块` / **加粗**)，配 tags[]、source 与 pinned:true(考前高频卡)。"
+        },
+        {
+          "id": "mixed-kb",
+          "label": "📚 技巧流 + 专题笔记 / 法则 / 表格组合",
+          "extraRules": "同时输出碎片高频要点(type:\"tips\" -> KB-[WSLR]-TIPS)与成体系专题总结(type:\"note\" / \"rules\" / \"table\")，按 module 自动分流至四科。"
+        }
+      ],
+      "fields": {
+        "required": ["knowledge[].module", "title", "type(tips|note|rules|table)", "tips 必填 items[{id,text}]；note 必填非空 body"],
+        "autoFilled": ["id(KB-[WSLR]-TIPS 或 KB-[WSLR]-xx)", "updatedAt"],
+        "optional": ["subtitle", "tags[]", "pinned(boolean)", "source", "tips.items[].{tone(good|muted),tag,source,pinned,updatedAt}", "note.items[]"],
+        "extensible": "tips.items[].text 与 note.body 全面支持 ==高光== / ~~避坑~~ / `词块` / **加粗**，note.body 额外支持 ### 小标题与 - 列表。"
+      },
+      "rules": "【技巧卡与随手便签提炼规则】\n1. 按四科严格路由 module(listening|reading|writing|speaking)，ID 前缀与模块完全一致：随手技巧流固定用 KB-L-TIPS / KB-R-TIPS / KB-W-TIPS / KB-S-TIPS（type:\"tips\"），专题笔记/法则/表格用 KB-[WSLR]-xx。\n2. 技巧流(type:\"tips\")：每条 items[] 必须为对象，含唯一非空 id（如 tip_l_01）与非空 text，可选 tone(\"good\" 核心提分 | \"muted\" 避坑警示)、tag（优先贴合四科高频标签：听力[审题预判/干扰项/转折/单复数拼写/同义替换/地图/多选]、阅读[定位词/长难句/T/F/NG/段落配对/时间分配]、写作[Task1图表/Task2论点/高分句型/中式避坑/逻辑衔接]、口语[Part1高频/Part2串题/Part3拓展/地道词块/发音流利]）、source、pinned(true 表示进入「📌 考前置顶锦囊」)。\n3. 专题笔记(type:\"note\")：必填非空 body 字符串，使用清晰 ### 小标题、- 列表与 ==高光== / ~~避坑~~ / `词块` / **加粗**，附 tags[] 与 pinned(boolean)。\n4. 提炼标准：砍掉网课废话，保留可直接执行的判断触发词、考场动作与反例避坑；听力统一用「听力/听力精听/听力填空」。",
+      "skeleton": "{\"knowledge\":[{\"id\":\"KB-L-TIPS\",\"module\":\"listening\",\"title\":\"💡 随手技巧流\",\"subtitle\":\"网课与错题提炼的高频听力技巧\",\"type\":\"tips\",\"items\":[{\"id\":\"tip_l_01\",\"text\":\"听到 `actually / wait a second / originally... though` 立即划掉前值，锁定 ==转折后最终答案==，防 ~~先入为主误选~~。\",\"tone\":\"good\",\"tag\":\"干扰项/转折\",\"source\":\"网课复盘\",\"pinned\":true,\"updatedAt\":\"2026-12-21\"},{\"id\":\"tip_l_02\",\"text\":\"Part 1 字母数字连读时严防 ~~双写漏字母~~（如 `accommodation` 双 c 双 m）与复数 `-s` 吞音。\",\"tone\":\"muted\",\"tag\":\"单复数拼写\",\"source\":\"错题复盘\",\"pinned\":false,\"updatedAt\":\"2026-12-21\"}]},{\"id\":\"KB-S-02\",\"module\":\"speaking\",\"title\":\"Part 2 串题万能骨架\",\"subtitle\":\"用 1 个真实场景打通人物/地点/经历三类题卡\",\"type\":\"note\",\"pinned\":true,\"tags\":[\"Part2串题\",\"地道词块\"],\"source\":\"网课笔记\",\"updatedAt\":\"2026-12-21\",\"body\":\"### 1. 一句自然开篇（告别背诵腔）\\n- 用 ==If I had to pick one...== 或 `Honestly, the first thing that springs to mind is...` 替代 ~~Today I want to talk about...~~。\\n\\n### 2. 感官与细节抓手\\n- 至少埋入 2 个地道词块：`off the beaten track`、`lose track of time`，自然拉满 2 分钟。\"}]}",
+      "inputLabel": "网课笔记 / 错题本记录 / 攻略干货原文",
+      "inputPlaceholder": "粘贴网课听课笔记、刷题错因汇总、公众号/文档方法论文本...",
+      "attemptLabel": "目标科目与提炼偏好（可选，如：重点标出考前置顶项）",
+      "userBlock": "请将下方备考素材提炼为 IELTS Folio V5 技巧流与专题笔记卡纯 JSON：\n【原始素材】：\n{{INPUT}}\n【偏好】：\n{{ATTEMPT}}"
     }
   ],
   "docOnly": {
@@ -238,7 +275,8 @@
       "listening": "python scripts/add_note.py --file listening-note.json --profile personal --build",
       "speaking": "python scripts/add_note.py --file speaking-note.json --profile personal --build",
       "vocab-pack": "python scripts/add_note.py --file vocab-pack.json --profile personal --build",
-      "doc-convert": "python scripts/add_note.py --file converted-folio.json --profile personal --build"
+      "doc-convert": "python scripts/add_note.py --file converted-folio.json --profile personal --build",
+      "tips-notes-extractor": "python scripts/add_note.py --file tips-and-notes.json --profile personal --build"
     },
     "docTitles": {
       "writing": "# ✍️ Writing Examiner Prompt（雅思写作 Band 8.0+ 单句 & Task 1/2 全篇精批提示词）",
@@ -246,7 +284,8 @@
       "listening": "# 🎧 Listening Prompt（雅思听力 [1][2] 填空 · 单选排雷 & 语音拼写陷阱提示词）",
       "speaking": "# 🎙️ Speaking Coach Prompt（雅思口语 Part 1/2/3 地道表达 & 考官四维评语提示词）",
       "vocab-pack": "# 📦 Vocab Pack & KB Builder Prompt（雅思 T1–T4 分级词包 & 核心知识表生成提示词）",
-      "doc-convert": "# 🔄 Doc-to-Folio Converter Prompt（任意学习文档无损转 IELTS Folio JSON 提示词）"
+      "doc-convert": "# 🔄 Doc-to-Folio Converter Prompt（任意学习文档无损转 IELTS Folio JSON 提示词）",
+      "tips-notes-extractor": "# 💡 Tips & Personal Notes Extractor Prompt（网课 / 错题提炼技巧卡与随手便签提示词）"
     },
     "docIntros": {
       "writing": "支持**单句翻译精修**与**完整 Academic Task 1（150+ 词）/ Task 2（250+ 词）四维（TR/CC/LR/GRA）考官精批**，严格隔离口语表达，100% 输出学术书面语域。",
@@ -254,7 +293,8 @@
       "listening": "生成可直接在线盲填自测的 **`[1][2]` 编号交互式听力填空卡片**（支持 `wordLimit` 限制栏、离线朗读自动回填完整句、`mcqItems` 选择题干扰排雷、连读弱读音标解析与 `KB-L` 高频拼写雷达）。",
       "speaking": "生成 **100% 自然母语感**的 Part 1 / Part 2 题卡 / Part 3 辩证口语范答、地道词块与发音节奏指导，同时提供**第三方语音/文本考官四维评语（`examinerFeedback`：FC/LR/GRA/PR）**标准导入 Schema。",
       "vocab-pack": "将任意生词清单、错词表或主题词汇自动分级为 **T1–T4 分级词包（`PK-[WSLR]-xx`）**与**核心归纳表（`KB-[WSLR]-xx`）**，支持每条词汇 `tip` 行内富文本标注拼写/搭配要点，也可配合网页导入器使用极简 Markdown 表格。",
-      "doc-convert": "将任意格式的课堂笔记、PDF 文本、Word/Notion 讲义、外教长评语一次性无损转换为标准 `{notes, knowledge, packs}` JSON，自动路由至写作/阅读/听力/口语四大模块，并将额外洞见保留在 `extra` 抽屉中。"
+      "doc-convert": "将任意格式的课堂笔记、PDF 文本、Word/Notion 讲义、外教长评语一次性无损转换为标准 `{notes, knowledge, packs}` JSON，自动路由至写作/阅读/听力/口语四大模块，并将额外洞见保留在 `extra` 抽屉中。",
+      "tips-notes-extractor": "将凌乱的网课听课笔记、错题复盘清单与高分攻略无损提炼为 IELTS Folio V5 的 **四科随手技巧流（`KB-[WSLR]-TIPS`，`type: \"tips\"`）** 与 **Markdown-lite 专题笔记卡（`type: \"note\"`）**，并自动标注 `tags`、`pinned`（同步至考前锦囊）与富文本高光/避坑。"
     },
     "examples": {
       "writing": {
@@ -777,6 +817,59 @@
                 "tip": "阅读中高频替换 `everywhere / very common`，近义 ==prevalent=="
               }
             ]
+          }
+        ]
+      },
+      "tips-notes-extractor": {
+        "knowledge": [
+          {
+            "id": "KB-L-TIPS",
+            "module": "listening",
+            "title": "💡 随手技巧流",
+            "subtitle": "从网课与剑雅错题提炼的听力实战技巧（置顶项自动同步考前锦囊）",
+            "type": "tips",
+            "updatedAt": "2026-12-21",
+            "items": [
+              {
+                "id": "tip_ex_l01",
+                "text": "听到 `originally / used to / I thought ... actually` 立即划掉前一个信息，锁定 ==转折后的最终修正值==，防 ~~先入为主秒写错答案~~。",
+                "tone": "good",
+                "tag": "干扰项/转折",
+                "source": "听力精听复盘",
+                "pinned": true,
+                "updatedAt": "2026-12-21"
+              },
+              {
+                "id": "tip_ex_l02",
+                "text": "Part 4 填空前先用 20 秒标出**空格词性 + 单复数**：空前无 `a/an/the` 的可数名词优先预判 ==复数 -s==，避免连读吞音漏听。",
+                "tone": "good",
+                "tag": "审题预判",
+                "source": "网课方法论",
+                "pinned": true,
+                "updatedAt": "2026-12-21"
+              },
+              {
+                "id": "tip_ex_l03",
+                "text": "检查拼写时重点扫视双写与静音字母：忌 ~~accomodation~~、~~Febuary~~、~~enviroment~~，牢记 `accommodation` 双 c 双 m。",
+                "tone": "muted",
+                "tag": "单复数拼写",
+                "source": "高频错拼本",
+                "pinned": false,
+                "updatedAt": "2026-12-21"
+              }
+            ]
+          },
+          {
+            "id": "KB-R-98",
+            "module": "reading",
+            "title": "阅读段落信息配对题 3 步提速法",
+            "subtitle": "解决乱序配对反复回读耗时过长的问题",
+            "type": "note",
+            "pinned": true,
+            "tags": ["段落配对", "时间分配", "定位词"],
+            "source": "网课专项笔记",
+            "updatedAt": "2026-12-21",
+            "body": "### 1. 绝不先做配对题\n- 段落信息配对（Which paragraph contains...）属于**全篇乱序题**，务必放在 ==填空 / 判断题之后== 完成，利用前面做题建立的段落地图直接秒杀。\n\n### 2. 抓「不可替换词 + 抽象概括词」\n- 题干中的 `a reference to / an explanation of / the impact of` 往往对应段落里的具体案例、原因从句或结果对比。\n- 警惕 ~~只见单个原词就秒选~~，务必核对整句语义关系是否吻合。\n\n### 3. 考场止损线\n- 单题超过 **90 秒** 无头绪先标疑跳过，最后用排除法回补剩余段落。"
           }
         ]
       }

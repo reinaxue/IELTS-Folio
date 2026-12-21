@@ -1,6 +1,87 @@
   // =========================================================================
   // Official CD-IELTS Exam Mode Engine (Q2 + Q3 + Q5)
   // =========================================================================
+  let examPinnedDrawerOpen = false;
+
+  function buildExamPinnedDrawerInner(data, mod, taskId) {
+    if (typeof getPinnedDigest !== 'function' || !mod) return '';
+    const digest = getPinnedDigest(data, mod);
+    const total = digest.tips.length + digest.cards.length;
+    if (total === 0) return '';
+    return `
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <strong style="font-size:13px;color:var(--ochre);">📌 本科考前锦囊（${total} 条置顶 · 随时可点右侧收起）</strong>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(taskId || '')}">+ 💡 记一条心得</button>
+          <button type="button" class="btn btn-sm" id="exam-btn-pinned-close">收起 ×</button>
+        </div>
+      </div>
+      <div class="pinned-tips-strip-body" style="margin-top:0;padding-top:8px;">
+        ${digest.tips.map(t => {
+          const tIcon = t.tone === 'muted' ? '⚠️ ' : '📌 ';
+          const tHtml = typeof formatTipBody === 'function' ? formatTipBody(t.text, tIcon) : `${tIcon}${formatRich(t.text)}`;
+          return `
+          <div class="pinned-tips-item">
+            <div style="flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;">
+              <div style="flex:1;min-width:180px;">${tHtml}</div>
+              ${t.tag ? `<span class="compact-tag-pill"># ${escapeHtml(t.tag)}</span>` : ''}
+            </div>
+          </div>
+        `;
+        }).join('')}
+        ${digest.cards.map(c => `
+          <div class="pinned-tips-item">
+            <div style="flex:1;min-width:0;">
+              <strong>${c.type === 'note' ? '📝' : (c.type === 'table' ? '📊' : '📋')} ${escapeHtml(c.title)}</strong>
+              ${c.subtitle ? `<span style="color:var(--ink-muted);margin-left:6px;font-size:12px;">${escapeHtml(c.subtitle)}</span>` : ''}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  function refreshExamPinnedDrawer() {
+    if (!examState.active) return;
+    const data = getMergedData();
+    const mod = examState.module;
+    const task = examState.tasks[examState.taskIdx] || examState.tasks[0];
+    const digest = typeof getPinnedDigest === 'function' ? getPinnedDigest(data, mod) : { tips: [], cards: [] };
+    const cnt = digest.tips.length + digest.cards.length;
+    const peekBtn = document.getElementById('exam-btn-pinned-peek');
+    const drawerEl = document.getElementById('exam-pinned-drawer');
+    if (peekBtn) {
+      peekBtn.textContent = `📌 锦囊 (${cnt})`;
+      peekBtn.style.display = cnt > 0 ? 'inline-flex' : 'none';
+      peekBtn.classList.toggle('btn-accent-soft', examPinnedDrawerOpen && cnt > 0);
+    }
+    if (drawerEl) {
+      if (cnt > 0) {
+        drawerEl.innerHTML = buildExamPinnedDrawerInner(data, mod, task ? task.id : '');
+        drawerEl.style.display = examPinnedDrawerOpen ? 'flex' : 'none';
+        const closeBtn = document.getElementById('exam-btn-pinned-close');
+        if (closeBtn) {
+          closeBtn.addEventListener('click', () => {
+            examPinnedDrawerOpen = false;
+            drawerEl.style.display = 'none';
+            if (peekBtn) peekBtn.classList.remove('btn-accent-soft');
+          });
+        }
+        drawerEl.querySelectorAll('[data-exam-quick-tip]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            if (typeof openQuickNoteModal === 'function') {
+              openQuickNoteModal({ mode: 'tip', mod: examState.module, source: btn.dataset.examQuickTip || (task && task.id) || '' });
+            }
+          });
+        });
+      } else {
+        examPinnedDrawerOpen = false;
+        drawerEl.innerHTML = '';
+        drawerEl.style.display = 'none';
+      }
+    }
+  }
+
   function copyTextToClipboard(text, successMsg) {
     const fallbackCopy = () => {
       const ta = document.createElement('textarea');
@@ -396,6 +477,7 @@
     }
 
     examState.active = true;
+    examPinnedDrawerOpen = false;
     examState.module = mod;
     examState.scope = scope || 'bundle';
     examState.mode = replayEntry ? 'review' : 'exam';
@@ -459,6 +541,7 @@
     if (typeof stopAllAudio === 'function') stopAllAudio();
     stopExamTimer();
     hideHighlightPopover();
+    examPinnedDrawerOpen = false;
     examState.active = false;
     examState.replayMeta = null;
     if (appShellEl) appShellEl.classList.remove('is-exam-mode');
@@ -791,6 +874,10 @@
       </select>
     ` : '';
 
+    const examPinnedDigest = typeof getPinnedDigest === 'function' ? getPinnedDigest(data, mod) : { tips: [], cards: [] };
+    const examPinnedCount = examPinnedDigest.tips.length + examPinnedDigest.cards.length;
+    if (examPinnedCount === 0) examPinnedDrawerOpen = false;
+
     const topBarHtml = `
       <div class="exam-top-bar">
         <div class="exam-top-left">
@@ -807,6 +894,7 @@
           ` : ''}
         </div>
         <div class="exam-top-right">
+          <button type="button" class="btn btn-sm ${examPinnedDrawerOpen ? 'btn-accent-soft' : ''}" id="exam-btn-pinned-peek" style="display:${examPinnedCount > 0 ? 'inline-flex' : 'none'}" title="考前速览本科置顶锦囊（默认收起，不干扰考场）">📌 锦囊 (${examPinnedCount})</button>
           ${(mod === 'listening' || mod === 'speaking') ? (() => {
             const curAcc = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
             return `
@@ -828,6 +916,9 @@
           </button>
           <button type="button" class="btn btn-sm" id="exam-btn-exit">退出考场</button>
         </div>
+      </div>
+      <div class="exam-pinned-drawer" id="exam-pinned-drawer" style="display:${(examPinnedCount > 0 && examPinnedDrawerOpen) ? 'flex' : 'none'}">
+        ${examPinnedCount > 0 ? buildExamPinnedDrawerInner(data, mod, task ? task.id : '') : ''}
       </div>
     `;
 
@@ -888,7 +979,10 @@
           ` : ''}
           ${(isReview && examState.lastSubmittedResult && !examState.replayMeta) ? `
             <div class="diff-box is-ok">
-              <strong>✓ 交卷成绩：${examState.lastSubmittedResult.correct} / ${examState.lastSubmittedResult.total}（${examState.lastSubmittedResult.accuracy}%）</strong>
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                <strong>✓ 交卷成绩：${examState.lastSubmittedResult.correct} / ${examState.lastSubmittedResult.total}（${examState.lastSubmittedResult.accuracy}%）</strong>
+                <button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(task.id)}">💡 记一条本题心得</button>
+              </div>
               <span style="font-size:12px;color:var(--ink-muted);">左侧已展开完整彩色句法解剖、①②③④ 修饰指代联动及所有长难句补讲。</span>
             </div>
           ` : ''}
@@ -1014,7 +1108,7 @@
             ` : ''}
             ${!isReview
               ? `<button type="button" class="btn btn-primary btn-sm" id="exam-submit-btn">✓ 交卷评分并查看精析</button>`
-              : `<button type="button" class="btn btn-primary btn-sm" id="exam-retake-btn">重新作答</button>`}
+              : `<button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(task.id)}">💡 记一条本题心得</button><button type="button" class="btn btn-primary btn-sm" id="exam-retake-btn">重新作答</button>`}
           </div>
         </div>
       `;
@@ -1082,7 +1176,10 @@
             placeholder="Start typing your IELTS response here... (草稿实时自动保存，切走不丢失)">${escapeHtml(draft)}</textarea>
           ${isReview ? `
             <div class="diff-box is-ok">
-              <strong style="font-size:13.5px;">✓ 已保存最新作答（${wc} words${noteMem.bestScore ? ` · 最高 ${noteMem.bestScore} words` : ''} · 仅保留最近 1 次精简记录）</strong>
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+                <strong style="font-size:13.5px;">✓ 已保存最新作答（${wc} words${noteMem.bestScore ? ` · 最高 ${noteMem.bestScore} words` : ''} · 仅保留最近 1 次精简记录）</strong>
+                <button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(task.id)}">💡 记一条本题心得</button>
+              </div>
               <div style="font-size:12.5px;color:var(--ink-muted);">点击上方「📋 复制作文 + 雅思考官批改 Prompt」发给 AI 批改，再将返回的 JSON 或纯文本评语一键粘贴导入！</div>
               ${prevAttemptText ? `
                 <div style="padding-top:8px;border-top:1px dashed var(--line);">
@@ -1116,6 +1213,7 @@
             `).join('')}
           </div>
           <div class="exam-nav-actions">
+            ${isReview ? `<button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(task.id)}">💡 记一条本题心得</button>` : ''}
             <button type="button" class="btn btn-sm" id="exam-w-copy-prompt-2">📋 复制考官批改 Prompt</button>
             <button type="button" class="btn btn-primary btn-sm" id="exam-submit-btn">✓ 提交并保存最新作答</button>
           </div>
@@ -1211,9 +1309,12 @@
         <div class="diff-box ${examState.lastSubmittedResult.accuracy >= 80 ? 'is-ok' : 'is-bad'}">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
             <strong>听力核对成绩：${examState.lastSubmittedResult.correct} / ${examState.lastSubmittedResult.total}（${examState.lastSubmittedResult.accuracy}%）</strong>
-            ${(examState.lastSubmittedResult.typos && examState.lastSubmittedResult.typos.length) ? `
-              <button type="button" class="btn btn-primary btn-sm" id="exam-listen-drill-wrong">🔁 重拼本场 ${examState.lastSubmittedResult.typos.length} 个错词 →</button>
-            ` : ''}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(task.id)}">💡 记一条本题心得</button>
+              ${(examState.lastSubmittedResult.typos && examState.lastSubmittedResult.typos.length) ? `
+                <button type="button" class="btn btn-primary btn-sm" id="exam-listen-drill-wrong">🔁 重拼本场 ${examState.lastSubmittedResult.typos.length} 个错词 →</button>
+              ` : ''}
+            </div>
           </div>
           ${(examState.lastSubmittedResult.typos && examState.lastSubmittedResult.typos.length) ? `
             <div style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;">
@@ -1270,7 +1371,7 @@
             ` : ''}
             ${!isReview
               ? `<button type="button" class="btn btn-primary btn-sm" id="exam-submit-btn">✓ 交卷判分</button>`
-              : `<button type="button" class="btn btn-primary btn-sm" id="exam-retake-btn">清空重测</button>`}
+              : `<button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(task.id)}">💡 记一条本题心得</button><button type="button" class="btn btn-primary btn-sm" id="exam-retake-btn">清空重测</button>`}
           </div>
         </div>
       `;
@@ -1424,6 +1525,7 @@
             `).join('')}
           </div>
           <div class="exam-nav-actions">
+            <button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(card.id)}">💡 记一条本题心得</button>
             <button type="button" class="btn btn-sm" id="exam-sp-copy-prompt-2">📋 复制批改 Prompt</button>
             <button type="button" class="btn btn-primary btn-sm" id="exam-sp-save-run-2">✓ 保存本次口语记录</button>
           </div>
@@ -1440,6 +1542,29 @@
     const task = examState.tasks[examState.taskIdx] || examState.tasks[0];
 
     // Top bar bindings
+    const peekBtn = document.getElementById('exam-btn-pinned-peek');
+    const pinnedDrawer = document.getElementById('exam-pinned-drawer');
+    const pinnedCloseBtn = document.getElementById('exam-btn-pinned-close');
+    const toggleExamPinnedDrawer = nextOpen => {
+      examPinnedDrawerOpen = Boolean(nextOpen);
+      if (pinnedDrawer) pinnedDrawer.style.display = examPinnedDrawerOpen ? 'flex' : 'none';
+      if (peekBtn) peekBtn.classList.toggle('btn-accent-soft', examPinnedDrawerOpen);
+    };
+    if (peekBtn) peekBtn.addEventListener('click', () => toggleExamPinnedDrawer(!examPinnedDrawerOpen));
+    if (pinnedCloseBtn) pinnedCloseBtn.addEventListener('click', () => toggleExamPinnedDrawer(false));
+
+    root.querySelectorAll('[data-exam-quick-tip]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (typeof openQuickNoteModal === 'function') {
+          openQuickNoteModal({
+            mode: 'tip',
+            mod: examState.module,
+            source: btn.dataset.examQuickTip || (task && task.id) || ''
+          });
+        }
+      });
+    });
+
     root.querySelectorAll('[data-exam-accent]').forEach(btn => {
       btn.addEventListener('click', () => {
         if (typeof setTtsAccent === 'function') setTtsAccent(btn.dataset.examAccent, true);

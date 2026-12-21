@@ -36,7 +36,7 @@ VALID_THEMES = {"botanical", "oxford", "minimal"}
 VALID_DIAG_TYPES = {"grammar", "vocab", "register", "good"}
 VALID_SEG_ROLES = {"plain", "subj", "verb", "obj", "mod", "purp", "conflict"}
 VALID_STEP_KINDS = {"step", "warn"}
-VALID_KB_TYPES = {"table", "rules"}
+VALID_KB_TYPES = {"table", "rules", "note", "tips"}
 VALID_COL_TYPES = {"key", "normal", "good", "muted"}
 VALID_RULE_TONES = {"good", "muted"}
 VALID_PACK_TIERS = {"T1", "T2", "T3", "T4"}
@@ -47,7 +47,7 @@ VALID_SUBQUESTION_KINDS = {"question", "drill"}
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 NOTE_ID_RE = re.compile(r"^([WSLR])-\d{3,}$")
-KB_ID_RE = re.compile(r"^KB-([WSLR])-\d{2,}$")
+KB_ID_RE = re.compile(r"^KB-([WSLR])-(?:\d{2,}|TIPS)$")
 PACK_ID_RE = re.compile(r"^PK-([WSLR])-(?:\d{2,}|CUSTOM)$")
 
 
@@ -564,11 +564,11 @@ def validate_knowledge(
             )
 
     if not isinstance(kb_id, str):
-        errors.append(f"{label}.id: required string matching ^KB-[WSLR]-\\d{{2,}}$")
+        errors.append(f"{label}.id: required string matching ^KB-[WSLR]-(?:\\d{{2,}}|TIPS)$")
     else:
         match = KB_ID_RE.match(kb_id)
         if not match:
-            errors.append(f"{label}.id: '{kb_id}' must match ^KB-[WSLR]-\\d{{2,}}$")
+            errors.append(f"{label}.id: '{kb_id}' must match ^KB-[WSLR]-(?:\\d{{2,}}|TIPS)$")
         else:
             if module_valid and match.group(1) != MODULE_PREFIX[module]:
                 errors.append(
@@ -583,6 +583,12 @@ def validate_knowledge(
     if not _is_non_empty_str(title):
         errors.append(f"{label}.title: required non-empty string")
     _check_optional_str(card, "subtitle", label, errors)
+    _check_optional_str(card, "source", label, errors)
+    _check_optional_str(card, "updatedAt", label, errors)
+    if "tags" in card:
+        _check_str_list(card["tags"], f"{label}.tags", errors)
+    if "pinned" in card and not isinstance(card["pinned"], bool):
+        errors.append(f"{label}.pinned: must be a boolean")
 
     if kb_type not in VALID_KB_TYPES:
         errors.append(f"{label}.type: required value in {sorted(VALID_KB_TYPES)}, got {kb_type!r}")
@@ -648,6 +654,64 @@ def validate_knowledge(
                         )
                 else:
                     errors.append(f"{ictx}: must be a string or an object with 'text'")
+
+    elif kb_type == "note":
+        if not _is_non_empty_str(card.get("body")):
+            errors.append(f"{label}.body: required non-empty string for note card")
+        if "items" in card and card["items"] is not None:
+            items = card["items"]
+            if not isinstance(items, list):
+                errors.append(f"{label}.items: must be a list")
+            else:
+                for idx, item in enumerate(items):
+                    ictx = f"{label}.items[{idx}]"
+                    if isinstance(item, str):
+                        continue
+                    if isinstance(item, dict):
+                        if not _is_non_empty_str(item.get("text")):
+                            errors.append(f"{ictx}.text: required non-empty string")
+                        if "tone" in item and (not isinstance(item["tone"], str) or item["tone"] not in VALID_RULE_TONES):
+                            errors.append(
+                                f"{ictx}.tone: must be one of {sorted(VALID_RULE_TONES)}, got {item['tone']!r}"
+                            )
+                        for opt_k in ("id", "tag", "source", "updatedAt"):
+                            _check_optional_str(item, opt_k, ictx, errors)
+                        if "pinned" in item and not isinstance(item["pinned"], bool):
+                            errors.append(f"{ictx}.pinned: must be a boolean")
+                    else:
+                        errors.append(f"{ictx}: must be a string or an object with 'text'")
+
+    elif kb_type == "tips":
+        items = card.get("items")
+        if "items" not in card:
+            errors.append(f"{label}.items: required list for tips card")
+        elif not isinstance(items, list):
+            errors.append(f"{label}.items: must be a list")
+        else:
+            seen_tip_ids: set[str] = set()
+            for idx, item in enumerate(items):
+                ictx = f"{label}.items[{idx}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{ictx}: must be an object with 'id' and 'text'")
+                    continue
+                tip_id = item.get("id")
+                if not _is_non_empty_str(tip_id):
+                    errors.append(f"{ictx}.id: required non-empty string")
+                else:
+                    if tip_id in seen_tip_ids:
+                        errors.append(f"{ictx}.id: duplicate tip id '{tip_id}'")
+                    else:
+                        seen_tip_ids.add(tip_id)
+                if not _is_non_empty_str(item.get("text")):
+                    errors.append(f"{ictx}.text: required non-empty string")
+                if "tone" in item and (not isinstance(item["tone"], str) or item["tone"] not in VALID_RULE_TONES):
+                    errors.append(
+                        f"{ictx}.tone: must be one of {sorted(VALID_RULE_TONES)}, got {item['tone']!r}"
+                    )
+                for opt_k in ("tag", "source", "updatedAt"):
+                    _check_optional_str(item, opt_k, ictx, errors)
+                if "pinned" in item and not isinstance(item["pinned"], bool):
+                    errors.append(f"{ictx}.pinned: must be a boolean")
 
 
 def validate_pack(
@@ -946,6 +1010,9 @@ def validate_meta_and_modules(
     if "deletedCustomWords" in meta and meta["deletedCustomWords"] is not None:
         if not isinstance(meta["deletedCustomWords"], list):
             errors.append(f"{ctx}.deletedCustomWords: must be a list")
+
+    if "deletedKnowledgeIds" in meta and meta["deletedKnowledgeIds"] is not None:
+        _check_str_list(meta["deletedKnowledgeIds"], f"{ctx}.deletedKnowledgeIds", errors, non_empty_items=True)
 
     if not isinstance(modules, dict):
         errors.append(f"{ctx}.modules: required object containing {list(MODULES)}")

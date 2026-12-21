@@ -385,6 +385,8 @@
       editedNotes: {},
       deletedNoteIds: [],
       addedKnowledge: [],
+      editedKnowledge: {},
+      deletedKnowledgeIds: [],
       importedPacks: null,
       customWords: [],
       deletedCustomWords: [],
@@ -452,6 +454,8 @@
         editedNotes: (parsed.editedNotes && typeof parsed.editedNotes === 'object') ? parsed.editedNotes : {},
         deletedNoteIds: Array.isArray(parsed.deletedNoteIds) ? parsed.deletedNoteIds : [],
         addedKnowledge: Array.isArray(parsed.addedKnowledge) ? parsed.addedKnowledge : [],
+        editedKnowledge: (parsed.editedKnowledge && typeof parsed.editedKnowledge === 'object') ? parsed.editedKnowledge : {},
+        deletedKnowledgeIds: Array.isArray(parsed.deletedKnowledgeIds) ? parsed.deletedKnowledgeIds : [],
         importedPacks,
         customWords: Array.isArray(parsed.customWords) ? parsed.customWords : [],
         deletedCustomWords: Array.isArray(parsed.deletedCustomWords) ? parsed.deletedCustomWords : [],
@@ -725,6 +729,19 @@
       }
     });
 
+    const deletedKbSet = new Set();
+    [...(Array.isArray(bm.deletedKnowledgeIds) ? bm.deletedKnowledgeIds : []), ...(Array.isArray(loc.deletedKnowledgeIds) ? loc.deletedKnowledgeIds : [])].forEach(id => {
+      if (id) deletedKbSet.add(String(id));
+    });
+    (Array.isArray(loc.addedKnowledge) ? loc.addedKnowledge : []).forEach(k => {
+      if (k && k.id) deletedKbSet.delete(String(k.id));
+    });
+    if (loc.editedKnowledge && typeof loc.editedKnowledge === 'object') {
+      Object.keys(loc.editedKnowledge).forEach(id => {
+        if (id && loc.editedKnowledge[id]) deletedKbSet.delete(String(id));
+      });
+    }
+
     return {
       masteredIds,
       srs,
@@ -734,6 +751,7 @@
       studyPlan,
       uiMemory,
       deletedCustomWords: Array.from(deletedCustomMap.values()),
+      deletedKnowledgeIds: Array.from(deletedKbSet),
       stateUpdatedAt: localTs > bakedTs ? localTs : bakedTs
     };
   }
@@ -837,17 +855,29 @@
       }
     });
 
-    const mergedKb = [...(baseData.knowledge || [])];
-    const kbMap = new Map(mergedKb.map((k, idx) => [k.id, idx]));
-    (localState.addedKnowledge || []).forEach(k => {
-      if (kbMap.has(k.id)) mergedKb[kbMap.get(k.id)] = k;
-      else {
-        mergedKb.push(k);
-        kbMap.set(k.id, mergedKb.length - 1);
+    const mergedState = mergeBakedAndLocalState(baseData.meta, localState);
+
+    const deletedKbSet = new Set(mergedState.deletedKnowledgeIds || []);
+    const editedKbMap = localState.editedKnowledge || {};
+    const mergedKb = [];
+    const kbMap = new Map();
+    const upsertMergedKb = k => {
+      if (!k || !k.id || deletedKbSet.has(k.id)) return;
+      const finalKb = editedKbMap[k.id] ? editedKbMap[k.id] : k;
+      if (!finalKb || !finalKb.id || deletedKbSet.has(finalKb.id)) return;
+      if (kbMap.has(finalKb.id)) {
+        mergedKb[kbMap.get(finalKb.id)] = finalKb;
+      } else {
+        kbMap.set(finalKb.id, mergedKb.length);
+        mergedKb.push(finalKb);
       }
+    };
+    (baseData.knowledge || []).forEach(upsertMergedKb);
+    (localState.addedKnowledge || []).forEach(upsertMergedKb);
+    Object.keys(editedKbMap).forEach(kid => {
+      if (!kbMap.has(kid) && editedKbMap[kid]) upsertMergedKb(editedKbMap[kid]);
     });
 
-    const mergedState = mergeBakedAndLocalState(baseData.meta, localState);
     const deletedCustomSet = new Set(
       (mergedState.deletedCustomWords || []).map(x => `${x.mod}|${String(x.w).trim().toLowerCase()}`)
     );
@@ -923,7 +953,8 @@
         kbMemory: mergedState.kbMemory,
         studyPlan: mergedState.studyPlan,
         uiMemory: mergedState.uiMemory,
-        deletedCustomWords: mergedState.deletedCustomWords
+        deletedCustomWords: mergedState.deletedCustomWords,
+        deletedKnowledgeIds: mergedState.deletedKnowledgeIds
       },
       modules: baseData.modules,
       notes: mergedNotes,
@@ -1115,6 +1146,384 @@
   }
 
   // =========================================================================
+  // 4-Skill Personal Notes & Quick Tips Engine (KB-[WSLR]-TIPS + CRUD + MD Export)
+  // =========================================================================
+  function getKbTipsIdSafe(mod) {
+    if (typeof kbTipsId === 'function') return kbTipsId(mod);
+    return 'KB-' + (MODULE_PREFIX[mod] || 'W') + '-TIPS';
+  }
+
+  function nextKbId(mod, data) {
+    const d = data || getMergedData();
+    const prefix = MODULE_PREFIX[mod] || 'W';
+    const used = new Set();
+    (baseData.knowledge || []).forEach(k => { if (k && k.id) used.add(k.id); });
+    (d.knowledge || []).forEach(k => { if (k && k.id) used.add(k.id); });
+    (localState.addedKnowledge || []).forEach(k => { if (k && k.id) used.add(k.id); });
+    Object.keys(localState.editedKnowledge || {}).forEach(id => used.add(id));
+    ((baseData.meta && baseData.meta.deletedKnowledgeIds) || []).forEach(id => used.add(id));
+    (localState.deletedKnowledgeIds || []).forEach(id => used.add(id));
+
+    let maxNum = 0;
+    const re = new RegExp(`^KB-${prefix}-(\\d+)$`, 'i');
+    used.forEach(id => {
+      const m = String(id || '').match(re);
+      if (m) maxNum = Math.max(maxNum, Number(m[1]) || 0);
+    });
+    let num = maxNum + 1;
+    let cand = `KB-${prefix}-${String(num).padStart(2, '0')}`;
+    while (used.has(cand)) {
+      num++;
+      cand = `KB-${prefix}-${String(num).padStart(2, '0')}`;
+    }
+    return cand;
+  }
+
+  function getTipsCard(data, mod) {
+    const d = data || getMergedData();
+    if (!mod) return null;
+    const targetId = getKbTipsIdSafe(mod);
+    const list = Array.isArray(d.knowledge) ? d.knowledge : [];
+    return list.find(k => k && (k.id === targetId || (k.module === mod && k.type === 'tips'))) || null;
+  }
+
+  function saveKbCard(cardObj) {
+    if (!cardObj || typeof cardObj !== 'object' || !cardObj.id || !cardObj.module) return null;
+    const cleanCard = {
+      ...cardObj,
+      updatedAt: getNowIso()
+    };
+    const isBuiltIn = (baseData.knowledge || []).some(k => k && k.id === cleanCard.id);
+    if (!localState.editedKnowledge || typeof localState.editedKnowledge !== 'object') localState.editedKnowledge = {};
+    if (!Array.isArray(localState.addedKnowledge)) localState.addedKnowledge = [];
+    if (!Array.isArray(localState.deletedKnowledgeIds)) localState.deletedKnowledgeIds = [];
+
+    if (isBuiltIn) {
+      localState.editedKnowledge[cleanCard.id] = cleanCard;
+      localState.addedKnowledge = localState.addedKnowledge.filter(k => k && k.id !== cleanCard.id);
+    } else {
+      const idx = localState.addedKnowledge.findIndex(k => k && k.id === cleanCard.id);
+      if (idx >= 0) localState.addedKnowledge[idx] = cleanCard;
+      else localState.addedKnowledge.push(cleanCard);
+      delete localState.editedKnowledge[cleanCard.id];
+    }
+    localState.deletedKnowledgeIds = localState.deletedKnowledgeIds.filter(id => id !== cleanCard.id);
+    baseData.meta.lastUpdated = getTodayIso();
+    markDirty();
+    return cleanCard;
+  }
+
+  function deleteKbCard(kbId) {
+    if (!kbId) return false;
+    localState.addedKnowledge = (localState.addedKnowledge || []).filter(k => k && k.id !== kbId);
+    if (localState.editedKnowledge && typeof localState.editedKnowledge === 'object') {
+      delete localState.editedKnowledge[kbId];
+    }
+    if (!Array.isArray(localState.deletedKnowledgeIds)) localState.deletedKnowledgeIds = [];
+    if (!localState.deletedKnowledgeIds.includes(kbId)) {
+      localState.deletedKnowledgeIds.push(kbId);
+    }
+    baseData.meta.lastUpdated = getTodayIso();
+    markDirty();
+    return true;
+  }
+
+  function sortTipItems(items) {
+    const arr = Array.isArray(items) ? [...items] : [];
+    return arr.sort((a, b) => {
+      const pa = a && a.pinned ? 1 : 0;
+      const pb = b && b.pinned ? 1 : 0;
+      if (pa !== pb) return pb - pa;
+      const ta = String((a && a.updatedAt) || '');
+      const tb = String((b && b.updatedAt) || '');
+      if (ta !== tb) return tb.localeCompare(ta);
+      return 0;
+    });
+  }
+
+  function upsertQuickTip(mod, tipObj) {
+    if (!mod || !MODULE_ORDER.includes(mod) || !tipObj) return null;
+    const rawText = String(tipObj.text || '').trim();
+    if (!rawText) return null;
+
+    const merged = getMergedData();
+    const existingCard = getTipsCard(merged, mod);
+    const tipsId = getKbTipsIdSafe(mod);
+    const baseCard = existingCard ? { ...existingCard } : {
+      id: tipsId,
+      module: mod,
+      title: '💡 随手技巧流',
+      subtitle: '3 秒记录的考场避坑点、高频同义替换与做题心得',
+      type: 'tips',
+      items: []
+    };
+    const items = Array.isArray(baseCard.items)
+      ? baseCard.items.filter(it => it && typeof it === 'object' && it.id && it.text).map(it => ({ ...it }))
+      : [];
+
+    const now = getNowIso();
+    let tipId = (typeof tipObj.id === 'string' && tipObj.id.trim()) ? tipObj.id.trim() : '';
+    if (!tipId) {
+      do {
+        tipId = `tip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      } while (items.some(it => it.id === tipId));
+    }
+    const cleanTip = {
+      id: tipId,
+      text: rawText,
+      tone: tipObj.tone === 'muted' ? 'muted' : 'good',
+      pinned: Boolean(tipObj.pinned),
+      updatedAt: tipObj.updatedAt || now
+    };
+    const tagStr = String(tipObj.tag || '').trim();
+    if (tagStr) cleanTip.tag = tagStr;
+    const srcStr = String(tipObj.source || '').trim();
+    if (srcStr) cleanTip.source = srcStr;
+
+    const idx = items.findIndex(it => it.id === tipId);
+    if (idx >= 0) items[idx] = cleanTip;
+    else items.unshift(cleanTip);
+
+    baseCard.id = tipsId;
+    baseCard.module = mod;
+    baseCard.type = 'tips';
+    baseCard.title = baseCard.title || '💡 随手技巧流';
+    baseCard.items = sortTipItems(items);
+    saveKbCard(baseCard);
+    return cleanTip;
+  }
+
+  function deleteQuickTip(mod, tipId) {
+    if (!mod || !tipId) return false;
+    const card = getTipsCard(getMergedData(), mod);
+    if (!card || !Array.isArray(card.items)) return false;
+    const nextItems = card.items.filter(it => it && it.id !== tipId);
+    if (nextItems.length === card.items.length) return false;
+    saveKbCard({ ...card, items: nextItems });
+    return true;
+  }
+
+  function mergeQuickTips(mod, tipIds) {
+    if (!mod || !Array.isArray(tipIds) || tipIds.length < 2) return null;
+    const card = getTipsCard(getMergedData(), mod);
+    if (!card || !Array.isArray(card.items)) return null;
+    const byId = new Map(card.items.filter(it => it && it.id).map(it => [it.id, it]));
+    const picked = [];
+    const pickedSet = new Set();
+    tipIds.forEach(id => {
+      if (byId.has(id) && !pickedSet.has(id)) {
+        picked.push(byId.get(id));
+        pickedSet.add(id);
+      }
+    });
+    if (picked.length < 2) return null;
+
+    const mergedText = picked.map(it => String(it.text || '').trim()).filter(Boolean).join('\n');
+    const firstTag = (picked.find(it => it.tag) || {}).tag || '';
+    const firstSource = (picked.find(it => it.source) || {}).source || '';
+    const anyPinned = picked.some(it => Boolean(it.pinned));
+    const allMuted = picked.every(it => it.tone === 'muted');
+    const mergedTip = {
+      id: picked[0].id,
+      text: mergedText,
+      tone: allMuted ? 'muted' : 'good',
+      pinned: anyPinned,
+      updatedAt: getNowIso()
+    };
+    if (firstTag) mergedTip.tag = firstTag;
+    if (firstSource) mergedTip.source = firstSource;
+
+    let inserted = false;
+    const nextItems = [];
+    card.items.forEach(it => {
+      if (!it || !it.id) return;
+      if (pickedSet.has(it.id)) {
+        if (!inserted) {
+          nextItems.push(mergedTip);
+          inserted = true;
+        }
+      } else {
+        nextItems.push(it);
+      }
+    });
+    if (!inserted) nextItems.unshift(mergedTip);
+    saveKbCard({ ...card, items: sortTipItems(nextItems) });
+    return { tip: mergedTip, count: picked.length };
+  }
+
+  function toggleTipPin(mod, tipId) {
+    if (!mod || !tipId) return null;
+    const card = getTipsCard(getMergedData(), mod);
+    if (!card || !Array.isArray(card.items)) return null;
+    let updatedTip = null;
+    const nextItems = card.items.map(it => {
+      if (it && it.id === tipId) {
+        updatedTip = { ...it, pinned: !Boolean(it.pinned), updatedAt: getNowIso() };
+        return updatedTip;
+      }
+      return it;
+    });
+    if (!updatedTip) return null;
+    saveKbCard({ ...card, items: sortTipItems(nextItems) });
+    return updatedTip;
+  }
+
+  function toggleKbCardPin(kbId) {
+    if (!kbId) return null;
+    const merged = getMergedData();
+    const card = (merged.knowledge || []).find(k => k && k.id === kbId);
+    if (!card) return null;
+    const updated = { ...card, pinned: !Boolean(card.pinned) };
+    return saveKbCard(updated);
+  }
+
+  function promoteTipToNoteCard(mod, tipId) {
+    const card = getTipsCard(getMergedData(), mod);
+    if (!card || !Array.isArray(card.items)) return null;
+    const tip = card.items.find(it => it && it.id === tipId);
+    if (!tip) return null;
+    if (typeof openQuickNoteModal === 'function') {
+      openQuickNoteModal({
+        mode: 'card',
+        mod,
+        source: tip.source || '',
+        promoteTip: { ...tip, mod, tipId }
+      });
+      return true;
+    }
+    const plainTitle = (typeof stripRich === 'function' ? stripRich(tip.text) : tip.text).slice(0, 32) || '专题笔记';
+    const newCard = {
+      id: nextKbId(mod),
+      module: mod,
+      type: 'note',
+      title: plainTitle,
+      body: tip.text,
+      tags: tip.tag ? [tip.tag] : [],
+      pinned: Boolean(tip.pinned)
+    };
+    if (tip.source) newCard.source = tip.source;
+    return saveKbCard(newCard);
+  }
+
+  function getPinnedDigest(data, modOpt) {
+    const d = data || getMergedData();
+    const list = Array.isArray(d.knowledge) ? d.knowledge : [];
+    const tips = [];
+    const cards = [];
+
+    list.forEach(kb => {
+      if (!kb || !kb.module) return;
+      if (modOpt && kb.module !== modOpt) return;
+      if (kb.type === 'tips') {
+        (Array.isArray(kb.items) ? kb.items : []).forEach(it => {
+          if (it && typeof it === 'object' && it.pinned && it.text) {
+            tips.push({ ...it, module: kb.module, cardId: kb.id });
+          }
+        });
+      } else if (kb.pinned) {
+        cards.push(kb);
+      }
+    });
+
+    tips.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    return { tips, cards };
+  }
+
+  function exportModuleNotesMarkdown(data, mod) {
+    const d = data || getMergedData();
+    const targetMod = MODULE_ORDER.includes(mod) ? mod : 'listening';
+    const modMeta = (d.modules && d.modules[targetMod]) || { name: targetMod };
+    const today = getTodayIso();
+    const tipsCard = getTipsCard(d, targetMod);
+    const tips = (tipsCard && Array.isArray(tipsCard.items)) ? sortTipItems(tipsCard.items) : [];
+    const cards = (d.knowledge || [])
+      .filter(k => k && k.module === targetMod && k.type !== 'tips')
+      .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+
+    const lines = [
+      `# IELTS Folio · ${modMeta.name} 个人笔记与考前锦囊`,
+      '',
+      `> 导出日期：${today} · 随手便签 ${tips.length} 条 · 专题知识卡 ${cards.length} 张`,
+      '',
+      `## 💡 随手技巧流 (${getKbTipsIdSafe(targetMod)})`,
+      ''
+    ];
+
+    if (tips.length) {
+      tips.forEach(t => {
+        const prefix = `${t.pinned ? '📌 ' : ''}${t.tone === 'muted' ? '⚠️ ' : ''}`;
+        const metaBits = [];
+        if (t.tag) metaBits.push(`#${t.tag}`);
+        if (t.source) metaBits.push(`来源: ${t.source}`);
+        const suffix = metaBits.length ? `  _(${metaBits.join(' · ')})_` : '';
+        lines.push(`- ${prefix}${t.text}${suffix}`);
+      });
+    } else {
+      lines.push('_（暂无随手便签）_');
+    }
+
+    lines.push('', '## 📚 专题笔记与知识卡', '');
+
+    if (cards.length) {
+      cards.forEach(kb => {
+        lines.push(`### ${kb.pinned ? '📌 ' : ''}${kb.title} (\`${kb.id}\`)`);
+        if (kb.subtitle) lines.push(`_${kb.subtitle}_`);
+        const metaParts = [];
+        if (Array.isArray(kb.tags) && kb.tags.length) metaParts.push(kb.tags.map(t => `#${t}`).join(' '));
+        if (kb.source) metaParts.push(`来源：${kb.source}`);
+        if (kb.updatedAt) metaParts.push(`更新：${String(kb.updatedAt).slice(0, 10)}`);
+        if (metaParts.length) lines.push(`> ${metaParts.join(' · ')}`);
+        lines.push('');
+
+        if (kb.type === 'note') {
+          if (kb.body) lines.push(String(kb.body).trim(), '');
+          if (Array.isArray(kb.items) && kb.items.length) {
+            kb.items.forEach(it => {
+              const txt = (it && typeof it === 'object') ? it.text : String(it || '');
+              const muted = it && typeof it === 'object' && it.tone === 'muted';
+              if (txt) lines.push(`- ${muted ? '⚠️ ' : ''}${txt}`);
+            });
+            lines.push('');
+          }
+        } else if (kb.type === 'rules') {
+          (kb.items || []).forEach(it => {
+            const txt = (it && typeof it === 'object') ? it.text : String(it || '');
+            const muted = it && typeof it === 'object' && it.tone === 'muted';
+            if (txt) lines.push(`- ${muted ? '⚠️ ' : ''}${txt}`);
+          });
+          lines.push('');
+        } else if (kb.type === 'table') {
+          const hdrs = Array.isArray(kb.headers) ? kb.headers : [];
+          const rows = Array.isArray(kb.rows) ? kb.rows : [];
+          if (hdrs.length) {
+            lines.push('| ' + hdrs.map(h => String(h).replace(/\|/g, '\\|')).join(' | ') + ' |');
+            lines.push('| ' + hdrs.map(() => '---').join(' | ') + ' |');
+            rows.forEach(r => {
+              if (Array.isArray(r)) {
+                lines.push('| ' + r.map(c => String(c || '').replace(/\|/g, '\\|')).join(' | ') + ' |');
+              }
+            });
+            lines.push('');
+          }
+        }
+      });
+    } else {
+      lines.push('_（暂无专题笔记或知识卡片）_', '');
+    }
+
+    const mdContent = lines.join('\n');
+    const blob = new Blob([mdContent], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ielts-folio-${targetMod}-notes-${today}.md`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (typeof showToast === 'function') showToast(`已导出 ${modMeta.name} 笔记与锦囊（.md）`);
+    return mdContent;
+  }
+
+  // =========================================================================
   // IndexedDB Speaking Audio Helper (Strict Per-Topic Latest-Only + 20-Topic LRU Cap)
   // =========================================================================
   const SPEAKING_AUDIO_LRU_CAP = 20;
@@ -1276,10 +1685,12 @@
     const contentArea = clone.querySelector('#content-area');
     if (contentArea) contentArea.style.display = 'block';
 
-    ['add-modal', 'paste-modal', 'quick-word-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal'].forEach(mid => {
+    ['add-modal', 'paste-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal'].forEach(mid => {
       const m = clone.querySelector('#' + mid);
       if (m) m.classList.remove('open');
     });
+    const accPop = clone.querySelector('#accent-popover-menu');
+    if (accPop) accPop.classList.remove('open');
     const shell = clone.querySelector('#app-shell');
     if (shell) {
       shell.classList.remove('is-exam-mode');
@@ -1298,13 +1709,12 @@
     const blankBtn = clone.querySelector('#btn-export-blank');
     if (blankBtn) {
       if (payload.meta && payload.meta.profile === 'demo') {
-        blankBtn.classList.add('btn-accent-soft');
-        blankBtn.classList.remove('btn-sm');
-        blankBtn.textContent = '下载空白个人离线本';
+        blankBtn.classList.add('btn-accent-soft', 'btn-sm');
+        blankBtn.textContent = '📄 下载空白个人离线本';
       } else {
         blankBtn.classList.remove('btn-accent-soft');
         blankBtn.classList.add('btn-sm');
-        blankBtn.textContent = '新建空白个人离线本';
+        blankBtn.textContent = '📄 新建空白个人离线本';
       }
     }
     const bannerEl = clone.querySelector('#demo-banner');
@@ -1391,7 +1801,8 @@
         kbMemory: merged.kbMemory,
         studyPlan: merged.studyPlan,
         uiMemory: merged.uiMemory,
-        deletedCustomWords: merged.meta.deletedCustomWords || []
+        deletedCustomWords: merged.meta.deletedCustomWords || [],
+        deletedKnowledgeIds: merged.meta.deletedKnowledgeIds || []
       },
       modules: merged.modules,
       notes: merged.notes,
@@ -1423,7 +1834,8 @@
         kbMemory: {},
         studyPlan: null,
         uiMemory: {},
-        deletedCustomWords: []
+        deletedCustomWords: [],
+        deletedKnowledgeIds: []
       },
       modules: baseData.modules,
       notes: [],
@@ -1483,9 +1895,25 @@
         });
         localState.deletedNoteIds = (baseData.notes || []).filter(n => !impIds.has(n.id)).map(n => n.id);
 
+        const im = (imported.meta && typeof imported.meta === 'object') ? imported.meta : {};
         if (Array.isArray(imported.knowledge)) {
-          const baseKbMap = new Map((baseData.knowledge || []).map(k => [k.id, JSON.stringify(k)]));
-          localState.addedKnowledge = imported.knowledge.filter(k => baseKbMap.get(k.id) !== JSON.stringify(k));
+          const baseKbById = new Map((baseData.knowledge || []).map(k => [k.id, k]));
+          const impKbIds = new Set(imported.knowledge.map(k => k && k.id).filter(Boolean));
+          localState.addedKnowledge = imported.knowledge.filter(k => k && k.id && !baseKbById.has(k.id));
+          localState.editedKnowledge = {};
+          imported.knowledge.forEach(k => {
+            if (k && k.id && baseKbById.has(k.id) && JSON.stringify(baseKbById.get(k.id)) !== JSON.stringify(k)) {
+              localState.editedKnowledge[k.id] = k;
+            }
+          });
+          const deletedKbSet = new Set(Array.isArray(im.deletedKnowledgeIds) ? im.deletedKnowledgeIds : []);
+          (baseData.knowledge || []).forEach(k => {
+            if (k && k.id && !impKbIds.has(k.id)) deletedKbSet.add(k.id);
+          });
+          impKbIds.forEach(id => deletedKbSet.delete(id));
+          localState.deletedKnowledgeIds = Array.from(deletedKbSet);
+        } else if (Array.isArray(im.deletedKnowledgeIds)) {
+          localState.deletedKnowledgeIds = im.deletedKnowledgeIds;
         }
 
         // Preserve packs cleanly (expand any v3-tuple packs, keep custom packs separated)
@@ -1517,7 +1945,6 @@
           if (extractedCustom.length) localState.customWords = extractedCustom;
         }
 
-        const im = (imported.meta && typeof imported.meta === 'object') ? imported.meta : {};
         const imTs = String(im.stateUpdatedAt || im.lastUpdated || getNowIso());
         if (Array.isArray(im.masteredIds)) localState.masteredIds = im.masteredIds;
         if (im.srs && typeof im.srs === 'object') localState.srs = expandSrsMap(im.srs, imTs);

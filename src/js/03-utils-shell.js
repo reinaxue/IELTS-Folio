@@ -28,6 +28,89 @@
       .trim();
   }
 
+  // Safely render freeform markdown-lite note text (### headings, bullets, numbered lists,
+  // blank-line paragraphs, > quotes, plus inline formatRich) with 100% XSS escaping via formatRich.
+  function formatNoteBody(rawText) {
+    const normalized = String(rawText == null ? '' : rawText).replace(/\r\n?/g, '\n');
+    if (!normalized.trim()) return '';
+    const lines = normalized.split('\n');
+    const chunks = [];
+    let listType = null; // 'ul' | 'ol' | null
+    let paraLines = [];
+
+    const flushPara = () => {
+      if (!paraLines.length) return;
+      chunks.push(`<p class="kb-note-p">${paraLines.map(l => formatRich(l)).join('<br>')}</p>`);
+      paraLines = [];
+    };
+    const closeList = () => {
+      if (!listType) return;
+      chunks.push(listType === 'ul' ? '</ul>' : '</ol>');
+      listType = null;
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) {
+        flushPara();
+        closeList();
+        continue;
+      }
+      const hMatch = trimmed.match(/^#{1,4}\s+(.+)$/);
+      if (hMatch) {
+        flushPara();
+        closeList();
+        chunks.push(`<h4 class="kb-note-h">${formatRich(hMatch[1].trim())}</h4>`);
+        continue;
+      }
+      const qMatch = trimmed.match(/^>\s+(.+)$/);
+      if (qMatch) {
+        flushPara();
+        closeList();
+        chunks.push(`<div class="kb-note-quote">${formatRich(qMatch[1].trim())}</div>`);
+        continue;
+      }
+      const ulMatch = line.match(/^\s*[-*•]\s+(.+)$/);
+      if (ulMatch) {
+        flushPara();
+        if (listType !== 'ul') {
+          closeList();
+          chunks.push('<ul class="kb-note-ul">');
+          listType = 'ul';
+        }
+        chunks.push(`<li>${formatRich(ulMatch[1].trim())}</li>`);
+        continue;
+      }
+      const olMatch = line.match(/^\s*\d+[.)、]\s+(.+)$/);
+      if (olMatch) {
+        flushPara();
+        if (listType !== 'ol') {
+          closeList();
+          chunks.push('<ol class="kb-note-ol">');
+          listType = 'ol';
+        }
+        chunks.push(`<li>${formatRich(olMatch[1].trim())}</li>`);
+        continue;
+      }
+      closeList();
+      paraLines.push(trimmed);
+    }
+
+    flushPara();
+    closeList();
+    return `<div class="kb-note-body">${chunks.join('')}</div>`;
+  }
+
+  function formatTipBody(rawText, iconPrefix) {
+    const raw = String(rawText == null ? '' : rawText).replace(/\r\n?/g, '\n');
+    const prefix = iconPrefix || '';
+    if (!raw.includes('\n')) {
+      return `${prefix}${formatRich(raw)}`;
+    }
+    return `<div class="kb-tip-multiline"><span class="kb-tip-ml-icon">${prefix}</span><div class="kb-tip-ml-body">${formatNoteBody(raw)}</div></div>`;
+  }
+
   function shuffleArray(arr) {
     const copy = [...arr];
     for (let i = copy.length - 1; i > 0; i--) {
@@ -543,6 +626,11 @@
     document.querySelectorAll('[data-set-accent]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.setAccent === target);
     });
+    const popLabel = document.getElementById('accent-popover-label');
+    if (popLabel) {
+      const meta = ACCENT_META[target] || ACCENT_META['en-GB'];
+      popLabel.textContent = meta.short;
+    }
     if (persist !== false) {
       saveUiMemory({ ttsAccent: currentTtsAccent, ttsVoiceURI: currentTtsVoiceURI });
     }
@@ -911,6 +999,8 @@
   // Global Sidebar Collapse Shortcuts: '[' (outside inputs/modals) & 'Ctrl+\' (anytime!) + Esc for core modals
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
+      closeAccentPopover();
+      closeSettingsModal();
       closeAudioDiagModal();
       if (typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
       return;
@@ -947,7 +1037,39 @@
     btn.addEventListener('click', () => applyFontSize(btn.dataset.setFont, true));
   });
 
-  // Bind Accent Switcher & Audio Diagnostics Modal
+  // Bind Accent Popover, Accent Switcher & Audio Diagnostics Modal
+  const accentPopoverWrap = document.getElementById('accent-popover-wrap');
+  const accentPopoverBtn = document.getElementById('btn-accent-popover');
+  const accentPopoverMenu = document.getElementById('accent-popover-menu');
+
+  function openAccentPopover() {
+    if (!accentPopoverMenu) return;
+    accentPopoverMenu.classList.add('open');
+    if (accentPopoverBtn) accentPopoverBtn.setAttribute('aria-expanded', 'true');
+  }
+  function closeAccentPopover() {
+    if (!accentPopoverMenu) return;
+    accentPopoverMenu.classList.remove('open');
+    if (accentPopoverBtn) accentPopoverBtn.setAttribute('aria-expanded', 'false');
+  }
+  function toggleAccentPopover() {
+    if (!accentPopoverMenu) return;
+    if (accentPopoverMenu.classList.contains('open')) closeAccentPopover();
+    else openAccentPopover();
+  }
+
+  if (accentPopoverBtn) {
+    accentPopoverBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleAccentPopover();
+    });
+  }
+  document.addEventListener('click', e => {
+    if (!accentPopoverMenu || !accentPopoverMenu.classList.contains('open')) return;
+    if (accentPopoverWrap && accentPopoverWrap.contains(e.target)) return;
+    closeAccentPopover();
+  });
+
   setTtsAccent(currentTtsAccent, false);
   document.querySelectorAll('#global-accent-group [data-set-accent], #audio-diag-accent-group [data-set-accent]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -968,7 +1090,7 @@
     const clearBtn = document.getElementById('btn-clear-audio-folder');
     const folderInput = document.getElementById('local-audio-folder-input');
 
-    if (openBtn) openBtn.addEventListener('click', openAudioDiagModal);
+    if (openBtn) openBtn.addEventListener('click', () => { closeAccentPopover(); openAudioDiagModal(); });
     if (closeBtn) closeBtn.addEventListener('click', closeAudioDiagModal);
     if (doneBtn) doneBtn.addEventListener('click', closeAudioDiagModal);
     if (audioDiagModal) audioDiagModal.addEventListener('click', e => { if (e.target === audioDiagModal) closeAudioDiagModal(); });
@@ -1022,7 +1144,7 @@
     if (btnExportBlank) {
       btnExportBlank.classList.remove('btn-accent-soft');
       btnExportBlank.classList.add('btn-sm');
-      btnExportBlank.textContent = '新建空白个人离线本';
+      btnExportBlank.textContent = '📄 新建空白个人离线本';
     }
   }
   if (btnDismissBanner && demoBanner) {
@@ -1071,6 +1193,18 @@
     btn.addEventListener('click', () => applyStyle(btn.dataset.styleId));
   });
 
+  function syncThemeButtons() {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const settingsBtn = document.getElementById('btn-settings-theme');
+    if (settingsBtn) {
+      settingsBtn.textContent = isDark ? '☀️ 切换为浅色' : '🌙 切换为深色';
+    }
+    const sideBtn = document.getElementById('btn-theme');
+    if (sideBtn) {
+      sideBtn.title = isDark ? '当前深色模式，点击切换浅色' : '当前浅色模式，点击切换深色';
+    }
+  }
+
   function toggleThemeDarkLight() {
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
     if (isDark) {
@@ -1080,6 +1214,7 @@
       document.documentElement.setAttribute('data-theme', 'dark');
       try { localStorage.setItem(THEME_KEY, 'dark'); } catch (e) {}
     }
+    syncThemeButtons();
   }
 
   const paramTheme = (urlParams.get('theme') || '').toLowerCase();
@@ -1090,6 +1225,39 @@
   }
   const btnTheme = document.getElementById('btn-theme');
   if (btnTheme) btnTheme.addEventListener('click', toggleThemeDarkLight);
+  const btnSettingsTheme = document.getElementById('btn-settings-theme');
+  if (btnSettingsTheme) btnSettingsTheme.addEventListener('click', toggleThemeDarkLight);
+  syncThemeButtons();
+
+  // Unified Settings & Data Modal Controller
+  const settingsModal = document.getElementById('settings-modal');
+  function openSettingsModal() {
+    syncThemeButtons();
+    if (settingsModal) settingsModal.classList.add('open');
+  }
+  function closeSettingsModal() {
+    if (settingsModal) settingsModal.classList.remove('open');
+  }
+  (function bindSettingsModalOnce() {
+    const btnOpen = document.getElementById('btn-open-settings');
+    const btnClose = document.getElementById('btn-close-settings');
+    const btnDone = document.getElementById('btn-done-settings');
+    const btnPrint = document.getElementById('btn-print-page');
+    if (btnOpen) btnOpen.addEventListener('click', () => { closeMobileMenu(); openSettingsModal(); });
+    if (btnClose) btnClose.addEventListener('click', closeSettingsModal);
+    if (btnDone) btnDone.addEventListener('click', closeSettingsModal);
+    if (settingsModal) settingsModal.addEventListener('click', e => { if (e.target === settingsModal) closeSettingsModal(); });
+    if (btnPrint) {
+      btnPrint.addEventListener('click', () => {
+        closeSettingsModal();
+        setTimeout(() => { try { window.print(); } catch (e) {} }, 60);
+      });
+    }
+    ['btn-open-add', 'btn-export-json', 'btn-import-json', 'btn-export-blank'].forEach(aid => {
+      const el = document.getElementById(aid);
+      if (el) el.addEventListener('click', closeSettingsModal);
+    });
+  })();
 
   // Persistent Listening Audio Dock (Mounted once, never torn down on re-render)
   function syncPersistentAudioDock() {

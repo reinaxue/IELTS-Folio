@@ -439,6 +439,89 @@
     `;
   }
 
+  let focusPinnedModFilter = 'all';
+  let focusPinnedOpen = false;
+
+  function renderFocusPinnedDigest(data) {
+    if (typeof getPinnedDigest !== 'function') return '';
+    const allDigest = getPinnedDigest(data);
+    const totalAll = allDigest.tips.length + allDigest.cards.length;
+    if (totalAll === 0) return '';
+
+    const modOrder = ['listening', 'reading', 'writing', 'speaking'];
+    const modMeta = {
+      listening: { icon: '🎧', label: '听力' },
+      reading: { icon: '📖', label: '阅读' },
+      writing: { icon: '✍️', label: '写作' },
+      speaking: { icon: '🗣️', label: '口语' }
+    };
+
+    const countByMod = {};
+    modOrder.forEach(m => { countByMod[m] = 0; });
+    allDigest.tips.forEach(t => { if (countByMod[t.module] !== undefined) countByMod[t.module]++; });
+    allDigest.cards.forEach(c => { if (countByMod[c.module] !== undefined) countByMod[c.module]++; });
+
+    const activeFilter = (focusPinnedModFilter === 'all' || countByMod[focusPinnedModFilter] > 0) ? focusPinnedModFilter : 'all';
+    const filteredTips = activeFilter === 'all' ? allDigest.tips : allDigest.tips.filter(t => t.module === activeFilter);
+    const filteredCards = activeFilter === 'all' ? allDigest.cards : allDigest.cards.filter(c => c.module === activeFilter);
+
+    const summaryCounts = modOrder
+      .filter(m => countByMod[m] > 0)
+      .map(m => `${modMeta[m].icon}${modMeta[m].label} ${countByMod[m]}`)
+      .join(' · ');
+
+    const rowsHtml = [
+      ...filteredTips.map(t => {
+        const mm = modMeta[t.module] || { icon: '📌', label: t.module };
+        const tIcon = t.tone === 'muted' ? '⚠️ ' : '';
+        const tHtml = typeof formatTipBody === 'function' ? formatTipBody(t.text, tIcon) : `${tIcon}${formatRich(t.text)}`;
+        return `
+          <div class="pinned-tips-item" style="cursor:pointer;" data-focus-pin-jump="${escapeHtml(t.module)}" title="点击进入${escapeHtml(mm.label)}知识库管理">
+            <div style="flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;">
+              <span class="kind-pill" style="flex-shrink:0;">${mm.icon} ${mm.label}</span>
+              <div style="flex:1;min-width:180px;">${tHtml}</div>
+              ${t.tag ? `<span class="compact-tag-pill"># ${escapeHtml(t.tag)}</span>` : ''}
+              ${t.source ? `<span class="kb-source-pill">${escapeHtml(t.source)}</span>` : ''}
+            </div>
+          </div>
+        `;
+      }),
+      ...filteredCards.map(c => {
+        const mm = modMeta[c.module] || { icon: '📚', label: c.module };
+        const icon = c.type === 'note' ? '📝' : (c.type === 'table' ? '📊' : '📋');
+        return `
+          <div class="pinned-tips-item" style="cursor:pointer;" data-focus-pin-jump="${escapeHtml(c.module)}" data-focus-pin-kb="${escapeHtml(c.id)}" title="点击跳转至${escapeHtml(mm.label)}知识库查看完整卡片">
+            <div style="flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;">
+              <span class="kind-pill" style="flex-shrink:0;">${mm.icon} ${mm.label}</span>
+              <strong>${icon} ${escapeHtml(c.title)}</strong>
+              ${c.subtitle ? `<span style="color:var(--ink-muted);font-size:12px;">${escapeHtml(c.subtitle)}</span>` : ''}
+            </div>
+            <span style="font-size:11.5px;color:var(--accent);font-weight:600;flex-shrink:0;">知识库 →</span>
+          </div>
+        `;
+      })
+    ].join('');
+
+    return `
+      <details class="pinned-tips-strip" id="focus-pinned-digest"${focusPinnedOpen ? ' open' : ''}>
+        <summary>
+          <span>📌 四科考前置顶锦囊（共 ${totalAll} 条${summaryCounts ? ` · ${summaryCounts}` : ''}）</span>
+          <span style="font-size:11.5px;font-weight:600;opacity:0.85;">考前速览 ▾</span>
+        </summary>
+        <div class="pinned-tips-strip-body">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;">
+            <div class="goal-pills">
+              <button type="button" class="kb-tag-pill ${activeFilter === 'all' ? 'active' : ''}" data-focus-pin-mod="all">全部 (${totalAll})</button>
+              ${modOrder.map(m => `<button type="button" class="kb-tag-pill ${activeFilter === m ? 'active' : ''}" data-focus-pin-mod="${m}">${modMeta[m].label}${countByMod[m] ? ` (${countByMod[m]})` : ''}</button>`).join('')}
+            </div>
+            <button type="button" class="btn btn-accent-soft btn-sm" id="btn-focus-pin-add">+ 💡 记一条</button>
+          </div>
+          ${rowsHtml || '<div style="font-size:12.5px;color:var(--ink-faint);padding:4px 2px;">该科目暂无置顶条目，点击右侧「+ 💡 记一条」快速添加。</div>'}
+        </div>
+      </details>
+    `;
+  }
+
   function renderFocusDashboard(data) {
     const dueAll = getDueSrsList(data);
     const srsVals = Object.values(data.srs || {});
@@ -598,16 +681,57 @@
     `;
 
     const kbdTips = `
+      <span><span class="kbd-key">Alt+N</span>随手记笔记</span>
       <span><span class="kbd-key">[</span>或<span class="kbd-key">Ctrl+\\</span>收起/展开侧栏</span>
       <span><span class="kbd-key">Ctrl+K</span>或<span class="kbd-key">/</span>快捷搜索</span>
       <span><span class="kbd-key">Space</span>训练区朗读/翻卡</span>
       <span><span class="kbd-key">1</span><span class="kbd-key">2</span><span class="kbd-key">3</span>艾宾浩斯评级</span>
     `;
 
-    return renderPacingSection(data) + renderTodayProgressBar(data, true, kbdTips) + gridHtml + renderHeatmapAndBalance(data) + srsQueueHtml + pendingNotesHtml;
+    return renderFocusPinnedDigest(data) + renderPacingSection(data) + renderTodayProgressBar(data, true, kbdTips) + gridHtml + renderHeatmapAndBalance(data) + srsQueueHtml + pendingNotesHtml;
   }
 
   function bindFocusDashboard(container) {
+    const focusPinDetails = document.getElementById('focus-pinned-digest');
+    if (focusPinDetails) {
+      focusPinDetails.addEventListener('toggle', () => {
+        focusPinnedOpen = focusPinDetails.open;
+      });
+    }
+    container.querySelectorAll('[data-focus-pin-mod]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        focusPinnedModFilter = btn.dataset.focusPinMod || 'all';
+        focusPinnedOpen = true;
+        renderAll();
+      });
+    });
+    const focusPinAddBtn = document.getElementById('btn-focus-pin-add');
+    if (focusPinAddBtn) {
+      focusPinAddBtn.addEventListener('click', () => {
+        if (typeof openQuickNoteModal === 'function') {
+          openQuickNoteModal({
+            mode: 'tip',
+            mod: MODULE_ORDER.includes(focusPinnedModFilter) ? focusPinnedModFilter : 'listening'
+          });
+        }
+      });
+    }
+    container.querySelectorAll('[data-focus-pin-jump]').forEach(row => {
+      row.addEventListener('click', () => {
+        const mod = row.dataset.focusPinJump;
+        const kbId = row.dataset.focusPinKb;
+        if (MODULE_ORDER.includes(mod)) {
+          navigateTo(mod, 'kb');
+          if (kbId) {
+            setTimeout(() => {
+              const el = document.querySelector(`.kb-card[data-kb-id="${kbId}"]`);
+              if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 30);
+          }
+        }
+      });
+    });
+
     const planBtn = document.getElementById('btn-open-study-plan');
     if (planBtn) planBtn.addEventListener('click', openStudyPlanModal);
 

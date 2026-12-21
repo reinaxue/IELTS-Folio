@@ -33,6 +33,15 @@
 
   const MODULE_ORDER = ['writing', 'speaking', 'listening', 'reading'];
   const MODULE_PREFIX = { writing: 'W', speaking: 'S', listening: 'L', reading: 'R' };
+  const KB_PRESET_TAGS = {
+    listening: ['审题预判', '干扰项/转折', '单复数拼写', '同义替换', '地图/多选'],
+    reading: ['定位词', '长难句', 'T/F/NG', '段落配对', '时间分配'],
+    writing: ['Task1图表', 'Task2论点', '高分句型', '中式避坑', '逻辑衔接'],
+    speaking: ['Part1高频', 'Part2串题', 'Part3拓展', '地道词块', '发音流利']
+  };
+  function kbTipsId(mod) {
+    return 'KB-' + (MODULE_PREFIX[mod] || 'W') + '-TIPS';
+  }
   const TIER_META = {
     T1: { label: '冲 7.0 必稳', short: 'T1 必稳', dot: '🟢' },
     T2: { label: '冲 7.5 核心', short: 'T2 核心', dot: '🔵' },
