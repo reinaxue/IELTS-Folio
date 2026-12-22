@@ -153,9 +153,9 @@
             trap: '常见错拼 ~~Wensday~~ / ~~Wednsday~~，且专有名词建议首字母大写。'
           },
           {
-            sentence: 'The annual membership fee includes complimentary ___ access and locker rental.',
+            sentence: 'The annual membership fee includes complimentary ___ pool access and locker rental.',
             blanks: ['swimming'],
-            phoneticTip: '`swimming access` 连读较快，注意动名词双写 `m`。',
+            phoneticTip: '`swimming pool` 连读较快，注意动名词双写 `m`。',
             trap: '漏双写 `m`（~~swiming~~）直接判错。'
           },
           {
@@ -228,20 +228,69 @@
     }
   ];
 
-  // Accepted UK/US IELTS spelling pairs for Listening checker
+  // Accepted UK/US IELTS spelling pairs for Listening & Writing checkers (bidirectional)
   const UK_US_EQUIV = {
     fertiliser: 'fertilizer', fertilizer: 'fertiliser',
     aluminium: 'aluminum', aluminum: 'aluminium',
     archaeology: 'archeology', archeology: 'archaeology',
     cancellation: 'cancelation', cancelation: 'cancellation',
+    cancelled: 'canceled', canceled: 'cancelled',
     organisation: 'organization', organization: 'organisation',
+    organise: 'organize', organize: 'organise',
     programme: 'program', program: 'programme',
     centre: 'center', center: 'centre',
     behaviour: 'behavior', behavior: 'behaviour',
     colour: 'color', color: 'colour',
     labour: 'labor', labor: 'labour',
+    favour: 'favor', favor: 'favour',
+    flavour: 'flavor', flavor: 'flavour',
+    honour: 'honor', honor: 'honour',
+    humour: 'humor', humor: 'humour',
+    neighbour: 'neighbor', neighbor: 'neighbour',
     theatre: 'theater', theater: 'theatre',
-    catalogue: 'catalog', catalog: 'catalogue'
+    catalogue: 'catalog', catalog: 'catalogue',
+    dialogue: 'dialog', dialog: 'dialogue',
+    analyse: 'analyze', analyze: 'analyse',
+    practise: 'practice', practice: 'practise',
+    licence: 'license', license: 'licence',
+    enrol: 'enroll', enroll: 'enrol',
+    defence: 'defense', defense: 'defence',
+    offence: 'offense', offense: 'offence',
+    fibre: 'fiber', fiber: 'fibre',
+    metre: 'meter', meter: 'metre',
+    travelling: 'traveling', traveling: 'travelling',
+    traveller: 'traveler', traveler: 'traveller',
+    counselling: 'counseling', counseling: 'counselling',
+    modelling: 'modeling', modeling: 'modelling',
+    labelled: 'labeled', labeled: 'labelled',
+    fulfil: 'fulfill', fulfill: 'fulfil',
+    skilful: 'skillful', skillful: 'skilful',
+    ageing: 'aging', aging: 'ageing',
+    judgement: 'judgment', judgment: 'judgement',
+    acknowledgement: 'acknowledgment', acknowledgment: 'acknowledgement',
+    apologise: 'apologize', apologize: 'apologise',
+    criticise: 'criticize', criticize: 'criticise',
+    emphasise: 'emphasize', emphasize: 'emphasise',
+    realise: 'realize', realize: 'realise',
+    recognise: 'recognize', recognize: 'recognise',
+    specialise: 'specialize', specialize: 'specialise',
+    summarise: 'summarize', summarize: 'summarise',
+    utilise: 'utilize', utilize: 'utilise',
+    prioritise: 'prioritize', prioritize: 'prioritise',
+    minimise: 'minimize', minimize: 'minimise',
+    maximise: 'maximize', maximize: 'maximise',
+    optimise: 'optimize', optimize: 'optimise',
+    stabilise: 'stabilize', stabilize: 'stabilise',
+    characterise: 'characterize', characterize: 'characterise',
+    categorise: 'categorize', categorize: 'categorise',
+    urbanisation: 'urbanization', urbanization: 'urbanisation',
+    globalisation: 'globalization', globalization: 'globalisation',
+    industrialisation: 'industrialization', industrialization: 'industrialisation',
+    modernisation: 'modernization', modernization: 'modernisation',
+    civilisation: 'civilization', civilization: 'civilisation',
+    sceptical: 'skeptical', skeptical: 'sceptical',
+    jewellery: 'jewelry', jewelry: 'jewellery',
+    grey: 'gray', gray: 'grey'
   };
 
   // Fallback Reading Paraphrase Pairs (for brand-new or empty notebooks)
@@ -384,7 +433,7 @@
       versions: [
         {
           tag: 'Band 8.0 自然叙事范答',
-          text: "If I had to pick one skill, it would be cooking decent home-made meals from scratch. I picked it up a couple of years ago when I first lived on my own and got tired of pricey takeaways. At first it was a real steep learning curve—I constantly misjudged the heat and ended up with soggy vegetables. That said, sticking with it taught me to slow down, and now prepping dinner actually helps me recharge my batteries after a hectic day.",
+          text: "If I had to pick one skill, it would be cooking decent home-made meals from scratch. I picked it up a couple of years ago when I first lived on my own and got tired of pricey takeaways. At first it was a really steep learning curve—I constantly misjudged the heat and ended up with soggy vegetables. That said, sticking with it taught me to slow down, and now prepping dinner actually helps me recharge my batteries after a hectic day.",
           note: '`from scratch`、`picked it up`、`steep learning curve`、`recharge my batteries` 完美兼顾流利度与地道表达。'
         }
       ],
@@ -435,3 +484,440 @@
     { w: 'make a world of difference', m: '产生天壤之别的影响' },
     { w: 'from scratch', m: '从零开始；白手起家' }
   ];
+
+  // =========================================================================
+  // IELTS Grammar Knowledge Tables (Noun Countability, Irregular Plurals,
+  // Transitivity & Phrase Complement Patterns — Zero-Hallucination Curated)
+  // =========================================================================
+  function makeWordSet(str) {
+    return new Set(str.trim().split(/\s+/).filter(Boolean));
+  }
+
+  const VOCAB_NOUN_PL_ONLY = makeWordSet(
+    'police cattle goods clothes trousers pants jeans shorts scissors glasses spectacles binoculars ' +
+    'headphones surroundings outskirts premises belongings savings earnings proceeds remains ruins ' +
+    'ashes stairs specifics fundamentals essentials basics renewables valuables consumables ' +
+    'perishables pharmaceuticals electronics cosmetics groceries refreshments congratulations thanks ' +
+    'regards whereabouts odds troops authorities fumes antibiotics goggles personnel poultry kindred'
+  );
+
+  const VOCAB_NOUN_SAME_PL = makeWordSet(
+    'species series means aircraft spacecraft sheep deer fish salmon trout offspring bison moose ' +
+    'swine hovercraft crossroads headquarters corps'
+  );
+
+  // [U, usually sing.] IELTS nouns that commonly take a/an in high-band collocations
+  // (e.g. "a rich cultural heritage", "reach a consensus", "an abundance of", "a wealth of")
+  const VOCAB_NOUN_U_SING = makeWordSet(
+    'heritage consensus abundance wealth willingness ecology geology bother presence uptake ' +
+    'surrender sprawl dazzle awareness mastery calm'
+  );
+
+  // Non-plain-[C] exclusions (substantivized adjectives, proper nouns, singular-only, plural-sense hybrids)
+  // so heuristic suffix/CN checks never mislabel them as simple countable [C].
+  const VOCAB_NOUN_NON_C_EXCLUDE = makeWordSet(
+    'elderly insane wicked meek unquote mediterranean advent equator vicinity military crossroad ' +
+    'spoil specific particular edible suspender refreshment ceramic moral demographic spectacle ' +
+    'grocery thermal casual textile compass staff livestock data media leadership'
+  );
+
+  const VOCAB_NOUN_U = makeWordSet(
+    'advice information evidence research equipment furniture luggage baggage ' +
+    'knowledge progress traffic pollution garbage rubbish trash waste ' +
+    'legislation funding welfare poverty unemployment employment obesity nutrition hygiene ' +
+    'literacy numeracy privacy violence coverage guidance feedback homework coursework housework ' +
+    'paperwork software hardware machinery scenery poetry prose pottery porcelain jewellery jewelry ' +
+    'clothing footwear transport transportation electricity energy wildlife biodiversity weather news ' +
+    'money cash capital inflation prestige chaos gravity oxygen hydrogen carbon nitrogen ' +
+    'radiation erosion deforestation urbanisation urbanization globalisation globalization automation ' +
+    'immigration discrimination corruption censorship surveillance tourism agriculture ' +
+    'manufacturing commerce consumption efficiency productivity sustainability inequality ' +
+    'creativity empathy anxiety insomnia hunger thirst warmth moisture humidity ' +
+    'friction momentum alcohol caffeine sugar salt flour rice wheat wool cotton leather ' +
+    'lumber concrete cement steel copper aluminium aluminum plastic rubber petrol gasoline ' +
+    'coal water air dust mud sand snow rain ice steam smoke fog sunshine sunlight darkness silence ' +
+    'music literature geography biology chemistry physics economics politics mathematics ' +
+    'psychology sociology archaeology archeology astronomy meteorology ' +
+    'engineering journalism advertising marketing banking insurance logistics maintenance storage ' +
+    'disposal recycling conservation preservation evolution plagiarism consumerism ' +
+    'feminism optimism pessimism bullying catering healing well-being wellbeing ' +
+    'adolescence coexistence coherence arrogance assistance avoidance clarity ' +
+    'conformity continuity availability effectiveness fitness ' +
+    'access compliance congestion contamination degradation deprivation deterioration ' +
+    'fertility fragility greed hospitality immunity loneliness malnutrition ' +
+    'mobility mortality neglect nostalgia overcrowding overwork pacifism perseverance prosperity ' +
+    'racism reliability resilience sanitation self-esteem sewage slavery solidarity ' +
+    'stability starvation stigma toxicity transparency turmoil validity vitality ' +
+    'laughter applause courage bravery honesty integrity patience wisdom luck fun ' +
+    'leisure absorption accreditation agitation alienation ' +
+    'cutlery crockery stationery merchandise foliage vegetation ' +
+    'topography gold bronze platinum uranium mercury helium methane ozone kerosene ' +
+    'asphalt gravel clay silt compost manure debris rubble soot smog ventilation insulation ' +
+    'plumbing wiring lighting heating cooling refrigeration irrigation drainage navigation aviation ' +
+    'shipping freight transit commuting telecommuting outsourcing downsizing ' +
+    'solvency liquidity collateral leverage throughput austerity stagnation ' +
+    'deflation taxation diplomacy sovereignty autonomy anarchy propaganda rhetoric ' +
+    'litigation arbitration mediation custody parole bail probation detention imprisonment ' +
+    'incarceration deterrence rehabilitation restitution redress accountability ' +
+    'governance jurisdiction enforcement implementation supervision oversight scrutiny ' +
+    'verification validation authenticity credibility legitimacy objectivity neutrality impartiality ' +
+    'stereotyping compassion altruism benevolence animosity resentment jealousy ' +
+    'envy grief despair melancholy euphoria contentment fulfillment fulfilment satisfaction ' +
+    'indignation contempt disdain remorse guilt shame humiliation ' +
+    'embarrassment dignity humility modesty vanity complacency apathy indifference skepticism ' +
+    'scepticism cynicism naivety maturity innocence decency etiquette courtesy chivalry ' +
+    'generosity frugality thrift laziness idleness diligence persistence tenacity ' +
+    'ingenuity intuition cognition consciousness mindfulness dedication ' +
+    'affection fondness intimacy kinship camaraderie companionship solitude isolation segregation ' +
+    'integration assimilation inclusion exclusion marginalisation marginalization polarization ' +
+    'polarisation gentrification industrialisation industrialization modernisation modernization ' +
+    'privatisation privatization deregulation subsidisation subsidization mechanisation ' +
+    'mechanization digitisation digitization electrification reforestation desertification ' +
+    'salinisation salinization acidification eutrophication photosynthesis respiration digestion ' +
+    'metabolism germination pollination fermentation evaporation condensation ' +
+    'precipitation sedimentation weathering glaciation sublimation combustion oxidation corrosion ' +
+    'decay decomposition pasteurisation pasteurization sterilisation sterilization immunisation ' +
+    'immunization anaesthesia anesthesia chemotherapy radiotherapy physiotherapy psychotherapy ' +
+    'acupuncture homeopathy diabetes asthma arthritis dementia malaria tuberculosis cholera ' +
+    'influenza pneumonia leukemia epilepsy autism dyslexia anorexia bulimia hypertension ' +
+    'cholesterol calcium sodium potassium magnesium zinc fibre fiber starch glucose insulin ' +
+    'dopamine serotonin adrenaline cortisol plasma marrow cartilage enamel saliva sweat perspiration ' +
+    'blood flesh approval blame anger butter clutter chatter thunder slaughter labor ' +
+    'labour humor humour vigor vigour candor rigor rigour splendor armor armour liquor ' +
+    'ownership citizenship stewardship sportsmanship workmanship worship fluency expertise ' +
+    'craftsmanship proficiency urgency relevance significance prominence dominance ' +
+    'visibility flexibility adequacy accuracy sufficiency endurance obedience defiance ' +
+    'tolerance resistance teamwork independence publicity cohesion embezzlement attrition ' +
+    'disillusionment replenishment enfranchisement differentiation produce permission humankind ' +
+    'mankind humanity behalf intent simplicity revenge nourishment abandonment polling stuff ' +
+    'transplantation gadgetry embedment disenchantment concealment pasturage patriotism ' +
+    'absenteeism journalese bafflement bewilderment computerization computerisation bluster ' +
+    'enslavement aliment recruitment fieldwork topsoil granite surf merchandising glamor glamour ' +
+    'solitary scope unity inhumanity fauna flora jargon slang punctuation'
+  );
+
+  const VOCAB_NOUN_CU = makeWordSet(
+    'experience work time space paper room light sound noise glass iron wood stone hair fruit food ' +
+    'coffee tea wine beer chicken crime culture language education health sport exercise travel ' +
+    'business industry technology science art design fashion architecture nature environment society ' +
+    'population government policy law power authority influence impact effect pressure stress damage ' +
+    'harm risk danger threat safety security freedom justice equality responsibility duty effort ' +
+    'attempt change growth development expansion decline reduction increase decrease rise fall ' +
+    'movement activity behaviour behavior performance production investment income profit cost ' +
+    'expense budget debt tax value quality quantity capacity potential ability skill talent ' +
+    'intelligence memory attention focus interest concern fear hope trust confidence respect pride ' +
+    'pleasure pain suffering relief support aid help care treatment protection prevention control ' +
+    'management cooperation competition conflict debate discussion argument disagreement agreement ' +
+    'compromise communication interaction contact participation involvement contribution commitment ' +
+    'loyalty reputation status identity personality character attitude opinion view belief theory ' +
+    'concept philosophy principle tradition custom innovation invention study analysis proof truth ' +
+    'reality success failure fortune opportunity chance choice variety diversity balance contrast ' +
+    'similarity difference distance speed weight height depth length width strength temperature ' +
+    'climate fire life death youth childhood sleep diet disease illness cancer medicine shelter ' +
+    'housing land property soil ground surface material substance matter metal fuel force heat oil ' +
+    'gas finance currency shortage surplus yield recession democracy monarchy ideology bias prejudice ' +
+    'virtue perception tissue fat protein fertilizer fertiliser pesticide vaccination adaptation ' +
+    'addiction addition administration allocation ambition application aspiration assertion ' +
+    'assessment assignment charity complexity defence defense dependence existence incidence ' +
+    'weakness understanding structure transfer shift launch estimate purpose emission resource ' +
+    'discipline tension adventure altitude appearance atmosphere celebration challenge charge ' +
+    'circumstance civilization civilisation cold comment commercial commission drought favour favor ' +
+    'flavour flavor odour odor vapour vapor terror horror hardship deficiency discrepancy capability ' +
+    'utility intensity density velocity frequency priority competency ' +
+    'history famine upbringing accommodation harmony infrastructure scarcity disruption vulnerability ' +
+    'morality compensation consistency hostility bankruptcy bureaucracy extravagance revenue trade ' +
+    'output input execution circulation concentration terminology pathology comprehension antiquity ' +
+    'silver outrage devotion litter attendance terrain diesel migration turnover cargo extinction ' +
+    'voltage timber entertainment recreation curiosity irritation honour honor sympathy exhaust ' +
+    'sorrow frustration fatigue vocabulary expenditure judgment judgement intention expression ' +
+    'detail emphasis establishment gender correspondence confirmation enrolment enrollment apparatus ' +
+    'landfill dairy sculpture sediment refurbishment disappointment excitement redundancy ' +
+    'reinforcement composition assembly alignment disorder alarm murder burglary slander retrenchment ' +
+    'devaluation precedent disaster incentive illustration indication presentation sanctuary ' +
+    'commentary decoration wonder temptation rarity preserve warrant interrelationship refinement ' +
+    'neutral hindrance allotment requisition arrangement image present scale finish extension mass ' +
+    'stretch current distraction tender ornament improvisation charter metaphor nationality pitch ' +
+    'scent conditioner remover attractant crust bloom induction drill liver assurance torment ' +
+    'association consignment maneuver manoeuvre courtship propellant configuration churn mime ' +
+    'repellent qualification homestay pavement shipment fare grassland pepper inventory biography ' +
+    'curry parliament congress pasture detergent cheer acquaintance upset temper friendship membership'
+  );
+
+  const VOCAB_NOUN_C_CORE = makeWordSet(
+    'reject notion substitute sequence parameter objective outcome scheme hypothesis thesis crisis ' +
+    'basis criterion phenomenon diagnosis axis oasis stimulus focus radius syllabus index appendix ' +
+    'matrix formula larva alga curriculum bacterium datum stratum stadium symposium source region ' +
+    'relationship wage facility measure factor issue method approach strategy solution barrier ' +
+    'obstacle trend symptom account address advantage agency agenda agent allergy alternative ' +
+    'appointment aspect award background balcony band bar benefit board bonus border brochure ' +
+    'calendar candidate career case catalogue catalog category cause celebrity cell ceremony ' +
+    'certificate championship checklist chief circle claim clause client code coincidence collection ' +
+    'committee community citizen resident consumer commuter pedestrian tourist passenger patient ' +
+    'student graduate employee employer entrepreneur colleague specialist expert scientist researcher ' +
+    'journalist politician official authority figure individual adult teenager child infant ' +
+    'vehicle car bus train bicycle device gadget smartphone appliance machine tool instrument weapon ' +
+    'building structure house apartment flat office factory warehouse museum gallery library theatre ' +
+    'theater cinema stadium auditorium cafeteria campus dormitory hospital clinic pharmacy restaurant ' +
+    'hotel resort airport station harbour harbor bridge tunnel highway avenue street road lane aisle ' +
+    'park garden forest jungle desert island lake river ocean sea mountain valley coast beach cliff ' +
+    'planet star galaxy satellite orbit organism mammal reptile insect bird plant crop seed ' +
+    'root stem leaf branch flower tree ecosystem habitat gene organ brain heart lung ' +
+    'muscle bone nerve vein vaccine drug pill tablet dose survey questionnaire poll census ' +
+    'experiment trial sample specimen report article essay paragraph sentence phrase word term ' +
+    'document contract license licence permit visa passport ticket receipt invoice bill fee fine ' +
+    'grant subsidy loan mortgage bond share stock asset liability deficit penalty reward prize ' +
+    'medal trophy scholarship internship apprenticeship partnership fellowship ' +
+    'dictatorship mechanism harness witness setting fitting project program programme campaign ' +
+    'initiative reform regulation rule statute guideline standard benchmark target goal aim ' +
+    'milestone deadline schedule timetable routine habit pattern cycle phase stage era epoch ' +
+    'decade century millennium generation minority majority proportion percentage ratio rate margin ' +
+    'gap peak plateau trough flaw defect drawback downside pitfall shortcoming merit ' +
+    'feature trait attribute dimension element component ingredient variable indicator metric ' +
+    'constraint limitation hurdle dilemma paradox controversy dispute lawsuit ' +
+    'verdict offence offense victim suspect culprit refugee immigrant migrant ' +
+    'ancestor descendant pioneer founder leader mentor coach tutor lecturer professor'
+  );
+
+  const VOCAB_IRREG_PL = {
+    phenomenon: 'phenomena', criterion: 'criteria', analysis: 'analyses', basis: 'bases',
+    crisis: 'crises', hypothesis: 'hypotheses', thesis: 'theses', oasis: 'oases',
+    diagnosis: 'diagnoses', axis: 'axes', emphasis: 'emphases', synopsis: 'synopses',
+    parenthesis: 'parentheses', medium: 'media', curriculum: 'curricula', bacterium: 'bacteria',
+    datum: 'data', stratum: 'strata', symposium: 'symposia', stimulus: 'stimuli',
+    radius: 'radii', alumnus: 'alumni', fungus: 'fungi', nucleus: 'nuclei',
+    cactus: 'cacti', index: 'indices / indexes', appendix: 'appendices', matrix: 'matrices',
+    vertex: 'vertices', formula: 'formulae / formulas', larva: 'larvae', vertebra: 'vertebrae',
+    alga: 'algae', child: 'children', foot: 'feet', tooth: 'teeth', mouse: 'mice',
+    goose: 'geese', person: 'people', woman: 'women', man: 'men', ox: 'oxen',
+    leaf: 'leaves', life: 'lives', knife: 'knives', wife: 'wives', shelf: 'shelves',
+    half: 'halves', wolf: 'wolves', thief: 'thieves', self: 'selves', loaf: 'loaves',
+    calf: 'calves', echo: 'echoes', hero: 'heroes', potato: 'potatoes', tomato: 'tomatoes',
+    volcano: 'volcanoes', mosquito: 'mosquitoes', focus: 'foci / focuses',
+    syllabus: 'syllabi / syllabuses', stadium: 'stadiums / stadia'
+  };
+
+  // Explicit IELTS Usage & Complement Map (normalized lowercase phrase or single word)
+  const VOCAB_USAGE_MAP = {
+    // Single-word grammar & collective/plural traps
+    'elderly': ['adj. 不可写 an elderly / elderlies！', '表“老年人群体”用 the elderly（接复数谓语）或 elderly people'],
+    'refrain': ['vi. 不及物：后接 + from doing（忌加人作宾语，不可写 refrain sb from doing！）'],
+    'staff': ['集合名词（全体员工）：忌写 a staff / staffs，单人写 a member of staff；英式常接复数谓语 (staff are)'],
+    'livestock': ['集合复数 [pl.]：常接复数谓语 (Livestock are...)，不可加 a 或 -s'],
+    'personnel': ['集合复数 [pl.]（员工）：接复数谓语，不可写 a personnel / personnels；表“人事部门”时作 [U]'],
+    'poultry': ['表“家禽”作 [pl.] 接复数谓语；表“禽肉”作不可数 [U]'],
+    'data': ['学术写作作复数 (data are) 或不可数单数 (data is) 均可，忌写 a data / datas'],
+    'media': ['medium 复数，常用 the media（可接复数或单数谓语），忌写 a media / medias'],
+    'leadership': ['表“领导力”作不可数 [U]；表“领导层”作集合单数 (the leadership)'],
+    'besides': ['作介词后接 + 名词/doing（除…之外还）；作副词放句首加逗号 (Besides, ...)'],
+    'since': ['作连词后接 + 完整从句（自从/既然）；作介词后接 + 时间点 (since 2010)'],
+    'until': ['作连词后接 + 完整从句；作介词后接 + 时间点 (until 2030)'],
+    'insane': ['adj. 表群体须用 the insane（接复数谓语），不可写 an insane'],
+    'wicked': ['adj. 表群体须用 the wicked（接复数谓语），不可写 a wicked'],
+    'meek': ['adj. 表群体须用 the meek（接复数谓语），不可写 a meek'],
+    'advent': ['n.[sing.] 仅作单数，固定搭配 the advent of sth，无复数'],
+    'equator': ['n.[sing.] 专指赤道，固定搭配 the equator'],
+    'vicinity': ['n.[U/sing.] 常用固定搭配 in the vicinity of sth'],
+    'military': ['表“军方”常用 the military（英式可接单数或复数谓语）'],
+    'refreshment': ['表“茶点/饮品”常用复数 refreshments（听力高频）；表“恢复精力”作 [U]'],
+    'ceramic': ['表“陶瓷制品”用复数 ceramics；表“制陶工艺”作 [U] (Ceramics is...)'],
+    'humanity': ['表“人类/人性”作不可数 [U]；表“人文学科”用复数 the humanities'],
+    'medium': ['n.[C] 媒介：不规则复数 media（传播媒介）/ mediums（灵媒）'],
+    'crossroad': ['标准拼写为 crossroads（单复同形：a crossroads / several crossroads）'],
+    // Curated phrase complement & transitivity entries (OALD / CALD verified)
+    'refer to': ['to 为介词：后接 + 名词 / doing（忌 + 动词原形）', '常搭配：refer to A as B（把 A 称作 B）'],
+    'a number of': ['量词短语：后接 + 可数名词复数（谓语用复数！）', '区分：the number of 后谓语用单数'],
+    'the number of': ['后接 + 可数名词复数（谓语用单数！）', '区分：a number of 后谓语用复数'],
+    'a majority of': ['量词短语：后接 + 可数名词复数（谓语常复数；不可修饰不可数物质名词）'],
+    'hundreds of thousands of': ['量词短语：后接 + 可数名词复数（忌 + doing）'],
+    'an average of': ['后接 + 数字/数量 + 名词（如 an average of 30 hours），忌 + doing'],
+    'a range of sth': ['量词短语：后接 + 可数名词复数（忌 + doing）'],
+    'a variety of sth': ['量词短语：后接 + 可数名词复数（谓语常复数；区分 the variety of 用单数）'],
+    'masses of sth': ['量词短语：后接 + 可数名词复数 / 不可数名词（偏口语，雅思写作宜用 large quantities of）'],
+    'a wealth of sth': ['量词短语：后接 + 不可数名词 / 可数名词复数（如 a wealth of evidence）'],
+    'a set of sth': ['量词短语：后接 + 可数名词复数（谓语常单数）'],
+    'a sort of sth': ['限定词短语：后接 + 名词（单数可数名词前常省 a/an，忌 + doing）'],
+    'at a rate of sth': ['介词短语：后接 + 具体数字/比率（如 at a rate of 5% per year）'],
+    'a great deal': ['作副词：修饰动词或比较级（如 a great deal better）', '加 of 后接 + 不可数名词 [U]'],
+    'a great deal of': ['量词短语：后接 + 不可数名词 [U]（谓语用单数）'],
+    'a large amount of': ['量词短语：后接 + 不可数名词 [U]（谓语用单数）'],
+    'an amount of': ['量词短语：后接 + 不可数名词 [U]'],
+    'a wide range of': ['量词短语：后接 + 可数名词复数（或不可数名词）'],
+    'a variety of': ['量词短语：后接 + 可数名词复数（谓语常复数）'],
+    'dozens of': ['量词短语：后接 + 可数名词复数'],
+    'scores of': ['量词短语：后接 + 可数名词复数'],
+    'a host of': ['量词短语：后接 + 可数名词复数'],
+    'a couple of': ['量词短语：后接 + 可数名词复数'],
+    'a handful of': ['量词短语：后接 + 可数名词复数'],
+    'an array of': ['量词短语：后接 + 可数名词复数'],
+    'a means of': ['后接 + 名词 / doing（最地道；means 单复同形）'],
+    'a lack of': ['后接 + 名词（可数复数或不可数）'],
+    'a period of': ['后接 + 时间名词（如 a period of rapid growth）'],
+    'come about': ['vi. 不及物动词短语（发生）：绝不直接带宾语，无被动语态！'],
+    'sort of': ['口语缓冲副词：修饰形容词/动词/副词（如 sort of tired），不是介词，正式写作避免使用'],
+    'take over': ['可分离及物（接管：代词放中间 take it over）；也可不及物（His son took over）'],
+    'bring about': ['可分离及物动词短语（引发/促成）：后接名词，代词放中间 (bring it about)'],
+    'in between': ['主要作副词独立修饰（如 somewhere in between）；口语偶作介词接成对名词，忌 + doing'],
+    'in case': ['从属连词短语：后接 + 完整从句（以防万一）；区分 in case of + 名词'],
+    'in case of sth': ['介词短语：后接 + 名词/动名词（不可直接接完整从句！）'],
+    'up to date': ['形容词性短语：作表语 (be/keep up to date) 或加连字符作定语 (up-to-date)'],
+    'on board': ['可作表语/状语 (be/come on board)，也可直接作介词接交通工具名词 (on board the flight)'],
+    'act as sth': ['as 后接 + 名词 / 身份角色（如 act as a catalyst），严忌直接接形容词！'],
+    'serve as sth': ['as 后接 + 名词 / 身份职务（如 serve as a reminder），严忌直接接形容词！'],
+    'be known as sth': ['as 后接 + 名词 / 称号 / 身份（如 be known as a pioneer）'],
+    'have trouble doing sth': ['结构：have trouble (in) doing sth 或 have trouble with + 名词（忌直接接名词或 + to do！）'],
+    'consider… to be sth': ['to be 后接 + 名词 / 形容词（如 consider it to be essential / a success）'],
+    'avoid doing sth': ['后接 + 名词 / doing（严忌 + to do！）'],
+    'be worth doing sth': ['后接 + 名词 / doing（主动形式表被动意义，忌 + to do / being done！）'],
+    'be used to sth/doing sth': ['to 为介词：后接 + 名词 / doing（忌 + 动词原形；区分 used to do“过去常常”）'],
+    'be no need to do': ['常用于存在句：There is no need to do sth（to 为不定式 + 动词原形）'],
+    'work out': ['“锻炼/进展顺利”作不及物 (vi.)；“算出/解决”作可分离及物 (work it out)'],
+    'take off': ['“起飞/迅速走红”作不及物 (vi.)；“脱下/请假”作可分离及物 (take it off)'],
+    'come across': ['“给人印象”作不及物 + as adj./n. 或 adv.；“偶然遇见”为不可分及物 (+ sb/sth)'],
+    'go through': ['“法案/协议通过”作不及物 (vi.)；“经历/仔细检查”为不可分及物 (+ 名词)'],
+    'go over': ['“检查/复盘”为不可分及物 (+ 名词)；“前往某处”作不及物 (+ to + 地点)'],
+    'break through': ['可作不及物 (vi.)，也可作及物 (+ 名词，突破障碍/瓶颈)'],
+    'build up': ['“逐渐增多/积累”可作不及物 (vi.)，也可作可分离及物 (build it up)'],
+    'give up': ['“投降/认输”可作不及物 (vi.)；“放弃”作可分离及物 (give it up / give up doing)'],
+    'pick up': ['“改善/回升”可作不及物 (vi.)；“捡起/习得”作可分离及物 (pick it up)'],
+    'fill in': ['“填写”作可分离及物 (fill it in)；“暂时代替”作不及物 + for sb'],
+    'fill out': ['“填写表格”作可分离及物 (fill it out)；“变丰满/扩张”作不及物 (vi.)'],
+    'cut down': ['“砍伐/压低成本”作可分离及物 (cut it down)；“削减摄入/消费”常用 cut down on + n./doing'],
+    'be located in': ['后接 + 地点名词（不可接 doing）'],
+    'go on sth': ['表“去旅行/休假/罢工”后仅接名词 (go on holiday/strike)，不可接 doing'],
+    'far from sth': ['后接 + 形容词 / 名词 / doing（如 far from perfect / satisfactory）'],
+    'as to': ['介词短语：后接 + 名词 / wh- 从句 / whether（忌直接接 that 从句）'],
+    'be available to': ['接人/对象用介词 to + sb/sth；接动作可用不定式 to do（如 available to help）'],
+    'be prone to sth': ['接名词/动名词 (prone to errors/overheating)，亦可接不定式 be prone to do'],
+    'entitle sb to sth': ['接名词 (entitle sb to compensation) 或不定式 (entitle sb to do)'],
+    'go on to sth': ['接名词 (go on to university) 或不定式 (go on to do，接着做另一事)'],
+    'direct sb to sth': ['指路用 to + 地点；指示做某事用 direct sb to do'],
+    'appeal to sb': ['表“吸引”接 sb/sth；表“呼吁/恳请”用 appeal to sb to do sth'],
+    'in return': ['独立作副词状语', '加 for 后接 + 名词 / doing（in return for sth）'],
+    'in addition': ['独立作副词衔接（句首加逗号）', '加 to 后接 + 名词 / doing'],
+    'in addition to': ['to 为介词：后接 + 名词 / doing（忌接完整句子）'],
+    'due to': ['to 为介词：后接 + 名词 / doing（忌接完整句子）'],
+    'owing to': ['to 为介词：后接 + 名词 / doing（忌接完整句子）'],
+    'prior to': ['to 为介词：后接 + 名词 / doing'],
+    'according to': ['to 为介词：后接 + 名词 / 人 / 报告'],
+    'contrary to': ['to 为介词：后接 + 名词（如 contrary to popular belief）'],
+    'lead to': ['to 为介词：后接 + 名词 / doing（忌 + 动词原形）'],
+    'contribute to': ['to 为介词：后接 + 名词 / doing（忌 + 动词原形）'],
+    'give rise to': ['to 为介词：后接 + 名词 / doing（正式替代 cause）'],
+    'look forward to': ['to 为介词：后接 + 名词 / doing（忌 + 动词原形）'],
+    'object to': ['to 为介词：后接 + 名词 / doing'],
+    'pay attention to': ['to 为介词：后接 + 名词 / doing'],
+    'turn to': ['to 为介词：后接 + 名词 / doing / sb（求助/转向）'],
+    'belong to': ['to 为介词：后接 + 名词 / sb（无被动语态！）'],
+    'happen to': ['happen to + sb/sth（发生在…身上）', 'happen to do（碰巧做某事）'],
+    'apply to': ['表“适用于/申请”接 to + 名词/sb；表“申请做某事”可接 apply to do'],
+    'respond to': ['to 为介词：后接 + 名词 / doing'],
+    'react to': ['to 为介词：后接 + 名词 / doing'],
+    'adapt to': ['to 为介词：后接 + 名词 / doing'],
+    'adjust to': ['to 为介词：后接 + 名词 / doing'],
+    'adhere to': ['to 为介词：后接 + 名词（遵守规则/原则）'],
+    'resort to': ['to 为介词：后接 + 名词 / doing（诉诸于）'],
+    'subscribe to': ['to 为介词：后接 + 名词 / doing（订阅/赞同）'],
+    'be accustomed to': ['to 为介词：后接 + 名词 / doing（忌 + 动词原形）'],
+    'be used to': ['to 为介词：后接 + 名词 / doing（习惯于；区别于 used to do）'],
+    'be committed to': ['to 为介词：后接 + 名词 / doing'],
+    'be dedicated to': ['to 为介词：后接 + 名词 / doing'],
+    'be devoted to': ['to 为介词：后接 + 名词 / doing'],
+    'be opposed to': ['to 为介词：后接 + 名词 / doing'],
+    'be exposed to': ['to 为介词：后接 + 名词 / doing'],
+    'be prone to': ['接名词 / doing（易遭受…），亦可接不定式 be prone to do'],
+    'be subject to': ['to 为介词：后接 + 名词（易受…影响 / 须服从）'],
+    'be attached to': ['to 为介词：后接 + 名词 / doing'],
+    'be native to': ['to 为介词：后接 + 地点名词（原产于…）'],
+    'be unique to': ['to 为介词：后接 + 名词 / 群体（为…所独有）'],
+    'be analogous to': ['to 为介词：后接 + 名词（类似于…）'],
+    'as opposed to': ['to 为介词：后接 + 名词 / doing（与…相反，而非…）'],
+    'in response to': ['to 为介词：后接 + 名词 / doing'],
+    'in relation to': ['to 为介词：后接 + 名词 / doing'],
+    'in contrast to': ['to 为介词：后接 + 名词 / doing'],
+    'with reference to': ['to 为介词：后接 + 名词 / doing'],
+    'with regard to': ['to 为介词：后接 + 名词 / doing'],
+    'at the expense of': ['of 为介词：后接 + 被牺牲的正面名词 / doing'],
+    'in terms of': ['of 为介词：后接 + 名词 / doing'],
+    'instead of': ['of 为介词：后接 + 名词 / doing（不可直接接完整句子）'],
+    'in spite of': ['of 为介词：后接 + 名词 / doing（不可直接接完整句子）'],
+    'in spite of sth': ['介词短语：后接 + 名词 / doing（不可直接接完整句子！）'],
+    'because of': ['of 为介词：后接 + 名词 / doing（不可直接接完整句子）'],
+    'regardless of': ['of 为介词：后接 + 名词 / doing / whether 从句'],
+    'make up': ['及物动词短语：后接 + 名词（构成/占比/编造）', '表“和好”时常作不及物'],
+    'speed up': ['及物/不及物：后接 + 名词，或独立表“加速”'],
+    'the same as': ['as 后接 + 名词 / 代词 / 从句'],
+    'as far as': ['表“直至/远至”后接 + 地点/数量；表“就…而言”后接从句 (as far as I am concerned)'],
+    'in so far as': ['连词短语：后接 + 完整从句（在…程度上）'],
+    'opt to': ['to 为不定式：后接 + 动词原形 (do)'],
+    'tend to': ['to 为不定式：后接 + 动词原形 (do)'],
+    'be likely to': ['to 为不定式：后接 + 动词原形 (do)'],
+    'be eager to': ['to 为不定式：后接 + 动词原形 (do)'],
+    'in order to': ['to 为不定式：后接 + 动词原形 (do)'],
+    'so as to': ['to 为不定式：后接 + 动词原形 (do)'],
+    'used to': ['to 为不定式：后接 + 动词原形 (do)（过去常常）']
+  };
+
+  const VOCAB_INFINITIVE_TO_PHRASES = new Set([
+    'be able to', 'be willing to', 'be supposed to', 'be likely to', 'be reluctant to',
+    'be bound to', 'be inclined to', 'be designed to', 'be expected to', 'be forced to',
+    'be required to', 'be ready to', 'be sure to', 'be about to', 'be determined to',
+    'be anxious to', 'be eager to', 'be welcome to', 'be fair to', 'feel free to',
+    'fail to', 'manage to', 'aim to', 'attempt to', 'intend to', 'seek to', 'tend to',
+    'afford to', 'threaten to', 'proceed to', 'mean to', 'opt to', 'ought to', 'have to',
+    'need to', 'in order to', 'so as to', 'used to', 'be no need to'
+  ]);
+
+  const VOCAB_VERB_DOING = makeWordSet(
+    'avoid enjoy suggest recommend consider mind deny admit finish risk postpone delay miss ' +
+    'appreciate involve practice practise imagine resist tolerate resent quit'
+  );
+  const VOCAB_VERB_TODO = makeWordSet(
+    'refuse decline decide choose opt afford manage fail tend aim strive seek intend attempt ' +
+    'hesitate promise threaten agree offer prepare pretend deserve demand hope plan arrange volunteer'
+  );
+  const VOCAB_VERB_SB_TODO = makeWordSet(
+    'allow enable encourage motivate persuade urge force compel require expect advise remind warn ' +
+    'inspire entitle permit cause prompt'
+  );
+  const VOCAB_VERB_FROM_DOING = makeWordSet(
+    'prevent stop prohibit deter discourage protect ban'
+  );
+  const VOCAB_VERB_AS = makeWordSet(
+    'regard view perceive treat define classify depict portray'
+  );
+  const VOCAB_PREP_CONNECTORS = makeWordSet(
+    'despite unlike during throughout amid amidst via versus'
+  );
+  const VOCAB_CONJ_CONNECTORS = makeWordSet(
+    'although though whereas while unless whenever wherever'
+  );
+  const VOCAB_ADV_CONNECTORS = makeWordSet(
+    'however nevertheless nonetheless furthermore moreover therefore consequently hence thus ' +
+    'meanwhile otherwise likewise conversely instead additionally'
+  );
+  const VOCAB_SEPARABLE_PHRASAL = new Set((
+    'carry out|bring in|bring up|call off|clear up|cut off|' +
+    'figure out|find out|hand in|hold back|keep up|lay off|leave out|' +
+    'look up|make out|pass on|point out|put forward|put off|put out|rule out|set aside|' +
+    'set up|sort out|sum up|take in|take on|take up|turn down|use up|wipe out|write down'
+  ).split('|'));
+  const VOCAB_FIXED_ADVERBIAL = new Set([
+    'later on', 'from then on', 'to begin with', 'on the other hand', 'in the long run',
+    'in fact', 'in general', 'in particular', 'by contrast', 'at all', 'above all', 'after all',
+    'all in all', 'as a result', 'as a whole', 'at least', 'at most', 'at once', 'by chance',
+    'by far', 'for example', 'for instance', 'in advance', 'in brief', 'in common',
+    'in conclusion', 'in detail', 'in effect', 'in essence', 'in order', 'in person', 'in place',
+    'in practice', 'in principle', 'in private', 'in public', 'in reality', 'in short', 'in theory',
+    'in time', 'in turn', 'in vain', 'on average', 'on duty', 'on earth', 'on purpose',
+    'on sale', 'on time', 'out of date', 'out of order', 'out of place', 'out of work', 'so far',
+    'vice versa', 'word for word', 'face to face', 'day by day', 'little by little',
+    'now and then', 'once in a while', 'sooner or later', 'step by step', 'time and again',
+    'at the same time', 'on the flip side', 'by and large', 'from scratch', 'off the beaten track'
+  ]);
+  const VOCAB_PREP_IN_ON_PHRASES = new Set([
+    'depend on', 'rely on', 'reliance on', 'focus on', 'concentrate on', 'insist on',
+    'have an impact on', 'be dependent on', 'be based on', 'count on', 'draw on', 'embark on',
+    'impose on', 'check on', 'originate in', 'play an important role in',
+    'be interested in', 'believe in', 'participate in', 'engage in', 'succeed in', 'result in',
+    'invest in', 'specialize in', 'specialise in', 'consist in', 'persist in'
+  ]);

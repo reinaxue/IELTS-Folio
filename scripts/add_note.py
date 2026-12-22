@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import argparse
 import copy
-from datetime import date
+from datetime import date, datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -260,6 +261,8 @@ def _kb_fingerprints(card: dict[str, Any]) -> tuple[str, str]:
     title = str(card.get("title") or "")
     subtitle = str(card.get("subtitle") or "")
     parts = [title, subtitle]
+    if isinstance(card.get("body"), str) and card["body"].strip():
+        parts.append(card["body"])
     if isinstance(card.get("headers"), list):
         parts.extend(str(h) for h in card["headers"])
     if isinstance(card.get("rows"), list):
@@ -275,6 +278,120 @@ def _kb_fingerprints(card: dict[str, Any]) -> tuple[str, str]:
     focus = f"{title} {subtitle}".strip()
     full = " ".join(p for p in parts if p).strip()
     return focus, full
+
+
+def _is_tips_card(card: dict[str, Any]) -> bool:
+    if card.get("type") == "tips":
+        return True
+    cid = card.get("id")
+    return isinstance(cid, str) and cid.strip().upper().endswith("-TIPS")
+
+
+def _canonical_tips_id(module: str) -> str:
+    return f"KB-{validate_mod.MODULE_PREFIX[module]}-TIPS"
+
+
+def _infer_kb_module(card: dict[str, Any], default_module: str | None) -> str | None:
+    mod = card.get("module")
+    if isinstance(mod, str) and mod in validate_mod.MODULE_PREFIX:
+        return mod
+    cid = str(card.get("id") or "").strip().upper()
+    m = re.match(r"^KB-([WSLR])-", cid)
+    if m:
+        for mod_name, pref in validate_mod.MODULE_PREFIX.items():
+            if pref == m.group(1):
+                return mod_name
+    return default_module
+
+
+def _iso_to_epoch_sec(val: Any) -> int:
+    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+        return val
+    if not isinstance(val, str) or not val.strip():
+        return 0
+    s = val.strip()
+    try:
+        if len(s) == 10:
+            dt = datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            return int(dt.timestamp())
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return int(dt.timestamp())
+    except ValueError:
+        return 0
+
+
+def _ts_str(obj: Any, *keys: str) -> str:
+    if not isinstance(obj, dict):
+        return ""
+    for k in keys:
+        val = obj.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _normalize_tip_item(
+    raw_it: Any,
+    module: str,
+    used_ids: set[str],
+    today: str,
+) -> dict[str, Any] | None:
+    if isinstance(raw_it, str):
+        txt = raw_it.strip()
+        if not txt:
+            return None
+        item: dict[str, Any] = {"text": txt}
+    elif isinstance(raw_it, dict):
+        txt = str(raw_it.get("text") or "").strip()
+        if not txt:
+            return None
+        item = copy.deepcopy(raw_it)
+        item["text"] = txt
+    else:
+        return None
+
+    tid = str(item.get("id") or "").strip()
+    if not tid:
+        pref = validate_mod.MODULE_PREFIX.get(module, "X").lower()
+        digest = hashlib.sha1(_normalize_text(txt).encode("utf-8")).hexdigest()[:8]
+        cand = f"tip_{pref}_{digest}"
+        seq = 1
+        while cand in used_ids:
+            seq += 1
+            cand = f"tip_{pref}_{digest}_{seq}"
+        tid = cand
+    item["id"] = tid
+    if not item.get("updatedAt"):
+        item["updatedAt"] = today
+    return item
+
+
+def _autofill_kb_mechanical(card: dict[str, Any], today: str, default_module: str | None) -> None:
+    inferred_mod = _infer_kb_module(card, default_module)
+    if inferred_mod and not card.get("module"):
+        card["module"] = inferred_mod
+    mod = card.get("module")
+    if _is_tips_card(card):
+        card["type"] = "tips"
+        if isinstance(mod, str) and mod in validate_mod.MODULE_PREFIX:
+            card["id"] = _canonical_tips_id(mod)
+        if not str(card.get("title") or "").strip():
+            card["title"] = "💡 随手技巧流"
+        if not str(card.get("updatedAt") or "").strip():
+            card["updatedAt"] = today
+        if isinstance(card.get("items"), list) and isinstance(mod, str) and mod in validate_mod.MODULE_PREFIX:
+            used_ids: set[str] = set()
+            norm_items: list[dict[str, Any]] = []
+            for raw_it in card["items"]:
+                norm = _normalize_tip_item(raw_it, mod, used_ids, today)
+                if norm is not None:
+                    used_ids.add(norm["id"])
+                    norm_items.append(norm)
+            card["items"] = norm_items
 
 
 def compute_kb_similarity(existing: dict[str, Any], incoming: dict[str, Any]) -> float:
@@ -317,10 +434,13 @@ def find_best_kb_match(
     incoming_kb: dict[str, Any],
     threshold: float,
 ) -> dict[str, Any] | None:
+    inc_is_tips = _is_tips_card(incoming_kb)
     best_score = 0.0
     best_idx = -1
     for idx, ex in enumerate(existing_kb):
         if not isinstance(ex, dict):
+            continue
+        if _is_tips_card(ex) != inc_is_tips:
             continue
         score = compute_kb_similarity(ex, incoming_kb)
         if score > best_score:
@@ -551,7 +671,132 @@ def _merge_note_into(existing: dict[str, Any], incoming: dict[str, Any], today: 
     return merged
 
 
-def _merge_kb_into(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+def _merge_tips_kb_into(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    today: str | None = None,
+    update_existing: bool = True,
+) -> dict[str, Any]:
+    """Item-level deduplicated merge for `type == 'tips'` (`KB-[WSLR]-TIPS`) cards."""
+    merged = copy.deepcopy(existing)
+    mod = str(existing.get("module") or incoming.get("module") or "writing")
+    merged["id"] = _canonical_tips_id(mod) if mod in validate_mod.MODULE_PREFIX else existing["id"]
+    merged["module"] = mod
+    merged["type"] = "tips"
+    if not str(merged.get("title") or "").strip():
+        merged["title"] = str(incoming.get("title") or "💡 随手技巧流")
+    for opt_k in ("subtitle", "source"):
+        if not merged.get(opt_k) and incoming.get(opt_k):
+            merged[opt_k] = incoming[opt_k]
+    if "pinned" not in merged and isinstance(incoming.get("pinned"), bool):
+        merged["pinned"] = incoming["pinned"]
+
+    ex_tags = merged.get("tags") if isinstance(merged.get("tags"), list) else []
+    inc_tags = incoming.get("tags") if isinstance(incoming.get("tags"), list) else []
+    if ex_tags or inc_tags:
+        merged["tags"] = list(dict.fromkeys(str(t) for t in (ex_tags + inc_tags) if isinstance(t, str)))
+
+    today_val = today or date.today().isoformat()
+    best_card_ts = max(_ts_str(existing, "updatedAt"), _ts_str(incoming, "updatedAt"), today_val)
+    if best_card_ts:
+        merged["updatedAt"] = best_card_ts
+
+    merged_items: list[dict[str, Any]] = []
+    by_id: dict[str, int] = {}
+    by_text: dict[str, int] = {}
+    used_ids: set[str] = set()
+
+    def _register(idx: int, item: dict[str, Any]) -> None:
+        tid = str(item.get("id") or "").strip()
+        nt = _normalize_text(str(item.get("text") or ""))
+        if tid:
+            by_id[tid] = idx
+            used_ids.add(tid)
+        if nt:
+            by_text[nt] = idx
+
+    for raw_ex in existing.get("items") or []:
+        norm_ex = _normalize_tip_item(raw_ex, mod, used_ids, today_val)
+        if norm_ex is None:
+            continue
+        idx = len(merged_items)
+        merged_items.append(norm_ex)
+        _register(idx, norm_ex)
+
+    for raw_inc in incoming.get("items") or []:
+        norm_inc = _normalize_tip_item(raw_inc, mod, used_ids, today_val)
+        if norm_inc is None:
+            continue
+        tid = norm_inc["id"]
+        nt = _normalize_text(norm_inc["text"])
+        hit_idx = by_id.get(tid)
+        matched_by_text = False
+        if hit_idx is None and nt:
+            hit_idx = by_text.get(nt)
+            matched_by_text = hit_idx is not None
+
+        if hit_idx is None:
+            idx = len(merged_items)
+            merged_items.append(norm_inc)
+            _register(idx, norm_inc)
+            continue
+
+        if not update_existing:
+            continue
+
+        cur_it = merged_items[hit_idx]
+        c_sec = _iso_to_epoch_sec(cur_it.get("updatedAt"))
+        s_sec = _iso_to_epoch_sec(norm_inc.get("updatedAt"))
+        c_str = _ts_str(cur_it, "updatedAt")
+        s_str = _ts_str(norm_inc, "updatedAt")
+        if c_sec != s_sec and c_sec > 0 and s_sec > 0:
+            inc_wins = s_sec >= c_sec
+        elif c_str != s_str and c_str and s_str:
+            inc_wins = s_str >= c_str
+        else:
+            inc_wins = True
+
+        winner = copy.deepcopy(norm_inc) if inc_wins else copy.deepcopy(cur_it)
+        loser = cur_it if inc_wins else norm_inc
+
+        # Preserve stable existing ID if matched via normalized text
+        if matched_by_text and cur_it.get("id"):
+            winner["id"] = cur_it["id"]
+
+        for opt_k in ("tag", "source"):
+            if not winner.get(opt_k) and loser.get(opt_k):
+                winner[opt_k] = loser[opt_k]
+        c_created = _ts_str(cur_it, "createdAt")
+        s_created = _ts_str(norm_inc, "createdAt")
+        if c_created and s_created:
+            winner["createdAt"] = min(c_created, s_created)
+        elif c_created or s_created:
+            winner["createdAt"] = c_created or s_created
+        if "tone" not in winner and loser.get("tone") in validate_mod.VALID_RULE_TONES:
+            winner["tone"] = loser["tone"]
+        if "pinned" not in winner and isinstance(loser.get("pinned"), bool):
+            winner["pinned"] = loser["pinned"]
+        elif cur_it.get("pinned") is True and "pinned" not in (raw_inc if isinstance(raw_inc, dict) else {}):
+            winner["pinned"] = True
+
+        best_it_ts = max(c_str, s_str)
+        if best_it_ts:
+            winner["updatedAt"] = best_it_ts
+
+        merged_items[hit_idx] = winner
+        _register(hit_idx, winner)
+
+    merged["items"] = merged_items
+    return merged
+
+
+def _merge_kb_into(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    today: str | None = None,
+) -> dict[str, Any]:
+    if _is_tips_card(existing) and _is_tips_card(incoming):
+        return _merge_tips_kb_into(existing, incoming, today=today)
     merged = copy.deepcopy(existing)
     if existing.get("type") == "table" and incoming.get("type") == "table":
         ex_headers = existing.get("headers") or []
@@ -754,8 +999,7 @@ def add_entries(
     # 2. Process incoming knowledge cards
     for idx, raw_kb in enumerate(incoming_kb):
         card = copy.deepcopy(raw_kb)
-        if not card.get("module") and default_module:
-            card["module"] = default_module
+        _autofill_kb_mechanical(card, today=today, default_module=default_module)
         mod = card.get("module")
         if not isinstance(mod, str) or mod not in validate_mod.MODULE_PREFIX:
             pre_errors.append(
@@ -765,6 +1009,48 @@ def add_entries(
             continue
 
         mod_kb = updated_modules[mod].setdefault("knowledge", [])
+
+        # Singleton tips stream (KB-[WSLR]-TIPS): item-level merge, never rename to KB-*-01 or wipe existing tips
+        if _is_tips_card(card):
+            canonical_id = _canonical_tips_id(mod)
+            card["id"] = canonical_id
+            card["type"] = "tips"
+            ex_idx = next(
+                (
+                    i
+                    for i, ex in enumerate(mod_kb)
+                    if isinstance(ex, dict) and (ex.get("id") == canonical_id or _is_tips_card(ex))
+                ),
+                -1,
+            )
+            if ex_idx >= 0:
+                mod_kb[ex_idx] = _merge_tips_kb_into(
+                    mod_kb[ex_idx],
+                    card,
+                    today=today,
+                    update_existing=(duplicate_policy != "skip"),
+                )
+                existing_kb_ids.add(canonical_id)
+                merged_kb_ids.append(canonical_id)
+                touched_modules.add(mod)
+            else:
+                dedup_card = _merge_tips_kb_into(
+                    {
+                        "id": canonical_id,
+                        "module": mod,
+                        "title": card.get("title") or "💡 随手技巧流",
+                        "type": "tips",
+                        "items": [],
+                    },
+                    card,
+                    today=today,
+                )
+                existing_kb_ids.add(canonical_id)
+                mod_kb.append(dedup_card)
+                touched_modules.add(mod)
+                added_kb_ids.append(canonical_id)
+            continue
+
         dup = find_best_kb_match(mod_kb, card, threshold=threshold)
         if dup is not None:
             action = resolve_duplicate(dup, f"knowledge[{idx}]")
@@ -776,7 +1062,7 @@ def add_entries(
                 continue
             if action == "merge":
                 ex_idx = dup["existing_index"]
-                mod_kb[ex_idx] = _merge_kb_into(mod_kb[ex_idx], card)
+                mod_kb[ex_idx] = _merge_kb_into(mod_kb[ex_idx], card, today=today)
                 merged_kb_ids.append(mod_kb[ex_idx]["id"])
                 touched_modules.add(mod)
                 continue

@@ -225,7 +225,8 @@
     const avgCur = calcCur !== null ? calcCur : (curVals.length ? curVals.reduce((a, b) => a + b, 0) / curVals.length : null);
     const budget = Math.max(20, Number(p.dailyMinutesBudget) || 90);
     const daysPerWeek = Math.min(7, Math.max(1, Number(p.studyDaysPerWeek) || 6));
-    const sprintDays = Math.min(30, Math.max(0, p.sprintBufferDays !== undefined ? Number(p.sprintBufferDays) : 7));
+    const hasSprintRaw = p.sprintBufferDays !== undefined && p.sprintBufferDays !== null && p.sprintBufferDays !== '' && !isNaN(Number(p.sprintBufferDays));
+    const sprintDays = Math.min(30, Math.max(0, hasSprintRaw ? Number(p.sprintBufferDays) : 7));
     const today = getTodayIso();
     const daysLeft = p.examDate ? daysBetweenIso(today, p.examDate) : null;
 
@@ -314,21 +315,21 @@
       };
     }
 
-    // No exam date yet: still respect low daily budget
-    if (budget < 70 && idx > 1) {
-      idx = 1;
-      return {
-        scope: 'T1+T2',
-        label: scopeNames['T1+T2'],
-        reason: `每日预算 ${budget} 分钟偏紧凑，优先聚焦 T1+T2 核心盘不贪多`
-      };
-    }
+    // No exam date yet: still respect low daily budget (check strictest threshold first!)
     if (budget < 45 && idx > 0) {
       idx = 0;
       return {
         scope: 'T1',
         label: scopeNames.T1,
         reason: `每日预算 ${budget} 分钟，先锁定 T1 高频基本盘确保稳步推进`
+      };
+    }
+    if (budget < 70 && idx > 1) {
+      idx = 1;
+      return {
+        scope: 'T1+T2',
+        label: scopeNames['T1+T2'],
+        reason: `每日预算 ${budget} 分钟偏紧凑，优先聚焦 T1+T2 核心盘不贪多`
       };
     }
     const chosen = ladder[idx];
@@ -378,7 +379,11 @@
       vocabScope: ['T1', 'T1+T2', 'T1-T3', 'ALL'].includes(raw.vocabScope) ? raw.vocabScope : DEFAULT_STUDY_PLAN.vocabScope,
       stageOverrides: normalizeStageOverrides(raw.stageOverrides),
       studyDaysPerWeek: Math.min(7, Math.max(1, Math.round(Number(raw.studyDaysPerWeek) || DEFAULT_STUDY_PLAN.studyDaysPerWeek))),
-      sprintBufferDays: Math.min(30, Math.max(0, Math.round(raw.sprintBufferDays !== undefined ? Number(raw.sprintBufferDays) : DEFAULT_STUDY_PLAN.sprintBufferDays))),
+      sprintBufferDays: Math.min(30, Math.max(0, Math.round(
+        (raw.sprintBufferDays !== undefined && raw.sprintBufferDays !== null && raw.sprintBufferDays !== '' && !isNaN(Number(raw.sprintBufferDays)))
+          ? Number(raw.sprintBufferDays)
+          : DEFAULT_STUDY_PLAN.sprintBufferDays
+      ))),
       dailyMinutesBudget: Math.min(480, Math.max(20, Math.round(Number(raw.dailyMinutesBudget) || DEFAULT_STUDY_PLAN.dailyMinutesBudget)))
     };
   }
@@ -592,7 +597,7 @@
       allocDays = allocateProportionalDays(nonSprintDays, weights);
     }
 
-    const inSprint = hasSchedule && (daysLeft <= effSprintDays || (plan.sprintBufferDays > 0 && daysLeft <= 7));
+    const inSprint = hasSchedule && effSprintDays > 0 && daysLeft <= effSprintDays;
     let calendarStageIdx = 1; // 1-based; stageSeq.length + 1 means Sprint
     let cursor = planStartDate;
     let firstUnconqueredFound = false;
@@ -735,7 +740,20 @@
       return list.filter(it => it && it.w);
     };
 
-    // Pass 1: first Part where not all items are touched & escaped L1 (level >= 2)
+    // Pass 1: first Part that still has untouched items (first-pass progression across Parts)
+    // Finishing all items in Part N immediately advances the checkpoint to Part N+1 even if
+    // a few words were missed (those L1 words enter SRS due queue and still enforce the >=85%
+    // L2+ tier unlock gate in getTierItemStats before advancing T1 -> T2).
+    for (let i = 0; i < stagePacks.length; i++) {
+      const items = getItems(stagePacks[i]);
+      if (!items.length) continue;
+      const allTouched = items.every(it => Boolean(srsMap[srsKey(mod, it.w)]));
+      if (!allTouched) {
+        return { activePart: stagePacks[i], activePartIdx: i + 1, totalStageParts };
+      }
+    }
+
+    // Pass 2: all Parts in this tier are 100% touched; sweep first Part that still has L1 (< L2) weak items
     for (let i = 0; i < stagePacks.length; i++) {
       const items = getItems(stagePacks[i]);
       if (!items.length) continue;
@@ -748,7 +766,7 @@
       }
     }
 
-    // Pass 2: all items >= L2, find first Part not yet all L3+ solid
+    // Pass 3: all items >= L2, find first Part not yet all L3+ solid
     for (let i = 0; i < stagePacks.length; i++) {
       const items = getItems(stagePacks[i]);
       if (!items.length) continue;
@@ -761,7 +779,7 @@
       }
     }
 
-    // Pass 3: entire tier is L3+ solid
+    // Pass 4: entire tier is L3+ solid
     return { activePart: stagePacks[totalStageParts - 1], activePartIdx: totalStageParts, totalStageParts };
   }
 
@@ -796,7 +814,13 @@
     }
     const allStagesConquered = !autoTier && totalModSeqItems > 0;
     if (!autoTier) {
-      autoTier = lastNonEmptyTier || stageSeq[stageSeq.length - 1] || 'T1';
+      if (totalModSeqItems > 0) {
+        autoTier = lastNonEmptyTier || stageSeq[stageSeq.length - 1] || 'T1';
+      } else {
+        autoTier = stageSeq[0] || 'T1';
+        unlockedTiers.length = 0;
+        unlockedTiers.push(autoTier);
+      }
     }
 
     const rawOv = (plan.stageOverrides && plan.stageOverrides[m]) ? String(plan.stageOverrides[m]) : 'auto';
@@ -1057,20 +1081,21 @@
 
     const srsMap = data.srs || {};
     let unseenCount = 0;
-    let dueReviewCount = 0;
+    let dueInScopeCount = 0;
+    let dueOutOfScopeCount = 0;
     let consolidatingCount = 0;
     let solidCount = 0;
     const unseenByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
     const dueByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
 
-    // First partition items inside vocabScope strictly disjointly
+    // First partition items inside vocabScope strictly disjointly (sum === totalScopeItems)
     scopeMap.forEach((info, k) => {
       const rec = srsMap[k];
       if (!rec) {
         unseenCount++;
         unseenByMod[info.mod] = (unseenByMod[info.mod] || 0) + 1;
       } else if (rec.level === 1 || !rec.due || rec.due <= today) {
-        dueReviewCount++;
+        dueInScopeCount++;
         dueByMod[info.mod] = (dueByMod[info.mod] || 0) + 1;
       } else if ((rec.level || 1) >= 4) {
         solidCount++;
@@ -1079,17 +1104,18 @@
       }
     });
 
-    // Include out-of-scope due SRS items (e.g. starter60 / notes) without double-counting scope items
+    // Track out-of-scope due SRS items (e.g. starter60 / notes) separately so scope buckets stay exact
     Object.keys(srsMap).forEach(k => {
       if (scopeMap.has(k)) return;
       const rec = srsMap[k];
       if (!rec || !rec.w) return;
       if (rec.level === 1 || !rec.due || rec.due <= today) {
-        dueReviewCount++;
+        dueOutOfScopeCount++;
         if (dueByMod[rec.mod] !== undefined) dueByMod[rec.mod]++;
       }
     });
 
+    const dueReviewCount = dueInScopeCount + dueOutOfScopeCount;
     const totalScopeItems = scopeMap.size;
     const pendingNotes = (data.notes || []).filter(n => !data.masteredSet.has(n.id)).length;
 
@@ -1106,7 +1132,7 @@
         phaseLabel = '考期已过';
         phaseDesc = '所设考试日期已过，请更新下一场目标考试日期以重新排程。';
         examDrillMinutes = 30;
-      } else if (daysLeft <= plan.sprintBufferDays || daysLeft <= 7) {
+      } else if (plan.sprintBufferDays > 0 && daysLeft <= plan.sprintBufferDays) {
         phaseId = 'sprint';
         phaseLabel = '冲刺模考期';
         phaseDesc = '暂停扩张生词，全力清零薄弱错词与全真 CD-IELTS 计时连刷，稳定考场手感。';
@@ -1271,6 +1297,8 @@
       phaseDesc,
       totalScopeItems,
       unseenCount,
+      dueInScopeCount,
+      dueOutOfScopeCount,
       dueReviewCount,
       consolidatingCount,
       solidCount,

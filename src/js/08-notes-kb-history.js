@@ -5,10 +5,28 @@
   const STANDARD_NOTE_KEYS = new Set([
     'id', 'module', 'date', 'source', 'title', 'band', 'prompt', 'attempt',
     'verdict', 'diagnosis', 'baseline', 'writingVersions', 'speakingCard',
-    'listeningCard', 'readingAnatomy', 'extensions', 'tags',
+    'listeningCard', 'readingAnatomy', 'extensions', 'tags', 'examinerFeedback',
     'wordLimit', 'timeLimitSec', 'taskType', 'minWords', 'wordTarget',
     'defaultMinutes', 'kind', 'extra'
   ]);
+
+  function resolveNoteExaminerFeedback(data, note) {
+    if (!note || !note.id) return null;
+    const d = data || getMergedData();
+    if (typeof getExaminerFeedback === 'function') {
+      const fb1 = getExaminerFeedback(d, note.id, note);
+      if (fb1) return fb1;
+      const fb2 = getExaminerFeedback(note.id, note);
+      if (fb2) return fb2;
+    }
+    const nMem = (d && d.noteMemory && d.noteMemory[note.id]) || null;
+    if (nMem && nMem.examinerFeedback && typeof nMem.examinerFeedback === 'object') return nMem.examinerFeedback;
+    if (note.examinerFeedback && typeof note.examinerFeedback === 'object') return note.examinerFeedback;
+    if (note.speakingCard && note.speakingCard.examinerFeedback && typeof note.speakingCard.examinerFeedback === 'object') {
+      return note.speakingCard.examinerFeedback;
+    }
+    return null;
+  }
 
   const inlineAudioObjectUrls = [];
   function revokeInlineAudioUrls() {
@@ -81,8 +99,10 @@
 
   function noteHasAttemptRecord(n, data) {
     const nMem = (data && data.noteMemory && data.noteMemory[n.id]) || null;
-    if (!nMem) return false;
+    const hasDirectFb = Boolean(n && (n.examinerFeedback || (n.speakingCard && n.speakingCard.examinerFeedback)));
+    if (!nMem) return hasDirectFb;
     return Boolean(
+      hasDirectFb ||
       nMem.lastAttempt ||
       nMem.examinerFeedback ||
       (nMem.bestScore !== undefined && nMem.bestScore !== null) ||
@@ -381,7 +401,7 @@
         ${n.writingVersions.map(v => `
           <div class="ver-entry">
             ${v.tag ? `<div class="ver-tag">${escapeHtml(v.tag)}</div>` : ''}
-            <div class="en-hero">${escapeHtml(v.text)}</div>
+            <div class="en-hero"${String(v.text || '').includes('\n') ? ' style="white-space:pre-wrap;"' : ''}>${escapeHtml(v.text)}</div>
             ${v.note ? `<div class="ver-note">${formatRich(v.note)}</div>` : ''}
           </div>
         `).join('')}
@@ -389,9 +409,29 @@
     ` : '';
 
     const sc = n.speakingCard || null;
-    const examinerRefHtml = (n.module === 'speaking' || n.module === 'writing')
-      ? renderExaminerFeedbackCard(n.id, data, false, n.module)
-      : '';
+    const resolvedNoteFb = resolveNoteExaminerFeedback(data, n);
+    let examinerRefHtml = '';
+    if ((n.module === 'speaking' || n.module === 'writing' || resolvedNoteFb) && typeof renderExaminerFeedbackCard === 'function') {
+      const hasMemFb = Boolean(data && data.noteMemory && data.noteMemory[n.id] && data.noteMemory[n.id].examinerFeedback);
+      const fbDataForCard = (!hasMemFb && resolvedNoteFb)
+        ? {
+            ...data,
+            noteMemory: {
+              ...(data.noteMemory || {}),
+              [n.id]: {
+                ...((data.noteMemory && data.noteMemory[n.id]) || {}),
+                examinerFeedback: resolvedNoteFb
+              }
+            }
+          }
+        : data;
+      const inferredFbMod = (n.module === 'writing' || n.module === 'speaking')
+        ? n.module
+        : ((resolvedNoteFb && (resolvedNoteFb.tr !== undefined || resolvedNoteFb.ta !== undefined || resolvedNoteFb.cc !== undefined || (resolvedNoteFb.scores && (resolvedNoteFb.scores.tr !== undefined || resolvedNoteFb.scores.ta !== undefined || resolvedNoteFb.scores.cc !== undefined))))
+          ? 'writing'
+          : 'speaking');
+      examinerRefHtml = renderExaminerFeedbackCard(n.id, fbDataForCard, false, inferredFbMod);
+    }
     const speakingCuePreview = (sc && sc.cuePoints && sc.cuePoints.length) ? `
       <div class="cue-card-box">
         <div class="mini-label">${escapeHtml(sc.part || 'SPEAKING CUE CARD')} · 话题要点</div>
@@ -406,7 +446,7 @@
           ${sc.versions.map(v => `
             <div class="ver-entry">
               ${v.tag ? `<div class="ver-tag">${escapeHtml(v.tag)}</div>` : ''}
-              <div class="en-hero">${escapeHtml(v.text)}</div>
+              <div class="en-hero"${String(v.text || '').includes('\n') ? ' style="white-space:pre-wrap;"' : ''}>${escapeHtml(v.text)}</div>
               ${v.note ? `<div class="ver-note">${formatRich(v.note)}</div>` : ''}
             </div>
           `).join('')}
@@ -431,20 +471,65 @@
     ` : '';
 
     const lc = n.listeningCard || null;
-    const listeningHtml = (lc && lc.dictationItems && lc.dictationItems.length) ? `
+    const hasListenDict = Boolean(lc && Array.isArray(lc.dictationItems) && lc.dictationItems.length);
+    const hasListenMcq = Boolean(lc && Array.isArray(lc.mcqItems) && lc.mcqItems.length);
+    const listeningMcqHtml = hasListenMcq ? `
+      <div class="listen-mcq-section" style="display:flex;flex-direction:column;gap:12px;${hasListenDict ? 'padding-top:12px;border-top:1px dashed var(--line);' : ''}">
+        <div class="mini-label" style="margin-bottom:0;">听力选择题 · Multiple Choice（${lc.mcqItems.length} 题${hideAns ? ' · 藏答案速刷已隐去答案，点击选项或「显示答案」核对' : ''}）</div>
+        ${lc.mcqItems.map((mq, mIdx) => {
+          const opts = Array.isArray(mq.options) ? mq.options : [];
+          const explicitAns = String(mq.answer || '').trim().toUpperCase();
+          const correctOpt = opts.find(o => o && o.correct === true);
+          const derivedAns = explicitAns || (correctOpt ? String(correctOpt.key || '').trim().toUpperCase() : '');
+          const qPrefix = mq.id ? `${mq.id}` : `Q${mIdx + 1}`;
+          return `
+            <div class="dict-item listen-mcq-item" data-listen-mcq="${escapeHtml(n.id)}-${mIdx}">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                <div class="dict-sentence" style="font-weight:600;"><span style="color:var(--ink-faint);font-size:12px;margin-right:6px;">${escapeHtml(qPrefix)}.</span>${escapeHtml(mq.question || '')}</div>
+                ${(mq.question && (supportsTTS || typeof speakText === 'function')) ? `<button type="button" class="tts-btn" data-speak-sentence="${escapeHtml(mq.question)}" title="朗读本题题干">🔊 朗读</button>` : ''}
+              </div>
+              <ul class="ra-opt-list" style="margin-top:8px;">
+                ${opts.map(opt => {
+                  const optKeyUpper = String(opt.key || '').trim().toUpperCase();
+                  const isAns = opt.correct === true || (Boolean(derivedAns) && optKeyUpper === derivedAns);
+                  const isDist = !isAns && (opt.correct === false || Boolean(derivedAns));
+                  const stateCls = hideAns ? '' : (isAns ? 'is-correct' : (isDist ? 'is-distractor' : ''));
+                  return `
+                    <li class="ra-opt-item listen-mcq-opt ${stateCls}" data-mcq-correct="${isAns ? '1' : '0'}" data-mcq-distractor="${isDist ? '1' : '0'}"${hideAns ? ' style="cursor:pointer;" title="点击核对本题答案"' : ''}>
+                      <span class="ra-opt-key"><span class="listen-mcq-check"${(hideAns || !isAns) ? ' style="display:none"' : ''}>✓ </span>${escapeHtml(opt.key || '')}</span>
+                      <div>
+                        <div class="ra-opt-text">${escapeHtml(opt.text || '')}</div>
+                        ${opt.why ? `<div class="ra-opt-why listen-mcq-why"${hideAns ? ' style="display:none"' : ''}>${formatRich(opt.why)}</div>` : ''}
+                      </div>
+                    </li>
+                  `;
+                }).join('')}
+              </ul>
+              ${(derivedAns || mq.tip) ? `
+                <div class="dict-answer-hint listen-mcq-hint ${hideAns ? '' : 'visible'}">
+                  ${derivedAns ? `<div><strong>标准答案：</strong><span class="good-chip">${escapeHtml(derivedAns)}</span></div>` : ''}
+                  ${mq.tip ? `<div style="margin-top:4px;"><strong>同义替换 / 听辨提示：</strong>${formatRich(mq.tip)}</div>` : ''}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        }).join('')}
+      </div>
+    ` : '';
+    const listeningHtml = (hasListenDict || hasListenMcq) ? `
       <div class="dictation-box" data-dict-box="${escapeHtml(n.id)}">
         <div class="dict-head">
           <div>
-            <div class="mini-label" style="margin-bottom:2px;">${escapeHtml(lc.section || '听力精听自测')}</div>
+            <div class="mini-label" style="margin-bottom:2px;">${escapeHtml(lc.section || '听力精听自测')}${lc.wordLimit ? ` · ${escapeHtml(lc.wordLimit)}` : ''}</div>
             ${lc.audioHint ? `<div style="font-size:12px;color:var(--ink-muted);">${escapeHtml(lc.audioHint)}</div>` : ''}
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-primary btn-sm" data-dict-check="${escapeHtml(n.id)}">核对拼写并同步 SRS</button>
+            ${hasListenDict ? `<button type="button" class="btn btn-primary btn-sm" data-dict-check="${escapeHtml(n.id)}">核对拼写并同步 SRS</button>` : ''}
             <button type="button" class="btn btn-sm" data-dict-reveal="${escapeHtml(n.id)}">显示答案</button>
-            <button type="button" class="btn btn-sm" data-dict-reset="${escapeHtml(n.id)}">清空重填</button>
+            ${(hasListenDict || hideAns) ? `<button type="button" class="btn btn-sm" data-dict-reset="${escapeHtml(n.id)}">${hasListenDict ? '清空重填' : '隐藏答案'}</button>` : ''}
           </div>
         </div>
-        ${lc.dictationItems.map((item, idx) => {
+        ${hasListenDict ? lc.dictationItems.map((item, idx) => {
           let blankCursor = 0;
           const parts = escapeHtml(item.sentence).split('___');
           const renderedLine = parts.map((chunk, pIdx) => {
@@ -467,7 +552,8 @@
               </div>
             </div>
           `;
-        }).join('')}
+        }).join('') : ''}
+        ${listeningMcqHtml}
       </div>
     ` : '';
 
@@ -1569,7 +1655,7 @@
       ctaBtn.addEventListener('click', () => {
         const data = getMergedData();
         const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
-        const hasTrainerPack = Boolean(cp && cp.activePart) || mod === 'listening' || mod === 'speaking';
+        const hasTrainerPack = Boolean(cp && cp.activePart) || mod === 'listening' || mod === 'speaking' || mod === 'writing';
         const targetView = hasTrainerPack ? 'train' : 'packs';
         if (typeof jumpToModuleCheckpoint === 'function') {
           jumpToModuleCheckpoint(mod, targetView);
@@ -1655,8 +1741,13 @@
 
     const moduleChanged = lastRenderedModule !== currentModule;
     lastRenderedModule = currentModule;
+    const hasPendingCustomJump = Boolean(
+      typeof window !== 'undefined' &&
+      window._pendingCustomPackJump &&
+      window._pendingCustomPackJump.mod === currentModule
+    );
     if (moduleChanged && MODULE_ORDER.includes(currentModule)) {
-      if (typeof alignPackUiToCheckpoint === 'function') {
+      if (!hasPendingCustomJump && typeof alignPackUiToCheckpoint === 'function') {
         alignPackUiToCheckpoint(data, currentModule, { moduleChanged: true });
       }
       if (trainerState && trainerState[currentModule] && !trainerState[currentModule].manualSourceLock) {
@@ -1938,6 +2029,39 @@
         const ext = cardEl.querySelector(`[data-note-ext="${nid}"]`);
         if (ext) ext.style.display = 'grid';
       };
+      const revealMcqScope = scopeEl => {
+        if (!scopeEl) return;
+        scopeEl.querySelectorAll('.listen-mcq-opt').forEach(li => {
+          const isOk = li.dataset.mcqCorrect === '1';
+          const isDist = li.dataset.mcqDistractor === '1';
+          li.classList.toggle('is-correct', isOk);
+          li.classList.toggle('is-distractor', !isOk && isDist);
+          const ck = li.querySelector('.listen-mcq-check');
+          if (ck) ck.style.display = isOk ? 'inline' : 'none';
+          const why = li.querySelector('.listen-mcq-why');
+          if (why) why.style.display = '';
+        });
+        scopeEl.querySelectorAll('.listen-mcq-hint').forEach(h => h.classList.add('visible'));
+      };
+      const hideMcqScope = scopeEl => {
+        if (!scopeEl) return;
+        scopeEl.querySelectorAll('.listen-mcq-opt').forEach(li => {
+          li.classList.remove('is-correct', 'is-distractor');
+          const ck = li.querySelector('.listen-mcq-check');
+          if (ck) ck.style.display = 'none';
+          const why = li.querySelector('.listen-mcq-why');
+          if (why) why.style.display = 'none';
+        });
+        scopeEl.querySelectorAll('.listen-mcq-hint').forEach(h => h.classList.remove('visible'));
+      };
+      box.querySelectorAll('.listen-mcq-item').forEach(mcqItem => {
+        mcqItem.querySelectorAll('.listen-mcq-opt').forEach(optEl => {
+          optEl.addEventListener('click', () => {
+            if (!quizMode || revealedInQuiz.has(nid)) return;
+            revealMcqScope(mcqItem);
+          });
+        });
+      });
       const checkAll = () => {
         let total = 0, ok = 0;
         const typos = [];
@@ -1952,6 +2076,7 @@
           setSrsRating('listening', expected, getWordMeaning('listening', expected) || '精听填空词', res.ok ? 3 : 1, false, res.ok, res.ok ? '' : inp.value.trim());
         });
         box.querySelectorAll('.dict-answer-hint').forEach(h => h.classList.add('visible'));
+        revealMcqScope(box);
         unlockExt();
         const acc = total ? Math.round((ok / total) * 100) : 100;
         const attemptObj = { date: getTodayIso(), ts: getNowIso(), mode: 'note-card', correct: ok, total, accuracy: acc, typos };
@@ -1983,6 +2108,7 @@
             inp.classList.remove('is-wrong');
           });
           box.querySelectorAll('.dict-answer-hint').forEach(h => h.classList.add('visible'));
+          revealMcqScope(box);
           unlockExt();
         });
       }
@@ -1992,7 +2118,10 @@
             inp.value = '';
             inp.classList.remove('is-correct', 'is-wrong');
           });
-          box.querySelectorAll('.dict-answer-hint').forEach(h => h.classList.remove('visible'));
+          box.querySelectorAll('.dict-answer-hint:not(.listen-mcq-hint)').forEach(h => h.classList.remove('visible'));
+          if (quizMode && !revealedInQuiz.has(nid)) {
+            hideMcqScope(box);
+          }
         });
       }
       box.querySelectorAll('.dict-input').forEach(inp => {

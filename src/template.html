@@ -570,12 +570,12 @@
         把外部 AI（ChatGPT / Gemini / Claude / 批改软件）或外教的批改结果粘贴到下方（支持标准 JSON 或任意纯文本评语），将永久保存到本题并生成<strong>常驻考场参考提示卡</strong>。
       </div>
       <div class="form-group">
-        <label>四维评分（可选；粘贴含 FC/LR/GRA/PR 的 JSON/文本可自动解析）</label>
+        <label id="sf-scores-hint">四维评分（可选；粘贴含四维分数的 JSON/文本可自动解析，也可仅填分数保存）</label>
         <div class="plan-4col">
-          <div><span class="mini-label">FC 流利度</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-fc" placeholder="7.0"></div>
-          <div><span class="mini-label">LR 词汇</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-lr" placeholder="7.5"></div>
-          <div><span class="mini-label">GRA 语法</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-gra" placeholder="7.0"></div>
-          <div><span class="mini-label">PR 发音</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-pr" placeholder="7.0"></div>
+          <div><span class="mini-label" id="sf-label-1">FC 流利度</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-fc" placeholder="7.0"></div>
+          <div><span class="mini-label" id="sf-label-2">LR 词汇</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-lr" placeholder="7.5"></div>
+          <div><span class="mini-label" id="sf-label-3">GRA 语法</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-gra" placeholder="7.0"></div>
+          <div><span class="mini-label" id="sf-label-4">PR 发音</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-pr" placeholder="7.0"></div>
         </div>
       </div>
       <div class="form-group">
@@ -636,6 +636,10 @@
           <button type="button" class="btn btn-sm settings-action-btn" id="btn-import-json">📥 导入 JSON</button>
           <button type="button" class="btn btn-sm settings-action-btn" id="btn-export-blank" title="一键下载不含示例数据的空白个人离线笔记本，双击即可开始记录">📄 下载空白个人离线本</button>
           <button type="button" class="btn btn-sm settings-action-btn settings-action-full" id="btn-print-page">🖨️ 打印 / 导出 PDF</button>
+        </div>
+        <div class="settings-storage-box">
+          <div class="settings-storage-info" id="settings-storage-info">本地缓存状态：检测中…</div>
+          <button type="button" class="btn btn-sm settings-reset-cache-btn" id="btn-reset-local-cache" title="清空浏览器 localStorage 中未固化的临时缓存并刷新页面，已固化在离线 HTML 内的数据完好保留">🧹 重置本地缓存（保留已固化数据）</button>
         </div>
       </div>
     </div>

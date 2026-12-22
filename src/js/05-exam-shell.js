@@ -122,6 +122,7 @@
       '请返回以下标准 JSON（方便我一键粘贴回 IELTS Folio 生成本题常驻参考提示卡）：',
       '```json',
       '{',
+      '  "overall": 7.0,',
       '  "fc": 7.0,',
       '  "lr": 7.5,',
       '  "gra": 7.0,',
@@ -137,49 +138,90 @@
 
   function buildWritingGradingPrompt(task, essayText) {
     const wc = countWords(essayText);
-    const tpl = (typeof PROMPT_SPEC !== 'undefined' && PROMPT_SPEC && Array.isArray(PROMPT_SPEC.templates))
-      ? PROMPT_SPEC.templates.find(t => t.id === 'writing' || t.module === 'writing')
-      : null;
-    const basePreamble = (typeof PROMPT_SPEC !== 'undefined' && PROMPT_SPEC && PROMPT_SPEC.base && PROMPT_SPEC.base.preamble)
-      ? PROMPT_SPEC.base.preamble + '\n\n'
-      : '';
-    const promptBody = task.prompt || task.title || '';
-    if (tpl && tpl.rules && tpl.skeleton) {
-      return [
-        basePreamble + tpl.rules,
-        '',
-        '【输出 JSON 骨架参考】：',
-        tpl.skeleton,
-        '',
-        `【题型】：${task.taskType || task.source || 'Writing'}`,
-        `【题目要求】：\n${promptBody}`,
-        '',
-        `【我的英文作答（${wc} words）】：\n${essayText || '(未填写)'}`
-      ].join('\n');
-    }
-    return [
-      '你是一位资深 IELTS Writing 主考官（Band 9.0），请按官方四维标准（TR/TA、CC、LR、GRA）批改我的英文作答，并输出符合 IELTS Folio V3 Schema 的纯 UTF-8 JSON（可直接粘贴回「+ 粘贴 / 导入内容」）。',
+    const taskType = (task && (task.taskType || task.source)) || 'Writing';
+    const isTask1 = /task\s*1/i.test(taskType);
+    const trLabel = isTask1 ? 'TA 任务完成度' : 'TR 任务回应';
+    const promptBody = (task && (task.prompt || task.title)) || '';
+    const lines = [
+      `你是一位资深 IELTS Writing 主考官（Band 9.0），请按雅思官方写作四维评分标准（${trLabel} / CC 连贯与衔接 / LR 词汇多样性 / GRA 语法多样性与准确性）对我的英文作答进行精准打分与提分诊断。`,
       '',
-      `【题型】：${task.taskType || task.source || 'Writing'}`,
+      `【写作题号】：${(task && task.id) || 'Writing'} (${taskType})`,
       `【题目要求】：\n${promptBody}`,
       '',
-      `【我的英文作答（${wc} words）】：\n${essayText || '(未填写)'}`,
+      `【我的英文作答（${wc} words）】：\n${essayText && essayText.trim() ? essayText.trim() : '(未填写)'}`,
       '',
-      '请先给出四维预估分，然后输出严格符合 IELTS Folio 的 JSON（含 module: "writing", title, prompt, attempt, verdict, diagnosis, baseline, writingVersions[Band 8.0/8.5], extensions, tags；也可仅返回 examinerFeedback JSON 供导入参考提示卡）。'
-    ].join('\n');
+      '请仅返回以下标准 UTF-8 JSON（零寒暄、零尾逗号，可直接粘贴回 IELTS Folio 的「📥 导入考官评语」生成本题常驻参考提示卡）：',
+      '```json',
+      '{',
+      '  "overall": 7.0,',
+      '  "tr": 7.0,',
+      '  "cc": 7.0,',
+      '  "lr": 7.5,',
+      '  "gra": 7.0,',
+      '  "summary": "一句核心总评（当前水平与冲 7.5/8.0 最大瓶颈）",',
+      '  "strengths": ["亮点 1（论点/词汇/句式）", "亮点 2"],',
+      '  "improvements": ["最关键提分动作 1（含具体高分改写对照句）", "最关键提分动作 2"]',
+      '}',
+      '```'
+    ];
+    return lines.join('\n');
+  }
+
+  function normalizeExaminerScoresSafe(fb) {
+    if (!fb || typeof fb !== 'object') return {};
+    if (typeof normalizeExaminerScores === 'function') {
+      try {
+        const res = normalizeExaminerScores(fb);
+        if (res && typeof res === 'object') return res;
+      } catch (e) {}
+    }
+    const nested = (fb.scores && typeof fb.scores === 'object') ? fb.scores : {};
+    const out = {};
+    ['overall', 'fc', 'lr', 'gra', 'pr', 'tr', 'cc', 'ta'].forEach(k => {
+      const raw = (nested[k] !== undefined && nested[k] !== null && nested[k] !== '') ? nested[k] : fb[k];
+      if (raw !== undefined && raw !== null && raw !== '') {
+        const n = Number(raw);
+        if (!isNaN(n) && n > 0 && n <= 9) out[k] = n;
+      }
+    });
+    return out;
+  }
+
+  function resolveExaminerFeedbackSafe(topicId, data, noteObj) {
+    if (!topicId) return null;
+    const d = data || (typeof getMergedData === 'function' ? getMergedData() : null);
+    const matchedNote = noteObj || (d && Array.isArray(d.notes) ? d.notes.find(n => n && n.id === topicId) : null);
+    let fb = null;
+    if (typeof getExaminerFeedback === 'function') {
+      try { fb = getExaminerFeedback(topicId, matchedNote); } catch (e) {}
+      if (!fb) {
+        try { fb = getExaminerFeedback(d, topicId); } catch (e) {}
+      }
+    }
+    if (!fb && d && d.noteMemory && d.noteMemory[topicId] && d.noteMemory[topicId].examinerFeedback) {
+      fb = d.noteMemory[topicId].examinerFeedback;
+    }
+    if (!fb && matchedNote) {
+      fb = matchedNote.examinerFeedback || (matchedNote.speakingCard && matchedNote.speakingCard.examinerFeedback) || null;
+    }
+    return fb || null;
   }
 
   // Unified Third-Party Examiner Feedback Reference Hint Card (Speaking FC/LR/GRA/PR & Writing TR/CC/LR/GRA)
-  function renderExaminerFeedbackCard(topicId, data, compact, modHint) {
-    const fb = typeof getExaminerFeedback === 'function'
-      ? getExaminerFeedback(data, topicId)
-      : ((data && data.noteMemory && data.noteMemory[topicId] && data.noteMemory[topicId].examinerFeedback) || null);
+  function renderExaminerFeedbackCard(topicId, data, compact, modHint, noteObj) {
+    const d = data || (typeof getMergedData === 'function' ? getMergedData() : null);
+    const matchedNote = noteObj || (d && Array.isArray(d.notes) ? d.notes.find(n => n && n.id === topicId) : null);
+    const fb = resolveExaminerFeedbackSafe(topicId, d, matchedNote);
     if (!fb) return '';
-    const sc = fb.scores || {};
-    const isWritingFb = modHint === 'writing' || (sc.tr !== undefined || sc.cc !== undefined || sc.ta !== undefined);
-    const overall = sc.overall || (isWritingFb
+    const sc = normalizeExaminerScoresSafe(fb);
+    const hasWritingKeys = sc.tr !== undefined || sc.cc !== undefined || sc.ta !== undefined;
+    const hasSpeakingKeys = sc.fc !== undefined || sc.pr !== undefined;
+    const effMod = modHint || fb.modHint || (matchedNote && matchedNote.module) || '';
+    const isWritingFb = hasWritingKeys ? true : (effMod === 'writing' && !hasSpeakingKeys);
+    const trVal = sc.tr !== undefined ? sc.tr : sc.ta;
+    const overall = sc.overall !== undefined ? sc.overall : (isWritingFb
       ? calcIeltsOverall({
-          listening: Number(sc.tr || sc.ta), reading: Number(sc.cc), writing: Number(sc.lr), speaking: Number(sc.gra)
+          listening: Number(trVal), reading: Number(sc.cc), writing: Number(sc.lr), speaking: Number(sc.gra)
         })
       : calcIeltsOverall({
           listening: Number(sc.fc), reading: Number(sc.lr), writing: Number(sc.gra), speaking: Number(sc.pr)
@@ -187,17 +229,17 @@
     const scoreChips = isWritingFb
       ? [
           overall ? `<span class="score-chip is-overall">Overall ${Number(overall).toFixed(1)}</span>` : '',
-          (sc.tr || sc.ta) ? `<span class="score-chip">TR/TA ${sc.tr || sc.ta}</span>` : '',
-          sc.cc ? `<span class="score-chip">CC ${sc.cc}</span>` : '',
-          sc.lr ? `<span class="score-chip">LR ${sc.lr}</span>` : '',
-          sc.gra ? `<span class="score-chip">GRA ${sc.gra}</span>` : ''
+          trVal !== undefined ? `<span class="score-chip">TR/TA ${trVal}</span>` : '',
+          sc.cc !== undefined ? `<span class="score-chip">CC ${sc.cc}</span>` : '',
+          sc.lr !== undefined ? `<span class="score-chip">LR ${sc.lr}</span>` : '',
+          sc.gra !== undefined ? `<span class="score-chip">GRA ${sc.gra}</span>` : ''
         ].filter(Boolean).join('')
       : [
           overall ? `<span class="score-chip is-overall">Overall ${Number(overall).toFixed(1)}</span>` : '',
-          sc.fc ? `<span class="score-chip">FC ${sc.fc}</span>` : '',
-          sc.lr ? `<span class="score-chip">LR ${sc.lr}</span>` : '',
-          sc.gra ? `<span class="score-chip">GRA ${sc.gra}</span>` : '',
-          sc.pr ? `<span class="score-chip">PR ${sc.pr}</span>` : ''
+          sc.fc !== undefined ? `<span class="score-chip">FC ${sc.fc}</span>` : '',
+          sc.lr !== undefined ? `<span class="score-chip">LR ${sc.lr}</span>` : '',
+          sc.gra !== undefined ? `<span class="score-chip">GRA ${sc.gra}</span>` : '',
+          sc.pr !== undefined ? `<span class="score-chip">PR ${sc.pr}</span>` : ''
         ].filter(Boolean).join('');
 
     const titleLabel = isWritingFb ? '📌 写作第三方考官评语参考卡' : '📌 口语第三方考官评语参考卡';
@@ -351,22 +393,25 @@
     return list;
   }
 
-  // Render passage plain text with persisted offset-based yellow highlights safely
+  // Render passage plain text with persisted offset-based yellow highlights safely (preserving original stable index/id)
   function renderHighlightedPassageHtml(rawText, highlights) {
     const text = String(rawText || '');
     if (!highlights || !highlights.length) return escapeHtml(text);
-    const sorted = [...highlights]
-      .filter(h => typeof h.start === 'number' && typeof h.end === 'number' && h.end > h.start && h.start < text.length)
-      .sort((a, b) => a.start - b.start);
+    const sorted = highlights
+      .map((h, origIdx) => ({ h, origIdx }))
+      .filter(entry => entry.h && typeof entry.h.start === 'number' && typeof entry.h.end === 'number' && entry.h.end > entry.h.start && entry.h.start < text.length)
+      .sort((a, b) => (a.h.start - b.h.start) || (a.origIdx - b.origIdx));
     let cursor = 0;
     let out = '';
-    sorted.forEach((h, idx) => {
+    sorted.forEach(({ h, origIdx }) => {
       const s = Math.max(cursor, h.start);
       const e = Math.min(text.length, h.end);
       if (e <= s) return;
       if (s > cursor) out += escapeHtml(text.slice(cursor, s));
-      const noteDot = h.note ? `<span class="hl-note-dot" title="${escapeHtml(h.note)}">注${idx + 1}</span>` : '';
-      out += `<mark class="hl-mark" data-hl-idx="${idx}" title="${escapeHtml(h.note || '点击可移除高亮')}">${escapeHtml(text.slice(s, e))}</mark>${noteDot}`;
+      const idAttr = h.id ? ` data-hl-id="${escapeHtml(h.id)}"` : '';
+      const spanAttrs = `data-hl-idx="${origIdx}" data-hl-start="${h.start}" data-hl-end="${h.end}"${idAttr}`;
+      const noteDot = h.note ? `<span class="hl-note-dot" ${spanAttrs} title="${escapeHtml(h.note)}">注${origIdx + 1}</span>` : '';
+      out += `<mark class="hl-mark" ${spanAttrs} title="${escapeHtml(h.note || '点击可编辑批注或移除高亮')}">${escapeHtml(text.slice(s, e))}</mark>${noteDot}`;
       cursor = e;
     });
     if (cursor < text.length) out += escapeHtml(text.slice(cursor));
@@ -490,6 +535,13 @@
     examState.startedAt = Date.now();
     examState.replayMeta = replayEntry || null;
     examState.lastSubmittedResult = replayEntry || null;
+    examState.prevWritingText = '';
+    examState.submittedTaskIds = new Set();
+    examState.writingEditedTaskIds = new Set();
+    examState.taskTimers = {};
+    examState.taskStartedAt = {};
+    examState.visitedTaskIndices = new Set([0]);
+    if (tasks[0] && tasks[0].id) examState.taskStartedAt[tasks[0].id] = examState.startedAt;
 
     // Restore mid-task active drafts for Writing
     if (mod === 'writing' && !replayEntry) {
@@ -507,9 +559,7 @@
       examState.timerSeconds = secs;
     } else if (mod === 'writing') {
       const first = tasks[0];
-      const firstSec = Number(first && first.timeLimitSec) || 0;
-      const mins = first.defaultMinutes || (first.taskType === 'Task 1' ? 20 : (first.taskType === 'Task 2' || first.isCustom ? 40 : 5));
-      examState.timerTotal = firstSec > 0 ? firstSec : mins * 60;
+      examState.timerTotal = getWritingTaskDefaultSeconds(first);
       examState.timerSeconds = examState.timerTotal;
     } else if (mod === 'listening') {
       const firstSec = Number(tasks[0] && tasks[0].timeLimitSec) || 0;
@@ -521,6 +571,7 @@
       examState.timerSeconds = 180;
       // Init speaking trainer card phrases & load IndexedDB cached latest audio for topic
       const sp = trainerState.speaking;
+      if (!(sp.sessionAwardedPhrases instanceof Set)) sp.sessionAwardedPhrases = new Set();
       if (!sp.activePhrases.length) drawSpeakingPhrases(data);
       sp.phase = 'prep';
       sp.timerPreset = 60;
@@ -536,7 +587,86 @@
     renderAll();
   }
 
-  function closeExamSession() {
+  function getWritingTaskDefaultSeconds(task) {
+    if (!task) return 40 * 60;
+    const explicitSec = Number(task.timeLimitSec) || 0;
+    if (explicitSec > 0) return explicitSec;
+    if (Number(task.defaultMinutes) > 0) return Number(task.defaultMinutes) * 60;
+    const tt = String(task.taskType || task.source || '').toLowerCase();
+    if (/task\s*1\b/.test(tt)) return 20 * 60;
+    if (/task\s*2\b/.test(tt) || task.isCustom) return 40 * 60;
+    return 5 * 60;
+  }
+
+  function switchWritingExamTask(targetIdx) {
+    const nextIdx = Math.max(0, Math.min(examState.tasks.length - 1, Number(targetIdx) || 0));
+    if (!examState.taskTimers) examState.taskTimers = {};
+    if (!examState.taskStartedAt) examState.taskStartedAt = {};
+    const prevTask = examState.tasks[examState.taskIdx];
+    if (prevTask && prevTask.id) {
+      examState.taskTimers[prevTask.id] = {
+        remaining: examState.timerSeconds,
+        total: examState.timerTotal
+      };
+    }
+
+    examState.taskIdx = nextIdx;
+    const nextTask = examState.tasks[nextIdx];
+    const nextId = nextTask && nextTask.id;
+    const savedTimer = nextId ? examState.taskTimers[nextId] : null;
+    const defaultSec = getWritingTaskDefaultSeconds(nextTask);
+    examState.timerTotal = (savedTimer && savedTimer.total > 0) ? savedTimer.total : defaultSec;
+    examState.timerSeconds = (savedTimer && typeof savedTimer.remaining === 'number' && savedTimer.remaining > 0)
+      ? savedTimer.remaining
+      : examState.timerTotal;
+    examState.prevWritingText = '';
+
+    const alreadySubmitted = Boolean(nextId && examState.submittedTaskIds instanceof Set && examState.submittedTaskIds.has(nextId));
+    if (alreadySubmitted) {
+      examState.mode = 'review';
+      stopExamTimer();
+    } else {
+      examState.mode = 'exam';
+      if (nextId && !examState.taskStartedAt[nextId]) {
+        examState.taskStartedAt[nextId] = Date.now();
+      }
+      examState.startedAt = (nextId && examState.taskStartedAt[nextId]) || Date.now();
+      startExamCountdownTimer();
+    }
+    renderExamShell(getMergedData());
+  }
+
+  function hasUnsubmittedExamAnswers() {
+    if (!examState.active) return false;
+    if (examState.module === 'speaking') {
+      const sp = trainerState.speaking;
+      return Boolean(sp && sp.isRecording);
+    }
+    if (examState.mode !== 'exam') return false;
+    if (examState.module === 'writing') {
+      const edited = examState.writingEditedTaskIds;
+      const submitted = examState.submittedTaskIds;
+      if (edited instanceof Set && edited.size > 0) {
+        return Array.from(edited).some(tid => {
+          if (submitted instanceof Set && submitted.has(tid)) return false;
+          return String(examState.answers[tid] || '').trim().length > 0;
+        });
+      }
+      return false;
+    }
+    return Object.values(examState.answers || {}).some(v => String(v || '').trim().length > 0);
+  }
+
+  function closeExamSession(opts) {
+    const force = Boolean(opts && opts.force);
+    if (!force && hasUnsubmittedExamAnswers()) {
+      const msg = examState.module === 'speaking'
+        ? '当前正在口语录音中，退出考场将停止当前录音，确定要退出吗？'
+        : (examState.module === 'writing'
+          ? '当前作文尚未点击「提交并保存最新作答」（草稿已自动暂存），确定要退出考场吗？'
+          : '当前考场有已填写但尚未交卷的答案，退出将不会记录本次作答成绩，确定要退出考场吗？');
+      if (!window.confirm(msg)) return false;
+    }
     cleanupSpeakingResources();
     if (typeof stopAllAudio === 'function') stopAllAudio();
     stopExamTimer();
@@ -547,6 +677,11 @@
     if (appShellEl) appShellEl.classList.remove('is-exam-mode');
     applySidebarMode(preExamSidebarMode || 'expanded', false);
     renderAll();
+    return true;
+  }
+
+  function exitExamMode(opts) {
+    return closeExamSession(opts);
   }
 
   function preloadSpeakingTopicAudio(topicId) {
@@ -630,8 +765,10 @@
       const data = getMergedData();
       const prevMem = (data.noteMemory && data.noteMemory[noteId]) || {};
       const hls = Array.isArray(prevMem.highlights) ? [...prevMem.highlights] : [];
-      hls.push({ start, end, text: text.slice(0, 120), note: noteStr, color: 'yellow' });
-      updateNoteMemory(noteId, { highlights: hls });
+      const hlId = `hl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      hls.push({ id: hlId, start, end, text: text.slice(0, 120), note: noteStr, color: 'yellow' });
+      const now = getNowIso();
+      updateNoteMemory(noteId, { highlights: hls, highlightsUpdatedAt: now, updatedAt: now });
       hideHighlightPopover();
       try { window.getSelection().removeAllRanges(); } catch (e) {}
       renderExamShell(getMergedData());
@@ -645,7 +782,27 @@
   // Submit Handlers by Module (V3 Lean Storage: ONLY bestScore + latest 1 lastAttempt in noteMemory!)
   function submitReadingExam(data) {
     stopExamTimer();
-    const questions = getReadingExamQuestions(examState.tasks);
+    const allQuestions = getReadingExamQuestions(examState.tasks);
+    const totalTaskCount = examState.tasks.length;
+    const answeredTaskIndices = new Set();
+    allQuestions.forEach(q => {
+      if (String(examState.answers[q.key] || '').trim().length > 0) {
+        answeredTaskIndices.add(q.taskIdx);
+      }
+    });
+    const gradedTaskIndices = totalTaskCount <= 1
+      ? new Set([0])
+      : (answeredTaskIndices.size > 0 ? answeredTaskIndices : new Set([examState.taskIdx]));
+    const questions = allQuestions.filter(q => gradedTaskIndices.has(q.taskIdx));
+    const gradedTaskIds = Array.from(gradedTaskIndices)
+      .map(ti => examState.tasks[ti] && examState.tasks[ti].id)
+      .filter(Boolean);
+    const gradedTaskCount = gradedTaskIndices.size;
+    const skippedTaskCount = Math.max(0, totalTaskCount - gradedTaskCount);
+    const partialNotice = skippedTaskCount > 0
+      ? `已批改已作答的 ${gradedTaskCount} / ${totalTaskCount} 篇（未作答篇目不计入错题与统计）`
+      : '';
+
     let graded = 0;
     let correct = 0;
     const perNoteStats = {};
@@ -672,7 +829,7 @@
     const acc = graded ? Math.round((correct / graded) * 100) : 100;
     const today = getTodayIso();
 
-    // Update minimal noteMemory (bestScore + latest 1 lastAttempt ONLY)
+    // Update minimal noteMemory ONLY for graded tasks (never punish untouched bundle passages!)
     Object.keys(perNoteStats).forEach(nid => {
       const s = perNoteStats[nid];
       const pct = s.total ? Math.round((s.right / s.total) * 100) : 100;
@@ -706,11 +863,21 @@
       correct,
       total: graded,
       accuracy: acc,
-      durationSec: elapsedSec
+      durationSec: elapsedSec,
+      gradedTaskIds,
+      gradedTaskCount,
+      totalTaskCount,
+      skippedTaskCount,
+      partialNotice
     };
     playExamChime('done');
-    renderExamShell(getMergedData());
-    showToast(graded ? `阅读交卷完成：${correct} / ${graded} 正确（${acc}%），已更新至本题记录并展开考官精析` : '已提交阅读自测并切换至考官精析');
+    const freshData = getMergedData();
+    if (typeof renderSidebar === 'function') renderSidebar(freshData);
+    renderExamShell(freshData);
+    const baseMsg = graded
+      ? `阅读交卷完成：${correct} / ${graded} 正确（${acc}%）`
+      : '已提交阅读自测并切换至考官精析';
+    showToast(partialNotice ? `${baseMsg} · ${partialNotice}` : `${baseMsg}，已更新至本题记录并展开考官精析`);
   }
 
   function submitWritingExam(data) {
@@ -719,13 +886,15 @@
     const draftText = String(examState.answers[task.id] || '').trim();
     const wc = countWords(draftText);
     const targetWc = task.minWords || task.wordTarget || (task.isCustom ? examState.customWritingTarget : 0);
-    const elapsedSec = Math.max(1, Math.round((Date.now() - examState.startedAt) / 1000));
+    const taskStartTs = (examState.taskStartedAt && examState.taskStartedAt[task.id]) || examState.startedAt;
+    const elapsedSec = Math.max(1, Math.round((Date.now() - taskStartTs) / 1000));
     const today = getTodayIso();
 
     // Capture prior latest attempt text in memory for immediate diff preview (never stores multi-version array!)
     const prevMem = (data.noteMemory && data.noteMemory[task.id]) || {};
     const prevAttemptText = (prevMem.lastAttempt && prevMem.lastAttempt.text) ? String(prevMem.lastAttempt.text) : '';
     examState.prevWritingText = (prevAttemptText && prevAttemptText !== draftText) ? prevAttemptText : '';
+    const nextBestWc = Math.max(Number(prevMem.bestWordCount) || 0, wc);
 
     const attemptObj = {
       date: today,
@@ -740,25 +909,55 @@
     };
     if (typeof recordNoteAttempt === 'function') {
       recordNoteAttempt(task.id, attemptObj, { score: wc });
+      updateNoteMemory(task.id, { bestWordCount: nextBestWc });
     } else {
       updateNoteMemory(task.id, {
         reviewCount: (Number(prevMem.reviewCount) || 0) + 1,
         bestScore: Math.max(Number(prevMem.bestScore) || 0, wc),
+        bestWordCount: nextBestWc,
         lastAttempt: attemptObj
       });
     }
     recordTodayActivity(wc > 0, 'writing', Math.max(1, Math.round(elapsedSec / 60)), { examDone: true });
 
+    if (!(examState.submittedTaskIds instanceof Set)) examState.submittedTaskIds = new Set();
+    examState.submittedTaskIds.add(task.id);
+    if (examState.writingEditedTaskIds instanceof Set) examState.writingEditedTaskIds.delete(task.id);
+    if (!examState.taskTimers) examState.taskTimers = {};
+    examState.taskTimers[task.id] = { remaining: examState.timerSeconds, total: examState.timerTotal };
+
     examState.mode = 'review';
     examState.lastSubmittedResult = attemptObj;
     playExamChime('done');
-    renderExamShell(getMergedData());
+    const freshData = getMergedData();
+    if (typeof renderSidebar === 'function') renderSidebar(freshData);
+    renderExamShell(freshData);
     showToast(`已保存最新写作作答（${wc} words），可一键复制发给雅思考官 AI 精批！`);
   }
 
   function submitListeningExam(data) {
     stopExamTimer();
-    const questions = getListeningExamQuestions(examState.tasks);
+    const allQuestions = getListeningExamQuestions(examState.tasks);
+    const totalTaskCount = examState.tasks.length;
+    const answeredTaskIndices = new Set();
+    allQuestions.forEach(q => {
+      if (String(examState.answers[q.key] || '').trim().length > 0) {
+        answeredTaskIndices.add(q.taskIdx);
+      }
+    });
+    const gradedTaskIndices = totalTaskCount <= 1
+      ? new Set([0])
+      : (answeredTaskIndices.size > 0 ? answeredTaskIndices : new Set([examState.taskIdx]));
+    const questions = allQuestions.filter(q => gradedTaskIndices.has(q.taskIdx));
+    const gradedTaskIds = Array.from(gradedTaskIndices)
+      .map(ti => examState.tasks[ti] && examState.tasks[ti].id)
+      .filter(Boolean);
+    const gradedTaskCount = gradedTaskIndices.size;
+    const skippedTaskCount = Math.max(0, totalTaskCount - gradedTaskCount);
+    const partialNotice = skippedTaskCount > 0
+      ? `已批改已作答的 ${gradedTaskCount} / ${totalTaskCount} 篇（未作答篇目不计入错题与统计）`
+      : '';
+
     let correct = 0;
     const typos = [];
     const perNote = {};
@@ -824,11 +1023,19 @@
       total: questions.length,
       accuracy: acc,
       durationSec: elapsedSec,
-      typos
+      typos,
+      gradedTaskIds,
+      gradedTaskCount,
+      totalTaskCount,
+      skippedTaskCount,
+      partialNotice
     };
     playExamChime('done');
-    renderExamShell(getMergedData());
-    showToast(`听力交卷完成：${correct} / ${questions.length} 正确（${acc}%）`);
+    const freshData = getMergedData();
+    if (typeof renderSidebar === 'function') renderSidebar(freshData);
+    renderExamShell(freshData);
+    const baseMsg = `听力交卷完成：${correct} / ${questions.length} 正确（${acc}%）`;
+    showToast(partialNotice ? `${baseMsg} · ${partialNotice}` : baseMsg);
   }
 
   function launchListeningWrongWordsDrill(typosList) {
@@ -943,7 +1150,7 @@
           ${highlights.map((h, i) => `
             <div class="hl-note-chip">
               <span><strong>#${i + 1}</strong> 「${escapeHtml(String(h.text || '').slice(0, 48))}」${h.note ? ` — ${escapeHtml(h.note)}` : ''}</span>
-              <button type="button" class="card-icon-btn btn-danger-ghost" data-del-hl="${i}">×</button>
+              <button type="button" class="card-icon-btn btn-danger-ghost" data-del-hl="${i}" data-hl-idx="${i}" data-hl-start="${h.start}" data-hl-end="${h.end}"${h.id ? ` data-hl-id="${escapeHtml(h.id)}"` : ''}>×</button>
             </div>
           `).join('')}
         </div>
@@ -969,6 +1176,11 @@
         </div>
       `;
 
+      const rGradedIdSet = (examState.lastSubmittedResult && Array.isArray(examState.lastSubmittedResult.gradedTaskIds))
+        ? new Set(examState.lastSubmittedResult.gradedTaskIds)
+        : null;
+      const rTaskWasSkipped = Boolean(isReview && rGradedIdSet && !rGradedIdSet.has(task.id));
+
       const rightPaneHtml = `
         <div class="exam-pane" id="exam-right-pane">
           ${examState.replayMeta ? `
@@ -983,10 +1195,12 @@
                 <strong>✓ 交卷成绩：${examState.lastSubmittedResult.correct} / ${examState.lastSubmittedResult.total}（${examState.lastSubmittedResult.accuracy}%）</strong>
                 <button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(task.id)}">💡 记一条本题心得</button>
               </div>
+              ${examState.lastSubmittedResult.partialNotice ? `<div style="font-size:12.5px;color:var(--ochre);font-weight:600;">ℹ️ ${escapeHtml(examState.lastSubmittedResult.partialNotice)}</div>` : ''}
+              ${rTaskWasSkipped ? `<div style="font-size:12px;color:var(--ink-muted);">本篇未作答，未计入本次成绩与错题统计（下方仍可对照参考答案与左侧句法精析）。</div>` : ''}
               <span style="font-size:12px;color:var(--ink-muted);">左侧已展开完整彩色句法解剖、①②③④ 修饰指代联动及所有长难句补讲。</span>
             </div>
           ` : ''}
-          <div class="mini-label">QUESTIONS · 右键点击选择题选项可划除干扰项</div>
+          <div class="mini-label">QUESTIONS · 右键点击或点选项右侧「✕」可划除干扰项</div>
           ${taskQs.map(q => {
             const val = String(examState.answers[q.key] || '');
             const isFlagged = examState.flags.has(q.key);
@@ -998,16 +1212,18 @@
                 <div class="exam-radio-list">
                   ${choices.map(ch => {
                     const sel = val.toUpperCase() === ch;
-                    const struck = examState.struckOptions.has(`${q.key}|${ch}`);
+                    const sKey = `${q.key}|${ch}`;
+                    const struck = examState.struckOptions.has(sKey);
                     let revCls = '';
                     if (isReview) {
                       if (ch === String(q.answer || '').trim().toUpperCase()) revCls = 'is-review-ok';
                       else if (sel) revCls = 'is-review-bad';
                     }
                     return `
-                      <label class="exam-radio-row ${sel ? 'is-selected' : ''} ${struck ? 'is-struck' : ''} ${revCls}" data-strike-key="${escapeHtml(q.key)}|${ch}">
+                      <label class="exam-radio-row ${sel ? 'is-selected' : ''} ${struck ? 'is-struck' : ''} ${revCls}" data-strike-key="${escapeHtml(sKey)}">
                         <input type="radio" name="eq-${escapeHtml(q.key)}" value="${ch}" ${sel ? 'checked' : ''} ${isReview ? 'disabled' : ''} data-exam-ans="${escapeHtml(q.key)}">
-                        <span>${ch}</span>
+                        <span style="flex:1;min-width:0;">${ch}</span>
+                        ${!isReview ? `<button type="button" class="exam-strike-btn" data-strike-btn="${escapeHtml(sKey)}" title="${struck ? '恢复该选项' : '划除干扰项（触屏可用）'}" aria-label="${struck ? '恢复该选项' : '划除干扰项'}" style="margin-left:auto;flex-shrink:0;width:24px;height:24px;border-radius:6px;border:1px solid var(--line);background:${struck ? 'var(--clay-bg)' : 'transparent'};color:${struck ? 'var(--clay)' : 'var(--ink-faint)'};font-size:12px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;text-decoration:none;">${struck ? '↺' : '✕'}</button>` : ''}
                       </label>
                     `;
                   }).join('')}
@@ -1018,7 +1234,8 @@
                 <div class="exam-radio-list">
                   ${(q.options || []).map(opt => {
                     const sel = val.toUpperCase() === String(opt.key).toUpperCase();
-                    const struck = examState.struckOptions.has(`${q.key}|${opt.key}`);
+                    const sKey = `${q.key}|${opt.key}`;
+                    const struck = examState.struckOptions.has(sKey);
                     const isAns = opt.correct === true || String(opt.key).toUpperCase() === String(q.answer || '').trim().toUpperCase();
                     let revCls = '';
                     if (isReview) {
@@ -1026,12 +1243,13 @@
                       else if (sel) revCls = 'is-review-bad';
                     }
                     return `
-                      <label class="exam-radio-row ${sel ? 'is-selected' : ''} ${struck ? 'is-struck' : ''} ${revCls}" data-strike-key="${escapeHtml(q.key)}|${escapeHtml(opt.key)}">
+                      <label class="exam-radio-row ${sel ? 'is-selected' : ''} ${struck ? 'is-struck' : ''} ${revCls}" data-strike-key="${escapeHtml(sKey)}">
                         <input type="radio" name="eq-${escapeHtml(q.key)}" value="${escapeHtml(opt.key)}" ${sel ? 'checked' : ''} ${isReview ? 'disabled' : ''} data-exam-ans="${escapeHtml(q.key)}">
-                        <div>
+                        <div style="flex:1;min-width:0;">
                           <strong>${escapeHtml(opt.key)}.</strong> ${escapeHtml(opt.text)}
                           ${(isReview && opt.why) ? `<div style="font-size:12px;color:var(--ink-muted);margin-top:3px;">${formatRich(opt.why)}</div>` : ''}
                         </div>
+                        ${!isReview ? `<button type="button" class="exam-strike-btn" data-strike-btn="${escapeHtml(sKey)}" title="${struck ? '恢复该选项' : '划除干扰项（触屏可用）'}" aria-label="${struck ? '恢复该选项' : '划除干扰项'}" style="margin-left:auto;flex-shrink:0;width:24px;height:24px;border-radius:6px;border:1px solid var(--line);background:${struck ? 'var(--clay-bg)' : 'transparent'};color:${struck ? 'var(--clay)' : 'var(--ink-faint)'};font-size:12px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;text-decoration:none;">${struck ? '↺' : '✕'}</button>` : ''}
                       </label>
                     `;
                   }).join('')}
@@ -1087,8 +1305,9 @@
             ${allQs.map(q => {
               const ans = String(examState.answers[q.key] || '').trim();
               const flg = examState.flags.has(q.key);
+              const qWasGraded = !rGradedIdSet || rGradedIdSet.has(q.noteId);
               let cls = '';
-              if (isReview && q.kind !== 'translation') {
+              if (isReview && q.kind !== 'translation' && qWasGraded) {
                 const ok = q.kind === 'gap'
                   ? checkSpellingMatch(ans, q.answer).ok
                   : ans.toUpperCase() === String(q.answer || '').trim().toUpperCase();
@@ -1208,9 +1427,11 @@
       bottomNavHtml = `
         <div class="exam-bottom-nav">
           <div class="exam-nav-pills">
-            ${examState.tasks.map((t, i) => `
-              <button type="button" class="exam-nav-num ${i === examState.taskIdx ? 'is-current' : (examState.answers[t.id] ? 'is-answered' : '')}" data-w-nav-tidx="${i}">${escapeHtml(t.taskType || t.id)}</button>
-            `).join('')}
+            ${examState.tasks.map((t, i) => {
+              const isSub = examState.submittedTaskIds instanceof Set && examState.submittedTaskIds.has(t.id);
+              const cls = i === examState.taskIdx ? 'is-current' : (isSub ? 'is-review-ok' : (examState.answers[t.id] ? 'is-answered' : ''));
+              return `<button type="button" class="exam-nav-num ${cls}" data-w-nav-tidx="${i}">${isSub ? '✓ ' : ''}${escapeHtml(t.taskType || t.id)}</button>`;
+            }).join('')}
           </div>
           <div class="exam-nav-actions">
             ${isReview ? `<button type="button" class="btn btn-accent-soft btn-sm" data-exam-quick-tip="${escapeHtml(task.id)}">💡 记一条本题心得</button>` : ''}
@@ -1268,7 +1489,7 @@
 
       const mcqHtml = (lc.mcqItems && lc.mcqItems.length) ? `
         <div style="display:flex;flex-direction:column;gap:12px;margin-top:8px;">
-          <div class="mini-label">MULTIPLE CHOICE · 右键点击选项可划除干扰项</div>
+          <div class="mini-label">MULTIPLE CHOICE · 右键点击或点选项右侧「✕」可划除干扰项</div>
           ${lc.mcqItems.map((mq, mIdx) => {
             const qKey = `${task.id}::m${mIdx}`;
             const numNow = blankGlobalNum++;
@@ -1280,7 +1501,8 @@
                 <div class="exam-radio-list">
                   ${(mq.options || []).map(opt => {
                     const sel = val.toUpperCase() === String(opt.key).toUpperCase();
-                    const struck = examState.struckOptions.has(`${qKey}|${opt.key}`);
+                    const sKey = `${qKey}|${opt.key}`;
+                    const struck = examState.struckOptions.has(sKey);
                     const isAns = opt.correct === true || String(opt.key).toUpperCase() === String(mq.answer || '').trim().toUpperCase();
                     let revCls = '';
                     if (isReview) {
@@ -1288,12 +1510,13 @@
                       else if (sel) revCls = 'is-review-bad';
                     }
                     return `
-                      <label class="exam-radio-row ${sel ? 'is-selected' : ''} ${struck ? 'is-struck' : ''} ${revCls}" data-strike-key="${escapeHtml(qKey)}|${escapeHtml(opt.key)}">
+                      <label class="exam-radio-row ${sel ? 'is-selected' : ''} ${struck ? 'is-struck' : ''} ${revCls}" data-strike-key="${escapeHtml(sKey)}">
                         <input type="radio" name="lmq-${escapeHtml(qKey)}" value="${escapeHtml(opt.key)}" ${sel ? 'checked' : ''} ${isReview ? 'disabled' : ''} data-exam-ans="${escapeHtml(qKey)}">
-                        <div>
+                        <div style="flex:1;min-width:0;">
                           <strong>${escapeHtml(opt.key)}.</strong> ${escapeHtml(opt.text)}
                           ${(isReview && opt.why) ? `<div style="font-size:12px;color:var(--ink-muted);margin-top:3px;">${formatRich(opt.why)}</div>` : ''}
                         </div>
+                        ${!isReview ? `<button type="button" class="exam-strike-btn" data-strike-btn="${escapeHtml(sKey)}" title="${struck ? '恢复该选项' : '划除干扰项（触屏可用）'}" aria-label="${struck ? '恢复该选项' : '划除干扰项'}" style="margin-left:auto;flex-shrink:0;width:24px;height:24px;border-radius:6px;border:1px solid var(--line);background:${struck ? 'var(--clay-bg)' : 'transparent'};color:${struck ? 'var(--clay)' : 'var(--ink-faint)'};font-size:12px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;text-decoration:none;">${struck ? '↺' : '✕'}</button>` : ''}
                       </label>
                     `;
                   }).join('')}
@@ -1304,6 +1527,11 @@
           }).join('')}
         </div>
       ` : '';
+
+      const lGradedIdSet = (examState.lastSubmittedResult && Array.isArray(examState.lastSubmittedResult.gradedTaskIds))
+        ? new Set(examState.lastSubmittedResult.gradedTaskIds)
+        : null;
+      const lTaskWasSkipped = Boolean(isReview && lGradedIdSet && !lGradedIdSet.has(task.id));
 
       const reviewBanner = (isReview && examState.lastSubmittedResult) ? `
         <div class="diff-box ${examState.lastSubmittedResult.accuracy >= 80 ? 'is-ok' : 'is-bad'}">
@@ -1316,6 +1544,8 @@
               ` : ''}
             </div>
           </div>
+          ${examState.lastSubmittedResult.partialNotice ? `<div style="font-size:12.5px;color:var(--ochre);font-weight:600;">ℹ️ ${escapeHtml(examState.lastSubmittedResult.partialNotice)}</div>` : ''}
+          ${lTaskWasSkipped ? `<div style="font-size:12px;color:var(--ink-muted);">本篇未作答，未计入本次成绩、错词本与 SRS 统计。</div>` : ''}
           ${(examState.lastSubmittedResult.typos && examState.lastSubmittedResult.typos.length) ? `
             <div style="font-size:12.5px;display:flex;flex-direction:column;gap:4px;">
               ${examState.lastSubmittedResult.typos.map(tp => `<div>错词对照：${buildCharDiffHtml(tp.got === '(未填)' ? '' : tp.got, tp.expected)} → <span class="good-chip">${escapeHtml(tp.expected)}</span></div>`).join('')}
@@ -1356,8 +1586,9 @@
           <div class="exam-nav-pills">
             ${allQs.map(q => {
               const ans = String(examState.answers[q.key] || '').trim();
+              const qWasGraded = !lGradedIdSet || lGradedIdSet.has(q.noteId);
               let cls = ans ? 'is-answered' : '';
-              if (isReview) {
+              if (isReview && qWasGraded) {
                 const ok = q.kind === 'blank' ? checkSpellingMatch(ans, q.answer).ok : ans.toUpperCase() === String(q.answer || '').trim().toUpperCase();
                 cls = ok ? 'is-review-ok' : 'is-review-bad';
               }
@@ -1424,10 +1655,18 @@
                 <div class="phrase-chip-grid" id="exam-sp-phrase-grid">
                   ${sp.activePhrases.map(ph => {
                     const used = sp.usedPhrases.has(ph.w);
+                    const phKind = ph.k || (String(ph.w || '').includes(' ') ? 'phrase' : 'word');
+                    const phMeaningHtml = typeof formatVocabMeaning === 'function'
+                      ? formatVocabMeaning(ph.m, 'inline', { w: ph.w, word: ph.w, tip: ph.tip || '', k: phKind, kind: phKind, showCountability: true })
+                      : escapeHtml(ph.m);
+                    const phUsageHtml = typeof renderVocabUsageStrip === 'function'
+                      ? renderVocabUsageStrip(ph.w, ph.m, ph.tip || '', phKind, true)
+                      : '';
                     return `
                       <button type="button" class="phrase-chip ${used ? 'is-used' : ''}" data-sp-chip="${escapeHtml(ph.w)}" data-sp-m="${escapeHtml(ph.m)}">
                         <span class="phrase-chip-en">${used ? '✓ ' : '○ '}${escapeHtml(ph.w)}</span>
-                        <span class="phrase-chip-cn">${escapeHtml(ph.m)}</span>
+                        <span class="phrase-chip-cn">${phMeaningHtml}</span>
+                        ${phUsageHtml}
                       </button>
                     `;
                   }).join('')}
@@ -1478,7 +1717,7 @@
 
               <div class="cue-card-box" style="background:var(--paper);">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                  <strong style="font-size:13px;">📊 考后四维自评（Overall ${overallSelf.toFixed(1)}）</strong>
+                  <strong style="font-size:13px;">📊 考后四维自评（Overall <span id="exam-sp-overall-val">${overallSelf.toFixed(1)}</span>）</strong>
                   <button type="button" class="btn btn-primary btn-sm" id="exam-sp-save-run">✓ 保存本次模考记录</button>
                 </div>
                 <div class="plan-4col">
@@ -1577,7 +1816,7 @@
     const themeBtn = document.getElementById('exam-btn-theme');
     if (themeBtn) themeBtn.addEventListener('click', toggleThemeDarkLight);
     const exitBtn = document.getElementById('exam-btn-exit');
-    if (exitBtn) exitBtn.addEventListener('click', closeExamSession);
+    if (exitBtn) exitBtn.addEventListener('click', () => closeExamSession());
 
     const modeBtn = document.getElementById('exam-btn-mode-toggle');
     if (modeBtn) {
@@ -1605,8 +1844,14 @@
     const taskSw = document.getElementById('exam-task-switcher');
     if (taskSw) {
       taskSw.addEventListener('change', () => {
+        const nextIdx = Number(taskSw.value) || 0;
+        if (mod === 'writing') {
+          switchWritingExamTask(nextIdx);
+          return;
+        }
         if (mod === 'speaking') cleanupSpeakingResources();
-        examState.taskIdx = Number(taskSw.value) || 0;
+        examState.taskIdx = nextIdx;
+        if (examState.visitedTaskIndices instanceof Set) examState.visitedTaskIndices.add(nextIdx);
         if (mod === 'speaking') preloadSpeakingTopicAudio(examState.tasks[examState.taskIdx].id);
         renderExamShell(getMergedData());
       });
@@ -1653,8 +1898,20 @@
     // Prev / Next Task buttons
     const prevT = document.getElementById('exam-prev-task');
     const nextT = document.getElementById('exam-next-task');
-    if (prevT) prevT.addEventListener('click', () => { if (examState.taskIdx > 0) { examState.taskIdx--; renderExamShell(getMergedData()); } });
-    if (nextT) nextT.addEventListener('click', () => { if (examState.taskIdx < examState.tasks.length - 1) { examState.taskIdx++; renderExamShell(getMergedData()); } });
+    if (prevT) prevT.addEventListener('click', () => {
+      if (examState.taskIdx > 0) {
+        examState.taskIdx--;
+        if (examState.visitedTaskIndices instanceof Set) examState.visitedTaskIndices.add(examState.taskIdx);
+        renderExamShell(getMergedData());
+      }
+    });
+    if (nextT) nextT.addEventListener('click', () => {
+      if (examState.taskIdx < examState.tasks.length - 1) {
+        examState.taskIdx++;
+        if (examState.visitedTaskIndices instanceof Set) examState.visitedTaskIndices.add(examState.taskIdx);
+        renderExamShell(getMergedData());
+      }
+    });
 
     // Bottom Question Navigator clicks
     root.querySelectorAll('[data-nav-q]').forEach(btn => {
@@ -1664,6 +1921,7 @@
         examState.activeQKey = qKey;
         if (targetIdx !== examState.taskIdx) {
           examState.taskIdx = targetIdx;
+          if (examState.visitedTaskIndices instanceof Set) examState.visitedTaskIndices.add(targetIdx);
           renderExamShell(getMergedData());
         }
         const blk = document.getElementById('eq-block-' + qKey) || root.querySelector(`[data-listen-blank="${qKey}"]`);
@@ -1674,14 +1932,34 @@
       });
     });
 
-    // Right-click Distractor Strikethrough (Reading & Listening MCQ/TFNG)
+    // Desktop right-click + mobile/touch button Distractor Strikethrough (Reading & Listening MCQ/TFNG)
+    const toggleStrikeForRow = (row, k) => {
+      if (!row || !k) return;
+      if (examState.struckOptions.has(k)) examState.struckOptions.delete(k);
+      else examState.struckOptions.add(k);
+      const isStruck = examState.struckOptions.has(k);
+      row.classList.toggle('is-struck', isStruck);
+      const sBtn = row.querySelector('[data-strike-btn]');
+      if (sBtn) {
+        sBtn.textContent = isStruck ? '↺' : '✕';
+        sBtn.title = isStruck ? '恢复该选项' : '划除干扰项（触屏可用）';
+        sBtn.setAttribute('aria-label', isStruck ? '恢复该选项' : '划除干扰项');
+        sBtn.style.background = isStruck ? 'var(--clay-bg)' : 'transparent';
+        sBtn.style.color = isStruck ? 'var(--clay)' : 'var(--ink-faint)';
+      }
+    };
     root.querySelectorAll('[data-strike-key]').forEach(row => {
       row.addEventListener('contextmenu', e => {
         e.preventDefault();
-        const k = row.dataset.strikeKey;
-        if (examState.struckOptions.has(k)) examState.struckOptions.delete(k);
-        else examState.struckOptions.add(k);
-        row.classList.toggle('is-struck', examState.struckOptions.has(k));
+        toggleStrikeForRow(row, row.dataset.strikeKey);
+      });
+    });
+    root.querySelectorAll('[data-strike-btn]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.preventDefault();
+        e.stopPropagation();
+        const row = btn.closest('[data-strike-key]');
+        toggleStrikeForRow(row, btn.dataset.strikeBtn);
       });
     });
 
@@ -1731,39 +2009,71 @@
           pop.style.left = Math.min(window.innerWidth - 220, Math.max(8, selInfo.rect.left)) + 'px';
         });
       }
-      root.querySelectorAll('.hl-mark[data-hl-idx]').forEach(mk => {
-        mk.addEventListener('click', () => {
-          const idx = Number(mk.dataset.hlIdx);
-          const curMem = (getMergedData().noteMemory && getMergedData().noteMemory[task.id]) || {};
-          const hls = Array.isArray(curMem.highlights) ? [...curMem.highlights] : [];
-          if (!hls[idx]) return;
-          const edited = window.prompt('编辑该高亮批注（留空保留纯高亮；输入 DELETE 移除高亮）：', hls[idx].note || '');
-          if (edited === null) return;
-          if (edited.trim().toUpperCase() === 'DELETE') {
-            hls.splice(idx, 1);
-            showToast('已移除该处高亮');
-          } else {
-            hls[idx] = { ...hls[idx], note: edited.trim() };
-            showToast('已更新批注');
+      const resolveHlIndex = (hls, el) => {
+        if (!Array.isArray(hls) || !el) return -1;
+        const hlId = el.dataset.hlId || '';
+        if (hlId) {
+          const byId = hls.findIndex(h => h && h.id === hlId);
+          if (byId >= 0) return byId;
+        }
+        const origIdx = Number(el.dataset.hlIdx !== undefined ? el.dataset.hlIdx : el.dataset.delHl);
+        const st = el.dataset.hlStart !== undefined ? Number(el.dataset.hlStart) : NaN;
+        const en = el.dataset.hlEnd !== undefined ? Number(el.dataset.hlEnd) : NaN;
+        if (!isNaN(origIdx) && origIdx >= 0 && hls[origIdx]) {
+          if (isNaN(st) || isNaN(en) || (hls[origIdx].start === st && hls[origIdx].end === en)) {
+            return origIdx;
           }
-          updateNoteMemory(task.id, { highlights: hls });
-          renderExamShell(getMergedData());
+        }
+        if (!isNaN(st) && !isNaN(en)) {
+          const bySpan = hls.findIndex(h => h && h.start === st && h.end === en);
+          if (bySpan >= 0) return bySpan;
+        }
+        return (!isNaN(origIdx) && origIdx >= 0 && hls[origIdx]) ? origIdx : -1;
+      };
+      const onHlElementClick = el => {
+        const curMem = (getMergedData().noteMemory && getMergedData().noteMemory[task.id]) || {};
+        const hls = Array.isArray(curMem.highlights) ? [...curMem.highlights] : [];
+        const idx = resolveHlIndex(hls, el);
+        if (idx < 0 || !hls[idx]) return;
+        const edited = window.prompt('编辑该高亮批注（留空保留纯高亮；输入 DELETE 移除高亮）：', hls[idx].note || '');
+        if (edited === null) return;
+        if (edited.trim().toUpperCase() === 'DELETE') {
+          hls.splice(idx, 1);
+          showToast('已移除该处高亮');
+        } else {
+          hls[idx] = { ...hls[idx], note: edited.trim() };
+          showToast('已更新批注');
+        }
+        const now = getNowIso();
+        updateNoteMemory(task.id, { highlights: hls, highlightsUpdatedAt: now, updatedAt: now });
+        renderExamShell(getMergedData());
+      };
+      root.querySelectorAll('.hl-mark[data-hl-idx], .hl-note-dot[data-hl-idx]').forEach(mk => {
+        mk.addEventListener('click', e => {
+          e.stopPropagation();
+          onHlElementClick(mk);
         });
       });
       root.querySelectorAll('[data-del-hl]').forEach(btn => {
         btn.addEventListener('click', () => {
-          const idx = Number(btn.dataset.delHl);
           const curMem = (getMergedData().noteMemory && getMergedData().noteMemory[task.id]) || {};
-          const hls = Array.isArray(curMem.highlights) ? curMem.highlights.filter((_, i) => i !== idx) : [];
-          updateNoteMemory(task.id, { highlights: hls });
+          const hls = Array.isArray(curMem.highlights) ? [...curMem.highlights] : [];
+          const idx = resolveHlIndex(hls, btn);
+          if (idx < 0) return;
+          hls.splice(idx, 1);
+          const now = getNowIso();
+          updateNoteMemory(task.id, { highlights: hls, highlightsUpdatedAt: now, updatedAt: now });
           renderExamShell(getMergedData());
+          showToast('已移除该处高亮');
         });
       });
       const clearHlBtn = document.getElementById('exam-clear-hls');
       if (clearHlBtn) {
         clearHlBtn.addEventListener('click', () => {
-          updateNoteMemory(task.id, { highlights: [] });
+          const now = getNowIso();
+          updateNoteMemory(task.id, { highlights: [], highlightsUpdatedAt: now, updatedAt: now });
           renderExamShell(getMergedData());
+          showToast('已清空本题所有高亮');
         });
       }
 
@@ -1798,6 +2108,8 @@
         examState.mode = 'exam';
         examState.replayMeta = null;
         examState.lastSubmittedResult = null;
+        examState.submittedTaskIds = new Set();
+        examState.visitedTaskIndices = new Set([examState.taskIdx]);
         examState.startedAt = Date.now();
         examState.timerSeconds = examState.timerTotal;
         startExamCountdownTimer();
@@ -1809,6 +2121,9 @@
       if (editor) {
         editor.addEventListener('input', () => {
           examState.answers[task.id] = editor.value;
+          if (!(examState.writingEditedTaskIds instanceof Set)) examState.writingEditedTaskIds = new Set();
+          if (editor.value.trim()) examState.writingEditedTaskIds.add(task.id);
+          else examState.writingEditedTaskIds.delete(task.id);
           setActiveDraft(task.id, editor.value);
           const wc = countWords(editor.value);
           const wcEl = document.getElementById('exam-writing-wc');
@@ -1833,6 +2148,8 @@
           const m = Number(btn.dataset.wTimer) || 40;
           examState.timerTotal = m * 60;
           examState.timerSeconds = m * 60;
+          if (!examState.taskTimers) examState.taskTimers = {};
+          examState.taskTimers[task.id] = { remaining: m * 60, total: m * 60 };
           startExamCountdownTimer();
           updateExamTimerDom();
           showToast(`已切换计时为 ${m} 分钟`);
@@ -1866,9 +2183,7 @@
 
       root.querySelectorAll('[data-w-nav-tidx]').forEach(btn => {
         btn.addEventListener('click', () => {
-          examState.taskIdx = Number(btn.dataset.wNavTidx) || 0;
-          examState.mode = 'exam';
-          renderExamShell(getMergedData());
+          switchWritingExamTask(Number(btn.dataset.wNavTidx) || 0);
         });
       });
       const subBtn = document.getElementById('exam-submit-btn');
@@ -1902,7 +2217,8 @@
       root.querySelectorAll('[data-listen-tts]').forEach(btn => {
         btn.addEventListener('click', () => {
           const rate = persistentAudioState.speed || 1.0;
-          if (typeof speakText === 'function') speakText(btn.dataset.listenTts, { rate, noteId: task.id });
+          // Single-sentence TTS: never pass full-passage noteId so a full-section MP3 won't hijack single-sentence playback
+          if (typeof speakText === 'function') speakText(btn.dataset.listenTts, { rate });
           else speakEnglish(btn.dataset.listenTts, rate);
         });
       });
@@ -1917,6 +2233,8 @@
         examState.answers = {};
         examState.mode = 'exam';
         examState.lastSubmittedResult = null;
+        examState.submittedTaskIds = new Set();
+        examState.visitedTaskIndices = new Set([examState.taskIdx]);
         examState.startedAt = Date.now();
         examState.timerSeconds = examState.timerTotal;
         startExamCountdownTimer();
@@ -1936,7 +2254,8 @@
       const prepEl = document.getElementById('exam-sp-prep');
       if (prepEl) prepEl.addEventListener('input', () => { sp.prepNotes[card.id] = prepEl.value; });
 
-      // Zero-teardown phrase chip clicks (NEVER destroys active MediaRecorder!)
+      // Zero-teardown phrase chip clicks (NEVER destroys active MediaRecorder; guards against double-counting SRS!)
+      if (!(sp.sessionAwardedPhrases instanceof Set)) sp.sessionAwardedPhrases = new Set();
       root.querySelectorAll('[data-sp-chip]').forEach(btn => {
         btn.addEventListener('click', () => {
           const w = btn.dataset.spChip;
@@ -1950,7 +2269,14 @@
             sp.usedPhrases.add(w);
             btn.classList.add('is-used');
             if (enEl) enEl.textContent = '✓ ' + w;
-            setSrsRating('speaking', w, m, 3, true, true);
+            const awardKey = String(w || '').trim().toLowerCase();
+            if (awardKey && !sp.sessionAwardedPhrases.has(awardKey)) {
+              sp.sessionAwardedPhrases.add(awardKey);
+              setSrsRating('speaking', w, m, 3, true, true);
+              const fresh = getMergedData();
+              if (typeof renderSidebar === 'function') renderSidebar(fresh);
+              if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking');
+            }
           }
           const cntEl = document.getElementById('exam-sp-used-cnt');
           if (cntEl) cntEl.textContent = String(sp.activePhrases.filter(p => sp.usedPhrases.has(p.w)).length);
@@ -2108,10 +2434,20 @@
         btn.addEventListener('click', () => openSpeakingFeedbackModal(btn.dataset.openSfModal, btn.dataset.sfMod || 'speaking'));
       });
 
+      const updateSpeakingOverallDom = () => {
+        const ov = calcIeltsOverall({
+          listening: sp.selfRatings.fc, reading: sp.selfRatings.lr, writing: sp.selfRatings.gra, speaking: sp.selfRatings.pr
+        }) || 7.0;
+        const ovEl = document.getElementById('exam-sp-overall-val');
+        if (ovEl) ovEl.textContent = ov.toFixed(1);
+      };
       root.querySelectorAll('[data-sp-rate]').forEach(sel => {
-        sel.addEventListener('change', () => {
+        const onRateUpdate = () => {
           sp.selfRatings[sel.dataset.spRate] = Number(sel.value) || 7.0;
-        });
+          updateSpeakingOverallDom();
+        };
+        sel.addEventListener('change', onRateUpdate);
+        sel.addEventListener('input', onRateUpdate);
       });
 
       const saveSpeakingRun = () => {
@@ -2138,6 +2474,10 @@
           });
         }
         recordTodayActivity(true, 'speaking', 3, { examDone: true });
+        const fresh = getMergedData();
+        if (typeof renderSidebar === 'function') renderSidebar(fresh);
+        if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking');
+        updateSpeakingOverallDom();
         showToast(`已保存本次口语记录（自评 Overall ${overall.toFixed(1)}），已更新至本题卡片与今日进度！`);
       };
       const sr1 = document.getElementById('exam-sp-save-run');

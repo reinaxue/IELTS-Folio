@@ -9,7 +9,8 @@
     const start = plan ? String(plan.planStartDate || '') : '';
     const ov = (plan && plan.stageOverrides && plan.stageOverrides[mod]) ? String(plan.stageOverrides[mod]) : 'auto';
     const tier = cp && cp.activeTier ? String(cp.activeTier) : '';
-    return `${scope}|${exam}|${start}|${ov}|${tier}`;
+    const partId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || '';
+    return `${scope}|${exam}|${start}|${ov}|${tier}|${partId}`;
   }
 
   function resolveCheckpointPackForModule(data, mod, cp) {
@@ -32,14 +33,40 @@
     return null;
   }
 
+  function consumePendingCustomPackJump(data, mod, cp) {
+    const ui = packUiState[mod];
+    if (!ui || typeof window === 'undefined') return false;
+    const pending = window._pendingCustomPackJump;
+    if (!pending || typeof pending !== 'object' || pending.mod !== mod) return false;
+    const targetId = pending.packId || `PK-${MODULE_PREFIX[mod] || 'W'}-CUSTOM`;
+    const allModPacks = getModulePacksFiltered(data, mod, 'all');
+    const idx = allModPacks.findIndex(p => p && p.id === targetId);
+    window._pendingCustomPackJump = null;
+    if (idx < 0) return false;
+    ui.tier = 'all';
+    ui.partId = targetId;
+    ui.partPage = Math.floor(idx / PART_PAGE_SIZE);
+    ui.query = '';
+    ui.manualTierLock = true;
+    ui._manualPartPick = true;
+    ui._cpAligned = true;
+    if (cp) ui._cpPlanSig = buildPackPlanSignature(data, mod, cp);
+    return true;
+  }
+
   function alignPackUiToCheckpoint(data, mod, opts) {
     const ui = packUiState[mod];
-    if (!ui || typeof getModuleCheckpoint !== 'function') return null;
-    const cp = (opts && opts.checkpoint) || getModuleCheckpoint(data, mod);
+    if (!ui) return null;
+    const cp = (opts && opts.checkpoint) || (typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null);
+    const force = Boolean(opts && opts.force);
+
+    if (!force && consumePendingCustomPackJump(data, mod, cp)) {
+      return cp;
+    }
+
     if (!cp || !cp.activeTier) return cp;
     if (typeof ui.manualTierLock !== 'boolean') ui.manualTierLock = false;
 
-    const force = Boolean(opts && opts.force);
     const moduleChanged = Boolean(opts && opts.moduleChanged);
     const sig = buildPackPlanSignature(data, mod, cp);
     const planChanged = Boolean(ui._cpPlanSig && ui._cpPlanSig !== sig);
@@ -138,8 +165,15 @@
             ${metaParts.length ? `<div class="pack-sub-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
           </div>
           <div class="pack-meaning-cell">
-            <span class="pack-meaning-text ${hideMeaning ? 'is-masked' : ''}" data-peek-meaning="1">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(it.m, 'full') : escapeHtml(it.m)}</span>
+            <span class="pack-meaning-text ${hideMeaning ? 'is-masked' : ''}" data-peek-meaning="1">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(it.m, 'full', { w: it.w, tip: it.tip, k: it.k, showCountability: true }) : escapeHtml(it.m)}</span>
+            ${typeof renderVocabUsageStrip === 'function' ? `<div class="pack-usage-wrap ${hideMeaning ? 'is-masked-sub' : ''}">${renderVocabUsageStrip(it.w, it.m, it.tip, it.k, true)}</div>` : ''}
             ${it.tip ? `<div class="pack-tip-inline">💡 ${formatRich(it.tip)}</div>` : ''}
+            ${(mod === 'writing' && it.usage && typeof renderWritingUsagePanel === 'function') ? `
+              <details class="pack-usage-drawer ${hideMeaning ? 'is-masked-sub' : ''}">
+                <summary class="pack-usage-summary">📖 展开用法、句中位置与 ${(it.usage.examples || []).length} 组高分例句</summary>
+                ${renderWritingUsagePanel(it, { compact: true })}
+              </details>
+            ` : ''}
           </div>
           <div class="srs-group">
             <button type="button" class="srs-btn srs-1 ${lv === 1 ? 'active' : ''}" data-pack-srs="1" data-w="${escapeHtml(it.w)}" data-m="${escapeHtml(it.m)}" title="L1 生疏：今天回炉">生疏</button>
@@ -319,6 +353,7 @@
 
   function renderPacksView(data, mod) {
     const ui = packUiState[mod];
+    consumePendingCustomPackJump(data, mod, typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null);
     const cp = alignPackUiToCheckpoint(data, mod);
     const modPacks = data.packs.filter(p => p.module === mod);
     const countTier = t => {
@@ -465,6 +500,15 @@
         e.stopPropagation();
         if (typeof speakWord === 'function') speakWord(btn.dataset.speak, { rate: 1.0 });
         else speakEnglish(btn.dataset.speak, 1.0);
+      });
+    });
+    regionEl.querySelectorAll('[data-speak-sentence]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const txt = btn.dataset.speakSentence || '';
+        if (!txt) return;
+        if (typeof speakText === 'function') speakText(txt, { rate: 0.96 });
+        else speakEnglish(txt, 0.96);
       });
     });
 

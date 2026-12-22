@@ -339,6 +339,13 @@ def _merge_note_memory(
         elif winner.get("bestScore") is None and loser.get("bestScore") is not None:
             winner["bestScore"] = loser["bestScore"]
 
+        # Preserve highest bestWordCount
+        cwc, iwc = cur.get("bestWordCount"), inc.get("bestWordCount")
+        if isinstance(cwc, (int, float)) and not isinstance(cwc, bool) and isinstance(iwc, (int, float)) and not isinstance(iwc, bool):
+            winner["bestWordCount"] = max(cwc, iwc)
+        elif winner.get("bestWordCount") is None and loser.get("bestWordCount") is not None:
+            winner["bestWordCount"] = loser["bestWordCount"]
+
         # Preserve max reviewCount
         cr, ir = cur.get("reviewCount"), inc.get("reviewCount")
         if isinstance(cr, int) and isinstance(ir, int):
@@ -346,20 +353,50 @@ def _merge_note_memory(
         elif winner.get("reviewCount") is None and loser.get("reviewCount") is not None:
             winner["reviewCount"] = loser["reviewCount"]
 
-        # Deduplicated union of highlights
-        hl_seen: set[tuple[Any, Any, Any]] = set()
-        hl_out: list[dict[str, Any]] = []
-        for src in (winner.get("highlights"), loser.get("highlights")):
-            if isinstance(src, list):
-                for h in src:
-                    if not isinstance(h, dict):
-                        continue
-                    sig = (h.get("start"), h.get("end"), h.get("text"))
-                    if sig not in hl_seen:
-                        hl_seen.add(sig)
-                        hl_out.append(copy.deepcopy(h))
-        if hl_out:
-            winner["highlights"] = hl_out
+        # Authoritative highlight replacement by highlightsUpdatedAt (fallback updatedAt)
+        def _clean_hl_list(raw_list: list[Any]) -> list[dict[str, Any]]:
+            hl_seen: set[tuple[Any, Any, Any]] = set()
+            hl_out: list[dict[str, Any]] = []
+            for h in raw_list:
+                if not isinstance(h, dict):
+                    continue
+                sig = (h.get("start"), h.get("end"), h.get("text"))
+                if sig not in hl_seen:
+                    hl_seen.add(sig)
+                    hl_out.append(copy.deepcopy(h))
+            return hl_out
+
+        cur_hl_explicit = _ts_str(cur, "highlightsUpdatedAt")
+        inc_hl_explicit = _ts_str(inc, "highlightsUpdatedAt")
+        cur_hl_str = cur_hl_explicit or _ts_str(cur, "updatedAt", "lastReviewed", "updated")
+        inc_hl_str = inc_hl_explicit or _ts_str(inc, "updatedAt", "lastReviewed", "updated")
+        cur_hl_sec = _iso_to_epoch_sec(cur_hl_str)
+        inc_hl_sec = _iso_to_epoch_sec(inc_hl_str)
+        if cur_hl_sec != inc_hl_sec:
+            hl_use_inc = inc_hl_sec > cur_hl_sec
+        elif cur_hl_str != inc_hl_str:
+            hl_use_inc = inc_hl_str > cur_hl_str
+        elif bool(inc_hl_explicit) != bool(cur_hl_explicit):
+            hl_use_inc = bool(inc_hl_explicit)
+        else:
+            hl_use_inc = inc_is_newer
+
+        hl_newer = inc if hl_use_inc else cur
+        hl_older = cur if hl_use_inc else inc
+        if "highlights" in hl_newer and isinstance(hl_newer.get("highlights"), list):
+            winner["highlights"] = _clean_hl_list(hl_newer["highlights"])
+            hl_ts = _ts_str(hl_newer, "highlightsUpdatedAt")
+            if hl_ts:
+                winner["highlightsUpdatedAt"] = hl_ts
+            else:
+                winner.pop("highlightsUpdatedAt", None)
+        elif "highlights" in hl_older and isinstance(hl_older.get("highlights"), list):
+            winner["highlights"] = _clean_hl_list(hl_older["highlights"])
+            hl_ts = _ts_str(hl_older, "highlightsUpdatedAt")
+            if hl_ts:
+                winner["highlightsUpdatedAt"] = hl_ts
+        else:
+            winner.pop("highlights", None)
 
         # Timestamp-safe merge of third-party examinerFeedback
         if cur.get("examinerFeedback") or inc.get("examinerFeedback"):
@@ -460,18 +497,64 @@ def _merge_ui_memory(
     return base
 
 
-def _merge_deleted_custom(existing: Any, incoming: Any) -> list[dict[str, str]]:
+def _parse_deleted_custom_entry(item: Any) -> tuple[str, str, Any] | None:
+    """Parse either {'mod': m, 'w': w} or 'module::word' / 'module|word' into (mod, w_lower, clean_entry)."""
+    if isinstance(item, dict):
+        mod = str(item.get("mod") or "").strip().lower()
+        w = str(item.get("w") or "").strip()
+        if mod in validate_mod.MODULES and w:
+            return mod, w.lower(), {"mod": mod, "w": w}
+        return None
+    if isinstance(item, str):
+        raw = item.strip()
+        if not raw:
+            return None
+        mod, w = "", ""
+        if "::" in raw:
+            mod, w = raw.split("::", 1)
+        elif "|" in raw:
+            mod, w = raw.split("|", 1)
+        elif ":" in raw:
+            mod, w = raw.split(":", 1)
+        mod = mod.strip().lower()
+        w = w.strip()
+        if mod in validate_mod.MODULES and w:
+            return mod, w.lower(), f"{mod}::{w.lower()}"
+    return None
+
+
+def _extract_deleted_custom_keys(raw_list: Any) -> set[tuple[str, str]]:
+    keys: set[tuple[str, str]] = set()
+    if not isinstance(raw_list, list):
+        return keys
+    for item in raw_list:
+        parsed = _parse_deleted_custom_entry(item)
+        if parsed is not None:
+            keys.add((parsed[0], parsed[1]))
+    return keys
+
+
+def _merge_deleted_custom(
+    existing: Any,
+    incoming: Any,
+    re_added_keys: set[tuple[str, str]] | None = None,
+) -> list[Any]:
+    """Union deletedCustomWords (dict or 'mod::word' strings), stripping any re-added custom word keys."""
+    clear = re_added_keys or set()
     seen: set[tuple[str, str]] = set()
-    out: list[dict[str, str]] = []
-    for src in (existing, incoming):
+    out: list[Any] = []
+    for src in (incoming, existing):
         if not isinstance(src, list):
             continue
         for item in src:
-            if isinstance(item, dict) and item.get("mod") and item.get("w"):
-                sig = (str(item["mod"]), str(item["w"]).strip().lower())
-                if sig not in seen:
-                    seen.add(sig)
-                    out.append({"mod": str(item["mod"]), "w": str(item["w"]).strip()})
+            parsed = _parse_deleted_custom_entry(item)
+            if parsed is None:
+                continue
+            sig = (parsed[0], parsed[1])
+            if sig in clear or sig in seen:
+                continue
+            seen.add(sig)
+            out.append(parsed[2])
     return out
 
 
@@ -480,12 +563,12 @@ def _normalize_tip_text(text: Any) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def _merge_deleted_knowledge_ids(
+def _merge_id_tombstones(
     existing: Any,
     incoming: Any,
     re_present_ids: set[str] | None = None,
 ) -> list[str]:
-    """Union deletedKnowledgeIds tombstones, clearing any ID explicitly re-present in newer incoming knowledge."""
+    """Union string ID tombstones, clearing any ID explicitly re-present in newer incoming payload."""
     clear = re_present_ids or set()
     out: list[str] = []
     seen: set[str] = set()
@@ -495,20 +578,31 @@ def _merge_deleted_knowledge_ids(
         for item in src:
             if not isinstance(item, str):
                 continue
-            kid = item.strip()
-            if not kid or kid in clear or kid in seen:
+            tid = item.strip()
+            if not tid or tid in clear or tid in seen:
                 continue
-            seen.add(kid)
-            out.append(kid)
+            seen.add(tid)
+            out.append(tid)
     return out
+
+
+def _merge_deleted_knowledge_ids(
+    existing: Any,
+    incoming: Any,
+    re_present_ids: set[str] | None = None,
+) -> list[str]:
+    """Union deletedKnowledgeIds tombstones, clearing any ID explicitly re-present in newer incoming knowledge."""
+    return _merge_id_tombstones(existing, incoming, re_present_ids=re_present_ids)
 
 
 def _merge_tips_card(
     existing: dict[str, Any],
     incoming: dict[str, Any],
     inc_is_newer: bool = True,
+    deleted_tip_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Smart item-level merge for `type == 'tips'` cards (e.g. KB-[WSLR]-TIPS) by item id (fallback normalized text)."""
+    del_tips = deleted_tip_ids or set()
     cur_card_sec = _iso_to_epoch_sec(existing.get("updatedAt"))
     inc_card_sec = _iso_to_epoch_sec(incoming.get("updatedAt"))
     cur_card_str = _ts_str(existing, "updatedAt")
@@ -559,7 +653,7 @@ def _merge_tips_card(
                 continue
             tid = str(raw_it.get("id") or "").strip()
             txt = str(raw_it.get("text") or "").strip()
-            if not tid or not txt:
+            if not tid or not txt or tid in del_tips:
                 continue
             nt = _normalize_tip_text(txt)
             hit_idx = by_id.get(tid)
@@ -590,8 +684,14 @@ def _merge_tips_card(
             loser = cur_it if src_wins else raw_it
 
             for opt_k in ("tag", "source"):
-                if opt_k not in winner and loser.get(opt_k):
+                if not winner.get(opt_k) and loser.get(opt_k):
                     winner[opt_k] = loser[opt_k]
+            c_created = _ts_str(cur_it, "createdAt")
+            s_created = _ts_str(raw_it, "createdAt")
+            if c_created and s_created:
+                winner["createdAt"] = min(c_created, s_created)
+            elif c_created or s_created:
+                winner["createdAt"] = c_created or s_created
             if "tone" not in winner and loser.get("tone") in validate_mod.VALID_RULE_TONES:
                 winner["tone"] = loser["tone"]
             if "pinned" not in winner and isinstance(loser.get("pinned"), bool):
@@ -643,7 +743,12 @@ def sync_state(
 
     cur_ts = _ts_str(updated_meta, "stateUpdatedAt", "lastUpdated")
     inc_ts = _ts_str(inc_meta, "stateUpdatedAt", "lastUpdated")
-    inc_is_newer = (not cur_ts) or (inc_ts >= cur_ts)
+    if not cur_ts or not inc_ts:
+        inc_is_newer = True
+    elif len(inc_ts) == 10 and len(cur_ts) > 10 and inc_ts == cur_ts[:10]:
+        inc_is_newer = True
+    else:
+        inc_is_newer = inc_ts >= cur_ts
 
     # 1. Merge V3 lean meta state fields
     if "masteredIds" in inc_meta and isinstance(inc_meta["masteredIds"], list):
@@ -709,19 +814,43 @@ def sync_state(
                 "goal": int(inc_ts_obj.get("goal") or cur_ts_obj.get("goal") or 25),
             }
 
-    merged_del_cw = _merge_deleted_custom(
-        updated_meta.get("deletedCustomWords"), inc_meta.get("deletedCustomWords")
-    )
-    if merged_del_cw:
-        updated_meta["deletedCustomWords"] = merged_del_cw
-
+    inc_notes_list = backup.get("notes") if isinstance(backup.get("notes"), list) else []
     inc_kb_list = backup.get("knowledge") if isinstance(backup.get("knowledge"), list) else []
-    re_present_kb_ids: set[str] = set()
-    if inc_is_newer:
-        for card in inc_kb_list:
-            if isinstance(card, dict) and isinstance(card.get("id"), str) and card["id"].strip():
-                re_present_kb_ids.add(card["id"].strip())
+    inc_packs_list = backup.get("packs") if isinstance(backup.get("packs"), list) else []
 
+    # Collect active IDs / custom words present in incoming payload so restorations clear old disk tombstones
+    inc_note_ids: set[str] = {
+        str(n["id"]).strip()
+        for n in inc_notes_list
+        if isinstance(n, dict) and isinstance(n.get("id"), str) and n["id"].strip()
+    }
+    inc_del_note_set: set[str] = {
+        x.strip()
+        for x in (inc_meta.get("deletedNoteIds") or [])
+        if isinstance(x, str) and x.strip()
+    }
+    re_present_note_ids = (inc_note_ids - inc_del_note_set) if inc_is_newer else set()
+    merged_del_notes = _merge_id_tombstones(
+        updated_meta.get("deletedNoteIds"),
+        inc_meta.get("deletedNoteIds"),
+        re_present_ids=re_present_note_ids,
+    )
+    if merged_del_notes:
+        updated_meta["deletedNoteIds"] = merged_del_notes
+    else:
+        updated_meta.pop("deletedNoteIds", None)
+
+    inc_kb_ids: set[str] = {
+        str(c["id"]).strip()
+        for c in inc_kb_list
+        if isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"].strip()
+    }
+    inc_del_kb_set: set[str] = {
+        x.strip()
+        for x in (inc_meta.get("deletedKnowledgeIds") or [])
+        if isinstance(x, str) and x.strip()
+    }
+    re_present_kb_ids = (inc_kb_ids - inc_del_kb_set) if inc_is_newer else set()
     merged_del_kb = _merge_deleted_knowledge_ids(
         updated_meta.get("deletedKnowledgeIds"),
         inc_meta.get("deletedKnowledgeIds"),
@@ -731,6 +860,76 @@ def sync_state(
         updated_meta["deletedKnowledgeIds"] = merged_del_kb
     else:
         updated_meta.pop("deletedKnowledgeIds", None)
+
+    inc_tip_ids: set[str] = set()
+    for card in inc_kb_list:
+        if isinstance(card, dict) and card.get("type") == "tips" and isinstance(card.get("items"), list):
+            for it in card["items"]:
+                if isinstance(it, dict) and isinstance(it.get("id"), str) and it["id"].strip():
+                    inc_tip_ids.add(it["id"].strip())
+    inc_del_tip_set: set[str] = {
+        x.strip()
+        for x in (inc_meta.get("deletedTipIds") or [])
+        if isinstance(x, str) and x.strip()
+    }
+    re_present_tip_ids = (inc_tip_ids - inc_del_tip_set) if inc_is_newer else set()
+    merged_del_tips = _merge_id_tombstones(
+        updated_meta.get("deletedTipIds"),
+        inc_meta.get("deletedTipIds"),
+        re_present_ids=re_present_tip_ids,
+    )
+    if merged_del_tips:
+        updated_meta["deletedTipIds"] = merged_del_tips
+    else:
+        updated_meta.pop("deletedTipIds", None)
+
+    expanded_inc_custom_packs: list[dict[str, Any]] = []
+    inc_custom_word_keys: set[tuple[str, str]] = set()
+    inc_nonempty_custom_pack_ids: set[str] = set()
+    for raw_pk in inc_packs_list:
+        if not isinstance(raw_pk, dict):
+            continue
+        pk = build_mod.expand_pack_v3_tuple(raw_pk)
+        pid = str(pk.get("id") or "").strip()
+        mod = pk.get("module")
+        if not pid.endswith("-CUSTOM") or mod not in validate_mod.MODULES:
+            continue
+        expanded_inc_custom_packs.append(pk)
+        valid_w_count = 0
+        for it in pk.get("items") or []:
+            if isinstance(it, dict) and isinstance(it.get("w"), str) and it["w"].strip():
+                inc_custom_word_keys.add((mod, it["w"].strip().lower()))
+                valid_w_count += 1
+        if valid_w_count > 0:
+            inc_nonempty_custom_pack_ids.add(pid)
+
+    inc_del_cw_keys = _extract_deleted_custom_keys(inc_meta.get("deletedCustomWords"))
+    re_added_cw_keys = (inc_custom_word_keys - inc_del_cw_keys) if inc_is_newer else set()
+    merged_del_cw = _merge_deleted_custom(
+        updated_meta.get("deletedCustomWords"),
+        inc_meta.get("deletedCustomWords"),
+        re_added_keys=re_added_cw_keys,
+    )
+    if merged_del_cw:
+        updated_meta["deletedCustomWords"] = merged_del_cw
+    else:
+        updated_meta.pop("deletedCustomWords", None)
+
+    inc_cleared_pack_set: set[str] = {
+        x.strip()
+        for x in (inc_meta.get("clearedCustomPackIds") or [])
+        if isinstance(x, str) and x.strip()
+    }
+    re_present_custom_pack_ids = (inc_nonempty_custom_pack_ids - inc_cleared_pack_set) if inc_is_newer else set()
+    merged_cleared_packs = _merge_id_tombstones(
+        updated_meta.get("clearedCustomPackIds"),
+        inc_meta.get("clearedCustomPackIds"),
+        re_present_ids=re_present_custom_pack_ids,
+    )
+    if merged_cleared_packs:
+        updated_meta["clearedCustomPackIds"] = merged_cleared_packs
+    else:
+        updated_meta.pop("clearedCustomPackIds", None)
 
     if isinstance(inc_meta.get("notebookId"), str) and inc_meta["notebookId"].strip():
         updated_meta.setdefault("notebookId", inc_meta["notebookId"].strip())
@@ -750,20 +949,42 @@ def sync_state(
     touched_modules: set[str] = set()
     notes_added = 0
     notes_updated = 0
+    notes_deleted = 0
     kb_merged = 0
     kb_deleted = 0
     tips_merged = 0
+    tips_deleted = 0
     custom_words_merged = 0
+    custom_packs_removed = 0
 
-    # 2. Optionally merge new/edited notes, knowledge, and PK-*-CUSTOM words (expanding v3-tuple HTML packs cleanly)
+    # 2. Optionally merge new/edited notes, knowledge, tombstones, and PK-*-CUSTOM words
     if not meta_only:
-        if isinstance(backup.get("notes"), list):
-            for note in backup["notes"]:
+        del_note_set = set(merged_del_notes)
+        if del_note_set:
+            for mod_name in validate_mod.MODULES:
+                mod_notes = updated_modules[mod_name].get("notes")
+                if not isinstance(mod_notes, list):
+                    continue
+                kept_notes = [
+                    n for n in mod_notes
+                    if not (isinstance(n, dict) and str(n.get("id") or "").strip() in del_note_set)
+                ]
+                removed_cnt = len(mod_notes) - len(kept_notes)
+                if removed_cnt > 0:
+                    updated_modules[mod_name]["notes"] = kept_notes
+                    notes_deleted += removed_cnt
+                    touched_modules.add(mod_name)
+
+        if inc_notes_list:
+            for note in inc_notes_list:
                 if not isinstance(note, dict):
                     continue
                 mod = note.get("module")
                 nid = note.get("id")
                 if mod not in validate_mod.MODULES or not isinstance(nid, str):
+                    continue
+                nid = nid.strip()
+                if not nid or nid in del_note_set:
                     continue
                 mod_notes = updated_modules[mod].setdefault("notes", [])
                 existing_idx = next((i for i, x in enumerate(mod_notes) if x.get("id") == nid), -1)
@@ -777,7 +998,7 @@ def sync_state(
                     touched_modules.add(mod)
 
         del_kb_set = set(merged_del_kb)
-        if inc_is_newer and del_kb_set:
+        if del_kb_set:
             for mod_name in validate_mod.MODULES:
                 mod_kb = updated_modules[mod_name].get("knowledge")
                 if not isinstance(mod_kb, list):
@@ -789,6 +1010,28 @@ def sync_state(
                     kb_deleted += removed_cnt
                     touched_modules.add(mod_name)
 
+        del_tip_set = set(merged_del_tips)
+        if del_tip_set:
+            for mod_name in validate_mod.MODULES:
+                mod_kb = updated_modules[mod_name].get("knowledge")
+                if not isinstance(mod_kb, list):
+                    continue
+                for card in mod_kb:
+                    if not isinstance(card, dict) or card.get("type") != "tips":
+                        continue
+                    items = card.get("items")
+                    if not isinstance(items, list):
+                        continue
+                    kept_tips = [
+                        it for it in items
+                        if not (isinstance(it, dict) and str(it.get("id") or "").strip() in del_tip_set)
+                    ]
+                    removed_cnt = len(items) - len(kept_tips)
+                    if removed_cnt > 0:
+                        card["items"] = kept_tips
+                        tips_deleted += removed_cnt
+                        touched_modules.add(mod_name)
+
         if inc_kb_list:
             for card in inc_kb_list:
                 if not isinstance(card, dict):
@@ -798,20 +1041,28 @@ def sync_state(
                 if mod not in validate_mod.MODULES or not isinstance(kid, str) or not kid.strip():
                     continue
                 kid = kid.strip()
-                if not inc_is_newer and kid in del_kb_set:
+                if kid in del_kb_set:
                     continue
                 mod_kb = updated_modules[mod].setdefault("knowledge", [])
                 existing_idx = next((i for i, x in enumerate(mod_kb) if isinstance(x, dict) and x.get("id") == kid), -1)
                 if existing_idx < 0:
-                    mod_kb.append(copy.deepcopy(card))
+                    new_card = copy.deepcopy(card)
+                    if new_card.get("type") == "tips" and isinstance(new_card.get("items"), list) and del_tip_set:
+                        new_card["items"] = [
+                            it for it in new_card["items"]
+                            if not (isinstance(it, dict) and str(it.get("id") or "").strip() in del_tip_set)
+                        ]
+                    mod_kb.append(new_card)
                     kb_merged += 1
-                    if card.get("type") == "tips":
+                    if new_card.get("type") == "tips":
                         tips_merged += 1
                     touched_modules.add(mod)
                 else:
                     cur_card = mod_kb[existing_idx]
                     if cur_card.get("type") == "tips" and card.get("type") == "tips":
-                        merged_tips = _merge_tips_card(cur_card, card, inc_is_newer=inc_is_newer)
+                        merged_tips = _merge_tips_card(
+                            cur_card, card, inc_is_newer=inc_is_newer, deleted_tip_ids=del_tip_set
+                        )
                         if merged_tips != cur_card:
                             mod_kb[existing_idx] = merged_tips
                             kb_merged += 1
@@ -833,49 +1084,88 @@ def sync_state(
                             kb_merged += 1
                             touched_modules.add(mod)
 
-        del_cw_set = {(x["mod"], x["w"].lower()) for x in merged_del_cw}
-        if isinstance(backup.get("packs"), list):
-            for raw_pk in backup["packs"]:
-                if not isinstance(raw_pk, dict):
+        del_cw_set = _extract_deleted_custom_keys(merged_del_cw)
+        cleared_pack_set = set(merged_cleared_packs)
+
+        # First pass: apply deletedCustomWords & clearedCustomPackIds directly to existing disk PK-*-CUSTOM packs
+        if del_cw_set or cleared_pack_set:
+            for mod_name in validate_mod.MODULES:
+                mod_packs = updated_modules[mod_name].get("packs")
+                if not isinstance(mod_packs, list):
                     continue
-                pk = build_mod.expand_pack_v3_tuple(raw_pk)
-                pid = str(pk.get("id") or "")
-                mod = pk.get("module")
-                if not pid.endswith("-CUSTOM") or mod not in validate_mod.MODULES:
-                    continue
-                mod_packs = updated_modules[mod].setdefault("packs", [])
-                cur_pk = next((p for p in mod_packs if p.get("id") == pid), None)
-                inc_items = [
-                    copy.deepcopy(it)
-                    for it in (pk.get("items") or [])
-                    if isinstance(it, dict)
-                    and it.get("w")
-                    and (mod, str(it["w"]).strip().lower()) not in del_cw_set
-                ]
-                if cur_pk is None:
-                    if inc_items:
-                        new_pk = copy.deepcopy(pk)
-                        new_pk["items"] = inc_items
-                        mod_packs.insert(0, new_pk)
-                        custom_words_merged += len(inc_items)
-                        touched_modules.add(mod)
-                else:
-                    merged_items: list[dict[str, Any]] = []
-                    seen_w: set[str] = set()
-                    for it in inc_items + (cur_pk.get("items") or []):
-                        if not isinstance(it, dict) or not it.get("w"):
-                            continue
-                        wk = str(it["w"]).strip().lower()
-                        if (mod, wk) in del_cw_set or wk in seen_w:
-                            continue
-                        seen_w.add(wk)
-                        merged_items.append(copy.deepcopy(it))
-                    if merged_items:
-                        cur_pk["items"] = merged_items
+                new_packs: list[dict[str, Any]] = []
+                changed = False
+                for pk in mod_packs:
+                    if not isinstance(pk, dict):
+                        new_packs.append(pk)
+                        continue
+                    pid = str(pk.get("id") or "").strip()
+                    if not pid.endswith("-CUSTOM"):
+                        new_packs.append(pk)
+                        continue
+                    if pid in cleared_pack_set and pid not in inc_nonempty_custom_pack_ids:
+                        changed = True
+                        custom_packs_removed += 1
+                        continue
+                    cur_items = pk.get("items") or []
+                    kept_items = [
+                        it for it in cur_items
+                        if isinstance(it, dict)
+                        and it.get("w")
+                        and (mod_name, str(it["w"]).strip().lower()) not in del_cw_set
+                    ]
+                    if len(kept_items) != len(cur_items):
+                        changed = True
+                    if kept_items:
+                        pk["items"] = kept_items
+                        new_packs.append(pk)
                     else:
-                        updated_modules[mod]["packs"] = [p for p in mod_packs if p.get("id") != pid]
+                        changed = True
+                        custom_packs_removed += 1
+                if changed:
+                    updated_modules[mod_name]["packs"] = new_packs
+                    touched_modules.add(mod_name)
+
+        # Second pass: merge incoming PK-*-CUSTOM packs
+        for pk in expanded_inc_custom_packs:
+            pid = str(pk.get("id") or "").strip()
+            mod = pk.get("module")
+            if not pid.endswith("-CUSTOM") or mod not in validate_mod.MODULES:
+                continue
+            mod_packs = updated_modules[mod].setdefault("packs", [])
+            cur_pk = next((p for p in mod_packs if isinstance(p, dict) and p.get("id") == pid), None)
+            inc_items = [
+                copy.deepcopy(it)
+                for it in (pk.get("items") or [])
+                if isinstance(it, dict)
+                and it.get("w")
+                and (mod, str(it["w"]).strip().lower()) not in del_cw_set
+            ]
+            if cur_pk is None:
+                if inc_items:
+                    new_pk = copy.deepcopy(pk)
+                    new_pk["items"] = inc_items
+                    mod_packs.insert(0, new_pk)
                     custom_words_merged += len(inc_items)
                     touched_modules.add(mod)
+            else:
+                merged_items: list[dict[str, Any]] = []
+                seen_w: set[str] = set()
+                for it in inc_items + (cur_pk.get("items") or []):
+                    if not isinstance(it, dict) or not it.get("w"):
+                        continue
+                    wk = str(it["w"]).strip().lower()
+                    if (mod, wk) in del_cw_set or wk in seen_w:
+                        continue
+                    seen_w.add(wk)
+                    merged_items.append(copy.deepcopy(it))
+                if merged_items:
+                    cur_pk["items"] = merged_items
+                else:
+                    updated_modules[mod]["packs"] = [p for p in mod_packs if p.get("id") != pid]
+                    custom_packs_removed += 1
+                custom_words_merged += len(inc_items)
+                touched_modules.add(mod)
 
     val_errors, stats = validate_mod.validate_profile_data(
         updated_meta,
@@ -906,11 +1196,17 @@ def sync_state(
         "has_study_plan": isinstance(updated_meta.get("studyPlan"), dict),
         "notes_added": notes_added,
         "notes_updated": notes_updated,
+        "notes_deleted": notes_deleted,
         "kb_merged": kb_merged,
         "kb_deleted": kb_deleted,
         "tips_merged": tips_merged,
+        "tips_deleted": tips_deleted,
+        "deleted_note_ids": len(merged_del_notes),
+        "deleted_tip_ids": len(merged_del_tips),
         "deleted_knowledge_ids": len(merged_del_kb),
+        "cleared_custom_pack_ids": len(merged_cleared_packs),
         "custom_words_merged": custom_words_merged,
+        "custom_packs_removed": custom_packs_removed,
         "touched_modules": sorted(touched_modules),
         "totals": stats,
     }
@@ -1000,9 +1296,9 @@ def main(argv: list[str] | None = None) -> int:
         f"noteMemory={summary['note_memory_entries']}, kbMemory={summary['kb_memory_entries']}, "
         f"examinerFeedback={summary['examiner_feedback_entries']}, "
         f"studyPlan={'yes' if summary['has_study_plan'] else 'no'}, "
-        f"+notes={summary['notes_added']}, ~notes={summary['notes_updated']}, "
-        f"kb={summary['kb_merged']} (tips={summary['tips_merged']}, -kb={summary['kb_deleted']}), "
-        f"customWords={summary['custom_words_merged']}."
+        f"+notes={summary['notes_added']}, ~notes={summary['notes_updated']}, -notes={summary['notes_deleted']}, "
+        f"kb={summary['kb_merged']} (tips={summary['tips_merged']}, -tips={summary['tips_deleted']}, -kb={summary['kb_deleted']}), "
+        f"customWords={summary['custom_words_merged']} (-customPacks={summary['custom_packs_removed']})."
     )
 
     if args.build and not args.dry_run:

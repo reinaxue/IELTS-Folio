@@ -272,7 +272,29 @@
           "t": "T1",
           "f": "极高频",
           "src": "Demo 精选示例",
-          "tip": "替代易错的 method to do"
+          "tip": "替代易错的 method to do",
+          "usage": {
+            "pos": "常作表语、宾语或介词 as 的宾语（as a means of），位于句中或句尾",
+            "how": "后接==名词或动名词（doing）==，表示“一种……的途径/工具”。高分骨架：`sth serves as a means of + n./doing` 或 `regard sth as a viable/effective means of + doing`，可精准升级基础词 `way` 或 `method`。",
+            "caution": "`means` 为单复数同形名词，单数概念必须带冠词 `a`（==a means of==），不可去掉 `s` 写成 ~~a mean of~~；`of` 为介词，其后接动词必须用动名词（==a means of reducing congestion==），切勿在 `of` 后接动词原形或不定式（~~a means of reduce~~ / ~~a means of to reduce~~ 均错；注：`a means to + 动词原形` 语法亦成立，但学术写作表“手段/途径”时优先使用更地道的 ==a means of doing==）。",
+            "examples": [
+              {
+                "tag": "作表语 + 动名词（Task 2 议论）",
+                "en": "Vocational apprenticeships are a practical means of bridging the persistent skills gap among young adults.",
+                "cn": "职业学徒项目是缩小年轻人长期技能差距的切实途径。"
+              },
+              {
+                "tag": "as 介词短语作状语 + 名词（Task 2 政策）",
+                "en": "Many coastal municipalities have introduced congestion charges as a means of revenue generation for public transit expansion.",
+                "cn": "许多沿海城市引入了拥堵费，作为为公共交通扩建筹集财政收入的手段。"
+              },
+              {
+                "tag": "句首引出工具属性（Task 2 科技）",
+                "en": "As a means of preserving endangered languages, digital archiving offers far greater accessibility than traditional print repositories.",
+                "cn": "作为一种保护濒危语言的途径，数字归档比传统纸质馆藏提供了远为更高的可及性。"
+              }
+            ]
+          }
         },
         {
           "w": "to some extent",
@@ -281,7 +303,24 @@
           "t": "T1",
           "f": "极高频",
           "src": "Demo 精选示例",
-          "tip": "让步论证高频程度状语"
+          "tip": "让步论证高频程度状语",
+          "usage": {
+            "pos": "多位于句首（逗号隔开）、句中作插入语或句尾作程度状语，高频用于让步段首句与立场折中句",
+            "how": "用于审慎限定观点成立的范围，体现学术写作的==严谨克制（hedging）==。常见骨架：`To some extent, ...; however, ...` 或 `agree with this view to some extent`。高分同义进阶：`to a certain degree`、`to a limited extent`。",
+            "caution": "不可漏写介词 `to` 或误用 `in/at`（~~in some extent~~）；若前文已有否定词或过度绝对表达（如 `completely`），不可并列造成逻辑冲突；且不要与 `somehow`（偏口语）混用。表达“在很大程度上”应为 ==to a large extent==，切勿漏冠词写成 ~~to large extent~~。",
+            "examples": [
+              {
+                "tag": "句首让步（Task 2 立场段）",
+                "en": "To some extent, remote working has improved work-life balance for salaried professionals; however, it has simultaneously blurred the boundaries between domestic and professional spheres.",
+                "cn": "在一定程度上，远程办公改善了工薪专业人士的工作与生活平衡；然而，它同时也模糊了家庭与职场领域的界限。"
+              },
+              {
+                "tag": "句尾限定程度（Task 2 因果分析）",
+                "en": "While stringent penalties may deter minor offences to some extent, they rarely address the socioeconomic roots of violent crime.",
+                "cn": "尽管严厉的惩罚在一定程度上可能震慑轻微违法行为，但它们很少触及暴力犯罪的社会经济根源。"
+              }
+            ]
+          }
         },
         {
           "w": "on the other hand",
@@ -290,7 +329,24 @@
           "t": "T1",
           "f": "极高频",
           "src": "Demo 精选示例",
-          "tip": "双边讨论段落核心衔接词"
+          "tip": "双边讨论段落核心衔接词",
+          "usage": {
+            "pos": "常位于转折段段首或并列分句句首（后加逗号），亦可在主语后作双逗号插入语",
+            "how": "用于引出==同一议题的对立面或互补视角==，是双边讨论（Discuss both views）与利弊分析段的核心衔接短语。常与前文 `On the one hand`、`Admittedly` 或 `While` 遥相呼应，实现段落级逻辑切换。",
+            "caution": "严格用于对比两个视角，不可在毫无对比关系的顺承句中滥用；单独使用时前文无需机械硬凑 `On the one hand`，但绝不可将两者混写为 ~~on one side ... on the other hand~~；且不可省略定冠词 `the` 写成 ~~on other hand~~，也不能当连词直接粘连两个独立主句（~~..., on the other hand, ...~~ 构成逗号拼接，应改用 ==; on the other hand,== 或另起一句）。",
+            "examples": [
+              {
+                "tag": "段首切换对立论点（Task 2 双边讨论）",
+                "en": "On the other hand, diverting public funds towards space exploration risks neglecting pressing domestic challenges such as affordable housing and primary healthcare.",
+                "cn": "另一方面，将公共资金转向太空探索可能会忽视诸如可负担住房和基层医疗等迫切的国内挑战。"
+              },
+              {
+                "tag": "主语后插入语（Task 1 数据对比）",
+                "en": "Coal consumption in Germany declined steadily over the two-decade period; wind power output, on the other hand, expanded more than fourfold.",
+                "cn": "德国的煤炭消费量在这二十年间稳步下降；另一方面，风力发电量则增长了四倍以上。"
+              }
+            ]
+          }
         },
         {
           "w": "in the long run",
@@ -299,7 +355,24 @@
           "t": "T1",
           "f": "极高频",
           "src": "Demo 精选示例",
-          "tip": "用于对比短期成本与长期收益"
+          "tip": "用于对比短期成本与长期收益",
+          "usage": {
+            "pos": "常位于句首（后加逗号）或句尾作时间状语，用于权衡短期投入与长期回报",
+            "how": "表达“从长远来看”，常与 `in the short term` / `initially` 形成==时间维度对比==。高分骨架：`Although ... in the short term, ... in the long run`，高分替换包括 `over the long term` 与 `ultimately`。",
+            "caution": "固定搭配必须带定冠词 `the`（==in the long run==），不可漏写写成 ~~in long run~~，也不可将 `run` 改为复数 ~~in the long runs~~；不要与 `in the long term` 混杂拼写成 ~~in the long running~~。",
+            "examples": [
+              {
+                "tag": "句尾对比短期成本与长期收益（Task 2 经济/环保）",
+                "en": "Transitioning to renewable energy grids entails substantial upfront expenditure, yet it proves far more cost-effective in the long run.",
+                "cn": "向可再生能源电网转型需要高额的前期支出，但从长远来看却更具成本效益。"
+              },
+              {
+                "tag": "句首引出长期后果（Task 2 教育政策）",
+                "en": "In the long run, prioritising standardised test scores over critical inquiry undermines a nation's capacity for scientific innovation.",
+                "cn": "从长远来看，将标准化考试成绩置于批判性探究之上会削弱一个国家的科学创新能力。"
+              }
+            ]
+          }
         },
         {
           "w": "alleviate",
@@ -308,7 +381,24 @@
           "t": "T1",
           "f": "极高频",
           "src": "Demo 精选示例",
-          "tip": "常用搭配 alleviate traffic congestion / stress"
+          "tip": "常用搭配 alleviate traffic congestion / stress",
+          "usage": {
+            "pos": "及物动词，作句子谓语或非谓语（to alleviate / alleviating）",
+            "how": "表示“缓解、减轻”负面状况，高分宾语搭配极其固定：==alleviate poverty / traffic congestion / housing shortages / financial strain / chronic stress==。常与 `measures aimed at alleviating...` 或 `help alleviate` 连用。",
+            "caution": "`alleviate` 仅表示“减轻症状或压力”，不等于“彻底消除”（彻底消除应用 `eradicate` / `eliminate`）；且为及物动词，后直接接宾语，不可加多余介词（~~alleviate from poverty~~）；更不可搭配中性或积极名词（~~alleviate economic growth~~）。",
+            "examples": [
+              {
+                "tag": "不定式作目的状语（Task 2 城市交通）",
+                "en": "Expanding suburban rail networks is widely regarded as an effective strategy to alleviate severe traffic congestion in metropolitan centres.",
+                "cn": "扩建郊区铁路网被广泛视为缓解大都市中心严重交通拥堵的有效策略。"
+              },
+              {
+                "tag": "被动语态作谓语（Task 2 社会福利）",
+                "en": "Rural poverty cannot be sustainably alleviated solely through temporary cash transfers without parallel investment in local education and infrastructure.",
+                "cn": "如果没有对当地教育和基础设施的同步投入，仅靠临时现金补贴无法持续缓解农村贫困。"
+              }
+            ]
+          }
         },
         {
           "w": "implement",
@@ -317,7 +407,24 @@
           "t": "T1",
           "f": "极高频",
           "src": "Demo 精选示例",
-          "tip": "常用搭配 implement strict regulations"
+          "tip": "常用搭配 implement strict regulations",
+          "usage": {
+            "pos": "及物动词，常以主动或被动谓语（implement / be implemented）以及不定式形式出现",
+            "how": "表示“正式推行、落实”制度层面方案。核心宾语搭配：==implement strict regulations / comprehensive reforms / fiscal policies / preventive measures==；常与副词 `effectively`、`rigorously`、`gradually` 搭配。",
+            "caution": "宾语须为抽象的政策、制度、计划或标准，不可搭配具体物件或日常动作（~~implement homework~~ 或 ~~implement a machine~~）；名词形式为 `implementation`（==the rigorous implementation of==），切勿误拼为 ~~implementment~~。",
+            "examples": [
+              {
+                "tag": "主动语态 + 政策宾语（Task 2 政府治理）",
+                "en": "National authorities should implement stricter emissions standards across heavy manufacturing industries to meet international climate targets.",
+                "cn": "国家主管部门应在重工业制造领域实施更严格的排放标准，以达成国际气候目标。"
+              },
+              {
+                "tag": "被动语态 + 条件从句（Task 2 政策评估）",
+                "en": "Even the best-designed public health campaigns fail to deliver measurable outcomes unless they are rigorously implemented at the community level.",
+                "cn": "即便设计最为周密的公共卫生宣传活动，若未能在社区层面得到严格落实，也难以产生可衡量的成效。"
+              }
+            ]
+          }
         },
         {
           "w": "sustainable",
@@ -326,7 +433,24 @@
           "t": "T1",
           "f": "极高频",
           "src": "Demo 精选示例",
-          "tip": "环保、城市与经济发展高频词"
+          "tip": "环保、城市与经济发展高频词",
+          "usage": {
+            "pos": "形容词，常作定语修饰抽象名词（sustainable development）或作表语（economically sustainable）",
+            "how": "兼具“环境可持续的”与“经济/财政上可长期维系的”双层学术含义。高频搭配：==sustainable urban development==、==environmentally sustainable practices==、==financially sustainable==；反义词 `unsustainable` 在论证弊端时极富冲击力。",
+            "caution": "不要只将其狭隘等同于“环保的（green）”，在养老金、财政预算、农业产量等话题中可表示“可长期维持的”；副词形式为 `sustainably`，名词形式为 `sustainability`（==long-term sustainability==），注意勿拼漏 `a` 写成 ~~sustainbility~~。",
+            "examples": [
+              {
+                "tag": "作定语（Task 2 环保与城市）",
+                "en": "Achieving sustainable urban growth requires integrating high-density residential planning with accessible green spaces and low-carbon transit.",
+                "cn": "实现可持续的城市增长需要将高密度居住规划与便捷的绿地及低碳交通相结合。"
+              },
+              {
+                "tag": "作表语 + 副词修饰（Task 2 财政与人口）",
+                "en": "As life expectancy continues to rise, pension systems financed exclusively by a shrinking working-age population are no longer fiscally sustainable.",
+                "cn": "随着预期寿命持续上升，完全依赖不断缩小的适龄劳动人口供款的养老金体系在财政上已难以为继。"
+              }
+            ]
+          }
         },
         {
           "w": "infrastructure",
@@ -335,7 +459,24 @@
           "t": "T1",
           "f": "极高频",
           "src": "Demo 精选示例",
-          "tip": "不可数名词，公共投资类话题高频"
+          "tip": "不可数名词，公共投资类话题高频",
+          "usage": {
+            "pos": "不可数名词，常作主语、宾语或复合名词核心词（transport / digital / healthcare infrastructure）",
+            "how": "泛指道路、电网、通信、医院等公共基础设施。高分搭配动词：==invest in / upgrade / modernise / strain / overburden infrastructure==；常见修饰词：`ageing infrastructure`、`public infrastructure`、`digital infrastructure`。",
+            "caution": "在雅思写作中绝大多数情况下为==不可数名词==，绝不可随意加不定冠词或复数（~~an infrastructure~~ / ~~many infrastructures~~），表示具体项目应说 ==infrastructure projects== 或 ==elements of public infrastructure==。",
+            "examples": [
+              {
+                "tag": "作宾语 + 动词搭配（Task 2 城市化）",
+                "en": "Rapid rural-to-urban migration places immense strain on municipal infrastructure, particularly water supply networks and public transport.",
+                "cn": "快速的城乡人口迁移给市政基础设施带来了巨大压力，尤其是供水管网和公共交通。"
+              },
+              {
+                "tag": "作主语 + 修饰限定（Task 2 区域发展）",
+                "en": "Reliable digital infrastructure has become an essential prerequisite for attracting foreign investment and fostering knowledge-based industries in remote regions.",
+                "cn": "可靠的数字基础设施已成为偏远地区吸引外资和培育知识型产业的必要前提。"
+              }
+            ]
+          }
         }
       ]
     },
@@ -355,7 +496,24 @@
           "t": "T2",
           "f": "高频",
           "src": "Demo 精选示例",
-          "tip": "环保交通类 Task 2 高分动宾搭配"
+          "tip": "环保交通类 Task 2 高分动宾搭配",
+          "usage": {
+            "pos": "动宾短语，常作不定式目的状语（to curb carbon emissions）、动名词主语或情态动词后谓语",
+            "how": "环保与气候类议论文核心高分搭配，`curb` 表示“强力遏制、约束”。可灵活扩展修饰语：==curb greenhouse gas / carbon emissions==、==measures designed to curb carbon emissions==，替代单调的 `reduce CO2`。",
+            "caution": "`emissions` 指工业、交通等持续排放物时通常用==复数形式==（==carbon emissions==），慎用单数 ~~carbon emission~~；`curb` 拼写不可与 `curve`（曲线）混淆，且宾语直接跟在 `curb` 后，不可加介词 ~~curb down carbon emissions~~。",
+            "examples": [
+              {
+                "tag": "不定式作目的状语（Task 2 环境政策）",
+                "en": "Governments are increasingly levying carbon taxes on fossil fuels in order to curb carbon emissions and accelerate industrial decarbonisation.",
+                "cn": "各国政府正日益对化石燃料征收碳税，以遏制碳排放并加速工业脱碳。"
+              },
+              {
+                "tag": "动名词短语作主语（Task 2 国际合作）",
+                "en": "Effectively curbing carbon emissions demands coordinated international regulation rather than isolated voluntary pledges from individual corporations.",
+                "cn": "有效遏制碳排放需要协调一致的国际监管，而非个别企业孤立的自愿承诺。"
+              }
+            ]
+          }
         },
         {
           "w": "give rise to",
@@ -364,7 +522,24 @@
           "t": "T2",
           "f": "高频",
           "src": "Demo 精选示例",
-          "tip": "比 cause 更具书面学术质感"
+          "tip": "比 cause 更具书面学术质感",
+          "usage": {
+            "pos": "动词短语，位于句中作谓语或非谓语（giving rise to）引出结果或连锁问题",
+            "how": "正式书面因果动词短语，意为“引发、催生”，后接==名词或动名词==。常见高分宾语：==give rise to social unrest / ethical dilemmas / widening inequalities / unintended consequences==，有效替代高频基础词 `cause` 或 `lead to`。",
+            "caution": "切勿使用被动语态（不可写 ~~are given rise to by~~）；不可后接动词原形（~~give rise to increase~~）；且多用于引出抽象现象、争议或问题，不适合描述具体物理动作（如 ~~The storm gave rise to a fallen tree~~ 偏生硬）。",
+            "examples": [
+              {
+                "tag": "作主句谓语（Task 2 科技与伦理）",
+                "en": "The unregulated deployment of facial recognition software in public spaces has given rise to serious concerns regarding individual privacy.",
+                "cn": "在公共场所不受监管地部署人脸识别软件引发了人们对个人隐私的严重担忧。"
+              },
+              {
+                "tag": "现在分词作结果状语（Task 2 经济与社会）",
+                "en": "Prolonged youth unemployment erodes household purchasing power, thereby giving rise to broader social alienation and political disillusionment.",
+                "cn": "长期的青年失业会削弱家庭购买力，从而引发更广泛的社会疏离感与政治幻灭情绪。"
+              }
+            ]
+          }
         },
         {
           "w": "at the expense of",
@@ -373,7 +548,24 @@
           "t": "T2",
           "f": "高频",
           "src": "Demo 精选示例",
-          "tip": "利弊权衡论证黄金词组"
+          "tip": "利弊权衡论证黄金词组",
+          "usage": {
+            "pos": "介词短语，常位于句尾作方式/伴随状语，或紧接核心动词短语之后",
+            "how": "表示“以牺牲……为代价”，精准呈现政策、经济或个人决策中的==零和权衡（trade-off）==。常见骨架：`pursue A at the expense of B`、`achieve A at the expense of B`，后接名词或动名词。",
+            "caution": "须写完整 ==at the expense of==，不可漏定冠词 `the`（~~at expense of~~）或误用介词 ~~with the expense of~~；`of` 后必须接==被牺牲的正面事物或权益==（如 ==at the expense of environmental sustainability==），切勿受中文“以……为代价”干扰直接接负面后果（~~at the expense of ecological degradation~~ 属语义倒置）；`expense` 在此短语中永远用单数，不可写 ~~at the expenses of~~。",
+            "examples": [
+              {
+                "tag": "句尾权衡利弊（Task 2 经济与环保）",
+                "en": "Developing nations should not be expected to pursue rapid industrialisation at the expense of long-term ecological integrity.",
+                "cn": "不应期望发展中国家以牺牲长期生态完整性为代价来追求快速工业化。"
+              },
+              {
+                "tag": "接动名词短语（Task 2 教育议题）",
+                "en": "Overemphasising vocational training in secondary schools may boost short-term employability at the expense of cultivating broad analytical literacy.",
+                "cn": "在中学阶段过度强调职业培训或许能提升短期就业能力，但代价是牺牲了广泛分析素养的培养。"
+              }
+            ]
+          }
         },
         {
           "w": "be commonly regarded as",
@@ -382,7 +574,24 @@
           "t": "T2",
           "f": "高频",
           "src": "Demo 精选示例",
-          "tip": "自然升级偏口语的 usually seen as"
+          "tip": "自然升级偏口语的 usually seen as",
+          "usage": {
+            "pos": "系表/被动结构，常位于段落引言句或论点陈述句句中作谓语",
+            "how": "用于客观引出社会普遍共识或主流观点，后接==名词短语或形容词==。高分骨架：`A is commonly regarded as a cornerstone / catalyst / prerequisite of B`，可自然替代口语化的 `is usually seen as` 或 `many people think`。",
+            "caution": "必须保留介词 `as`（==be regarded as==），不可误用 `to be` 或省略 `as`（~~be regarded a problem~~）；注意主谓一致与客观语态，切勿中式直译为 ~~people are commonly regarded sth as~~。",
+            "examples": [
+              {
+                "tag": "引出社会共识 + 名词短语（Task 2 教育与流动性）",
+                "en": "Equitable access to higher education is commonly regarded as one of the most reliable drivers of upward social mobility.",
+                "cn": "公平获得高等教育的机会通常被视为促进社会向上流动最可靠的驱动力之一。"
+              },
+              {
+                "tag": "让步从句 + 形容词（Task 2 商业与媒体）",
+                "en": "Although targeted advertising is commonly regarded as intrusive, it enables small independent enterprises to reach niche audiences at minimal cost.",
+                "cn": "尽管定向广告通常被视为具有侵入性，但它使小型独立企业能够以极低的成本触达细分受众。"
+              }
+            ]
+          }
         },
         {
           "w": "mitigate",
@@ -391,7 +600,24 @@
           "t": "T2",
           "f": "高频",
           "src": "Demo 精选示例",
-          "tip": "常用搭配 mitigate adverse impacts"
+          "tip": "常用搭配 mitigate adverse impacts",
+          "usage": {
+            "pos": "及物动词，多作谓语、不定式（to mitigate）或动名词（mitigating）",
+            "how": "表示“减轻、缓和”负面影响、风险或损害的严重程度。黄金学术搭配：==mitigate adverse impacts / climate risks / economic shocks / the negative effects of==，比 `lessen` 或 `make less bad` 更具政策与科研文本质感。",
+            "caution": "`mitigate` 的宾语必须是==负面影响、风险、危害或损失==，不可直接搭配中性客观对象（如 ~~mitigate traffic~~ 较生硬，应写 ==alleviate traffic congestion== 或 ==mitigate the impacts of traffic congestion==）；且为及物动词，后不加 `against`（易与 `militate against` 混淆！）。",
+            "examples": [
+              {
+                "tag": "不定式表政策目标（Task 2 环境与灾害）",
+                "en": "Restoring coastal wetlands is a cost-effective ecological measure to mitigate the destructive impact of extreme storm surges.",
+                "cn": "恢复沿海湿地是一种具有成本效益的生态举措，能够缓和极端风暴潮的破坏性影响。"
+              },
+              {
+                "tag": "动名词作宾语（Task 2 人工智能与就业）",
+                "en": "Proactive retraining subsidies play a central role in mitigating the economic disruption triggered by widespread workplace automation.",
+                "cn": "积极的再培训补贴在缓和职场大规模自动化引发的经济冲击方面发挥着核心作用。"
+              }
+            ]
+          }
         },
         {
           "w": "exacerbate",
@@ -400,7 +626,24 @@
           "t": "T2",
           "f": "高频",
           "src": "Demo 精选示例",
-          "tip": "比 make worse 更精准的 7.5+ 动词"
+          "tip": "比 make worse 更精准的 7.5+ 动词",
+          "usage": {
+            "pos": "及物动词，位于句中作谓语、被动谓语（be exacerbated by）或分词结果状语（exacerbating）",
+            "how": "意为“使本已存在的糟糕状况进一步恶化”，精准升级 `make worse`。高频搭配：==exacerbate social inequality / housing affordability crises / mental health issues / existing tensions==。",
+            "caution": "前提是该问题==已经存在==，不可用于“凭空制造新问题”（那是 `create` / `trigger`），也绝不可搭配正面名词（~~exacerbate economic prosperity~~）；后直接接宾语，切勿多加副词 `more` 或 `worse`（~~exacerbate the problem worse~~ 属语义重复）。",
+            "examples": [
+              {
+                "tag": "主动语态作谓语（Task 2 医疗与公共财政）",
+                "en": "Underfunding preventative healthcare services inevitably exacerbates chronic disease burdens and inflates long-term hospital expenditure.",
+                "cn": "对预防性医疗服务的投入不足不可避免地会加剧慢性病负担，并推高长期住院支出。"
+              },
+              {
+                "tag": "被动语态 + by 引出动因（Task 2 气候与粮食）",
+                "en": "Pre-existing regional food shortages have been severely exacerbated by prolonged droughts and disrupted global supply chains.",
+                "cn": "原本存在的区域性粮食短缺因持续干旱和全球供应链中断而严重恶化。"
+              }
+            ]
+          }
         },
         {
           "w": "allocate",
@@ -409,7 +652,24 @@
           "t": "T2",
           "f": "高频",
           "src": "Demo 精选示例",
-          "tip": "政府财政预算类高频动词"
+          "tip": "政府财政预算类高频动词",
+          "usage": {
+            "pos": "及物动词，多以主动（allocate A to B）或被动（be allocated to）形式作谓语",
+            "how": "表示政府、机构有计划地“拨付、配置”有限资源（资金、时间、土地、人力）。核心骨架：==allocate funds / resources / budgets to + n./doing== 或 ==allocate A for B==。",
+            "caution": "核心骨架为 ==allocate sth to/for sth==（如 ==allocate funding to rural schools== / ==allocate funding to improving rural schools==），亦可直接接目的不定式（`allocate funding to improve rural schools`）；语法上虽支持双宾语（`allocate hospitals more funds`），但雅思学术写作推荐用 ==allocate + 资源 + to + 对象== 使结构更清晰。须避免误用介词 `into`（~~allocate funds into education~~ 错）或在 `for` 后误接动词原形（~~allocate funding for improve~~ 错，应为 ==for improving==）。",
+            "examples": [
+              {
+                "tag": "主动结构 allocate A to B（Task 2 政府预算）",
+                "en": "Municipal governments ought to allocate a greater share of their annual budgets to expanding affordable childcare facilities.",
+                "cn": "市政府应将年度预算中更大比例的资金划拨给扩建可负担的托幼设施。"
+              },
+              {
+                "tag": "被动语态 + 数据描述（Task 1 饼图/表格）",
+                "en": "In 2020, nearly 35 per cent of the national research budget was allocated to renewable energy initiatives, compared with just 12 per cent a decade earlier.",
+                "cn": "2020年，全国科研预算中近35%被分配给可再生能源项目，而十年前这一比例仅为12%。"
+              }
+            ]
+          }
         },
         {
           "w": "disparity",
@@ -418,7 +678,24 @@
           "t": "T2",
           "f": "高频",
           "src": "Demo 精选示例",
-          "tip": "精准替换基础词 gap"
+          "tip": "精准替换基础词 gap",
+          "usage": {
+            "pos": "可数/不可数名词（常加定冠词或复数 disparities），作主语、宾语或介词宾语",
+            "how": "指明显且常带有不公意味的“鸿沟、差距”，远比 `gap` 或 `difference` 更具学术分量。核心搭配：==income / wealth / regional / educational disparity==、==a widening disparity between A and B==、==bridge / narrow / widen disparities==。",
+            "caution": "表示两者之间的差距用介词 ==between A and B==，表示某领域的差距用 ==in + 领域==（==disparities in healthcare access==），切勿误用 ~~disparity of A and B~~；不可数或单数可数均可用，但泛指多方面差距时优先用复数 ==socioeconomic disparities==。",
+            "examples": [
+              {
+                "tag": "单数 + between A and B（Task 1/2 区域经济）",
+                "en": "The chart reveals a stark disparity in average household income between metropolitan centres and rural provinces throughout the period.",
+                "cn": "该图表揭示了整个时期内大都市中心与农村省份在家庭平均收入方面存在悬殊差距。"
+              },
+              {
+                "tag": "复数作宾语 + 动词搭配（Task 2 教育公平）",
+                "en": "Without targeted state subsidies, the proliferation of private tutoring risks entrenching educational disparities across socioeconomic strata.",
+                "cn": "若缺乏有针对性的国家补贴，课外辅导的普及可能会固化不同社会经济阶层之间的教育差距。"
+              }
+            ]
+          }
         }
       ]
     },
@@ -438,7 +715,24 @@
           "t": "T3",
           "f": "高阶精准",
           "src": "Demo 精选示例",
-          "tip": "精确引出原因解释，避免重复 because"
+          "tip": "精确引出原因解释，避免重复 because",
+          "usage": {
+            "pos": "从属连词，位于主句之后引导精准解释性的原因状语从句（绝不放句首）",
+            "how": "意为“原因在于、因为（从具体某个维度解释）”，用于在复杂论证中精准限定前文判断的依据，替代平庸的 `because`。骨架：`主句（观点/比较判断）+ in that + 完整从句`。",
+            "caution": "`in that` ==不能置于句首==（~~In that renewable energy is clean, ...~~ 严重错误，句首表原因请用 `Since` / `Given that`）；且 `in that` 之前通常不加逗号（非必须，正式学术文本多直接连写），其后必须接完整主谓从句而非名词短语。",
+            "examples": [
+              {
+                "tag": "精准阐释机制原因（Task 2 教育评估）",
+                "en": "Continuous coursework assessment is superior to high-stakes final examinations in that it rewards sustained academic engagement rather than short-term memorisation.",
+                "cn": "持续性平时作业评估优于高风险期末考试，原因在于它激励的是持续的学术投入而非短期死记硬背。"
+              },
+              {
+                "tag": "限定比较维度（Task 2 城市交通）",
+                "en": "Electric buses represent a pragmatic intermediate solution in that they drastically cut urban air pollution without requiring the immediate construction of new rail corridors.",
+                "cn": "电动公交车是一种务实的过渡方案，因为它们无需立即兴建新的轨道走廊即可大幅削减城市空气污染。"
+              }
+            ]
+          }
         },
         {
           "w": "in light of",
@@ -447,7 +741,24 @@
           "t": "T3",
           "f": "高阶精准",
           "src": "Demo 精选示例",
-          "tip": "句首引出政策背景或论证依据"
+          "tip": "句首引出政策背景或论证依据",
+          "usage": {
+            "pos": "复合介词短语，高频置于句首（后加逗号）引出政策前提，亦可置于句尾",
+            "how": "意为“鉴于、考虑到（新事实、数据或形势变化）”，后接==名词或动名词短语==。高分骨架：`In light of + 宏观趋势/实证发现, governments/institutions must ...`，比 `because of` 更凸显基于证据的理性推导。",
+            "caution": "后只能接名词性成分，==不可直接接完整从句==（~~In light of populations are ageing~~ 错误，应改用 ==In light of the fact that== 或名词化为 ==In light of rapid demographic ageing==）；英式学术写作中 `in the light of` 与 `in light of` 皆正确，保持全文统一即可。",
+            "examples": [
+              {
+                "tag": "句首引出决策背景（Task 2 气候与基建）",
+                "en": "In light of the rising frequency of extreme heatwaves, urban architects must prioritise passive cooling materials in all new residential developments.",
+                "cn": "鉴于极端热浪发生频率不断上升，城市建筑师必须在所有新建住宅项目中优先采用被动降温材料。"
+              },
+              {
+                "tag": "句尾作判断依据（Task 2 政策修正）",
+                "en": "Several European nations have reconsidered their retirement age thresholds in light of mounting fiscal pressures on state pension funds.",
+                "cn": "鉴于国家养老基金面临日益加重的财政压力，多个欧洲国家已重新审视其退休年龄门槛。"
+              }
+            ]
+          }
         },
         {
           "w": "by no means",
@@ -456,7 +767,24 @@
           "t": "T3",
           "f": "高阶精准",
           "src": "Demo 精选示例",
-          "tip": "替代绝对化 not at all，语域克制精准"
+          "tip": "替代绝对化 not at all，语域克制精准",
+          "usage": {
+            "pos": "副词短语，常位于系动词/助动词之后作强否定，或置于句首引发部分倒装",
+            "how": "意为“绝非、一点也不”，语域高度书面克制，可替代口语化的 `not at all`。两种核心用法：① 句中 `be by no means + adj./n.`；② 句首强调倒装 `By no means + 助动词/情态动词/be + 主语 + 谓语`。",
+            "caution": "短语本身已含完全否定含义，==不可与 `not` 连用造成双重否定错误==（~~is not by no means~~ 错误，应为 ==is by no means==）；若置于句首，必须严格执行==部分倒装==（==By no means does this imply...==，不可写 ~~By no means this implies...~~）。",
+            "examples": [
+              {
+                "tag": "句中系动词后否定（Task 2 科技利弊）",
+                "en": "While digital platforms have democratised access to information, self-directed online learning is by no means a substitute for formal classroom mentorship.",
+                "cn": "尽管数字平台使获取信息更加普及，但自主网络学习绝非正规课堂指导的替代品。"
+              },
+              {
+                "tag": "句首部分倒装（Task 2 观点反驳）",
+                "en": "By no means should economic deregulation be viewed as a panacea for stagnant regional productivity.",
+                "cn": "放松经济管制绝不应被视为解决区域生产率停滞的万灵药。"
+              }
+            ]
+          }
         },
         {
           "w": "indispensable",
@@ -465,7 +793,24 @@
           "t": "T3",
           "f": "高阶精准",
           "src": "Demo 精选示例",
-          "tip": "比 very important 更有论证力度"
+          "tip": "比 very important 更有论证力度",
+          "usage": {
+            "pos": "形容词，常作表语（be indispensable to/for）或前置定语（an indispensable component）",
+            "how": "意为“不可或缺的、至关重要的”，论证力度远高于 `very important`。核心搭配：==be indispensable to/for sth==、==play an indispensable role in==、==an indispensable tool / element / safeguard==。",
+            "caution": "属于==绝对义形容词（absolute adjective）==，一般不可用程度副词 `very` 或比较级修饰（~~very indispensable~~ / ~~more indispensable~~ 错误，可用 ==virtually indispensable== 或 ==truly indispensable==）；注意拼写结尾是 `-able` 而非 ~~indispensible~~。",
+            "examples": [
+              {
+                "tag": "作表语 + 介词 to（Task 2 公共卫生）",
+                "en": "Transparent public health communication is indispensable to maintaining public trust during major infectious disease outbreaks.",
+                "cn": "透明的公共卫生沟通对于在重大传染病暴发期间维系公众信任不可或缺。"
+              },
+              {
+                "tag": "作前置定语（Task 2 艺术与文化）",
+                "en": "Publicly funded museums and libraries serve as indispensable repositories of collective memory and civic identity.",
+                "cn": "由公共财政资助的博物馆和图书馆是集体记忆与公民认同不可或缺的宝库。"
+              }
+            ]
+          }
         },
         {
           "w": "detrimental",
@@ -474,7 +819,24 @@
           "t": "T3",
           "f": "高阶精准",
           "src": "Demo 精选示例",
-          "tip": "固定搭配 be detrimental to"
+          "tip": "固定搭配 be detrimental to",
+          "usage": {
+            "pos": "形容词，常作表语（be detrimental to）或前置定语（detrimental effects / consequences）",
+            "how": "意为“有害的、造成损害的”，是 `harmful` 与 `bad for` 的典型 Band 8.0+ 替换。常见骨架：`prove / be profoundly detrimental to + n./doing` 或 `have a detrimental impact on sth`。",
+            "caution": "固定介词必须用 ==to==（==be detrimental to mental health==），切勿受中文或 `bad for` 影响误写为 ~~be detrimental for~~ 或 ~~be detrimental on~~；作定语搭配 `impact / effect` 时，后面再接介词 ==on==（==a detrimental effect on biodiversity==）。",
+            "examples": [
+              {
+                "tag": "表语结构 be detrimental to（Task 2 健康与生活方式）",
+                "en": "Chronic sleep deprivation caused by excessive nocturnal screen exposure is demonstrably detrimental to adolescent cognitive development.",
+                "cn": "由夜间过度使用电子屏幕导致的慢性睡眠不足，经证实对青少年认知发展有害。"
+              },
+              {
+                "tag": "作定语修饰 impact（Task 2 环境与消费）",
+                "en": "The rapid expansion of fast-fashion manufacturing has exerted a profoundly detrimental impact on freshwater ecosystems across developing economies.",
+                "cn": "快时尚制造业的迅速扩张对发展中经济体的淡水生态系统产生了极为不利的影响。"
+              }
+            ]
+          }
         },
         {
           "w": "repercussion",
@@ -483,7 +845,24 @@
           "t": "T3",
           "f": "高阶精准",
           "src": "Demo 精选示例",
-          "tip": "多用复数 repercussions，替换 bad results"
+          "tip": "多用复数 repercussions，替换 bad results",
+          "usage": {
+            "pos": "可数名词，学术写作中绝大多数以复数 `repercussions` 出现，作宾语或主语",
+            "how": "指某项决策或事件引发的“深远连锁后果、负面余波”。黄金搭配动词：==have / trigger / face / suffer far-reaching / severe / unintended repercussions==，常用介词 ==repercussions for sth==，精准升级 `bad results`。",
+            "caution": "雅思写作中极少单数孤立使用，强烈建议使用==复数 `repercussions`==；词义天然带有==负面或警示色彩==，不可用于描述积极成果（~~positive repercussions~~ 搭配违和，积极影响应用 `benefits` 或 `outcomes`）；后接影响对象多用介词 ==for==（==repercussions for global trade==）。",
+            "examples": [
+              {
+                "tag": "复数作宾语 + for 引出受影响领域（Task 2 经济政策）",
+                "en": "Imposing protectionist tariffs without multilateral consultation can trigger severe economic repercussions for export-dependent nations.",
+                "cn": "未经多边磋商便征收保护主义关税，可能会对依赖出口的国家引发严重的经济连锁后果。"
+              },
+              {
+                "tag": "复数作主语（Task 2 社会与家庭）",
+                "en": "The long-term psychological repercussions of prolonged social isolation among older adults are only beginning to be quantified by health researchers.",
+                "cn": "老年人长期社会孤立所带来的长远心理后果，才刚刚开始被健康研究人员量化评估。"
+              }
+            ]
+          }
         }
       ]
     }

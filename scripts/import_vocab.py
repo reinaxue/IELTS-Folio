@@ -2246,23 +2246,24 @@ def build_exam_tip(word: str, meaning: str, mod: str, tier: str, kind: str) -> s
 # Text Normalization & Pure-Stdlib PDF ToUnicode CMap Extractor
 # =============================================================================
 
-def clean_str(text: str) -> str:
+def clean_str(text: str, *, preserve_ascii_ellipsis: bool = True) -> str:
     """Normalize NFKC, map CJK Radicals Supplement & glyph glitches, and collapse spaces."""
     s = unicodedata.normalize("NFKC", text)
     s = "".join(RADICAL_FIX.get(ch, ch) for ch in s)
-    s = s.replace("...", "…")
+    if not preserve_ascii_ellipsis:
+        s = s.replace("...", "…")
     return re.sub(r"\s+", " ", s).strip()
 
 
 def clean_word(text: str) -> str:
-    """Clean an English headword/phrase (also fixing wrapped hyphen spacing like 'quake- resistant')."""
-    s = clean_str(text)
+    """Clean an English headword/phrase (keeping ASCII '...' and fixing wrapped hyphen spacing like 'quake- resistant')."""
+    s = clean_str(text, preserve_ascii_ellipsis=True).replace("…", "...")
     return re.sub(r"-\s+", "-", s)
 
 
 def clean_meaning(text: str) -> str:
     """Clean a meaning string, fix glued POS tags & stray punctuation, and sanitize dictation phrasing."""
-    s = clean_str(text).replace("\u542c\u5199", "听音拼写")
+    s = clean_str(text, preserve_ascii_ellipsis=False).replace("\u542c\u5199", "听音拼写")
     # Insert ';' if a CJK char or ')' is directly glued to a POS marker (e.g. 出庭vlink. / 羊圈suff.)
     s = GLUED_POS_RE.sub(r"\1;\2", s)
     s = re.sub(r"[;；]{2,}", ";", s)

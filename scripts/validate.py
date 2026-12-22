@@ -101,7 +101,7 @@ def _validate_examiner_feedback(fb: Any, ctx: str, errors: list[str]) -> None:
         return
     for s_key in ("source", "summary", "upgradedAnswer", "raw", "updatedAt"):
         _check_optional_str(fb, s_key, ctx, errors)
-    for b_key in ("overall", "fc", "lr", "gra", "pr", "tr", "cc"):
+    for b_key in ("overall", "fc", "lr", "gra", "pr", "tr", "ta", "cc"):
         if b_key in fb and fb[b_key] is not None:
             val = fb[b_key]
             if not isinstance(val, (int, float)) or isinstance(val, bool) or not (0 <= val <= 9):
@@ -674,7 +674,7 @@ def validate_knowledge(
                             errors.append(
                                 f"{ictx}.tone: must be one of {sorted(VALID_RULE_TONES)}, got {item['tone']!r}"
                             )
-                        for opt_k in ("id", "tag", "source", "updatedAt"):
+                        for opt_k in ("id", "tag", "source", "createdAt", "updatedAt"):
                             _check_optional_str(item, opt_k, ictx, errors)
                         if "pinned" in item and not isinstance(item["pinned"], bool):
                             errors.append(f"{ictx}.pinned: must be a boolean")
@@ -708,7 +708,7 @@ def validate_knowledge(
                     errors.append(
                         f"{ictx}.tone: must be one of {sorted(VALID_RULE_TONES)}, got {item['tone']!r}"
                     )
-                for opt_k in ("tag", "source", "updatedAt"):
+                for opt_k in ("tag", "source", "createdAt", "updatedAt"):
                     _check_optional_str(item, opt_k, ictx, errors)
                 if "pinned" in item and not isinstance(item["pinned"], bool):
                     errors.append(f"{ictx}.pinned: must be a boolean")
@@ -812,6 +812,29 @@ def validate_pack(
             )
         for opt_field in ("f", "src", "tip"):
             _check_optional_str(item, opt_field, ictx, errors)
+        if "usage" in item and item["usage"] is not None:
+            usage = item["usage"]
+            uctx = f"{ictx}.usage"
+            if not isinstance(usage, dict):
+                errors.append(f"{uctx}: must be an object")
+            else:
+                for ufield in ("pos", "how", "caution"):
+                    _check_optional_str(usage, ufield, uctx, errors)
+                if "examples" in usage:
+                    exs = usage["examples"]
+                    if not isinstance(exs, list):
+                        errors.append(f"{uctx}.examples: must be a list")
+                    else:
+                        for eidx, ex in enumerate(exs):
+                            ectx = f"{uctx}.examples[{eidx}]"
+                            if not isinstance(ex, dict):
+                                errors.append(f"{ectx}: must be an object")
+                                continue
+                            _check_optional_str(ex, "tag", ectx, errors)
+                            if not _is_non_empty_str(ex.get("en")):
+                                errors.append(f"{ectx}.en: required non-empty string")
+                            if not _is_non_empty_str(ex.get("cn")):
+                                errors.append(f"{ectx}.cn: required non-empty string")
 
     return len(items)
 
@@ -984,10 +1007,15 @@ def validate_meta_and_modules(
                     continue
                 if "bestScore" in nv and nv["bestScore"] is not None:
                     bs = nv["bestScore"]
-                    if not isinstance(bs, (int, float)) or isinstance(bs, bool) or not (0 <= bs <= 100):
-                        errors.append(f"{nctx}.bestScore: must be a number in [0, 100] or null")
+                    if not isinstance(bs, (int, float)) or isinstance(bs, bool) or bs < 0:
+                        errors.append(f"{nctx}.bestScore: must be a non-negative number or null")
+                if "bestWordCount" in nv and nv["bestWordCount"] is not None:
+                    bwc = nv["bestWordCount"]
+                    if not isinstance(bwc, (int, float)) or isinstance(bwc, bool) or bwc < 0:
+                        errors.append(f"{nctx}.bestWordCount: must be a non-negative number or null")
                 if "highlights" in nv and nv["highlights"] is not None and not isinstance(nv["highlights"], list):
                     errors.append(f"{nctx}.highlights: must be a list")
+                _check_optional_str(nv, "highlightsUpdatedAt", nctx, errors)
                 if "examinerFeedback" in nv:
                     _validate_examiner_feedback(nv["examinerFeedback"], f"{nctx}.examinerFeedback", errors)
 
@@ -1008,11 +1036,32 @@ def validate_meta_and_modules(
                     errors.append(f"{ctx}.examHistory.{mk}: must be a list")
 
     if "deletedCustomWords" in meta and meta["deletedCustomWords"] is not None:
-        if not isinstance(meta["deletedCustomWords"], list):
+        dcw = meta["deletedCustomWords"]
+        if not isinstance(dcw, list):
             errors.append(f"{ctx}.deletedCustomWords: must be a list")
+        else:
+            for idx, item in enumerate(dcw):
+                dctx = f"{ctx}.deletedCustomWords[{idx}]"
+                if isinstance(item, str):
+                    if not item.strip():
+                        errors.append(f"{dctx}: must be a non-empty string")
+                elif isinstance(item, dict):
+                    mod_val = item.get("mod")
+                    if not isinstance(mod_val, str) or mod_val not in MODULES:
+                        errors.append(f"{dctx}.mod: required value in {list(MODULES)}, got {mod_val!r}")
+                    if not _is_non_empty_str(item.get("w")):
+                        errors.append(f"{dctx}.w: required non-empty string")
+                else:
+                    errors.append(f"{dctx}: must be a non-empty string or {{mod, w}} object")
 
-    if "deletedKnowledgeIds" in meta and meta["deletedKnowledgeIds"] is not None:
-        _check_str_list(meta["deletedKnowledgeIds"], f"{ctx}.deletedKnowledgeIds", errors, non_empty_items=True)
+    for tombstone_key in (
+        "clearedCustomPackIds",
+        "deletedNoteIds",
+        "deletedTipIds",
+        "deletedKnowledgeIds",
+    ):
+        if tombstone_key in meta and meta[tombstone_key] is not None:
+            _check_str_list(meta[tombstone_key], f"{ctx}.{tombstone_key}", errors, non_empty_items=True)
 
     if not isinstance(modules, dict):
         errors.append(f"{ctx}.modules: required object containing {list(MODULES)}")

@@ -364,7 +364,7 @@
             <span>序贯攻克路径：</span>
             ${scopeScopes.map(sc => `<button type="button" class="goal-chip ${plan.vocabScope === sc ? 'active' : ''}" data-quick-scope="${sc}">${scopeLabels[sc]}</button>`).join('')}
           </div>
-          <span>范围内共 ${p.totalScopeItems} 词 · 未学 ${p.unseenCount} · 待复习 ${p.dueReviewCount} · 巩固中 ${p.consolidatingCount} · 稳固 ${p.solidCount}（已触达 ${scopePct}%）</span>
+          <span>范围内共 ${p.totalScopeItems} 词 · 未学 ${p.unseenCount} · 待复习 ${p.dueInScopeCount} · 巩固中 ${p.consolidatingCount} · 稳固 ${p.solidCount}（已触达 ${scopePct}%）${p.dueOutOfScopeCount > 0 ? ` · 另含范围外待复习 ${p.dueOutOfScopeCount}` : ''}</span>
         </div>
         <div class="progress-track"><div class="progress-fill" style="width:${scopePct}%"></div></div>
 
@@ -629,7 +629,7 @@
                     ${(entry.recentTypos && entry.recentTypos.length) ? ` · 曾误拼：${escapeHtml(entry.recentTypos.join(' / '))}` : ''}
                   </div>
                 </div>
-                <div class="pack-meaning-cell">${escapeHtml(entry.m || '（去对应专项训练查看完整解析）')}</div>
+                <div class="pack-meaning-cell">${entry.m ? (typeof formatVocabMeaning === 'function' ? formatVocabMeaning(entry.m, 'inline', { w: entry.w, word: entry.w, k: entry.k || (String(entry.w || '').includes(' ') ? 'phrase' : 'word'), kind: entry.k || (String(entry.w || '').includes(' ') ? 'phrase' : 'word') }) : escapeHtml(entry.m)) : '（去对应专项训练查看完整解析）'}</div>
                 <div class="srs-group">
                   <button type="button" class="srs-btn srs-1 ${entry.level === 1 ? 'active' : ''}" data-focus-srs="1" data-srs-mod="${escapeHtml(entry.mod)}" data-srs-w="${escapeHtml(entry.w)}" data-srs-m="${escapeHtml(entry.m || '')}">生疏</button>
                   <button type="button" class="srs-btn srs-2 ${entry.level === 2 ? 'active' : ''}" data-focus-srs="2" data-srs-mod="${escapeHtml(entry.mod)}" data-srs-w="${escapeHtml(entry.w)}" data-srs-m="${escapeHtml(entry.m || '')}">模糊</button>
@@ -853,14 +853,14 @@
     return { examDate, targetOverall, targets, currentScores, dailyMinutesBudget, studyDaysPerWeek, sprintBufferDays };
   }
 
-  function applyOverallTargetPreset(overallVal, alsoSyncScope) {
+  function applyOverallTargetPreset(overallVal, alsoSyncScope, forceUnlockScope) {
     const preset = getPresetForOverall(overallVal);
     const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = String(val); };
     setVal('sp-t-listening', preset.targets.listening.toFixed(1));
     setVal('sp-t-reading', preset.targets.reading.toFixed(1));
     setVal('sp-t-writing', preset.targets.writing.toFixed(1));
     setVal('sp-t-speaking', preset.targets.speaking.toFixed(1));
-    if (alsoSyncScope) spScopeManualOverride = false;
+    if (forceUnlockScope) spScopeManualOverride = false;
     updateStudyPlanModalPreview(Boolean(alsoSyncScope));
   }
 
@@ -900,7 +900,7 @@
       if (curScope === rec.scope) {
         scopeHintEl.innerHTML = `<span style="color:var(--accent-deep);font-weight:600;">✨ 已按条件推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)}${schedLine}`;
       } else {
-        scopeHintEl.innerHTML = `<span style="color:var(--ochre);font-weight:600;">💡 综合推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} <button type="button" class="btn btn-sm" id="btn-sp-apply-rec-scope" style="padding:1px 7px;font-size:11px;margin-left:4px;">采用推荐</button>${schedLine}`;
+        scopeHintEl.innerHTML = `<span style="color:var(--ochre);font-weight:600;">💡 综合推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} <button type="button" class="btn btn-sm" id="btn-sp-apply-rec-scope" style="padding:1px 7px;font-size:11px;margin-left:4px;">采用推荐范围</button>${schedLine}`;
         const applyRecBtn = document.getElementById('btn-sp-apply-rec-scope');
         if (applyRecBtn) {
           applyRecBtn.addEventListener('click', () => {
@@ -945,7 +945,9 @@
   }
 
   function openStudyPlanModal() {
-    const plan = getStudyPlan(getMergedData());
+    const mergedSnap = getMergedData();
+    const plan = getStudyPlan(mergedSnap);
+    const hasSavedPlan = Boolean((localState && localState.studyPlan) || (baseData.meta && baseData.meta.studyPlan));
     const setVal = (id, val) => { const el = document.getElementById(id); if (el) el.value = val !== null && val !== undefined ? String(val) : ''; };
     setVal('sp-exam-date', plan.examDate || '');
     setVal('sp-target-overall', plan.targetOverall.toFixed(1));
@@ -961,7 +963,8 @@
     setVal('sp-daily-mins', plan.dailyMinutesBudget);
     setVal('sp-days-week', plan.studyDaysPerWeek);
     setVal('sp-sprint-days', plan.sprintBufferDays);
-    spScopeManualOverride = false;
+    const initialRec = recommendVocabScope(plan, mergedSnap);
+    spScopeManualOverride = Boolean(hasSavedPlan && plan.vocabScope && initialRec && plan.vocabScope !== initialRec.scope);
     updateStudyPlanModalPreview(false);
     if (studyPlanModal) studyPlanModal.classList.add('open');
   }
@@ -981,12 +984,12 @@
     if (studyPlanModal) studyPlanModal.addEventListener('click', e => { if (e.target === studyPlanModal) closeStudyPlanModal(); });
     if (overallSel) {
       overallSel.addEventListener('change', () => {
-        applyOverallTargetPreset(overallSel.value, true);
+        applyOverallTargetPreset(overallSel.value, true, false);
       });
     }
     if (resetPresetBtn) {
       resetPresetBtn.addEventListener('click', () => {
-        applyOverallTargetPreset(overallSel ? overallSel.value : 8.0, true);
+        applyOverallTargetPreset(overallSel ? overallSel.value : 8.0, true, true);
         showToast('已按目标总分恢复四科推荐配分与词库范围');
       });
     }
@@ -1029,7 +1032,10 @@
           vocabScope: document.getElementById('sp-vocab-scope').value || 'T1+T2',
           dailyMinutesBudget: Number(document.getElementById('sp-daily-mins').value) || 90,
           studyDaysPerWeek: Number(document.getElementById('sp-days-week').value) || 6,
-          sprintBufferDays: Number(document.getElementById('sp-sprint-days').value)
+          sprintBufferDays: (() => {
+            const rawV = (document.getElementById('sp-sprint-days') && document.getElementById('sp-sprint-days').value || '').trim();
+            return (rawV !== '' && !isNaN(Number(rawV))) ? Number(rawV) : 7;
+          })()
         };
         saveStudyPlan(plan);
         if (typeof resetModuleAutoAlign === 'function') resetModuleAutoAlign();

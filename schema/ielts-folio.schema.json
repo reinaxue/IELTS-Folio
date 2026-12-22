@@ -18,7 +18,9 @@
         "gra": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
         "pr": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
         "tr": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+        "ta": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
         "cc": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+        "scores": { "type": "object" },
         "summary": { "type": "string" },
         "strengths": { "type": "array", "items": { "type": "string" } },
         "improvements": { "type": "array", "items": { "type": "string" } },
@@ -38,6 +40,7 @@
         "tag": { "type": "string" },
         "source": { "type": "string" },
         "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" }
       }
     }
@@ -161,7 +164,7 @@
         },
         "noteMemory": {
           "type": "object",
-          "description": "Minimal bounded per-note memory: bestScore, latest 1 attempt, persisted passage highlights, and third-party examinerFeedback.",
+          "description": "Minimal bounded per-note memory: bestScore, bestWordCount, latest 1 attempt, persisted passage highlights, and third-party examinerFeedback.",
           "additionalProperties": {
             "type": "object",
             "additionalProperties": true,
@@ -170,9 +173,11 @@
               "reviewCount": { "type": "integer", "minimum": 0 },
               "lastReviewed": { "type": "string" },
               "nextDue": { "type": "string" },
-              "bestScore": { "type": ["number", "null"], "minimum": 0, "maximum": 100 },
+              "bestScore": { "type": ["number", "null"], "minimum": 0 },
+              "bestWordCount": { "type": ["number", "null"], "minimum": 0 },
               "lastAttempt": { "type": ["object", "string", "null"] },
               "highlights": { "type": "array", "items": { "type": "object" } },
+              "highlightsUpdatedAt": { "type": "string" },
               "examinerFeedback": {
                 "oneOf": [
                   { "$ref": "#/$defs/examinerFeedback" },
@@ -196,7 +201,38 @@
         },
         "speakingFeedback": { "type": "object" },
         "uiMemory": { "type": "object" },
-        "deletedCustomWords": { "type": "array" },
+        "deletedCustomWords": {
+          "type": "array",
+          "description": "Deleted custom word tombstones (supports '{mod, w}' objects and 'module::word' or 'module|word' strings).",
+          "items": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "required": ["mod", "w"],
+                "properties": {
+                  "mod": { "type": "string", "enum": ["writing", "speaking", "listening", "reading"] },
+                  "w": { "type": "string", "minLength": 1 }
+                }
+              }
+            ]
+          }
+        },
+        "clearedCustomPackIds": {
+          "type": "array",
+          "description": "Custom pack IDs (PK-[WSLR]-CUSTOM) emptied by user deletions, used as sync tombstones.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "deletedNoteIds": {
+          "type": "array",
+          "description": "Deleted note IDs used as sync tombstones.",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "deletedTipIds": {
+          "type": "array",
+          "description": "Deleted tip item IDs (from KB-[WSLR]-TIPS) used as sync tombstones.",
+          "items": { "type": "string", "minLength": 1 }
+        },
         "deletedKnowledgeIds": {
           "type": "array",
           "description": "Deleted knowledge card IDs used as sync tombstones.",
@@ -526,6 +562,7 @@
                     "tag": { "type": "string" },
                     "source": { "type": "string" },
                     "pinned": { "type": "boolean" },
+                    "createdAt": { "type": "string" },
                     "updatedAt": { "type": "string" }
                   }
                 }
@@ -585,7 +622,28 @@
                 "t": { "type": "string", "enum": ["T1", "T2", "T3", "T4"] },
                 "f": { "type": "string", "description": "Plain-text frequency label" },
                 "src": { "type": "string", "description": "Plain-text source label" },
-                "tip": { "type": "string", "description": "Optional study/spelling/collocation tip; supports inline rich text (==highlight==, ~~muted~~, `code`, **bold**)" }
+                "tip": { "type": "string", "description": "Optional study/spelling/collocation tip; supports inline rich text (==highlight==, ~~muted~~, `code`, **bold**)" },
+                "usage": {
+                  "type": "object",
+                  "description": "Optional structured Writing usage guide (position, how to use, examiner cautions, and multiple varied Band 8.0+ example sentences)",
+                  "properties": {
+                    "pos": { "type": "string", "description": "Typical sentence/paragraph placement" },
+                    "how": { "type": "string", "description": "How to use, grammatical pattern, and academic upgrades (supports inline rich text)" },
+                    "caution": { "type": "string", "description": "Examiner pitfalls & warnings (supports inline rich text)" },
+                    "examples": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["en", "cn"],
+                        "properties": {
+                          "tag": { "type": "string", "description": "Usage/position label for this example" },
+                          "en": { "type": "string", "minLength": 1, "description": "Formal academic IELTS sentence" },
+                          "cn": { "type": "string", "minLength": 1, "description": "Chinese translation" }
+                        }
+                      }
+                    }
+                  }
+                }
               }
             }
           }

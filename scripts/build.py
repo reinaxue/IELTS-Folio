@@ -189,9 +189,15 @@ def compress_pack_v3_tuple(pack: dict[str, Any]) -> dict[str, Any]:
         raw_t = str(it.get("t") or "")
         t_slot = "" if (pack_tier and raw_t == pack_tier) else raw_t
 
-        row = [w, m, k_slot, f_slot, tip_slot, src_slot, t_slot]
-        while len(row) > 2 and row[-1] == "":
-            row.pop()
+        raw_usage = it.get("usage")
+        usage_slot = raw_usage if isinstance(raw_usage, dict) and raw_usage else None
+
+        row: list[Any] = [w, m, k_slot, f_slot, tip_slot, src_slot, t_slot]
+        if usage_slot is not None:
+            row.append(usage_slot)
+        else:
+            while len(row) > 2 and row[-1] == "":
+                row.pop()
         encoded_rows.append(row)
 
     out["items"] = encoded_rows
@@ -254,6 +260,8 @@ def expand_pack_v3_tuple(pack: dict[str, Any]) -> dict[str, Any]:
             item["src"] = src
         if tip:
             item["tip"] = tip
+        if len(row) > 7 and isinstance(row[7], dict) and row[7]:
+            item["usage"] = row[7]
         expanded.append(item)
 
     out = {

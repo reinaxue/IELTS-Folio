@@ -120,24 +120,545 @@
 
   function normalizeVocabPosTag(rawTag) {
     const tokens = (String(rawTag || '').toLowerCase().match(/[a-z]+\./g) || []);
-    if (!tokens.length) return { label: '', cls: '' };
+    if (!tokens.length) return { label: '', cls: '', title: '' };
     const uniq = [];
     tokens.forEach(t => {
       let norm = t;
-      if (t === 'vt.' || t === 'vi.' || t === 'vlink.') norm = 'v.';
+      if (t === 'vlink.') norm = 'v.';
       else if (t === 'phrv.' || t === 'phr.' || t === 'usage.' || t === 'collocation.') norm = '短语';
       else if (t === 'idm.') norm = '习语';
       if (!uniq.includes(norm)) uniq.push(norm);
     });
+    // Canonical order vt./vi. when both appear
+    if (uniq.includes('vt.') && uniq.includes('vi.')) {
+      const rest = uniq.filter(x => x !== 'vt.' && x !== 'vi.');
+      uniq.length = 0;
+      uniq.push('vt.', 'vi.', ...rest);
+    }
     const label = uniq.join('/');
     const first = uniq[0];
     let cls = 'pos-other';
-    if (first === 'v.') cls = 'pos-v';
-    else if (first === 'n.') cls = 'pos-n';
-    else if (first === 'adj.') cls = 'pos-adj';
-    else if (first === 'adv.') cls = 'pos-adv';
-    else if (first === '短语' || first === '习语') cls = 'pos-phr';
-    return { label, cls };
+    let title = '';
+    if (first === 'vt.' || first === 'vi.' || first === 'v.') {
+      cls = 'pos-v';
+      if (label === 'vt.') title = '及物动词：直接接宾语，可转被动';
+      else if (label === 'vi.') title = '不及物动词：不直接接宾语，不可直接转被动';
+      else if (label === 'vt./vi.') title = '及物/不及物动词';
+    } else if (first === 'n.') {
+      cls = 'pos-n';
+    } else if (first === 'adj.') {
+      cls = 'pos-adj';
+    } else if (first === 'adv.') {
+      cls = 'pos-adv';
+    } else if (first === '短语' || first === '习语') {
+      cls = 'pos-phr';
+    }
+    return { label, cls, title };
+  }
+
+  function getNounCountability(word, rawMeaning, rawTip) {
+    const wRaw = String(word || '').trim();
+    if (!wRaw) return null;
+    const wLow = wRaw.toLowerCase().replace(/^an?\s+|^the\s+/, '').trim();
+    const tipStr = String(rawTip || '');
+    const mStr = String(rawMeaning || '');
+
+    // Check explicit tip/meaning hints first
+    if (/不可数/.test(tipStr) || /不可数/.test(mStr)) {
+      return { code: 'U', short: '不可数 [U]', cls: 'cnt-u', note: 'n.[U] 不可数：不加 a/an 或 -s，谓语用单数' };
+    }
+    if (/单复同形/.test(tipStr) || /单复同形/.test(mStr)) {
+      return { code: '单复同形', short: '单复同形', cls: 'cnt-pl', note: 'n. 单复同形：复数不加 -s' };
+    }
+    if (/常复数/.test(tipStr) || /常复数/.test(mStr)) {
+      return { code: 'pl.', short: '常复数 [pl.]', cls: 'cnt-pl', note: 'n.[pl.] 常用复数形式' };
+    }
+
+    // Only classify single-word nouns (or hyphenated compound nouns)
+    if (wLow.includes(' ')) return null;
+
+    if (typeof VOCAB_NOUN_PL_ONLY !== 'undefined' && VOCAB_NOUN_PL_ONLY.has(wLow)) {
+      return { code: 'pl.', short: '常复数 [pl.]', cls: 'cnt-pl', note: 'n.[pl.] 常作复数使用，谓语用复数' };
+    }
+    if (typeof VOCAB_NOUN_SAME_PL !== 'undefined' && VOCAB_NOUN_SAME_PL.has(wLow)) {
+      return { code: '单复同形', short: '单复同形', cls: 'cnt-pl', note: 'n. 单复同形：单复数拼写一致' };
+    }
+    if (typeof VOCAB_NOUN_U_SING !== 'undefined' && VOCAB_NOUN_U_SING.has(wLow)) {
+      return { code: 'U/sing.', short: '不可数/单数', cls: 'cnt-cu', note: 'n.[U/sing.] 不可数或带修饰配 a/an 单数（如 a rich heritage），一般不加 -s' };
+    }
+    if (typeof VOCAB_NOUN_NON_C_EXCLUDE !== 'undefined' && VOCAB_NOUN_NON_C_EXCLUDE.has(wLow)) {
+      return null;
+    }
+    if (typeof VOCAB_NOUN_U !== 'undefined' && VOCAB_NOUN_U.has(wLow)) {
+      return { code: 'U', short: '不可数 [U]', cls: 'cnt-u', note: 'n.[U] 不可数：不加 a/an 或 -s，谓语用单数' };
+    }
+    if (typeof VOCAB_NOUN_CU !== 'undefined' && VOCAB_NOUN_CU.has(wLow)) {
+      const irr = (typeof VOCAB_IRREG_PL !== 'undefined' && VOCAB_IRREG_PL[wLow]) || '';
+      return {
+        code: 'C/U',
+        short: '可数/不可数',
+        cls: 'cnt-cu',
+        plural: irr,
+        note: irr
+          ? `n.[C/U] 泛指不可数，特指/种类可数 · 复数 ${irr}`
+          : 'n.[C/U] 泛指不可数，特指/种类可数'
+      };
+    }
+    if (typeof VOCAB_IRREG_PL !== 'undefined' && VOCAB_IRREG_PL[wLow]) {
+      const irr = VOCAB_IRREG_PL[wLow];
+      return {
+        code: 'C',
+        short: '可数 [C]',
+        cls: 'cnt-c',
+        plural: irr,
+        note: `n.[C] 可数 · 不规则复数：${irr}`
+      };
+    }
+    if (typeof VOCAB_NOUN_C_CORE !== 'undefined' && VOCAB_NOUN_C_CORE.has(wLow)) {
+      return { code: 'C', short: '可数 [C]', cls: 'cnt-c', note: 'n.[C] 可数：单数前须加限定词 (a/the/my)，复数变复数形' };
+    }
+    if (/可数/.test(tipStr)) {
+      return { code: 'C', short: '可数 [C]', cls: 'cnt-c', note: 'n.[C] 可数：单数前须加限定词，复数加 -s/-es' };
+    }
+
+    // High-precision morphological & concrete entity checks (after all [U]/[U/sing.]/[C/U]/[pl.] exclusions!)
+    // Exclude abstract nominalization suffixes (-tion/-ment/-ness/-ity/-ism/-ship/-ing/-ry) from Chinese heuristic
+    const isAbstractMorph = /(?:tion|sion|ment|ness|ity|ism|ship|ance|ence|ing|ry|age|hood|dom)$/.test(wLow);
+    const isConcreteSuffix = /(?:ist|ee|eer|ian|arium|orium|meter|scope|graph|gram|phone|mobile)$/.test(wLow);
+    const isAgentErOr = wLow.length >= 5 && /(?:er|or|ant|ent)$/.test(wLow) && !/(?:water|weather|paper|sugar|butter|timber|lumber|leather|copper|silver|rubber|cancer|laughter|hunger|anger|danger|power|shelter|litter|clutter|chatter|matter|thunder|slaughter|humor|humour|honor|honour|labor|labour|favor|favour|flavor|flavour|terror|horror|vigor|vigour|rigor|rigour|armor|armour|liquor|flour|odor|odour|vapor|vapour|cement|content|extent|consent|dissent|intent|ascent|descent|equipment|environment|government|management|employment|unemployment|development|entertainment|punishment|treatment|investment|improvement|movement|achievement|agreement|argument|assessment|assignment|commitment|department|requirement|statement|supplement|settlement|tournament|monument|document|instrument|experiment|payment|segment|element|fragment|garment|ornament|comment|moment|percent|bluster|surrender|detergent|sediment|refreshment|refurbishment|reinforcement|disappointment|excitement|embarrassment|abandonment|embezzlement|replenishment|enfranchisement|disillusionment|disenchantment|concealment|enslavement|recruitment|bafflement|bewilderment|allotment|arrangement|refinement|retrenchment|consignment|aliment|torment)$/.test(wLow);
+    const nSensePart = mStr.split(/[;；]/).filter(p => /(?:^|\s)n\./.test(p)).join(' ') || mStr;
+    const hasConcreteCnCue = !isAbstractMorph && /[者员师器机车馆室院场店局节课题句段篇表图卡票证单书报站路桥岛湖河山树花鸟鱼虫区国城村厅廊窗门桌椅床箱袋瓶杯盘碗刀笔尺镜灯钟锁伞鞋帽裙衫裤袜包币奖赛团队伍]/.test(nSensePart);
+
+    if (isConcreteSuffix || isAgentErOr || hasConcreteCnCue) {
+      return { code: 'C', short: '可数 [C]', cls: 'cnt-c', note: 'n.[C] 可数：单数前须加限定词，复数加 -s/-es' };
+    }
+    return null;
+  }
+
+  function getVocabUsageHints(word, rawMeaning, rawTip, kind) {
+    const wRaw = String(word || '').trim();
+    if (!wRaw) return [];
+    const wLow = wRaw.toLowerCase().replace(/\s+/g, ' ');
+    const hints = [];
+    const addHint = (text, tone) => {
+      if (!text || hints.some(h => h.text === text)) return;
+      hints.push({ text, tone: tone || 'neutral' });
+    };
+
+    const groups = parseVocabMeaning(rawMeaning, false);
+    const hasPos = p => groups.some(g => g.label === p || (g.label && g.label.split('/').includes(p)));
+    const isPhrase = kind === 'phrase' || wLow.includes(' ');
+
+    // 1. Exact curated override map (highest precision!)
+    if (typeof VOCAB_USAGE_MAP !== 'undefined' && VOCAB_USAGE_MAP[wLow]) {
+      VOCAB_USAGE_MAP[wLow].forEach((txt, idx) => {
+        const tone = /忌|不可|单数！|复数！|无被动/.test(txt) ? 'warn' : (idx === 0 ? 'accent' : 'neutral');
+        addHint(txt, tone);
+      });
+    }
+
+    // 2. Phrase structural complement analyzer (handles all 756+ IELTS phrases cleanly!)
+    if (isPhrase && hints.length === 0) {
+      const tokens = wLow.split(/\s+/);
+      const firstTok = tokens[0] || '';
+      const lastTok = tokens[tokens.length - 1] || '';
+
+      if (typeof VOCAB_FIXED_ADVERBIAL !== 'undefined' && VOCAB_FIXED_ADVERBIAL.has(wLow)) {
+        addHint('副词性短语：独立作状语，不直接带宾语', 'neutral');
+      } else if (typeof VOCAB_SEPARABLE_PHRASAL !== 'undefined' && VOCAB_SEPARABLE_PHRASAL.has(wLow)) {
+        addHint('及物动词短语：后接 + 名词/代词（代词放中间，如 carry it out）', 'accent');
+      } else if (typeof VOCAB_INFINITIVE_TO_PHRASES !== 'undefined' && VOCAB_INFINITIVE_TO_PHRASES.has(wLow)) {
+        addHint('to 为不定式：后接 + 动词原形 (do)', 'accent');
+      } else if (/\bsb\s+to\s+do$/.test(wLow)) {
+        addHint('后接：宾语(sb) + to do（动词原形）', 'accent');
+      } else if (/^too[….\s]+to\s+do$/.test(wLow)) {
+        addHint('结构：too + adj./adv. + to do（太……而不能……）', 'accent');
+      } else if (/\bto\s+do$/.test(wLow)) {
+        addHint('to 为不定式：后接 + 动词原形 (do)', 'accent');
+      } else if (/\bas\s+sth\.?$/.test(wLow)) {
+        addHint('as 后接：名词 / 身份特征 / 形容词', 'accent');
+      } else if (/\bto\s+(?:sb|sth)\.?$/.test(wLow) || /\bto…$/.test(wLow)) {
+        const takesPerson = /\bto\s+sb\.?$/.test(wLow);
+        addHint(takesPerson ? 'to 为介词：后接 + 宾语(人 sb)' : 'to 为介词：后接 + 名词 / 代词 / doing（忌 + 动词原形）', takesPerson ? 'accent' : 'warn');
+      } else if (/\b(?:of|with|for|from|into|on|in|about|over|against|at|through|between|among|under|without)\s+(?:sb|sth)(?:\/(?:sb|sth))?\.?$/.test(wLow)) {
+        const sbOnly = /\bsb\.?$/.test(wLow) && !/sth/.test(lastTok);
+        const isBeAdj = firstTok === 'be';
+        const isNounHead = /^(?:a|an|the)$/.test(firstTok) || /^(?:evidence|support|lack|data|compensation|agreement|access|emphasis|reliance|impact|effect|attitude|demand|need|respect|insight|comment|variation|objection|advantage|preference)$/.test(firstTok);
+        const prefix = isBeAdj ? '形容词搭配' : (isNounHead ? '名词搭配' : '固定搭配');
+        addHint(sbOnly ? `${prefix}：后接 + 宾语(人 sb)` : `${prefix}：后接 + 名词 / 动名词`, 'accent');
+      } else if (lastTok === 'sth' || lastTok === 'sb') {
+        addHint(`后接 + ${lastTok === 'sb' ? '宾语(人 sb)' : '名词 / 代词'}`, 'accent');
+      } else if (lastTok === 'to') {
+        addHint('to 为介词：后接 + 名词 / doing（忌 + 动词原形）', 'warn');
+      } else if (/^(?:of|with|from|for|about|into|against|over|under|through|between|among|without|upon|across|beyond|of…|with…|from…)$/.test(lastTok)) {
+        addHint('介词结尾：后接 + 名词 / doing', 'accent');
+      } else if (typeof VOCAB_PREP_IN_ON_PHRASES !== 'undefined' && VOCAB_PREP_IN_ON_PHRASES.has(wLow)) {
+        addHint('介词搭配：后接 + 名词 / doing', 'accent');
+      } else if (lastTok === 'that') {
+        addHint('连词短语：后接 + 完整从句（主 + 谓）', 'accent');
+      }
+    }
+
+    // 3. Single-word Verb & Connector grammar cues
+    if (!isPhrase) {
+      if (typeof VOCAB_PREP_CONNECTORS !== 'undefined' && VOCAB_PREP_CONNECTORS.has(wLow)) {
+        addHint('介词：后接 + 名词 / doing（不可直接接完整句子！）', 'warn');
+      } else if (typeof VOCAB_CONJ_CONNECTORS !== 'undefined' && VOCAB_CONJ_CONNECTORS.has(wLow)) {
+        addHint('连词：后接 + 完整从句（主 + 谓）', 'accent');
+      } else if (typeof VOCAB_ADV_CONNECTORS !== 'undefined' && VOCAB_ADV_CONNECTORS.has(wLow)) {
+        addHint('副词衔接：句首加逗号，不可直接用逗号连接两个句子！', 'warn');
+      }
+
+      if (hasPos('vt.') || hasPos('vi.') || hasPos('v.')) {
+        if (typeof VOCAB_VERB_DOING !== 'undefined' && VOCAB_VERB_DOING.has(wLow)) {
+          addHint('动词搭配：后接 + doing / 名词（忌 + to do）', 'warn');
+        }
+        if (typeof VOCAB_VERB_TODO !== 'undefined' && VOCAB_VERB_TODO.has(wLow)) {
+          addHint('动词搭配：后接 + to do（动词原形）', 'accent');
+        }
+        if (typeof VOCAB_VERB_SB_TODO !== 'undefined' && VOCAB_VERB_SB_TODO.has(wLow)) {
+          addHint('动词搭配：后接 + sb + to do（如 allow sb to do）', 'accent');
+        }
+        if (typeof VOCAB_VERB_FROM_DOING !== 'undefined' && VOCAB_VERB_FROM_DOING.has(wLow)) {
+          addHint('动词搭配：后接 + sb/sth + from doing', 'accent');
+        }
+        if (typeof VOCAB_VERB_AS !== 'undefined' && VOCAB_VERB_AS.has(wLow)) {
+          addHint('动词搭配：常构成 + A as B（把 A 视作 B）', 'accent');
+        }
+        if (hints.length === 0) {
+          const onlyVi = hasPos('vi.') && !hasPos('vt.');
+          const onlyVt = hasPos('vt.') && !hasPos('vi.');
+          if (onlyVi) addHint('vi. 不及物：不直接带宾语，严禁直接转被动', 'warn');
+          else if (onlyVt) addHint('vt. 及物：直接接名词/宾语 (+ sth)', 'neutral');
+        }
+      }
+
+      // 4. Noun countability usage note (especially highlight [U], [pl.], irregular plurals, or [C] on noun cards)
+      if (hasPos('n.') || groups.length === 0) {
+        const cnt = getNounCountability(wRaw, rawMeaning, rawTip);
+        if (cnt) {
+          const tone = cnt.code === 'U' ? 'warn' : (cnt.plural || cnt.code === 'pl.' || cnt.code === '单复同形' ? 'accent' : 'neutral');
+          addHint(cnt.note, tone);
+        }
+      }
+    }
+
+    return hints.slice(0, 3);
+  }
+
+  function renderVocabUsageStrip(word, rawMeaning, rawTip, kind, compact) {
+    let hints = getVocabUsageHints(word, rawMeaning, rawTip, kind);
+    if (!hints.length) return '';
+    if (compact) {
+      // In dense 25-row Packs view, keep only high-signal phrase/verb/trap/irregular hints
+      // (inline POS & [C]/[C/U] pills already cover generic single-word vt. & regular [C]).
+      hints = hints.filter(h => h.tone !== 'neutral' || String(word || '').includes(' '));
+      if (!hints.length) return '';
+      return `<div class="pack-usage-inline">${hints.slice(0, 2).map(h => `<span class="usage-pill is-${h.tone}">📐 ${escapeHtml(h.text)}</span>`).join('')}</div>`;
+    }
+    return `
+      <div class="fa-usage-row">
+        <span class="fa-usage-label">📐 用法</span>
+        <div class="fa-usage-pills">
+          ${hints.map(h => `<span class="usage-pill is-${h.tone}">${escapeHtml(h.text)}</span>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  const WU_IRREG_VERB_FORMS = {
+    be: 'be|is|are|was|were|been|being',
+    have: 'have|has|had|having',
+    do: 'do|does|did|done|doing',
+    take: 'take|takes|took|taken|taking',
+    make: 'make|makes|made|making',
+    give: 'give|gives|gave|given|giving',
+    get: 'get|gets|got|gotten|getting',
+    go: 'go|goes|went|gone|going',
+    come: 'come|comes|came|coming',
+    bring: 'bring|brings|brought|bringing',
+    seek: 'seek|seeks|sought|seeking',
+    lead: 'lead|leads|led|leading',
+    draw: 'draw|draws|drew|drawn|drawing',
+    meet: 'meet|meets|met|meeting',
+    deal: 'deal|deals|dealt|dealing',
+    cut: 'cut|cuts|cutting',
+    set: 'set|sets|setting',
+    keep: 'keep|keeps|kept|keeping',
+    hold: 'hold|holds|held|holding',
+    run: 'run|runs|ran|running',
+    fall: 'fall|falls|fell|fallen|falling',
+    grow: 'grow|grows|grew|grown|growing',
+    show: 'show|shows|showed|shown|showing',
+    pay: 'pay|pays|paid|paying',
+    put: 'put|puts|putting',
+    become: 'become|becomes|became|becoming',
+    find: 'find|finds|found|finding',
+    build: 'build|builds|built|building',
+    strike: 'strike|strikes|struck|striking',
+    bear: 'bear|bears|bore|borne|bearing',
+    lay: 'lay|lays|laid|laying',
+    leave: 'leave|leaves|left|leaving',
+    stand: 'stand|stands|stood|standing',
+    spend: 'spend|spends|spent|spending',
+    lose: 'lose|loses|lost|losing',
+    arise: 'arise|arises|arose|arisen|arising',
+    undergo: 'undergo|undergoes|underwent|undergone|undergoing',
+    overcome: 'overcome|overcomes|overcame|overcoming',
+    rise: 'rise|rises|rose|risen|rising',
+    break: 'break|breaks|broke|broken|breaking',
+    choose: 'choose|chooses|chose|chosen|choosing',
+    drive: 'drive|drives|drove|driven|driving',
+    feel: 'feel|feels|felt|feeling',
+    fight: 'fight|fights|fought|fighting',
+    hang: 'hang|hangs|hung|hanging',
+    hear: 'hear|hears|heard|hearing',
+    know: 'know|knows|known|knew|knowing',
+    let: 'let|lets|letting',
+    lie: 'lie|lies|lay|lain|lying',
+    mean: 'mean|means|meant|meaning',
+    read: 'read|reads|reading',
+    see: 'see|sees|saw|seen|seeing',
+    send: 'send|sends|sent|sending',
+    speak: 'speak|speaks|spoke|spoken|speaking',
+    spread: 'spread|spreads|spreading',
+    stick: 'stick|sticks|stuck|sticking',
+    teach: 'teach|teaches|taught|teaching',
+    tell: 'tell|tells|told|telling',
+    think: 'think|thinks|thought|thinking',
+    throw: 'throw|throws|thrown|threw|throwing',
+    understand: 'understand|understands|understood|understanding',
+    wear: 'wear|wears|wore|worn|wearing',
+    win: 'win|wins|won|winning',
+    write: 'write|writes|wrote|written|writing'
+  };
+
+  function wuEscapeRegex(s) {
+    return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function wuWordRegexToken(tok, allowInflect) {
+    const clean = String(tok || '').trim();
+    if (!clean) return '';
+    if (clean.includes('/')) {
+      return '(?:' + clean.split('/').map(part => wuWordRegexToken(part, allowInflect)).filter(Boolean).join('|') + ')';
+    }
+    const low = clean.toLowerCase();
+    if (allowInflect) {
+      if (WU_IRREG_VERB_FORMS[low]) return '(?:' + WU_IRREG_VERB_FORMS[low] + ')';
+      if (low.length >= 3 && /^[a-z]+$/.test(low)) {
+        if (low.endsWith('y') && !/[aeiou]y$/.test(low)) {
+          const stem = wuEscapeRegex(low.slice(0, -1));
+          return `(?:${wuEscapeRegex(low)}(?:ing)?|${stem}(?:ies|ied))`;
+        }
+        if (low.endsWith('e') && !low.endsWith('ee')) {
+          const stem = wuEscapeRegex(low.slice(0, -1));
+          return `(?:${wuEscapeRegex(low)}[sd]?|${stem}ing)`;
+        }
+        return `${wuEscapeRegex(low)}(?:s|es|ed|ing)?`;
+      }
+    }
+    return wuEscapeRegex(clean);
+  }
+
+  function highlightWritingPhraseInExample(enText, targetPhrase) {
+    const rawEn = String(enText || '');
+    const raw = String(targetPhrase || '').trim();
+    if (!raw || !rawEn) return escapeHtml(rawEn);
+
+    // Normalize placeholders (sth, sb, A, B, one's, do, ellipsis) into flexible regex gaps
+    const norm = raw
+      .replace(/[…]+|\.{2,}/g, ' __GAP__ ')
+      .replace(/\bone's\b/gi, ' __POSS__ ')
+      .replace(/\b(?:sth|sb)\.?\/?(?:sth|sb)?\.?/gi, ' __GAP__ ')
+      .replace(/\bto\s+do\b/gi, 'to')
+      .replace(/\bdo\b$/gi, '')
+      .replace(/\b[AB]\b/g, ' __GAP__ ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    let tokens = norm.split(' ').filter(Boolean);
+    while (tokens.length && (tokens[0] === '__GAP__' || tokens[0] === '__POSS__')) tokens.shift();
+    while (tokens.length && (tokens[tokens.length - 1] === '__GAP__' || tokens[tokens.length - 1] === '__POSS__')) tokens.pop();
+    if (!tokens.length) return escapeHtml(rawEn);
+
+    const compact = [];
+    tokens.forEach(t => {
+      if ((t === '__GAP__' || t === '__POSS__') && compact.length && compact[compact.length - 1] === t) return;
+      compact.push(t);
+    });
+
+    const parts = compact.map((tok, idx) => {
+      if (tok === '__POSS__') return "(?:[A-Za-z]+['’]s|[A-Za-z]+s['’]|their|our|its|his|her|one['’]s)";
+      if (tok === '__GAP__') return "[A-Za-z0-9,'’\\-\\s]{1,42}?";
+      const isLeadVerb = idx === 0 || (idx === 1 && /^(?:not|no|to)$/i.test(compact[0]));
+      return wuWordRegexToken(tok, isLeadVerb || compact.length === 1);
+    });
+
+    const wrapFirstMatch = re => {
+      const m = re.exec(rawEn);
+      if (!m) return null;
+      const start = m.index;
+      const end = start + m[0].length;
+      return `${escapeHtml(rawEn.slice(0, start))}<mark class="wu-hl">${escapeHtml(rawEn.slice(start, end))}</mark>${escapeHtml(rawEn.slice(end))}`;
+    };
+
+    try {
+      const pattern = parts.join('\\s+');
+      const hit = wrapFirstMatch(new RegExp(`\\b(?:${pattern})\\b`, 'i'));
+      if (hit) return hit;
+      if (compact.length >= 2) {
+        const core = compact.filter(t => t !== '__GAP__' && t !== '__POSS__').slice(0, 3);
+        if (core.length) {
+          const hit2 = wrapFirstMatch(new RegExp(`\\b(?:${core.map((t, i) => wuWordRegexToken(t, i === 0)).join('\\s+')})\\b`, 'i'));
+          if (hit2) return hit2;
+        }
+      }
+    } catch (_) {}
+    return escapeHtml(rawEn);
+  }
+
+  function buildWritingUsageFallback(item) {
+    const wRaw = String((item && item.w) || '').trim();
+    const mRaw = String((item && item.m) || '').trim();
+    const tipRaw = String((item && item.tip) || '').trim();
+    const kind = (item && item.k) || (wRaw.includes(' ') ? 'phrase' : 'word');
+    const wLow = wRaw.toLowerCase().replace(/\s+/g, ' ');
+    const groups = parseVocabMeaning(mRaw, false);
+    const hasPos = p => groups.some(g => g.label === p || (g.label && g.label.split('/').includes(p)));
+    const hints = getVocabUsageHints(wRaw, mRaw, tipRaw, kind);
+    const isPhrase = kind === 'phrase' || wLow.includes(' ');
+
+    let pos = 'Task 2 主体段论证句或 Task 1 数据/趋势描述句的核心实词位';
+    let how = '';
+    let caution = '';
+
+    const warnHints = hints.filter(h => h.tone === 'warn').map(h => h.text);
+    const accentHints = hints.filter(h => h.tone !== 'warn').map(h => h.text);
+
+    if (isPhrase) {
+      if (typeof VOCAB_FIXED_ADVERBIAL !== 'undefined' && VOCAB_FIXED_ADVERBIAL.has(wLow)) {
+        pos = '句首状语（加逗号衔接上文）、句中双逗号插入，或句尾作总结限定';
+        how = `独立作副词性状语修饰整句，不直接带宾语；${tipRaw ? `考场定位：${tipRaw}。` : '常用于 Task 2 段落衔接、让步转折或结论收束。'}`;
+        caution = '句首使用时务必加逗号；不可用它直接充当连词用逗号硬连两个完整句子（防 Comma Splice 逗号拼接错）。';
+      } else if (/\bto\s+do$/.test(wLow) || /\bsb\s+to\s+do$/.test(wLow)) {
+        pos = '主句核心谓语位置（Task 2 对策建议句、因果分析句或目标阐述句）';
+        how = `遵循动词不定式框架 ==${wRaw}==，\`to\` 后接动词原形；${tipRaw ? `核心提示：${tipRaw}。` : '搭配具体动作宾语可显著提升 LR 精准度。'}`;
+        caution = '注意主语与谓语单复数及过去/现在时态一致；`to` 为不定式标记，后接动词原形（忌误接 `doing`）。';
+      } else if (/\b(?:of|with|for|from|into|on|in|about|over|against|at|through|to)\b/.test(wLow.split(' ').slice(-1)[0] || '')) {
+        pos = '句首作背景/条件/对比状语（加逗号），或句中承接核心名词短语作限定补足';
+        how = `${accentHints.length ? accentHints.join('；') + '。' : `固定介词搭配 ==${wRaw}==，后接名词短语或动名词（doing）。`}${tipRaw ? ` ${tipRaw}` : ''}`;
+        caution = warnHints.length
+          ? warnHints.join('；') + '；切勿漏写或误换末尾固定介词。'
+          : '末尾介词后严禁直接接完整句子（主+谓），若表达动作须将动词变为动名词 `doing` 或名词化短语。';
+      } else {
+        pos = '主体段论点句、解释展开句或例证句的核心搭配位';
+        how = `${accentHints.length ? accentHints.join('；') + '。' : `以整块搭配 ==${wRaw}== 嵌入句子，避免逐字中式直译。`}${tipRaw ? ` ${tipRaw}` : ''}`;
+        caution = warnHints.length
+          ? warnHints.join('；')
+          : '注意动词时态、主谓一致与固定冠词/介词完整性，避免生硬套用口语搭配。';
+      }
+    } else if (typeof VOCAB_ADV_CONNECTORS !== 'undefined' && VOCAB_ADV_CONNECTORS.has(wLow)) {
+      pos = `句首（加逗号）或分号后（\`; ${wRaw},\`），用于句间逻辑衔接`;
+      how = `逻辑副词 ==${wRaw}== 用于明确两句间的转折、递进或因果关系，提升 CC（连贯与衔接）得分。`;
+      caution = '严禁只用逗号把两句拼在一起（忌 ~~S+V, ' + wRaw + ', S+V~~），须用句号或分号断开！';
+    } else if (typeof VOCAB_PREP_CONNECTORS !== 'undefined' && VOCAB_PREP_CONNECTORS.has(wLow)) {
+      pos = '句首状语（加逗号）或句中修饰语，引出让步、对比或途径';
+      how = `学术介词 ==${wRaw}== 后直接接名词短语或动名词 \`doing\`，可把冗长从句压缩为紧凑高分句。`;
+      caution = `==${wRaw}== 是介词而非连词，后面绝不可直接接完整句子（主+谓）！`;
+    } else if (typeof VOCAB_CONJ_CONNECTORS !== 'undefined' && VOCAB_CONJ_CONNECTORS.has(wLow)) {
+      pos = '句首引导状语从句（主从句间加逗号）或句中连接主从复合句';
+      how = `从属连词 ==${wRaw}== 后接完整主谓从句，是 Task 2 让步反驳与复杂句（GRA 7.5+）的核心骨架。`;
+      caution = '不要在主句中重复加 `but / so`（英文中 `although/while` 与 `but` 绝不同时出现）。';
+    } else if (hasPos('vt.') || hasPos('vi.') || hasPos('v.')) {
+      const onlyVi = hasPos('vi.') && !hasPos('vt.');
+      pos = onlyVi
+        ? '句中谓语位（常用于 Task 1 数据趋势描述或 Task 2 现象演化句）'
+        : '句中核心谓语位（主动态强调施动者，或被动态 `be + p.p.` 把核心话题提前作主语）';
+      how = `${accentHints.length ? accentHints.join('；') + '。' : `高分学术动词 ==${wRaw}==，注意搭配精准宾语或副词修饰。`}${tipRaw ? ` ${tipRaw}` : ''}`;
+      caution = warnHints.length
+        ? warnHints.join('；')
+        : (onlyVi
+          ? '不及物动词不可直接带宾语，严禁直接变被动语态；接对象时须补固定介词。'
+          : '留意主谓单复数与时态，避免与中文习惯直译出不地道动宾搭配。');
+    } else if (hasPos('n.')) {
+      const cnt = getNounCountability(wRaw, mRaw, tipRaw);
+      pos = '作主语（名词化高级主语）、动词宾语或介词宾语（Task 1/2 话题核心名词）';
+      how = `${cnt ? cnt.note + '；' : ''}常与精准形容词或学术动词构成动宾/偏正搭配（避免单独裸用）。${tipRaw ? ` ${tipRaw}` : ''}`;
+      caution = (cnt && cnt.code === 'U')
+        ? `==${wRaw}== 为不可数名词 [U]：严禁加不定冠词 \`a/an\` 或复数 \`-s\`，作主语时谓语用单数！`
+        : (cnt && cnt.code === 'C')
+          ? `==${wRaw}== 为可数名词 [C]：单数绝不裸奔，须加限定词（\`a/the/this\`）或用复数形式${cnt.plural ? `（不规则复数：==${cnt.plural}==）` : ''}。`
+          : '写作中注意核查单复数与冠词搭配，泛指可数概念优先用复数。';
+    } else if (hasPos('adj.')) {
+      pos = '名词前作前置定语（`adj. + n.`）或系动词后作表语（`be / become / remain + adj.`）';
+      how = `精准学术形容词 ==${wRaw}== 可替代平淡的 \`good / bad / big / important\`，直接拉高 LR 词汇精准度。${tipRaw ? ` ${tipRaw}` : ''}`;
+      caution = '注意与被修饰名词的语义契合度（忌生硬堆砌高难形容词），比较级/副词派生注意拼写。';
+    } else if (hasPos('adv.')) {
+      pos = '修饰动词/形容词（如 `significantly increase`），或置于句首加逗号修饰整句语气';
+      how = `学术副词 ==${wRaw}== 常用于精准限定程度、频率或趋势（Task 1 变化幅度、Task 2 严谨论证）。${tipRaw ? ` ${tipRaw}` : ''}`;
+      caution = '雅思学术写作避免过度绝对化（如滥用 `absolutely / totally`），选用恰当程度副词更显客观严谨。';
+    } else {
+      how = tipRaw || `将 ==${wRaw}== 自然融入 Task 1/2 正式学术书面句中，注意与上下文语域一致。`;
+      caution = warnHints.length ? warnHints.join('；') : '保持正式书面语域，避免缩略词与口语化表达。';
+    }
+
+    return { pos, how, caution, examples: [], isAuto: true };
+  }
+
+  function renderWritingUsagePanel(item, opts) {
+    if (!item || !item.w) return '';
+    const options = opts || {};
+    const rawUsage = (item.usage && typeof item.usage === 'object') ? item.usage : null;
+    const u = rawUsage || buildWritingUsageFallback(item);
+    const isAuto = !rawUsage;
+    const examples = Array.isArray(u.examples) ? u.examples.filter(ex => ex && ex.en && ex.cn) : [];
+    const canSpeak = supportsTTS || typeof speakText === 'function' || typeof speakWord === 'function';
+
+    return `
+      <div class="wu-panel ${options.compact ? 'is-compact' : ''}">
+        <div class="wu-panel-head">
+          <span class="wu-panel-title">🧭 实战用法卡 · 位置 / 用法 / 避坑${examples.length ? ` · ${examples.length} 组高分例句` : ''}</span>
+          <span class="wu-badge ${isAuto ? 'is-auto' : 'is-curated'}">${isAuto ? '结构用法推导' : 'Band 8.0+ 精编'}</span>
+        </div>
+        <div class="wu-meta-grid">
+          ${u.pos ? `
+            <div class="wu-meta-item">
+              <span class="wu-meta-label">📍 常见位置</span>
+              <div class="wu-meta-val">${formatRich(u.pos)}</div>
+            </div>
+          ` : ''}
+          ${u.how ? `
+            <div class="wu-meta-item">
+              <span class="wu-meta-label">🔧 如何使用</span>
+              <div class="wu-meta-val">${formatRich(u.how)}</div>
+            </div>
+          ` : ''}
+          ${u.caution ? `
+            <div class="wu-meta-item is-caution">
+              <span class="wu-meta-label">⚠️ 注意事项</span>
+              <div class="wu-meta-val">${formatRich(u.caution)}</div>
+            </div>
+          ` : ''}
+        </div>
+        ${examples.length ? `
+          <div class="wu-examples">
+            <div class="wu-ex-kicker">✍️ 不同用法与句位高分例句（纯正式学术书面语）</div>
+            ${examples.map((ex, i) => `
+              <div class="wu-ex-item">
+                <div class="wu-ex-head">
+                  <span class="wu-ex-num">${i + 1}</span>
+                  ${ex.tag ? `<span class="wu-ex-tag">${escapeHtml(ex.tag)}</span>` : ''}
+                  ${canSpeak ? `<button type="button" class="tts-btn wu-ex-tts" data-speak-sentence="${escapeHtml(ex.en)}" title="朗读整句学术例句">🔊 朗读例句</button>` : ''}
+                </div>
+                <div class="wu-ex-en">${highlightWritingPhraseInExample(ex.en, item.w)}</div>
+                <div class="wu-ex-cn">${escapeHtml(ex.cn)}</div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
   }
 
   function cleanVocabSenseText(seg, compactMode) {
@@ -160,7 +681,7 @@
     const parts = src.split(/[;；]+/).map(p => p.trim()).filter(Boolean);
     const groups = [];
     const groupByLabel = new Map();
-    let lastPos = { label: '', cls: '' };
+    let lastPos = { label: '', cls: '', title: '' };
 
     parts.forEach(part => {
       let rest = part;
@@ -178,23 +699,28 @@
         const g = groupByLabel.get(key);
         if (!g.senses.includes(cleaned)) g.senses.push(cleaned);
       } else {
-        const g = { label: pos.label, cls: pos.cls, senses: [cleaned] };
+        const g = { label: pos.label, cls: pos.cls, title: pos.title || '', senses: [cleaned] };
         groupByLabel.set(key, g);
         groups.push(g);
       }
     });
     if (!groups.length && src) {
       const fallback = cleanVocabSenseText(src.replace(VOCAB_POS_RE, ''), compactMode) || src;
-      groups.push({ label: '', cls: '', senses: [fallback] });
+      groups.push({ label: '', cls: '', title: '', senses: [fallback] });
     }
     return groups;
   }
 
-  function formatVocabMeaning(raw, mode) {
+  function formatVocabMeaning(raw, mode, opts) {
     const isMcq = mode === 'mcq';
     const isInline = mode === 'inline';
     const groups = parseVocabMeaning(raw, isMcq);
     if (!groups.length) return escapeHtml(String(raw || ''));
+
+    const meta = (opts && typeof opts === 'object') ? opts : null;
+    const optWord = meta ? (meta.w || meta.word || '') : '';
+    const showCnt = Boolean(meta && meta.showCountability !== false && optWord && !isMcq);
+    const nounCnt = showCnt ? getNounCountability(optWord, raw, meta.tip) : null;
 
     if (isMcq) {
       const visibleGroups = groups.slice(0, 2);
@@ -208,14 +734,18 @@
         } else if (truncated) {
           joined += '…';
         }
-        return `<span class="vm-row">${g.label ? `<span class="vm-pos ${g.cls}">${escapeHtml(g.label)}</span>` : ''}<span class="vm-def">${escapeHtml(joined)}</span></span>`;
+        return `<span class="vm-row">${g.label ? `<span class="vm-pos ${g.cls}"${g.title ? ` title="${escapeHtml(g.title)}"` : ''}>${escapeHtml(g.label)}</span>` : ''}<span class="vm-def">${escapeHtml(joined)}</span></span>`;
       }).join('');
       return `<span class="vm-list vm-mcq">${rows}</span>`;
     }
 
     const rows = groups.map(g => {
+      const isNounRow = g.label === 'n.' || (g.label && g.label.split('/').includes('n.'));
+      const cntBadgeHtml = (isNounRow && nounCnt)
+        ? `<span class="vm-cnt ${nounCnt.cls}" title="${escapeHtml(nounCnt.note)}">${escapeHtml(nounCnt.short)}</span>${nounCnt.plural ? `<span class="vm-pl-note">复数 ${escapeHtml(nounCnt.plural)}</span>` : ''}`
+        : '';
       const defHtml = g.senses.map(s => escapeHtml(s)).join('<span class="vm-sep">；</span>');
-      return `<span class="vm-row">${g.label ? `<span class="vm-pos ${g.cls}">${escapeHtml(g.label)}</span>` : ''}<span class="vm-def">${defHtml}</span></span>`;
+      return `<span class="vm-row">${g.label ? `<span class="vm-pos ${g.cls}"${g.title ? ` title="${escapeHtml(g.title)}"` : ''}>${escapeHtml(g.label)}</span>` : ''}${cntBadgeHtml}<span class="vm-def">${defHtml}</span></span>`;
     }).join('');
     return `<span class="vm-list ${isInline ? 'vm-inline' : 'vm-full'}">${rows}</span>`;
   }
@@ -445,24 +975,195 @@
     return out.join(' ');
   }
 
-  function checkSpellingMatch(gotRaw, expectedRaw) {
-    const g = String(gotRaw || '').trim().toLowerCase().replace(/\s+/g, ' ');
-    const e = String(expectedRaw || '').trim().toLowerCase().replace(/\s+/g, ' ');
-    if (g === e) return { ok: true, variantNote: '' };
-    if (UK_US_EQUIV[e] && g === UK_US_EQUIV[e]) {
-      return { ok: true, variantNote: `美式/变体拼写同样判对（雅思听力英式标准：${expectedRaw}）` };
+  // Merge nested fb.scores and top-level flat schema/CLI criterion keys into one clean numeric map
+  function normalizeExaminerScores(fb) {
+    const out = {};
+    if (!fb || typeof fb !== 'object') return out;
+    const keys = ['overall', 'fc', 'lr', 'gra', 'pr', 'tr', 'cc', 'ta'];
+    const nested = (fb.scores && typeof fb.scores === 'object') ? fb.scores : {};
+    keys.forEach(k => {
+      const up = k.toUpperCase();
+      let raw = nested[k];
+      if (raw === undefined || raw === null || raw === '') raw = nested[up];
+      if (raw === undefined || raw === null || raw === '') raw = fb[k];
+      if (raw === undefined || raw === null || raw === '') raw = fb[up];
+      if (raw !== undefined && raw !== null && raw !== '') {
+        const num = Number(raw);
+        if (!isNaN(num) && isFinite(num)) out[k] = num;
+      }
+    });
+    return out;
+  }
+
+  function normSpellBase(str) {
+    return String(str || '')
+      .replace(/\u2026/g, '...')
+      .replace(/[\u2018\u2019]/g, "'")
+      .trim()
+      .toLowerCase()
+      .replace(/\s+/g, ' ');
+  }
+
+  function normEllipsisSpacing(str) {
+    return normSpellBase(str)
+      .replace(/\s*\.{3,}\s*/g, ' ... ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function expandSlashVariants(expr) {
+    const base = normEllipsisSpacing(expr);
+    if (!base) return [];
+    const results = new Set([base]);
+    // 1. Split full-phrase alternatives on spaced slash ("a / b", "theatre / theater")
+    const phraseAlts = base.split(/\s+\/\s+/).map(s => s.trim()).filter(Boolean);
+    phraseAlts.forEach(phrase => {
+      // 2. Token-level slash expansion ("compete with/against" -> ["compete with", "compete against"])
+      const tokens = phrase.split(/\s+/).filter(Boolean);
+      let acc = [[]];
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        if (tok.includes('/') && tok.length > 1) {
+          const opts = tok.split('/').map(x => x.trim()).filter(Boolean);
+          if (opts.length > 1) {
+            const nextAcc = [];
+            for (let ai = 0; ai < acc.length && nextAcc.length < 32; ai++) {
+              for (let oi = 0; oi < opts.length && nextAcc.length < 32; oi++) {
+                nextAcc.push([...acc[ai], opts[oi]]);
+              }
+            }
+            acc = nextAcc;
+            continue;
+          }
+        }
+        acc.forEach(seq => seq.push(tok));
+      }
+      acc.forEach(seq => {
+        const joined = seq.join(' ').trim();
+        if (joined) results.add(joined);
+      });
+    });
+    return Array.from(results);
+  }
+
+  function isTemplateSlotToken(tok) {
+    return tok === '...' || tok === 'sb' || tok === 'sb.' || tok === 'sth' || tok === 'sth.';
+  }
+
+  function slotTokenAccepts(expTok, gotTok) {
+    if (expTok === '...') {
+      return ['...', 'sb', 'sb.', 'sth', 'sth.', 'somebody', 'someone', 'something'].includes(gotTok);
     }
-    if (e.includes('/')) {
-      const alts = e.split('/').map(x => x.trim()).filter(Boolean);
-      if (alts.includes(g)) return { ok: true, variantNote: '' };
+    if (expTok === 'sb' || expTok === 'sb.') {
+      return ['sb', 'sb.', 'somebody', 'someone', '...'].includes(gotTok);
+    }
+    if (expTok === 'sth' || expTok === 'sth.') {
+      return ['sth', 'sth.', 'something', '...'].includes(gotTok);
+    }
+    return false;
+  }
+
+  function singleWordMatches(expTok, gotTok) {
+    if (expTok === gotTok) return { ok: true, ukUs: false };
+    if (UK_US_EQUIV[expTok] && UK_US_EQUIV[expTok] === gotTok) return { ok: true, ukUs: true };
+    if ((expTok === "sb's" || expTok === "sb.'s") && ["sb's", "sb.'s", "somebody's", "someone's", "one's"].includes(gotTok)) {
+      return { ok: true, ukUs: false };
+    }
+    return { ok: false, ukUs: false };
+  }
+
+  function matchTokenSequenceWithSlots(gotTokens, expTokens) {
+    const hasSlot = expTokens.some(isTemplateSlotToken);
+    const hasLexical = expTokens.some(t => !isTemplateSlotToken(t));
+    if (!hasSlot || !hasLexical) {
+      if (gotTokens.length !== expTokens.length) return null;
+      let usedUkUs = false;
+      for (let i = 0; i < expTokens.length; i++) {
+        const m = singleWordMatches(expTokens[i], gotTokens[i]);
+        if (!m.ok) return null;
+        if (m.ukUs) usedUkUs = true;
+      }
+      return { ok: true, ukUs: usedUkUs };
+    }
+
+    function dfs(gi, ei, usedUkUs) {
+      if (ei === expTokens.length) {
+        return gi === gotTokens.length ? { ok: true, ukUs: usedUkUs } : null;
+      }
+      const et = expTokens[ei];
+      if (isTemplateSlotToken(et)) {
+        if (gi < gotTokens.length && slotTokenAccepts(et, gotTokens[gi])) {
+          const r1 = dfs(gi + 1, ei + 1, usedUkUs);
+          if (r1) return r1;
+        }
+        return dfs(gi, ei + 1, usedUkUs);
+      }
+      if (gi >= gotTokens.length) return null;
+      const m = singleWordMatches(et, gotTokens[gi]);
+      if (!m.ok) return null;
+      return dfs(gi + 1, ei + 1, usedUkUs || m.ukUs);
+    }
+    return dfs(0, 0, false);
+  }
+
+  function checkSpellingMatch(gotRaw, expectedRaw) {
+    const g = normEllipsisSpacing(gotRaw);
+    const e = normEllipsisSpacing(expectedRaw);
+    if (!g || !e) return { ok: false, variantNote: '' };
+    if (g === e) return { ok: true, variantNote: '' };
+
+    const gTokens = g.split(' ').filter(Boolean);
+    const variants = expandSlashVariants(expectedRaw);
+    let ukUsMatched = false;
+
+    for (let i = 0; i < variants.length; i++) {
+      const v = variants[i];
+      if (g === v) return { ok: true, variantNote: '' };
+      const vTokens = v.split(' ').filter(Boolean);
+      const res = matchTokenSequenceWithSlots(gTokens, vTokens);
+      if (res && res.ok) {
+        if (!res.ukUs) return { ok: true, variantNote: '' };
+        ukUsMatched = true;
+      }
+    }
+
+    if (ukUsMatched) {
+      return { ok: true, variantNote: `美式/变体拼写同样判对（雅思听力英式标准：${expectedRaw}）` };
     }
     return { ok: false, variantNote: '' };
   }
 
+  function formatPhraseForTts(text) {
+    return String(text || '')
+      .replace(/\u2026/g, ' ')
+      .replace(/\.{2,}/g, ' ')
+      .replace(/\bsb\.?'s\b/gi, "somebody's")
+      .replace(/\bsb\.?(?=\s|$|[,.;:!?/])/gi, 'somebody')
+      .replace(/\bsth\.?(?=\s|$|[,.;:!?/])/gi, 'something')
+      .replace(/\s*\/\s*/g, ', or ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   function makeClozeHint(phrase) {
-    return String(phrase || '').trim().split(/\s+/).map(tok => {
+    const cleaned = String(phrase || '')
+      .replace(/\u2026/g, ' ')
+      .replace(/\.{2,}/g, ' ')
+      .trim();
+    if (!cleaned) return '';
+    const maskSingle = tok => {
+      const low = tok.toLowerCase();
+      if (low === 'sb' || low === 'sb.') return '(somebody)';
+      if (low === 'sth' || low === 'sth.') return '(something)';
+      if (low === "sb's" || low === "sb.'s") return "(somebody's)";
       if (tok.length <= 2) return tok[0] + '_'.repeat(Math.max(0, tok.length - 1));
       return tok[0] + '_'.repeat(tok.length - 1);
+    };
+    return cleaned.split(/\s+/).filter(Boolean).map(tok => {
+      if (tok.includes('/') && tok.length > 1) {
+        return tok.split('/').map(part => part ? maskSingle(part) : '').join('/');
+      }
+      return maskSingle(tok);
     }).join('  ');
   }
 
@@ -485,9 +1186,10 @@
   const paramTab = (urlParams.get('tab') || '').toLowerCase();
   const paramView = (urlParams.get('view') || '').toLowerCase();
 
+  const defaultLandingMod = (bootMerged.notes && bootMerged.notes.length > 0) ? 'writing' : 'focus';
   let currentModule = validTabs.includes(paramTab)
     ? paramTab
-    : (validTabs.includes(savedUi.lastModule) ? savedUi.lastModule : 'writing');
+    : (validTabs.includes(savedUi.lastModule) ? savedUi.lastModule : defaultLandingMod);
   let currentView = paramView
     ? normalizeView(paramView)
     : normalizeView(savedUi.lastView || 'notes');
@@ -784,7 +1486,7 @@
 
     // Layer 2: Browser Offline Web Speech TTS (prioritizing localService === true)
     if (!supportsTTS || !cleanText) {
-      if (!supportsTTS) showToast('当前浏览器不支持语音合成，可点右上角「🔊 语音体检」挂载本地音频');
+      if (!supportsTTS) showToast('当前浏览器不支持语音合成，可点右上角「🇬🇧 英 ▾ → 🔊 语音体检」挂载本地音频');
       return { ok: false, source: 'none' };
     }
     try {
@@ -805,8 +1507,9 @@
   }
 
   function speakWord(word, opts) {
+    const spoken = formatPhraseForTts(word) || String(word || '');
     const o = typeof opts === 'number' ? { rate: opts, word } : { ...(opts || {}), word };
-    return speakText(word, o);
+    return speakText(spoken, o);
   }
 
   // Backward-compatible alias used across trainers & exam modules
@@ -946,7 +1649,10 @@
       lastOk: false,
       lastVariantNote: '',
       sessionRight: 0,
-      sessionTotal: 0
+      sessionTotal: 0,
+      history: [],
+      reviewPos: -1,
+      _checkedAt: 0
     },
     reading: {
       mode: 'vocab',
@@ -958,6 +1664,9 @@
       mcqOptions: [],
       mcqPicked: null,
       flipped: false,
+      history: {},
+      maxReachedIdx: 0,
+      _checkedAt: 0,
       matchPool: [],
       matchRound: [],
       matchRightOrder: [],
@@ -981,6 +1690,9 @@
       lastInput: '',
       lastOk: false,
       showHint: false,
+      history: {},
+      maxReachedIdx: 0,
+      _checkedAt: 0,
       transIdx: 0,
       transDraft: '',
       transRevealed: false,
@@ -996,9 +1708,9 @@
       blindListen: false,
       prepNotes: {},
       autoChain: true,
-      phase: 'speak',
-      timerPreset: 120,
-      timerLeft: 120,
+      phase: 'prep',
+      timerPreset: 60,
+      timerLeft: 60,
       timerRunning: false,
       timerHandle: null,
       isRecording: false,
@@ -1052,13 +1764,36 @@
       sp.recTimerHandle = null;
     }
     if (sp.mediaRecorder && sp.mediaRecorder.state !== 'inactive') {
-      try { sp.mediaRecorder.stop(); } catch (e) {}
+      try {
+        sp.mediaRecorder.ondataavailable = null;
+        sp.mediaRecorder.onstop = null;
+        sp.mediaRecorder.stop();
+      } catch (e) {}
     }
     if (sp.mediaStream) {
       try { sp.mediaStream.getTracks().forEach(t => t.stop()); } catch (e) {}
       sp.mediaStream = null;
     }
     sp.isRecording = false;
+    sp.recSeconds = 0;
+    if (sp.usedPhrases && typeof sp.usedPhrases.clear === 'function') {
+      sp.usedPhrases.clear();
+    } else {
+      sp.usedPhrases = new Set();
+    }
+    if (sp.recAudioUrl) {
+      try { URL.revokeObjectURL(sp.recAudioUrl); } catch (e) {}
+      sp.recAudioUrl = null;
+    }
+    sp.recAudioTopicId = null;
+    const recAudioEl = document.getElementById('speak-rec-audio');
+    if (recAudioEl) {
+      try {
+        recAudioEl.pause();
+        recAudioEl.removeAttribute('src');
+        recAudioEl.load();
+      } catch (e) {}
+    }
   }
 
   function stopExamTimer() {
@@ -1340,8 +2075,40 @@
 
   // Unified Settings & Data Modal Controller
   const settingsModal = document.getElementById('settings-modal');
+  function refreshSettingsStorageInfo() {
+    const infoEl = document.getElementById('settings-storage-info');
+    if (!infoEl) return;
+    let curBytes = 0;
+    let totalBytes = 0;
+    try {
+      const curRaw = localStorage.getItem(STORAGE_KEY) || '';
+      curBytes = curRaw.length * 2;
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        const v = k ? (localStorage.getItem(k) || '') : '';
+        totalBytes += ((k || '').length + v.length) * 2;
+      }
+    } catch (e) {}
+    const curKb = (curBytes / 1024).toFixed(1);
+    const totalKb = (totalBytes / 1024).toFixed(1);
+    infoEl.textContent = `localStorage 缓存：当前本 ${curKb} KB（总计 ${totalKb} KB）· IndexedDB 口语录音：读取中…`;
+    if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb && typeof speakingAudioDb.countEntries === 'function') {
+      speakingAudioDb.countEntries().then(cnt => {
+        if (infoEl) {
+          infoEl.textContent = `localStorage 缓存：当前本 ${curKb} KB（总计 ${totalKb} KB）· IndexedDB 口语录音：${cnt} 条`;
+        }
+      }).catch(() => {
+        if (infoEl) {
+          infoEl.textContent = `localStorage 缓存：当前本 ${curKb} KB（总计 ${totalKb} KB）· IndexedDB 口语录音：0 条`;
+        }
+      });
+    } else {
+      infoEl.textContent = `localStorage 缓存：当前本 ${curKb} KB（总计 ${totalKb} KB）· IndexedDB 口语录音：0 条`;
+    }
+  }
   function openSettingsModal() {
     syncThemeButtons();
+    refreshSettingsStorageInfo();
     if (settingsModal) settingsModal.classList.add('open');
   }
   function closeSettingsModal() {
@@ -1352,6 +2119,7 @@
     const btnClose = document.getElementById('btn-close-settings');
     const btnDone = document.getElementById('btn-done-settings');
     const btnPrint = document.getElementById('btn-print-page');
+    const btnResetCache = document.getElementById('btn-reset-local-cache');
     if (btnOpen) btnOpen.addEventListener('click', () => { closeMobileMenu(); openSettingsModal(); });
     if (btnClose) btnClose.addEventListener('click', closeSettingsModal);
     if (btnDone) btnDone.addEventListener('click', closeSettingsModal);
@@ -1360,6 +2128,22 @@
       btnPrint.addEventListener('click', () => {
         closeSettingsModal();
         setTimeout(() => { try { window.print(); } catch (e) {} }, 60);
+      });
+    }
+    if (btnResetCache) {
+      btnResetCache.addEventListener('click', () => {
+        const msg = '确认重置本机浏览器缓存吗？\n\n• 将清空当前笔记本尚未导出的本地临时修改（localStorage 缓存）并重新加载页面；\n• 已固化在离线 HTML 文件内的所有笔记、知识库、词库与记忆完全保留。\n\n如需保留当前未导出修改，请先取消并点击「💾 保存离线本」。';
+        if (!window.confirm(msg)) return;
+        try {
+          localStorage.removeItem(STORAGE_KEY);
+          if (bakedNotebookId) {
+            localStorage.setItem(MIGRATION_FLAG_KEY, '1');
+          } else {
+            localStorage.removeItem(LEGACY_STORAGE_KEY);
+          }
+        } catch (e) {}
+        closeSettingsModal();
+        window.location.reload();
       });
     }
     ['btn-open-add', 'btn-export-json', 'btn-import-json', 'btn-export-blank'].forEach(aid => {

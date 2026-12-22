@@ -429,6 +429,51 @@
     return candidate;
   }
 
+  function normalizeDiagnosisType(rawType) {
+    const t = String(rawType || '').trim().toLowerCase();
+    if (t === 'grammar' || t === 'vocab' || t === 'register' || t === 'good') return t;
+    if (t === 'tone' || t === 'style' || t === 'logic' || t === 'coherence' || t === 'pronunciation') return 'register';
+    if (t === 'collocation' || t === 'lexical' || t === 'word' || t === 'spelling') return 'vocab';
+    if (t === 'positive' || t === 'strength' || t === 'highlight') return 'good';
+    return 'vocab';
+  }
+
+  function readNormalizedExaminerScores(fb) {
+    if (!fb || typeof fb !== 'object') return {};
+    if (typeof normalizeExaminerScores === 'function') {
+      const res = normalizeExaminerScores(fb);
+      if (res && typeof res === 'object') return res;
+    }
+    const nested = (fb.scores && typeof fb.scores === 'object') ? fb.scores : {};
+    const out = {};
+    ['overall', 'fc', 'lr', 'gra', 'pr', 'tr', 'ta', 'cc'].forEach(k => {
+      const val = (nested[k] !== undefined && nested[k] !== null && nested[k] !== '') ? nested[k] : fb[k];
+      if (val !== undefined && val !== null && val !== '') {
+        const n = Number(val);
+        if (!isNaN(n) && n >= 0 && n <= 9) out[k] = n;
+      }
+    });
+    if (out.tr === undefined && out.ta !== undefined) out.tr = out.ta;
+    return out;
+  }
+
+  function mirrorExaminerScoresOnObj(fbObj, scores, isWriting) {
+    const cleanScores = {};
+    const keys = isWriting ? ['tr', 'cc', 'lr', 'gra', 'overall'] : ['fc', 'lr', 'gra', 'pr', 'overall'];
+    keys.forEach(k => {
+      const v = scores && scores[k];
+      if (v !== undefined && v !== null && v !== '') {
+        const n = Number(v);
+        if (!isNaN(n) && n >= 0 && n <= 9) {
+          cleanScores[k] = n;
+          fbObj[k] = n;
+        }
+      }
+    });
+    fbObj.scores = cleanScores;
+    return fbObj;
+  }
+
   function isFeedbackPayload(obj) {
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
     if (obj.readingAnatomy || obj.listeningCard || obj.speakingCard || obj.writingVersions) return false;
@@ -440,15 +485,17 @@
 
   function normalizeExaminerFeedbackObj(rawObj, fallbackMod, sourceFallback) {
     const src = (rawObj && rawObj.examinerFeedback && typeof rawObj.examinerFeedback === 'object') ? rawObj.examinerFeedback : rawObj;
-    const rawScores = (src && src.scores && typeof src.scores === 'object') ? src.scores : src;
+    const rawScores = readNormalizedExaminerScores(src);
     const numOrUndef = v => {
+      if (v === undefined || v === null || v === '') return undefined;
       const n = Number(v);
       return (!isNaN(n) && n >= 1 && n <= 9) ? n : undefined;
     };
     const isWriting = fallbackMod === 'writing' || rawScores.tr !== undefined || rawScores.ta !== undefined || rawScores.cc !== undefined;
     const scores = {};
     if (isWriting) {
-      if (numOrUndef(rawScores.tr || rawScores.ta) !== undefined) scores.tr = numOrUndef(rawScores.tr || rawScores.ta);
+      const trVal = numOrUndef(rawScores.tr !== undefined ? rawScores.tr : rawScores.ta);
+      if (trVal !== undefined) scores.tr = trVal;
       if (numOrUndef(rawScores.cc) !== undefined) scores.cc = numOrUndef(rawScores.cc);
       if (numOrUndef(rawScores.lr) !== undefined) scores.lr = numOrUndef(rawScores.lr);
       if (numOrUndef(rawScores.gra) !== undefined) scores.gra = numOrUndef(rawScores.gra);
@@ -470,7 +517,7 @@
       ? v.map(x => sanitizeTerms(String(x || '').trim())).filter(Boolean)
       : (typeof v === 'string' && v.trim() ? v.split(/\n+/).map(x => sanitizeTerms(x.replace(/^[-*•\d.)\s]+/, '').trim())).filter(Boolean) : []);
 
-    return {
+    const out = {
       source: sanitizeTerms(String((src && src.source) || sourceFallback || '外部考官 AI 批改').trim()),
       scores,
       summary: sanitizeTerms(String((src && (src.summary || src.verdict || src.comment)) || '').trim()),
@@ -480,6 +527,10 @@
       modHint: isWriting ? 'writing' : 'speaking',
       updatedAt: getNowIso()
     };
+    if (src && typeof src.upgradedAnswer === 'string' && src.upgradedAnswer.trim()) {
+      out.upgradedAnswer = sanitizeTerms(src.upgradedAnswer.trim());
+    }
+    return mirrorExaminerScoresOnObj(out, scores, isWriting);
   }
 
   function parseExaminerFeedbackText(rawText, modHint, sourceFallback) {
@@ -508,7 +559,8 @@
       if (cc) scores.cc = cc;
       if (lr) scores.lr = lr;
       if (gra) scores.gra = gra;
-      scores.overall = ov || calcIeltsOverall({ listening: tr, reading: cc, writing: lr, speaking: gra }) || undefined;
+      const calcOv = ov || calcIeltsOverall({ listening: tr, reading: cc, writing: lr, speaking: gra });
+      if (calcOv) scores.overall = calcOv;
     } else {
       const fc = pickScore(/\bFC\b[^0-9]{0,12}(\d(?:\.5)?)/i);
       const lr = pickScore(/\bLR\b[^0-9]{0,12}(\d(?:\.5)?)/i);
@@ -519,7 +571,8 @@
       if (lr) scores.lr = lr;
       if (gra) scores.gra = gra;
       if (pr) scores.pr = pr;
-      scores.overall = ov || calcIeltsOverall({ listening: fc, reading: lr, writing: gra, speaking: pr }) || undefined;
+      const calcOv = ov || calcIeltsOverall({ listening: fc, reading: lr, writing: gra, speaking: pr });
+      if (calcOv) scores.overall = calcOv;
     }
 
     const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
@@ -552,7 +605,7 @@
     });
 
     if (!summary && improvements.length) summary = improvements[0];
-    return {
+    const out = {
       source: sanitizeTerms(String(sourceFallback || '外部文本考官评语').trim()),
       scores,
       summary: summary.slice(0, 600),
@@ -561,6 +614,72 @@
       modHint: isWriting ? 'writing' : 'speaking',
       updatedAt: getNowIso()
     };
+    return mirrorExaminerScoresOnObj(out, scores, isWriting);
+  }
+
+  function escapeMarkdownTableCell(cell) {
+    return String(cell == null ? '' : cell)
+      .replace(/\r?\n/g, ' ')
+      .replace(/\|/g, '\\|');
+  }
+
+  function splitMarkdownTableRow(line) {
+    let s = String(line || '').trim();
+    if (s.startsWith('|')) s = s.slice(1);
+    if (s.endsWith('|') && !(s.length >= 2 && s[s.length - 2] === '\\')) {
+      s = s.slice(0, -1);
+    }
+    const cells = [];
+    let cur = '';
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '\\' && s[i + 1] === '|') {
+        cur += '|';
+        i++;
+      } else if (s[i] === '|') {
+        cells.push(cur.trim());
+        cur = '';
+      } else {
+        cur += s[i];
+      }
+    }
+    cells.push(cur.trim());
+    return cells;
+  }
+
+  function normalizeVocabKind(rawKind, word) {
+    const s = String(rawKind || '').trim().toLowerCase();
+    if (s === 'p' || s === 'phrase' || /词组|短语|搭配|习语|phrase|colloc|phrv|phr\.|idm\./i.test(s)) {
+      return 'phrase';
+    }
+    if (s === 'w' || s === 'word' || /单词|词汇|word/i.test(s)) {
+      return 'word';
+    }
+    return String(word || '').trim().includes(' ') ? 'phrase' : 'word';
+  }
+
+  function normalizeVocabTier(rawTier) {
+    const m = String(rawTier || '').toUpperCase().match(/\b(T[1-4])\b/);
+    return m ? m[1] : 'T1';
+  }
+
+  function detectVocabTableColumns(headers) {
+    const map = { wIdx: -1, mIdx: -1, kIdx: -1, tIdx: -1, tipIdx: -1 };
+    (headers || []).forEach((rawH, idx) => {
+      const h = String(rawH || '').trim().toLowerCase();
+      if (!h) return;
+      if (map.kIdx < 0 && /(?:词性|类型|分类|\bkind\b|\btype\b|\bpos\b|part\s*of\s*speech)/i.test(h)) {
+        map.kIdx = idx;
+      } else if (map.tIdx < 0 && /(?:分级|分段|难度|等级|\btier\b|\blevel\b|\bband\b|\bgrade\b)/i.test(h)) {
+        map.tIdx = idx;
+      } else if (map.tipIdx < 0 && /(?:提示|考点|备注|用法|说明|避坑|例句|\btip\b|\bnote\b|\bhint\b|\busage\b|\bpoint\b|\btrap\b|\bexample\b)/i.test(h)) {
+        map.tipIdx = idx;
+      } else if (map.mIdx < 0 && /(?:中文|释义|含义|翻译|词义|意思|meaning|\bdef\b|definition|chinese|\bcn\b|\bzh\b|trans)/i.test(h)) {
+        map.mIdx = idx;
+      } else if (map.wIdx < 0 && /(?:英文|词条|单词|词组|表达|搭配|词汇|\bword\b|\bvocab\b|\bphrase\b|\bterm\b|colloc|expression|english)/i.test(h)) {
+        map.wIdx = idx;
+      }
+    });
+    return map;
   }
 
   function tryParseMarkdownTable(raw) {
@@ -577,12 +696,7 @@
     }
     if (sepIdx < 1) return null;
 
-    const splitRow = line => {
-      let s = line.trim();
-      if (s.startsWith('|')) s = s.slice(1);
-      if (s.endsWith('|')) s = s.slice(0, -1);
-      return s.split('|').map(c => sanitizeTerms(c.trim()));
-    };
+    const splitRow = line => splitMarkdownTableRow(line).map(c => sanitizeTerms(c));
     const headers = splitRow(tableLines[sepIdx - 1]);
     if (headers.length < 2) return null;
     const rows = [];
@@ -601,44 +715,100 @@
     if (firstTableLinePos > 0) {
       title = lines[firstTableLinePos - 1].replace(/^#+\s*/, '').replace(/\*\*/g, '').trim();
     }
-    const h0 = headers[0].toLowerCase();
-    const h1 = headers[1].toLowerCase();
-    const looksLikeVocab = headers.length <= 4 &&
-      /(word|vocab|phrase|term|colloc|表达|词|搭配|英文)/i.test(h0) &&
-      /(mean|def|cn|中文|释义|含义|翻译)/i.test(h1);
 
-    return { title: sanitizeTerms(title) || '导入 Markdown 表格', headers, rows, looksLikeVocab };
+    const colMap = detectVocabTableColumns(headers);
+    const hasVocabHeaders = headers.length >= 2 && headers.length <= 6 && colMap.wIdx >= 0 && colMap.mIdx >= 0 && colMap.wIdx !== colMap.mIdx;
+    let looksLikeVocab = false;
+    if (hasVocabHeaders) {
+      const englishWordRows = rows.filter(r => /[a-zA-Z]/.test(String(r[colMap.wIdx] || ''))).length;
+      looksLikeVocab = englishWordRows >= Math.ceil(rows.length * 0.5);
+    }
+
+    return { title: sanitizeTerms(title) || '导入 Markdown 表格', headers, rows, looksLikeVocab, colMap };
+  }
+
+  // RFC-4180 CSV single-line parser supporting quoted commas and escaped "" quotes
+  function parseCsvLine(line) {
+    const s = String(line || '');
+    const fields = [];
+    let field = '';
+    let inQuotes = false;
+    for (let i = 0; i < s.length; i++) {
+      const ch = s[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (s[i + 1] === '"') {
+            field += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          field += ch;
+        }
+      } else {
+        if (ch === '"' && field.trim() === '') {
+          field = '';
+          inQuotes = true;
+        } else if (ch === ',') {
+          fields.push(field.trim());
+          field = '';
+        } else {
+          field += ch;
+        }
+      }
+    }
+    fields.push(field.trim());
+    return fields;
   }
 
   function tryParseVocabLines(raw, mod) {
     const lines = String(raw || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     if (!lines.length) return [];
     const items = [];
+    let csvColMap = null;
+
     lines.forEach((line, idx) => {
-      // Skip CSV header row
-      if (idx === 0 && /^(word|term|phrase|vocab|英文|词条)\s*[,\t]/i.test(line)) return;
       let cols = null;
       if (line.includes('\t')) {
         cols = line.split('\t').map(s => s.trim());
       } else if (line.includes(',')) {
-        // Basic CSV split supporting quoted commas
-        const m = line.match(/("([^"]|"")*"|[^,]*)/g) || [];
-        cols = m.filter((_, i) => i % 2 === 0 || m[i] !== '').map(s => s.trim().replace(/^"|"$/g, '').replace(/""/g, '"'));
-        // Clean simple split fallback if regex produced empty items
-        if (cols.length < 2) cols = line.split(',').map(s => s.trim());
+        cols = parseCsvLine(line);
       } else {
         const sepMatch = line.match(/^([A-Za-z][A-Za-z0-9\s'’\/-]{1,64}?)\s*(?:—|--|–|-|:|：|\|)\s*(.+)$/);
         if (sepMatch) cols = [sepMatch[1].trim(), sepMatch[2].trim()];
       }
       if (!cols || cols.length < 2) return;
-      const w = sanitizeTerms(cols[0].replace(/^[-*•\d.)\s]+/, '').trim());
-      const m = sanitizeTerms(cols[1].trim());
-      const tip = sanitizeTerms((cols[2] || '').trim());
-      const tierRaw = String(cols[3] || 'T1').trim().toUpperCase();
-      const tier = ['T1', 'T2', 'T3', 'T4'].includes(tierRaw) ? tierRaw : 'T1';
+
+      // Detect and consume CSV/TSV header row for header-aware mapping
+      if (idx === 0) {
+        const detected = detectVocabTableColumns(cols);
+        const looksLikeHeader = (detected.wIdx >= 0 && detected.mIdx >= 0) ||
+          /^(word|term|phrase|vocab|english|英文|词条|单词)$/i.test(cols[0]);
+        if (looksLikeHeader) {
+          if (detected.wIdx >= 0 && detected.mIdx >= 0) csvColMap = detected;
+          return;
+        }
+      }
+
+      const wRaw = csvColMap ? (cols[csvColMap.wIdx] || '') : (cols[0] || '');
+      const mRaw = csvColMap ? (cols[csvColMap.mIdx] || '') : (cols[1] || '');
+      const kRaw = (csvColMap && csvColMap.kIdx >= 0) ? (cols[csvColMap.kIdx] || '') : '';
+      const tipRaw = csvColMap
+        ? (csvColMap.tipIdx >= 0 ? (cols[csvColMap.tipIdx] || '') : '')
+        : (cols[2] || '');
+      const tierRaw = csvColMap
+        ? (csvColMap.tIdx >= 0 ? (cols[csvColMap.tIdx] || 'T1') : 'T1')
+        : (cols[3] || 'T1');
+
+      const w = sanitizeTerms(wRaw.replace(/^[-*•\d.)\s]+/, '').trim());
+      const m = sanitizeTerms(mRaw.trim());
+      const tip = sanitizeTerms(tipRaw.trim());
+      const tier = normalizeVocabTier(tierRaw);
+      const k = normalizeVocabKind(kRaw, w);
       if (/^(FC|LR|GRA|PR|TR|TA|CC|Overall|Band)\s*[:：=]?\s*\d/i.test(w)) return;
       if (w && m && /[a-zA-Z]/.test(w) && !/[:：]/.test(w) && w.length <= 80) {
-        items.push({ mod, tier, w, m, k: w.includes(' ') ? 'phrase' : 'word', tip });
+        items.push({ mod, tier, w, m, k, tip });
       }
     });
     return items;
@@ -699,11 +869,26 @@
       repairs.push('映射 listeningCard.items → dictationItems');
     }
 
+    if (Array.isArray(n.diagnosis)) {
+      let fixedDiagTypes = 0;
+      n.diagnosis = n.diagnosis.map(d => {
+        if (!d || typeof d !== 'object') return d;
+        const normType = normalizeDiagnosisType(d.type);
+        if (d.type && d.type !== normType) fixedDiagTypes++;
+        return { ...d, type: normType };
+      });
+      if (fixedDiagTypes > 0) repairs.push(`规范化 ${fixedDiagTypes} 处诊断类型至 Schema 枚举`);
+    }
+
     // Extract embedded examinerFeedback if present so it populates noteMemory[id].examinerFeedback on commit
     let embeddedFeedback = null;
-    if (n.examinerFeedback && typeof n.examinerFeedback === 'object') {
-      embeddedFeedback = normalizeExaminerFeedbackObj(n.examinerFeedback, mod, n.source || 'AI 考官精批');
+    const rawEmbeddedFb = (n.examinerFeedback && typeof n.examinerFeedback === 'object')
+      ? n.examinerFeedback
+      : ((n.speakingCard && n.speakingCard.examinerFeedback && typeof n.speakingCard.examinerFeedback === 'object') ? n.speakingCard.examinerFeedback : null);
+    if (rawEmbeddedFb) {
+      embeddedFeedback = normalizeExaminerFeedbackObj(rawEmbeddedFb, mod, n.source || 'AI 考官精批');
       delete n.examinerFeedback;
+      if (n.speakingCard && n.speakingCard.examinerFeedback) delete n.speakingCard.examinerFeedback;
     }
 
     return { note: n, embeddedFeedback, repairs };
@@ -1006,17 +1191,26 @@
       });
     };
 
+    const seenBatchVocab = new Set();
     const pushVocabItem = vObj => {
       const mod = inferModuleFromObj({ module: vObj.mod }, fallbackMod);
+      const wClean = sanitizeTerms(String(vObj.w || '').trim());
+      const mClean = sanitizeTerms(String(vObj.m || '').trim());
       const clean = {
         mod,
-        tier: ['T1', 'T2', 'T3', 'T4'].includes(String(vObj.tier || vObj.t || 'T1').toUpperCase()) ? String(vObj.tier || vObj.t || 'T1').toUpperCase() : 'T1',
-        w: sanitizeTerms(String(vObj.w || '').trim()),
-        m: sanitizeTerms(String(vObj.m || '').trim()),
-        k: vObj.k || (String(vObj.w || '').includes(' ') ? 'phrase' : 'word'),
+        tier: normalizeVocabTier(vObj.tier || vObj.t || 'T1'),
+        w: wClean,
+        m: mClean,
+        k: normalizeVocabKind(vObj.k, wClean),
         tip: sanitizeTerms(String(vObj.tip || '').trim())
       };
       if (!clean.w || !clean.m) return;
+      const batchKey = `${mod}|${clean.w.toLowerCase()}`;
+      if (seenBatchVocab.has(batchKey)) {
+        globalRepairs.push(`自动合并同批次重复词条：${clean.w}`);
+        return;
+      }
+      seenBatchVocab.add(batchKey);
       const dup = findExistingPackWord(mod, clean.w, data.packs);
       items.push({
         uid: 'imp-' + (uidSeq++),
@@ -1096,7 +1290,39 @@
         mdTableInfo = mdTbl;
         const asVocab = mdModeOverride ? mdModeOverride === 'vocab' : mdTbl.looksLikeVocab;
         if (asVocab) {
-          mdTbl.rows.forEach(r => pushVocabItem({ mod: fallbackMod, w: r[0], m: r[1], tip: r[2] || '', tier: r[3] || 'T1' }));
+          const cm = mdTbl.colMap || detectVocabTableColumns(mdTbl.headers);
+          const wIdx = cm.wIdx >= 0 ? cm.wIdx : 0;
+          const mIdx = cm.mIdx >= 0 ? cm.mIdx : (wIdx === 0 ? 1 : 0);
+          const kIdx = cm.kIdx;
+          const tIdx = cm.tIdx;
+          let tipIdx = cm.tipIdx;
+          if (tipIdx < 0) {
+            for (let ci = 0; ci < mdTbl.headers.length; ci++) {
+              if (ci !== wIdx && ci !== mIdx && ci !== kIdx && ci !== tIdx) {
+                tipIdx = ci;
+                break;
+              }
+            }
+          }
+          mdTbl.rows.forEach(r => {
+            const wVal = r[wIdx] || '';
+            const mVal = r[mIdx] || '';
+            const kVal = kIdx >= 0 ? (r[kIdx] || '') : '';
+            let tVal = tIdx >= 0 ? (r[tIdx] || '') : '';
+            let tipVal = tipIdx >= 0 ? (r[tipIdx] || '') : '';
+            if (tIdx < 0 && tipVal && /^T[1-4]$/i.test(tipVal.trim())) {
+              tVal = tipVal.trim();
+              tipVal = '';
+            }
+            pushVocabItem({
+              mod: fallbackMod,
+              w: wVal,
+              m: mVal,
+              k: kVal,
+              tip: tipVal,
+              tier: tVal || 'T1'
+            });
+          });
         } else {
           pushKbItem({
             module: fallbackMod,
@@ -1109,11 +1335,22 @@
       }
     }
 
-    // Priority 3: Plain-text / Markdown Examiner Feedback (before CSV/bullets so "FC: 7.0, LR: 7.5" isn't misread)
-    const hasExplicitScores = /\b(FC|LR|GRA|PR|TR|TA|CC|Overall|Band)\s*[:：=]?\s*\d(?:\.5)?/i.test(raw);
+    // Priority 3: Plain-text / Markdown Examiner Feedback (guard bullet lists lacking >= 2 IELTS criterion scores!)
+    const criterionMatches = new Set();
+    const criterionRe = /\b(FC|LR|GRA|PR|TR|TA|CC)\s*[:：=]?\s*[1-9](?:\.5)?\b/gi;
+    let cMatch;
+    while ((cMatch = criterionRe.exec(raw)) !== null) {
+      criterionMatches.add(cMatch[1].toUpperCase());
+    }
+    const explicitCriterionCount = criterionMatches.size;
+    const hasExplicitScores = explicitCriterionCount > 0 || /\b(?:Overall|Band)\s*[:：=]\s*[1-9](?:\.5)?\b/i.test(raw);
     const bulletTipsPreview = tryParseBulletListTips(raw, fallbackMod);
-    const looksLikeFeedback = hasExplicitScores ||
-      (/考官|总评|评语|提分建议|流利度|词汇多样性|语法准确/.test(raw) && !raw.includes('\t') && !bulletTipsPreview.length);
+    const isMultiLineBulletList = bulletTipsPreview.length >= 2;
+    const looksLikeFeedback = isMultiLineBulletList
+      ? (explicitCriterionCount >= 2)
+      : (bulletTipsPreview.length === 1
+        ? (explicitCriterionCount >= 2)
+        : (hasExplicitScores || (/考官|总评|评语|提分建议|流利度|词汇多样性|语法准确/.test(raw) && !raw.includes('\t'))));
     if (!items.length && looksLikeFeedback) {
       const fb = parseExaminerFeedbackText(raw, fallbackMod);
       if (fb) {
@@ -1368,6 +1605,75 @@
     }
   }
 
+  function mergeKbCardData(existing, incoming) {
+    if (!existing || typeof existing !== 'object') return { ...incoming };
+    const merged = { ...existing };
+    const mergeTags = (a, b) => Array.from(new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])].filter(Boolean)));
+    const combinedTags = mergeTags(existing.tags, incoming.tags);
+    if (combinedTags.length) merged.tags = combinedTags;
+    if (existing.pinned || incoming.pinned) merged.pinned = true;
+    if (incoming.subtitle) merged.subtitle = incoming.subtitle;
+    if (incoming.source) merged.source = incoming.source;
+
+    if (existing.type === 'table' && incoming.type === 'table') {
+      const exHeaders = Array.isArray(existing.headers) ? existing.headers : [];
+      const incHeaders = Array.isArray(incoming.headers) ? incoming.headers : [];
+      if (exHeaders.length > 0 && exHeaders.length === incHeaders.length) {
+        const exRows = (Array.isArray(existing.rows) ? existing.rows : []).map(r => (Array.isArray(r) ? [...r] : []));
+        const rowSig = r => (Array.isArray(r) ? r : []).map(c => normalizeSimText(c)).join('\u001f');
+        const seen = new Set(exRows.map(rowSig));
+        (Array.isArray(incoming.rows) ? incoming.rows : []).forEach(r => {
+          if (!Array.isArray(r)) return;
+          const sig = rowSig(r);
+          if (sig && !seen.has(sig)) {
+            seen.add(sig);
+            exRows.push([...r]);
+          }
+        });
+        merged.rows = exRows;
+        merged.id = existing.id;
+        merged.module = existing.module;
+        return merged;
+      }
+    } else if (existing.type === 'rules' && incoming.type === 'rules') {
+      const exItems = (Array.isArray(existing.items) ? existing.items : []).map(it => (it && typeof it === 'object' ? { ...it } : it));
+      const itemSig = it => normalizeSimText((it && typeof it === 'object') ? it.text : String(it || ''));
+      const seenTxt = new Set(exItems.map(itemSig).filter(Boolean));
+      (Array.isArray(incoming.items) ? incoming.items : []).forEach(it => {
+        const sig = itemSig(it);
+        if (sig && !seenTxt.has(sig)) {
+          seenTxt.add(sig);
+          exItems.push(it && typeof it === 'object' ? { ...it } : it);
+        }
+      });
+      merged.items = exItems;
+      merged.id = existing.id;
+      merged.module = existing.module;
+      return merged;
+    }
+
+    // Fallback (e.g. type === 'note' or different column layouts): preserve existing ID & module
+    Object.keys(incoming || {}).forEach(key => {
+      if (key === 'id' || key === 'module' || key === 'tags' || key === 'pinned') return;
+      const val = incoming[key];
+      if (val !== undefined && val !== null && val !== '' && !(Array.isArray(val) && !val.length)) {
+        merged[key] = val;
+      }
+    });
+    merged.id = existing.id;
+    merged.module = existing.module;
+    return merged;
+  }
+
+  function isDeletedCustomWordEntryMatch(entry, mod, lowWord) {
+    if (!entry) return false;
+    if (typeof entry === 'string') {
+      const low = entry.trim().toLowerCase();
+      return low === `${mod}::${lowWord}` || low === `${mod}|${lowWord}`;
+    }
+    return entry.mod === mod && String(entry.w || '').trim().toLowerCase() === lowWord;
+  }
+
   function commitImportPreview() {
     if (!importPreviewState) return;
     const st = importPreviewState;
@@ -1427,9 +1733,9 @@
           lastView = 'notes';
         }
       } else if (it.kind === 'kb') {
-        const k = { ...it.data };
+        let k = { ...it.data };
         if (it.action === 'merge' && it.duplicate && it.duplicate.existing) {
-          k.id = it.duplicate.existing.id;
+          k = mergeKbCardData(it.duplicate.existing, k);
         } else if (usedKbIds.has(k.id)) {
           k.id = allocateNextKbId(k.module, usedKbIds);
         } else {
@@ -1457,10 +1763,10 @@
         }
       } else if (it.kind === 'vocab') {
         const v = it.data;
-        const low = v.w.toLowerCase();
-        localState.customWords = (localState.customWords || []).filter(cw => !(cw.mod === v.mod && String(cw.w).toLowerCase() === low));
+        const low = String(v.w || '').trim().toLowerCase();
+        localState.customWords = (localState.customWords || []).filter(cw => !(cw && cw.mod === v.mod && String(cw.w || '').trim().toLowerCase() === low));
         localState.customWords.push({ mod: v.mod, tier: v.tier, w: v.w, m: v.m, k: v.k, tip: v.tip, createdAt: today });
-        localState.deletedCustomWords = (localState.deletedCustomWords || []).filter(d => !(d.mod === v.mod && String(d.w).toLowerCase() === low));
+        localState.deletedCustomWords = (localState.deletedCustomWords || []).filter(d => !isDeletedCustomWordEntryMatch(d, v.mod, low));
         addedVocab++;
         lastMod = v.mod;
         if (!lastView) lastView = 'packs';
@@ -1480,6 +1786,17 @@
       showToast(`已安全跳过全部 ${skippedCount} 条疑似重复内容，题库未做改动`);
       closePasteModal();
       return;
+    }
+
+    if (addedVocab > 0 && lastMod && lastView === 'packs') {
+      const customPackId = `PK-${MODULE_PREFIX[lastMod] || 'W'}-CUSTOM`;
+      window._pendingCustomPackJump = { mod: lastMod, packId: customPackId };
+      if (packUiState[lastMod]) {
+        packUiState[lastMod].tier = 'all';
+        packUiState[lastMod].partId = customPackId;
+        packUiState[lastMod].partPage = 0;
+        packUiState[lastMod].manualTierLock = true;
+      }
     }
 
     baseData.meta.lastUpdated = today;
@@ -1636,7 +1953,8 @@
         summary: '按 T1–T4 生成词包 items 或 KB 对比表格。',
         scenarios: [
           { id: 'packs', label: '分级词包 JSON', extraRules: '输出 { "packs": [{ "module": "...", "tier": "T2", "items": [{ "w": "...", "m": "...", "tip": "..." }] }] }。' },
-          { id: 'kb-table', label: '知识库表格 KB', extraRules: '输出 { "knowledge": [{ "module": "...", "type": "table", "title": "...", "headers": [...], "rows": [...] }] }。' }
+          { id: 'kb-table', label: '知识库表格 KB', extraRules: '输出 { "knowledge": [{ "module": "...", "type": "table", "title": "...", "headers": [...], "rows": [...] }] }。' },
+          { id: 'md-table', label: '极简 Markdown 表格（免 JSON）', outputFormat: 'markdown-table', extraRules: '输出 5 列 Markdown 表格（| 英文 | 词性/类型 | 中文 | 分级 | 提示 |），网页导入器自动解析入库。' }
         ],
         fields: { required: ['items[].w', 'items[].m 或 headers+rows'], autoFilled: ['id', 'k(word/phrase)', 'tier'], optional: ['tip', 'f', 'src'], extensible: '也支持直接粘贴 Markdown 表格' },
         rules: '词条 w 必须为纯净英文单词或搭配，中文释义 m 简洁精准，tip 用富文本标注考点。',
@@ -1679,6 +1997,24 @@
     return FALLBACK_PROMPT_SPEC;
   }
 
+  function detectPromptScenarioMode(tpl, sc) {
+    if (!sc) return 'json';
+    const fmt = String(sc.outputFormat || '').trim().toLowerCase();
+    const id = String(sc.id || '').trim().toLowerCase();
+    const hintText = `${sc.label || ''} ${sc.extraRules || ''} ${sc.prompt || ''}`;
+
+    if (fmt === 'markdown-table' || fmt === 'md-table' || fmt === 'table' || id === 'md-table' || /免\s*JSON|markdown\s*表格/i.test(hintText)) {
+      return 'markdown-table';
+    }
+    if (fmt === 'markdown-tips' || fmt === 'markdown' || fmt === 'md-tips' || fmt === 'plain-markdown' || id === 'md-tips' || /免\s*JSON.*(?:清单|便签|列表)|纯\s*markdown\s*(?:清单|便签|列表)/i.test(hintText)) {
+      return 'markdown-tips';
+    }
+    if (fmt === 'examiner-feedback' || fmt === 'feedback-json' || fmt === 'examinerfeedback' || ((tpl.id === 'speaking' || tpl.id === 'writing') && id === 'feedback') || /仅输出\s*examinerFeedback|纯\s*examinerFeedback/i.test(hintText)) {
+      return 'examiner-feedback';
+    }
+    return 'json';
+  }
+
   function assemblePromptFromSpec(tplId, scenarioId, userInput, userAttempt) {
     const spec = getActivePromptSpec();
     const tpl = spec.templates.find(t => t.id === tplId) || spec.templates[0];
@@ -1686,9 +2022,115 @@
     const scenarios = Array.isArray(tpl.scenarios) ? tpl.scenarios : [];
     const sc = scenarios.find(s => s.id === scenarioId) || scenarios[0] || null;
     const base = spec.base || {};
+    const inp = String(userInput || '').trim();
+    const att = String(userAttempt || '').trim();
+    const fillPlaceholders = str => String(str || '')
+      .replace(/\{\{INPUT\}\}/g, inp || '（请在此填入题目 / 原文素材）')
+      .replace(/\{\{ATTEMPT\}\}/g, att || '（可选：填入你的原始作答）');
 
+    // If a scenario supplies a self-contained prompt template, render it directly without contradictory wrappers
+    if (sc && typeof sc.prompt === 'string' && sc.prompt.trim()) {
+      return fillPlaceholders(sc.prompt.trim());
+    }
+
+    const mode = detectPromptScenarioMode(tpl, sc);
     const sections = [];
-    if (base.preamble) sections.push(base.preamble.trim());
+
+    if (mode === 'markdown-table') {
+      sections.push(
+        (sc && sc.preamble) ? sc.preamble.trim() : [
+          '你是 IELTS Folio 雅思 Band 9.0 考官与词汇整理助手。',
+          '1. 仅输出 1 个标准 Markdown 表格（不要输出 JSON，不要外包 ```json 代码块，零寒暄、零外部网址）。',
+          '2. 听力模块统一用「听力 / 听力精听 / 听力填空」。',
+          '3. 按下方参考表头输出 5 列 Markdown 表格（支持 `| Word | Meaning | Kind | Tier | Tip |` 或 `| 英文 | 词性/类型 | 中文 | 分级 | 提示 |`，类型填 `word`/`phrase` 或 `单词`/`词组`，分级填 `T1`–`T4`）。',
+          '4. 「英文」「中文」保持纯文本；「提示」支持 ==高光== / ~~避坑~~ / `词块` / **加粗**，单元格内竖线请转义为 `\\|`。'
+        ].join('\n')
+      );
+      sections.push(`【当前任务】：${tpl.name}${sc ? ` · ${sc.label}` : ''}`);
+      if (sc && sc.extraRules) sections.push(`【场景专项要求】\n${sc.extraRules.trim()}`);
+      const mdSkeleton = (sc && sc.skeleton) ? sc.skeleton.trim() : [
+        '| 英文 | 词性/类型 | 中文 | 分级 | 提示 |',
+        '| --- | --- | --- | --- | --- |',
+        '| curb emissions | 词组 | 抑制排放 | T2 | 替代 ~~cut down~~，写作高频 ==impose a carbon tax== |',
+        '| ubiquitous | 单词 | 无处不在的 | T2 | 阅读同义替换 `everywhere / prevalent` |'
+      ].join('\n');
+      sections.push(`【标准 Markdown 表格参考】\n${mdSkeleton}`);
+      const mdUserBlock = (sc && sc.userBlock)
+        ? fillPlaceholders(sc.userBlock)
+        : `请按上方 5 列格式输出 Markdown 词汇表格（可直接粘贴至「智能导入」自动入库）：\n【清单 / 主题】：\n${inp || '（请在此填入词汇清单或主题）'}`;
+      sections.push(mdUserBlock.trim());
+      return sections.join('\n\n');
+    }
+
+    if (mode === 'markdown-tips') {
+      sections.push(
+        (sc && sc.preamble) ? sc.preamble.trim() : [
+          '你是 IELTS Folio 雅思 Band 9.0 考官助手。',
+          '1. 仅输出纯净的 Markdown 列表（每条以 `- ` 开头，不要输出 JSON，零寒暄、零外部网址）。',
+          '2. 听力模块统一用「听力 / 听力精听 / 听力填空」。',
+          '3. 支持 ==高光== / ~~避坑~~ / `词块` / **加粗**；考前必看项开头加 `📌 `，避坑警示项开头加 `[!] `。'
+        ].join('\n')
+      );
+      sections.push(`【当前任务】：${tpl.name}${sc ? ` · ${sc.label}` : ''}`);
+      if (sc && sc.extraRules) sections.push(`【场景专项要求】\n${sc.extraRules.trim()}`);
+      const tipsSkeleton = (sc && sc.skeleton) ? sc.skeleton.trim() : [
+        '- 📌 听到 `actually / however` 立刻划掉前值，锁定 ==转折后最终答案==',
+        '- [!] 拼写警惕 ~~accomodation~~，牢记 `accommodation` 双 c 双 m'
+      ].join('\n');
+      sections.push(`【标准 Markdown 清单参考】\n${tipsSkeleton}`);
+      const tipsUserBlock = (sc && sc.userBlock)
+        ? fillPlaceholders(sc.userBlock)
+        : `请将以下素材提炼为简洁可执行的 Markdown 技巧清单：\n【原始素材】：\n${inp || '（请在此填入课堂笔记或错题心得）'}`;
+      sections.push(tipsUserBlock.trim());
+      return sections.join('\n\n');
+    }
+
+    if (mode === 'examiner-feedback') {
+      const isWritingFb = tpl.module === 'writing' || tpl.id === 'writing';
+      sections.push(
+        (sc && sc.preamble) ? sc.preamble.trim() : [
+          '你是 IELTS Folio 雅思 Band 9.0 官方考官评分助手。',
+          '1. 仅输出 1 个纯 UTF-8 JSON 对象代码块（```json ... ```），不要套外层 `notes[]` 或 `knowledge[]` 数组，零寒暄、零尾逗号、零外部网址。',
+          '2. 富文本（==高光== / ~~避坑~~ / `词块` / **加粗**）可用于 `summary`、`strengths[]`、`improvements[]`；`upgradedAnswer` 保持纯英文文本。'
+        ].join('\n')
+      );
+      sections.push(`【当前任务】：${tpl.name}${sc ? ` · ${sc.label}` : ''}`);
+      if (sc && sc.extraRules) sections.push(`【场景专项要求】\n${sc.extraRules.trim()}`);
+      const fbSkeleton = (sc && sc.skeleton) ? sc.skeleton.trim() : (isWritingFb
+        ? JSON.stringify({
+            source: 'AI Writing Examiner (TR/CC/LR/GRA)',
+            overall: 7.0,
+            tr: 7.0,
+            cc: 7.0,
+            lr: 7.5,
+            gra: 6.5,
+            summary: '一句精准总评（支持 ==高光== / ~~避坑~~）',
+            strengths: ['保持优势 1'],
+            improvements: ['下次写作重点提分动作 1', '下次写作重点提分动作 2']
+          }, null, 2)
+        : JSON.stringify({
+            source: 'AI Speaking Examiner (FC/LR/GRA/PR)',
+            overall: 7.0,
+            fc: 7.0,
+            lr: 7.5,
+            gra: 7.0,
+            pr: 6.5,
+            summary: '一句精准总评（支持 ==高光== / ~~避坑~~）',
+            strengths: ['保持优势 1'],
+            improvements: ['下次开口重点提分动作 1', '下次开口重点提分动作 2'],
+            upgradedAnswer: 'Natural Band 8.0+ spoken version...'
+          }, null, 2));
+      sections.push(`【标准 examinerFeedback JSON 骨架参考】\n\`\`\`json\n${fbSkeleton}\n\`\`\``);
+      const fbUserBlock = (sc && sc.userBlock)
+        ? fillPlaceholders(sc.userBlock)
+        : `请按雅思四维评分标准批改并仅输出上述纯 JSON 对象：\n【题目】：\n${inp || '（请在此填入题目）'}\n\n【我的作答 / 转写】：\n${att || '（请在此填入你的作答或录音转写）'}`;
+      sections.push(fbUserBlock.trim());
+      return sections.join('\n\n');
+    }
+
+    // Default JSON mode
+    if (sc && sc.preamble) sections.push(sc.preamble.trim());
+    else if (base.preamble) sections.push(base.preamble.trim());
     else {
       const baseParts = [base.answerStyle, base.richTextRule, base.autoFillRule, base.openFieldsRule].filter(Boolean);
       if (baseParts.length) sections.push(baseParts.join('\n'));
@@ -1697,15 +2139,23 @@
     sections.push(`【当前任务】：${tpl.name}${sc ? ` · ${sc.label}` : ''}`);
     if (tpl.rules) sections.push(`【模块规则】\n${tpl.rules.trim()}`);
     if (sc && sc.extraRules) sections.push(`【场景专项要求】\n${sc.extraRules.trim()}`);
-    if (tpl.skeleton) sections.push(`【标准 JSON 骨架参考】\n\`\`\`json\n${tpl.skeleton.trim()}\n\`\`\``);
 
-    const inp = String(userInput || '').trim();
-    const att = String(userAttempt || '').trim();
-    if (tpl.userBlock) {
-      let block = tpl.userBlock
-        .replace(/\{\{INPUT\}\}/g, inp || '（请在此填入题目 / 原文素材）')
-        .replace(/\{\{ATTEMPT\}\}/g, att || '（可选：填入你的原始作答）');
-      sections.push(block.trim());
+    let chosenSkeleton = (sc && sc.skeleton) ? sc.skeleton.trim() : (tpl.skeleton ? tpl.skeleton.trim() : '');
+    if (!(sc && sc.skeleton) && tpl.id === 'vocab-pack' && sc && (sc.id === 'packs' || sc.id === 'kb-table')) {
+      try {
+        const parsedSkel = JSON.parse(chosenSkeleton);
+        if (sc.id === 'packs' && parsedSkel && parsedSkel.packs) {
+          chosenSkeleton = JSON.stringify({ packs: parsedSkel.packs });
+        } else if (sc.id === 'kb-table' && parsedSkel && parsedSkel.knowledge) {
+          chosenSkeleton = JSON.stringify({ knowledge: parsedSkel.knowledge });
+        }
+      } catch (e) {}
+    }
+    if (chosenSkeleton) sections.push(`【标准 JSON 骨架参考】\n\`\`\`json\n${chosenSkeleton}\n\`\`\``);
+
+    const userTpl = (sc && sc.userBlock) ? sc.userBlock : tpl.userBlock;
+    if (userTpl) {
+      sections.push(fillPlaceholders(userTpl).trim());
     } else if (inp) {
       sections.push(`【我的素材】\n${inp}`);
     }
@@ -1837,7 +2287,7 @@
     if (attArea) attArea.addEventListener('input', refreshPreview);
     if (btnCopy && previewArea) {
       btnCopy.addEventListener('click', () => {
-        copyTextToClipboard(previewArea.value, '已复制完整提示词！发给任意大模型后，将返回 JSON 粘贴到「智能导入」即可入库');
+        copyTextToClipboard(previewArea.value, '已复制完整提示词！发给任意大模型后，将返回结果粘贴到「智能导入」即可入库');
       });
     }
   })();
@@ -1848,12 +2298,36 @@
   const sfModal = document.getElementById('speaking-feedback-modal');
   let activeSfMod = 'speaking';
 
+  function resolveModalExaminerFeedback(data, topicId, noteObj) {
+    if (!topicId) return null;
+    const d = data || getMergedData();
+    const note = noteObj || ((d && Array.isArray(d.notes)) ? d.notes.find(n => n && n.id === topicId) : null) || null;
+    if (typeof getExaminerFeedback === 'function') {
+      const fb1 = getExaminerFeedback(d, topicId, note);
+      if (fb1) return fb1;
+      const fb2 = getExaminerFeedback(topicId, note);
+      if (fb2) return fb2;
+    }
+    const nm = (d && d.noteMemory && d.noteMemory[topicId]) || null;
+    if (nm && nm.examinerFeedback && typeof nm.examinerFeedback === 'object') return nm.examinerFeedback;
+    if (note && note.examinerFeedback && typeof note.examinerFeedback === 'object') return note.examinerFeedback;
+    if (note && note.speakingCard && note.speakingCard.examinerFeedback && typeof note.speakingCard.examinerFeedback === 'object') {
+      return note.speakingCard.examinerFeedback;
+    }
+    return null;
+  }
+
   function openSpeakingFeedbackModal(topicId, modHint) {
     if (!sfModal) return;
-    activeSfMod = modHint === 'writing' ? 'writing' : 'speaking';
     const data = getMergedData();
-    const existing = typeof getExaminerFeedback === 'function' ? getExaminerFeedback(data, topicId) : null;
-    const sc = (existing && existing.scores) || {};
+    const noteObj = (data.notes || []).find(n => n && n.id === topicId) || null;
+    const existing = resolveModalExaminerFeedback(data, topicId, noteObj);
+    const sc = readNormalizedExaminerScores(existing);
+
+    const inferredIsWriting = modHint === 'writing' ||
+      (!modHint && noteObj && noteObj.module === 'writing') ||
+      (!modHint && !noteObj && (sc.tr !== undefined || sc.ta !== undefined || sc.cc !== undefined));
+    activeSfMod = inferredIsWriting ? 'writing' : 'speaking';
 
     const titleEl = document.getElementById('sf-modal-title');
     if (titleEl) {
@@ -1864,35 +2338,57 @@
     const tidEl = document.getElementById('sf-topic-id');
     if (tidEl) tidEl.value = topicId || '';
 
-    // Update 4 score box mini-labels dynamically for Writing vs Speaking
+    // Dynamically switch #sf-label-1..4 between Speaking (FC/LR/GRA/PR) and Writing (TR/TA / CC / LR / GRA)
     const scoreLabels = activeSfMod === 'writing'
       ? ['TR/TA 任务回应', 'CC 连贯衔接', 'LR 词汇', 'GRA 语法']
       : ['FC 流利度', 'LR 词汇', 'GRA 语法', 'PR 发音'];
+    const labelIds = ['sf-label-1', 'sf-label-2', 'sf-label-3', 'sf-label-4'];
     const scoreIds = ['sf-fc', 'sf-lr', 'sf-gra', 'sf-pr'];
     const scoreVals = activeSfMod === 'writing'
-      ? [sc.tr || sc.ta || '', sc.cc || '', sc.lr || '', sc.gra || '']
-      : [sc.fc || '', sc.lr || '', sc.gra || '', sc.pr || ''];
+      ? [sc.tr !== undefined ? sc.tr : (sc.ta !== undefined ? sc.ta : ''), sc.cc !== undefined ? sc.cc : '', sc.lr !== undefined ? sc.lr : '', sc.gra !== undefined ? sc.gra : '']
+      : [sc.fc !== undefined ? sc.fc : '', sc.lr !== undefined ? sc.lr : '', sc.gra !== undefined ? sc.gra : '', sc.pr !== undefined ? sc.pr : ''];
 
     scoreIds.forEach((id, idx) => {
       const inp = document.getElementById(id);
       if (inp) {
-        inp.value = scoreVals[idx] !== undefined ? String(scoreVals[idx]) : '';
-        const lbl = inp.parentElement && inp.parentElement.querySelector('.mini-label');
-        if (lbl) lbl.textContent = scoreLabels[idx];
+        inp.value = (scoreVals[idx] !== undefined && scoreVals[idx] !== null && scoreVals[idx] !== '')
+          ? String(scoreVals[idx])
+          : '';
       }
+      const lbl = document.getElementById(labelIds[idx]) || (inp && inp.parentElement && inp.parentElement.querySelector('.mini-label'));
+      if (lbl) lbl.textContent = scoreLabels[idx];
     });
 
+    const firstScoreInp = document.getElementById('sf-fc');
+    const scoreGroupEl = firstScoreInp && firstScoreInp.closest('.form-group');
+    const scoreGroupLabel = scoreGroupEl && scoreGroupEl.querySelector('label');
+    if (scoreGroupLabel) {
+      scoreGroupLabel.textContent = activeSfMod === 'writing'
+        ? '四维评分（可选；粘贴含 TR/TA/CC/LR/GRA 的 JSON/文本可自动解析，也可仅填分数直接保存）'
+        : '四维评分（可选；粘贴含 FC/LR/GRA/PR 的 JSON/文本可自动解析，也可仅填分数直接保存）';
+    }
+
     const srcEl = document.getElementById('sf-source');
-    if (srcEl) srcEl.value = (existing && existing.source) || '';
+    if (srcEl) {
+      srcEl.value = (existing && existing.source) || '';
+      srcEl.placeholder = activeSfMod === 'writing'
+        ? '如：Gemini / ChatGPT 写作精批 / 外教批改'
+        : '如：Gemini / ChatGPT 音频批改';
+    }
     const rawEl = document.getElementById('sf-raw-input');
     if (rawEl) {
-      if (existing && (existing.summary || (existing.improvements && existing.improvements.length))) {
-        rawEl.value = JSON.stringify({
-          ...(existing.scores || {}),
+      rawEl.placeholder = activeSfMod === 'writing'
+        ? '支持粘贴 JSON：\n{ "tr": 7.0, "cc": 7.0, "lr": 7.5, "gra": 7.0, "summary": "...", "strengths": ["..."], "improvements": ["..."] }\n或直接粘贴纯文本考官评语（若已填写上方四维分数，此处也可留空直接保存）...'
+        : '支持粘贴 JSON：\n{ "fc": 7.0, "lr": 7.5, "gra": 7.0, "pr": 7.0, "summary": "...", "strengths": ["..."], "improvements": ["..."] }\n或直接粘贴纯文本考官评语（若已填写上方四维分数，此处也可留空直接保存）...';
+      if (existing && (existing.summary || (existing.improvements && existing.improvements.length) || (existing.strengths && existing.strengths.length) || existing.upgradedAnswer)) {
+        const previewObj = {
+          ...sc,
           summary: existing.summary || '',
           strengths: existing.strengths || [],
           improvements: existing.improvements || []
-        }, null, 2);
+        };
+        if (existing.upgradedAnswer) previewObj.upgradedAnswer = existing.upgradedAnswer;
+        rawEl.value = JSON.stringify(previewObj, null, 2);
       } else {
         rawEl.value = '';
       }
@@ -1918,13 +2414,7 @@
         const rawText = (document.getElementById('sf-raw-input') && document.getElementById('sf-raw-input').value || '').trim();
         const srcText = (document.getElementById('sf-source') && document.getElementById('sf-source').value || '').trim();
         if (!topicId) { showToast('未指定题号'); return; }
-        if (!rawText) { showToast('请粘贴第三方 JSON 或纯文本评语'); return; }
 
-        const parsed = parseExaminerFeedbackText(rawText, activeSfMod, srcText || '外部考官 AI 批改');
-        if (!parsed) { showToast('无法解析评语内容'); return; }
-        if (srcText) parsed.source = sanitizeTerms(srcText);
-
-        // Allow manual 4-score inputs to override if user typed them
         const readNum = id => {
           const v = (document.getElementById(id) && document.getElementById(id).value || '').trim();
           if (!v) return undefined;
@@ -1935,7 +2425,33 @@
         const s2 = readNum('sf-lr');
         const s3 = readNum('sf-gra');
         const s4 = readNum('sf-pr');
-        if (activeSfMod === 'writing') {
+        const hasAnyManualScore = [s1, s2, s3, s4].some(v => v !== undefined);
+
+        if (!rawText && !hasAnyManualScore) {
+          showToast('请至少填写四维评分，或粘贴第三方 JSON / 纯文本评语');
+          return;
+        }
+
+        let parsed = null;
+        if (rawText) {
+          parsed = parseExaminerFeedbackText(rawText, activeSfMod, srcText || '外部考官 AI 批改');
+          if (!parsed) { showToast('无法解析评语内容'); return; }
+        } else {
+          parsed = {
+            source: sanitizeTerms(srcText || (activeSfMod === 'writing' ? '写作考官四维评分' : '口语考官四维评分')),
+            scores: {},
+            summary: '',
+            strengths: [],
+            improvements: [],
+            modHint: activeSfMod,
+            updatedAt: getNowIso()
+          };
+        }
+        if (srcText) parsed.source = sanitizeTerms(srcText);
+        if (!parsed.scores || typeof parsed.scores !== 'object') parsed.scores = {};
+
+        const isWriting = activeSfMod === 'writing';
+        if (isWriting) {
           if (s1 !== undefined) parsed.scores.tr = s1;
           if (s2 !== undefined) parsed.scores.cc = s2;
           if (s3 !== undefined) parsed.scores.lr = s3;
@@ -1950,13 +2466,22 @@
           const ov = calcIeltsOverall({ listening: parsed.scores.fc, reading: parsed.scores.lr, writing: parsed.scores.gra, speaking: parsed.scores.pr });
           if (ov) parsed.scores.overall = ov;
         }
+        mirrorExaminerScoresOnObj(parsed, parsed.scores, isWriting);
 
         if (typeof saveExaminerFeedback === 'function') saveExaminerFeedback(topicId, parsed);
         else updateNoteMemory(topicId, { examinerFeedback: parsed });
 
         closeSpeakingFeedbackModal();
-        if (examState.active) renderExamShell(getMergedData());
-        else renderAll();
+        const refreshed = getMergedData();
+        if (typeof renderSidebar === 'function') renderSidebar(refreshed);
+        if (examState.active) {
+          renderExamShell(refreshed);
+        } else {
+          renderAll();
+          if (typeof refreshModuleCheckpointStrip === 'function' && MODULE_ORDER.includes(currentModule)) {
+            refreshModuleCheckpointStrip(currentModule);
+          }
+        }
         showToast(`已保存 ${topicId} 第三方考官评语参考提示卡！`);
       });
     }
@@ -1973,22 +2498,46 @@
   const diagListEl = document.getElementById('f-diagnosis-list');
   const noteFormTextIds = ['f-source', 'f-title', 'f-band', 'f-prompt', 'f-attempt', 'f-baseline', 'f-writing', 'f-tags'];
 
+  function serializeModelVersionsForEditor(arr) {
+    const list = (Array.isArray(arr) ? arr : []).map(v => String((v && v.text) || '').replace(/\r\n?/g, '\n').trim()).filter(Boolean);
+    if (!list.length) return '';
+    if (list.length === 1) return list[0];
+    return list.join('\n\n---\n\n');
+  }
+
+  function parseModelVersionsFromEditor(rawText, origCount) {
+    const norm = sanitizeTerms(String(rawText || '').replace(/\r\n?/g, '\n')).trim();
+    if (!norm) return [];
+    if (/^\s*---+\s*$/m.test(norm)) {
+      return norm.split(/^\s*---+\s*$/m).map(s => s.trim()).filter(Boolean);
+    }
+    if (/\n\s*\n/.test(norm) || origCount === 1) {
+      return [norm];
+    }
+    return norm.split('\n').map(s => s.trim()).filter(Boolean);
+  }
+
+  function syncNoteModelFieldHint() {
+    const writingEl = document.getElementById('f-writing');
+    const lbl = writingEl && writingEl.parentElement && writingEl.parentElement.querySelector('label');
+    if (lbl) lbl.textContent = 'Band 8.0+ 高分表达 / 范文（支持空行分段；多版本请用单独一行 --- 分隔）';
+  }
+
   function appendDiagEditorRow(diag) {
     if (!diagListEl) return;
     const d = diag || { type: 'vocab', label: '要点', text: '' };
+    const resolvedType = normalizeDiagnosisType(d.type);
     const row = document.createElement('div');
     row.className = 'diag-editor-row';
     const types = [
-      ['vocab', '词汇 vocab'],
       ['grammar', '语法 grammar'],
-      ['collocation', '搭配 collocation'],
-      ['logic', '逻辑 logic'],
-      ['tone', '语域 tone'],
-      ['pronunciation', '发音 pronunciation']
+      ['vocab', '词汇 / 搭配 vocab'],
+      ['register', '语域 / 逻辑 register'],
+      ['good', '亮点 / 保留 good']
     ];
     row.innerHTML = `
       <select class="form-control" data-diag-type style="padding:6px 8px;font-size:12px;">
-        ${types.map(([val, lb]) => `<option value="${val}" ${(d.type || 'vocab') === val ? 'selected' : ''}>${lb}</option>`).join('')}
+        ${types.map(([val, lb]) => `<option value="${val}" ${resolvedType === val ? 'selected' : ''}>${lb}</option>`).join('')}
       </select>
       <input type="text" class="form-control" data-diag-label value="${escapeHtml(d.label || '要点')}" placeholder="标签（如 词汇升级）" style="padding:6px 8px;font-size:12.5px;">
       <input type="text" class="form-control" data-diag-text value="${escapeHtml(d.text || '')}" placeholder="诊断详情（支持 **加粗** / \`代码\` / ==高光==）" style="padding:6px 9px;font-size:12.5px;">
@@ -2009,7 +2558,7 @@
       const text = sanitizeTerms((textEl && textEl.value || '').trim());
       if (!text) return;
       out.push({
-        type: (typeEl && typeEl.value) || 'vocab',
+        type: normalizeDiagnosisType(typeEl && typeEl.value),
         label: sanitizeTerms((labelEl && labelEl.value || '').trim()) || '要点',
         text
       });
@@ -2028,6 +2577,7 @@
 
   function openAddModal() {
     clearNoteModalFields();
+    syncNoteModelFieldHint();
     if (fModule) {
       fModule.value = MODULE_ORDER.includes(currentModule) ? currentModule : 'writing';
       fModule.disabled = false;
@@ -2040,6 +2590,7 @@
 
   function openEditNoteModal(note) {
     clearNoteModalFields();
+    syncNoteModelFieldHint();
     if (fEditId) fEditId.value = note.id;
     if (fModule) {
       fModule.value = note.module || 'writing';
@@ -2061,7 +2612,7 @@
     const modelArr = (note.module === 'speaking' && note.speakingCard && note.speakingCard.versions)
       ? note.speakingCard.versions
       : (note.writingVersions || []);
-    setV('f-writing', modelArr.map(v => v.text || '').join('\n'));
+    setV('f-writing', serializeModelVersionsForEditor(modelArr));
     if (addModal) addModal.classList.add('open');
   }
 
@@ -2093,12 +2644,16 @@
         const today = getTodayIso();
         const data = getMergedData();
         const diagnosis = readDiagEditorRows();
-        const modelLines = getV('f-writing').split('\n').map(s => s.trim()).filter(Boolean);
+        const rawWritingVal = (document.getElementById('f-writing') && document.getElementById('f-writing').value) || '';
         const tags = getV('f-tags').split(/[,，]/).map(s => s.trim()).filter(Boolean);
 
         if (editId) {
           const orig = data.notes.find(n => n.id === editId);
           if (!orig) { closeAddModal(); return; }
+          const origModelArr = (mod === 'speaking' && orig.speakingCard && Array.isArray(orig.speakingCard.versions))
+            ? orig.speakingCard.versions
+            : (Array.isArray(orig.writingVersions) ? orig.writingVersions : []);
+          const modelLines = parseModelVersionsFromEditor(rawWritingVal, origModelArr.length);
           const updated = {
             ...orig,
             source: getV('f-source') || orig.source || '自定义笔记',
@@ -2139,6 +2694,7 @@
           return;
         }
 
+        const modelLines = parseModelVersionsFromEditor(rawWritingVal, 0);
         const usedIds = new Set(data.notes.map(n => n.id));
         const id = allocateNextNoteId(mod, usedIds);
         const formattedModel = modelLines.map((text, idx) => ({ tag: `版本 ${idx + 1} · Band 8.0+`, text, note: '' }));
@@ -2175,9 +2731,28 @@
   // 9G. Quick-Add Word/Phrase Modal (⚡ 极速录词)
   // =========================================================================
   const quickWordModal = document.getElementById('quick-word-modal');
+  function syncQuickWordTierOptions(mod) {
+    const tierSel = document.getElementById('qw-tier');
+    if (!tierSel) return;
+    const existingT4 = tierSel.querySelector('option[value="T4"]');
+    if (mod === 'reading') {
+      if (!existingT4) {
+        const opt = document.createElement('option');
+        opt.value = 'T4';
+        opt.textContent = 'T4 · 阅读拓展混眼熟';
+        tierSel.appendChild(opt);
+      }
+    } else if (existingT4) {
+      if (tierSel.value === 'T4') tierSel.value = 'T1';
+      existingT4.remove();
+    }
+  }
+
   function openQuickWordModal(prefMod) {
     const modSel = document.getElementById('qw-module');
-    if (modSel) modSel.value = MODULE_ORDER.includes(prefMod) ? prefMod : (MODULE_ORDER.includes(currentModule) ? currentModule : 'listening');
+    const targetMod = MODULE_ORDER.includes(prefMod) ? prefMod : (MODULE_ORDER.includes(currentModule) ? currentModule : 'listening');
+    if (modSel) modSel.value = targetMod;
+    syncQuickWordTierOptions(targetMod);
     ['qw-word', 'qw-meaning', 'qw-tip'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.value = '';
@@ -2191,7 +2766,8 @@
 
   function saveQuickWord() {
     const mod = (document.getElementById('qw-module') && document.getElementById('qw-module').value) || 'listening';
-    const tier = (document.getElementById('qw-tier') && document.getElementById('qw-tier').value) || 'T1';
+    const rawTier = (document.getElementById('qw-tier') && document.getElementById('qw-tier').value) || 'T1';
+    const tier = (rawTier === 'T4' && mod !== 'reading') ? 'T1' : normalizeVocabTier(rawTier);
     const w = sanitizeTerms((document.getElementById('qw-word') && document.getElementById('qw-word').value || '').trim());
     const m = sanitizeTerms((document.getElementById('qw-meaning') && document.getElementById('qw-meaning').value || '').trim());
     const kindSel = (document.getElementById('qw-kind') && document.getElementById('qw-kind').value) || 'auto';
@@ -2200,25 +2776,39 @@
     if (!w || !m) { showToast('请填写英文词条与中文释义'); return; }
     const k = kindSel === 'auto' ? (w.includes(' ') ? 'phrase' : 'word') : kindSel;
     const low = w.toLowerCase();
+    const modPrefix = MODULE_PREFIX[mod] || 'W';
+    const customPackId = `PK-${modPrefix}-CUSTOM`;
 
-    localState.customWords = (localState.customWords || []).filter(cw => !(cw.mod === mod && String(cw.w).toLowerCase() === low));
+    const dataBefore = getMergedData();
+    const existingCustomPack = (dataBefore.packs || []).find(p => p && p.id === customPackId);
+    const existedInPack = Boolean(
+      existingCustomPack && Array.isArray(existingCustomPack.items) &&
+      existingCustomPack.items.some(it => it && String(it.w || '').trim().toLowerCase() === low)
+    );
+    const existedInLocal = (localState.customWords || []).some(cw => cw && cw.mod === mod && String(cw.w || '').trim().toLowerCase() === low);
+    const isUpdate = existedInPack || existedInLocal;
+
+    localState.customWords = (localState.customWords || []).filter(cw => !(cw && cw.mod === mod && String(cw.w || '').trim().toLowerCase() === low));
     localState.customWords.push({ mod, tier, w, m, k, tip, createdAt: getTodayIso() });
     // Clear tombstone if user intentionally re-adds a previously deleted custom word
-    localState.deletedCustomWords = (localState.deletedCustomWords || []).filter(d => !(d.mod === mod && String(d.w).toLowerCase() === low));
+    localState.deletedCustomWords = (localState.deletedCustomWords || []).filter(d => !isDeletedCustomWordEntryMatch(d, mod, low));
     baseData.meta.lastUpdated = getTodayIso();
     markDirty();
 
-    const customPackId = `PK-${MODULE_PREFIX[mod] || 'W'}-CUSTOM`;
+    window._pendingCustomPackJump = { mod, packId: customPackId };
     if (packUiState[mod]) {
       packUiState[mod].tier = 'all';
       packUiState[mod].partId = customPackId;
       packUiState[mod].partPage = 0;
+      packUiState[mod].manualTierLock = true;
     }
 
     closeQuickWordModal();
     if (currentModule === mod && currentView === 'packs') renderAll();
     else renderSidebar(getMergedData());
-    showToast(`已收录「${w}」到 ${customPackId} 自定义词袋`);
+    showToast(isUpdate
+      ? `已更新自定义词条：${w}（${customPackId}）`
+      : `已收录「${w}」到 ${customPackId} 自定义词袋`);
   }
 
   (function bindQuickWordModalOnce() {
@@ -2226,11 +2816,13 @@
     const btnClose = document.getElementById('btn-close-quick-word');
     const btnCancel = document.getElementById('btn-cancel-quick-word');
     const btnSave = document.getElementById('btn-save-quick-word');
+    const modSel = document.getElementById('qw-module');
     if (btnOpen) btnOpen.addEventListener('click', () => { closeMobileMenu(); openQuickWordModal(); });
     if (btnClose) btnClose.addEventListener('click', closeQuickWordModal);
     if (btnCancel) btnCancel.addEventListener('click', closeQuickWordModal);
     if (quickWordModal) quickWordModal.addEventListener('click', e => { if (e.target === quickWordModal) closeQuickWordModal(); });
     if (btnSave) btnSave.addEventListener('click', saveQuickWord);
+    if (modSel) modSel.addEventListener('change', () => syncQuickWordTierOptions(modSel.value));
     ['qw-word', 'qw-meaning', 'qw-tip'].forEach(fid => {
       const el = document.getElementById(fid);
       if (el) el.addEventListener('keydown', e => {
@@ -2259,17 +2851,34 @@
 
   function setQnTagsArray(arr) {
     const inp = document.getElementById('qn-tags');
-    if (inp) inp.value = arr.join(', ');
+    const cleanArr = qnState.activeMode === 'tip' ? (arr.length ? [arr[0]] : []) : arr;
+    if (inp) inp.value = cleanArr.join(', ');
     syncQnPresetTagActive();
   }
 
   function syncQnPresetTagActive() {
-    const curSet = new Set(getQnTagsArray());
+    const list = getQnTagsArray();
+    const curSet = qnState.activeMode === 'tip'
+      ? new Set(list.length ? [list[0]] : [])
+      : new Set(list);
     const box = document.getElementById('qn-preset-tags');
     if (!box) return;
     box.querySelectorAll('.qn-preset-chip').forEach(btn => {
       btn.classList.toggle('active', curSet.has(btn.dataset.qnTag));
     });
+  }
+
+  function updateQnTagsLabelHint() {
+    const tagsInp = document.getElementById('qn-tags');
+    const tagsGroup = tagsInp && tagsInp.closest('.form-group');
+    const lbl = tagsGroup && tagsGroup.querySelector('label[for="qn-tags"]');
+    if (qnState.activeMode === 'tip') {
+      if (lbl) lbl.textContent = '标签分类 · 便签单标签（点击切换）';
+      if (tagsInp) tagsInp.placeholder = '如：审题预判（便签单标签，点上方芯片切换或直接输入）';
+    } else {
+      if (lbl) lbl.textContent = '标签分类（点选预设标签或输入自定义标签，逗号分隔）';
+      if (tagsInp) tagsInp.placeholder = '如：审题预判, 同义替换, 考前必看';
+    }
   }
 
   function renderQnPresetTags(mod) {
@@ -2278,20 +2887,32 @@
     const pool = (typeof KB_PRESET_TAGS !== 'undefined' && KB_PRESET_TAGS && KB_PRESET_TAGS[mod])
       ? KB_PRESET_TAGS[mod]
       : (QN_FALLBACK_PRESET_TAGS[mod] || QN_FALLBACK_PRESET_TAGS.listening);
-    const curSet = new Set(getQnTagsArray());
-    box.innerHTML = pool.map(tag => `
+    const list = getQnTagsArray();
+    const curSet = qnState.activeMode === 'tip'
+      ? new Set(list.length ? [list[0]] : [])
+      : new Set(list);
+    const modeHintHtml = qnState.activeMode === 'tip'
+      ? '<span class="qn-tag-mode-hint" style="font-size:11px;color:var(--ink-faint);align-self:center;margin-right:2px;">便签单标签（点击切换）：</span>'
+      : '';
+    box.innerHTML = modeHintHtml + pool.map(tag => `
       <button type="button" class="qn-preset-chip ${curSet.has(tag) ? 'active' : ''}" data-qn-tag="${escapeHtml(tag)}"># ${escapeHtml(tag)}</button>
     `).join('');
     box.querySelectorAll('.qn-preset-chip').forEach(btn => {
       btn.addEventListener('click', () => {
         const t = btn.dataset.qnTag;
-        const list = getQnTagsArray();
-        const idx = list.indexOf(t);
-        if (idx >= 0) list.splice(idx, 1);
-        else list.push(t);
-        setQnTagsArray(list);
+        const cur = getQnTagsArray();
+        if (qnState.activeMode === 'tip') {
+          if (cur.length >= 1 && cur[0] === t) setQnTagsArray([]);
+          else setQnTagsArray([t]);
+        } else {
+          const idx = cur.indexOf(t);
+          if (idx >= 0) cur.splice(idx, 1);
+          else cur.push(t);
+          setQnTagsArray(cur);
+        }
       });
     });
+    updateQnTagsLabelHint();
   }
 
   function updateQnCardTypeHint() {
@@ -2303,7 +2924,7 @@
       if (hintEl) hintEl.textContent = '要点法则清单：每行一条规则；以 [!] 开头的行将自动渲染为避坑警示样式（tone: "muted"）。';
       if (bodyEl) bodyEl.placeholder = '每行一条要点，例如：\n听到 however / actually 立刻警惕 ==转折修正==\n[!] 避免 ~~accomodation~~ 漏写双 m';
     } else if (t === 'table') {
-      if (hintEl) hintEl.textContent = '对照表格：每行用 | 分隔列，第 1 行为表头（可写 --- 分隔行），单元格支持 ==高光== / ~~避坑~~ / `词块`。';
+      if (hintEl) hintEl.textContent = '对照表格：每行用 | 分隔列（单元格内竖线请写 \\|），第 1 行为表头（可写 --- 分隔行），支持 ==高光== / ~~避坑~~ / `词块`。';
       if (bodyEl) bodyEl.placeholder = '| 常见表达 | Band 8.0 升级 | 避坑提示 |\n| --- | --- | --- |\n| cut down | ==curb / mitigate== | 避开 ~~cut down~~ 口语 |';
     } else {
       if (hintEl) hintEl.textContent = '自由多段笔记：支持 ### 小标题、- 列表要点、> 引用、空行分段，以及 ==高光== / ~~避坑~~ / `词块` / **加粗**。';
@@ -2330,6 +2951,12 @@
     }
     if (paneTip) paneTip.style.display = m === 'tip' ? 'flex' : 'none';
     if (paneCard) paneCard.style.display = m === 'card' ? 'flex' : 'none';
+    if (m === 'tip') {
+      const cur = getQnTagsArray();
+      if (cur.length > 1) setQnTagsArray([cur[0]]);
+    }
+    const modSel = document.getElementById('qn-module');
+    renderQnPresetTags((modSel && modSel.value) || 'listening');
   }
 
   function serializeKbCardBodyForEditor(card) {
@@ -2346,11 +2973,11 @@
       const rows = Array.isArray(card.rows) ? card.rows : [];
       const lines = [];
       if (hdrs.length) {
-        lines.push('| ' + hdrs.join(' | ') + ' |');
+        lines.push('| ' + hdrs.map(escapeMarkdownTableCell).join(' | ') + ' |');
         lines.push('| ' + hdrs.map(() => '---').join(' | ') + ' |');
       }
       rows.forEach(r => {
-        if (Array.isArray(r)) lines.push('| ' + r.join(' | ') + ' |');
+        if (Array.isArray(r)) lines.push('| ' + r.map(escapeMarkdownTableCell).join(' | ') + ' |');
       });
       return lines.join('\n');
     }
@@ -2528,6 +3155,7 @@
   }
 
   function closeQuickNoteModal() {
+    qnState.promoteFrom = null;
     if (quickNoteModal) quickNoteModal.classList.remove('open');
   }
 
@@ -2623,14 +3251,8 @@
       if (!items.length) { showToast('请至少填写一条要点法则'); return; }
       baseCard.items = items;
     } else if (cardType === 'table') {
-      const splitPipe = line => {
-        let s = line.trim();
-        if (s.startsWith('|')) s = s.slice(1);
-        if (s.endsWith('|')) s = s.slice(0, -1);
-        return s.split('|').map(c => c.trim());
-      };
       const rawRows = cardBodyRaw.split(/\r?\n/).map(l => l.trim()).filter(l => l.includes('|'));
-      const parsedRows = rawRows.map(splitPipe).filter(cells => cells.length >= 2 && !cells.every(c => /^:?-{2,}:?$/.test(c)));
+      const parsedRows = rawRows.map(splitMarkdownTableRow).filter(cells => cells.length >= 2 && !cells.every(c => /^:?-{2,}:?$/.test(c)));
       if (parsedRows.length < 2) {
         showToast('表格格式至少需包含 1 行表头 + 1 行数据（使用 | 分隔列）');
         return;
@@ -2654,8 +3276,13 @@
       }
     }
 
+    const promoteFrom = qnState.promoteFrom ? { ...qnState.promoteFrom } : null;
     const saved = saveKbCard(baseCard);
-    const wasPromote = Boolean(qnState.promoteFrom);
+    let removedSourceTip = false;
+    if (saved && promoteFrom && promoteFrom.tipId && typeof deleteQuickTip === 'function') {
+      removedSourceTip = Boolean(deleteQuickTip(promoteFrom.mod || mod, promoteFrom.tipId));
+    }
+    qnState.promoteFrom = null;
     closeQuickNoteModal();
     if (examState.active && typeof refreshExamPinnedDrawer === 'function') {
       refreshExamPinnedDrawer();
@@ -2668,7 +3295,9 @@
     }
     showToast(editId
       ? `已更新知识卡片 ${saved.id}！`
-      : (wasPromote ? `已将便签升级为专题笔记卡 ${saved.id}！` : `已创建专题卡片 ${saved.id}！`));
+      : (promoteFrom
+        ? (removedSourceTip ? `已升级为专题卡片并移除原便签（${saved.id}）` : `已将便签升级为专题笔记卡 ${saved.id}！`)
+        : `已创建专题卡片 ${saved.id}！`));
   }
 
   (function bindQuickNoteModalOnce() {
@@ -2779,7 +3408,7 @@
       return;
     }
 
-    if (isTyping || anyModalIsOpen() || examState.active) return;
+    if (e.isComposing || isTyping || anyModalIsOpen() || examState.active) return;
 
     // Alt+N opens Quick Note / Tips modal anywhere (outside inputs & exam)
     if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'n') {
@@ -2804,22 +3433,56 @@
 
     if (currentModule === 'listening') {
       const st = trainerState.listening;
-      const cur = st.queue[0];
-      if (!cur) return;
+      const isRev = typeof st.reviewPos === 'number' && st.reviewPos >= 0 && st.history && st.history[st.reviewPos];
+      const cur = isRev ? st.history[st.reviewPos].item : st.queue[0];
+      if (e.key === 'ArrowLeft' && typeof goPrevListeningWord === 'function') {
+        e.preventDefault();
+        goPrevListeningWord();
+        return;
+      }
+      if (!cur) {
+        if (e.key === 'Enter' && st.sessionTotal > 0) {
+          e.preventDefault();
+          const np = (st.source === 'pack' && st.packId && typeof getNextPackForModule === 'function')
+            ? getNextPackForModule(data, 'listening', st.packId) : null;
+          if (np && typeof advanceTrainerToPack === 'function') advanceTrainerToPack(data, 'listening', np);
+          else { initListeningQueue(data); renderAll(); }
+        }
+        return;
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         if (typeof speakWord === 'function') speakWord(cur.w, { rate: st.speed });
         else speakEnglish(cur.w, st.speed);
-      } else if (e.key === 'Enter' && st.checked) {
+      } else if ((e.key === 'Enter' || e.key === 'ArrowRight') && (isRev || st.checked)) {
+        if (!isRev && Date.now() - (st._checkedAt || 0) < 260) return;
         e.preventDefault();
         advanceListeningQueue();
-      } else if (st.checked && ['1', '2', '3'].includes(e.key)) {
+      } else if ((isRev || st.checked) && ['1', '2', '3'].includes(e.key)) {
         e.preventDefault();
-        setSrsRating('listening', cur.w, cur.m, Number(e.key), false);
-        advanceListeningQueue();
+        const lv = Number(e.key);
+        if (!isRev && st.queue[0]) {
+          if (lv === 1) { st.queue[0].everWrong = true; st.queue[0].consecutiveOk = 0; st.lastOk = false; }
+          else if (lv >= 3) { st.queue[0].everWrong = false; st.queue[0].consecutiveOk = 2; st.lastOk = true; }
+        }
+        setSrsRating('listening', cur.w, cur.m, lv, false);
+        showToast(`已调整为「${lv === 3 ? '牢记进阶' : (lv === 2 ? '模糊' : '生疏')}」`);
+        renderAll();
       }
     } else if (currentModule === 'reading') {
       const st = trainerState.reading;
+      if (st.mode === 'vocab' && e.key === 'ArrowLeft' && typeof goPrevReadingVocab === 'function') {
+        e.preventDefault();
+        goPrevReadingVocab(data);
+        return;
+      }
+      if (st.mode === 'vocab' && st.roundDone) {
+        if (e.key === 'Enter' && typeof startReadingNextOrRestart === 'function') {
+          e.preventDefault();
+          startReadingNextOrRestart(data);
+        }
+        return;
+      }
       if (st.mode === 'vocab' && st.items[st.idx]) {
         const cur = st.items[st.idx];
         if (e.code === 'Space') {
@@ -2833,9 +3496,29 @@
         } else if ((st.subMode === 'mcq' && st.mcqPicked !== null) || (st.subMode === 'flash' && st.flipped)) {
           if (['1', '2', '3'].includes(e.key)) {
             e.preventDefault();
-            setSrsRating('reading', cur.w, cur.m, Number(e.key), st.subMode === 'flash');
-            advanceReadingVocab(data);
-          } else if (e.key === 'Enter') {
+            const lv = Number(e.key);
+            if (!st.history || typeof st.history !== 'object') st.history = {};
+            const alreadyRecorded = Boolean(st.history[st.idx]);
+            if (st.subMode === 'flash') {
+              if (!alreadyRecorded && typeof recordReadingRoundItem === 'function') recordReadingRoundItem(cur, lv >= 2);
+              st.history[st.idx] = { subMode: 'flash', flipped: true, ok: lv >= 2 };
+              st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
+              setSrsRating('reading', cur.w, cur.m, lv, !alreadyRecorded);
+              if (!alreadyRecorded) advanceReadingVocab(data);
+              else { showToast(`已微调为「${lv === 3 ? '秒认' : (lv === 2 ? '模糊' : '生疏')}」`); renderAll(); }
+            } else {
+              if (lv === 1) {
+                if (!Array.isArray(st.roundWrongItems)) st.roundWrongItems = [];
+                if (!st.roundWrongItems.some(it => String(it.w || '').toLowerCase() === String(cur.w || '').toLowerCase())) {
+                  st.roundWrongItems.push({ ...cur });
+                }
+              }
+              setSrsRating('reading', cur.w, cur.m, lv, false);
+              showToast(`已微调为「${lv === 3 ? '秒认' : (lv === 2 ? '模糊' : '生疏')}」`);
+              renderAll();
+            }
+          } else if (e.key === 'Enter' || e.key === 'ArrowRight') {
+            if (Date.now() - (st._checkedAt || 0) < 260) return;
             e.preventDefault();
             advanceReadingVocab(data);
           }
@@ -2848,14 +3531,29 @@
       }
     } else if (currentModule === 'writing') {
       const st = trainerState.writing;
+      if (st.mode === 'collocation' && e.key === 'ArrowLeft' && typeof goPrevWritingColloc === 'function') {
+        e.preventDefault();
+        goPrevWritingColloc();
+        return;
+      }
+      if (st.mode === 'collocation' && st.roundDone) {
+        if (e.key === 'Enter' && typeof startWritingNextOrRestart === 'function') {
+          e.preventDefault();
+          startWritingNextOrRestart(data);
+        }
+        return;
+      }
       if (st.mode === 'collocation' && st.items[st.idx] && st.checked) {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' || e.key === 'ArrowRight') {
+          if (Date.now() - (st._checkedAt || 0) < 260) return;
           e.preventDefault();
           advanceWritingColloc();
         } else if (['1', '2', '3'].includes(e.key)) {
           e.preventDefault();
-          setSrsRating('writing', st.items[st.idx].w, st.items[st.idx].m, Number(e.key), false);
-          advanceWritingColloc();
+          const lv = Number(e.key);
+          setSrsRating('writing', st.items[st.idx].w, st.items[st.idx].m, lv, false);
+          showToast(`已调整为「${lv === 3 ? '牢记进阶' : (lv === 2 ? '模糊' : '生疏')}」`);
+          renderAll();
         }
       }
     }

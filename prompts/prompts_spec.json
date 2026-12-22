@@ -5,7 +5,7 @@
     "richTextRule": "富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于:writingVersions[].note、diagnosis[].text、extensions[].val、speakingCard.{cuePoints[],versions[].note,pronunciationTips[]}、listeningCard.dictationItems[].{phoneticTip,trap}、readingAnatomy.{relations[].detail,logicSummary,steps[].text}、knowledge[].{body,rows[][],items[]}（note.body 额外支持 ### 小标题与 - 列表）、packs[].items[].tip。其余英文范文/题干/原文/blanks/idioms/packs.w,m,f,src 为纯文本。",
     "autoFillRule": "机械字段可省略/占位，导入器自动补齐顺延:id(W/S/L/R-xxx,KB-X-xx,KB-X-TIPS,PK-X-xx)、date、module、tags、rawPassage。",
     "openFieldsRule": "允许 note 附带额外安全字段(或放 extra)，入库后保留在「AI 扩展字段」抽屉。",
-    "preamble": "你是 IELTS Folio V5 雅思 Band 9.0 考官助手。\n1. 仅输出 1 个纯 UTF-8 JSON 代码块，零寒暄、零尾逗号、零网址。\n2. 听力模块统一用「听力/听力精听/听力填空」。\n3. id/date/module/tags/rawPassage 由导入器自动补齐顺延；四科随手技巧流固定 ID 为 KB-[WSLR]-TIPS。\n4. 富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于解析/提示/表格/knowledge.body/knowledge.items/packs[].items[].tip；范文与题干纯文本。\n5. 额外安全字段可放 note.extra 或自定义键，导入后自动保留。"
+    "preamble": "你是 IELTS Folio V6 雅思 Band 9.0 考官与词典编纂级助手。\n1. 仅输出 1 个纯 UTF-8 JSON 代码块，零寒暄、零尾逗号、零网址。\n2. 权威性与真实性铁律：单词/词组的词性、可数/不可数([C]/[U]/[C/U]/[U/sing.]/[pl.])、及物/不及物、固定介词与语义韵严格以《牛津高阶词典》(OALD)与《柯林斯高阶词典》(Collins COBUILD)为准；学术书面例句与范文严格对标顶级科普周刊(New Scientist)、财经管理与思想评论(The Economist / FT / HBR)、自然与医学顶级期刊(Nature / Science / The Lancet)、历史博物刊物(History Today / Smithsonian)、英澳品质大报(The Guardian / The Times / ABC)及近 10 年雅思真题高频语境——保持原创、合乎科学/经济真实常识，严禁杜撰不存在的具名报告或将正确语法误划删除线。\n3. 听力模块统一用「听力/听力精听/听力填空」。\n4. id/date/module/tags/rawPassage 由导入器自动补齐顺延；四科随手技巧流固定 ID 为 KB-[WSLR]-TIPS。\n5. 富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于解析/提示/表格/knowledge.body/knowledge.items/packs[].items[].tip/packs[].items[].usage.{pos,how,caution}；范文、例句 en/cn 与题干纯文本。\n6. 额外安全字段可放 note.extra 或自定义键，导入后自动保留。"
   },
   "templates": [
     {
@@ -38,7 +38,7 @@
         "optional": ["attempt", "verdict", "diagnosis[]", "baseline", "taskType", "minWords", "timeLimitSec", "examinerFeedback", "extensions[]", "knowledge[]"],
         "extensible": "支持 extra 或自定义安全字段，展示于「AI 扩展字段」抽屉。"
       },
-      "rules": "【写作规则】\n1. 纯书面学术语域：writingVersions 严禁口语缩写/俚语(kids/can't/a lot of)，提供 2 个 Band 8.0–8.5 版本。\n2. 错因抽屉：原句放 attempt，总评 verdict，diagnosis(type:grammar|vocab|register|good)，保底版 baseline。\n3. 整篇作文填 taskType/minWords/timeLimitSec 及四维 examinerFeedback(tr/cc/lr/gra/overall/strengths/improvements)。\n4. 可选 knowledge 附 KB-W-xx 表格(colTypes:key|normal|good|muted，列数一致)。",
+      "rules": "【写作规则】\n1. 纯书面学术语域：writingVersions 严禁口语缩写/俚语(kids/can't/a lot of)，对标 The Economist / Nature / The Lancet / FT / The Guardian 等英澳权威刊物及近 10 年雅思真题真实高频语境，提供 2 个 Band 8.0–8.5 原创版本，论据须符合真实常识、严禁编造虚假具名报告。\n2. 语法与词典校验：所有搭配、可数性、介词与避坑提示须符合牛津(OALD)/柯林斯(Collins)权威规范，严禁把语法正确的表达误划 ~~删除线~~。\n3. 错因抽屉：原句放 attempt，总评 verdict，diagnosis(type:grammar|vocab|register|good)，保底版 baseline。\n4. 整篇作文填 taskType/minWords/timeLimitSec 及四维 examinerFeedback(tr/cc/lr/gra/overall/strengths/improvements)。\n5. 可选 knowledge 附 KB-W-xx 表格(colTypes:key|normal|good|muted，列数一致)。",
       "skeleton": "{\"notes\":[{\"id\":\"W-001\",\"module\":\"writing\",\"taskType\":\"Task 2\",\"minWords\":250,\"timeLimitSec\":2400,\"title\":\"主题\",\"prompt\":\"题干\",\"attempt\":\"原文\",\"verdict\":\"总评\",\"diagnosis\":[{\"type\":\"vocab\",\"label\":\"搭配\",\"text\":\"~~错~~ -> ==优==\"}],\"baseline\":\"Band 7.0版\",\"writingVersions\":[{\"tag\":\"Band 8.0\",\"text\":\"Academic English.\",\"note\":\"要点\"}],\"examinerFeedback\":{\"overall\":6.5,\"tr\":6.5,\"cc\":6.5,\"lr\":6.5,\"gra\":6.5,\"summary\":\"总评\",\"strengths\":[\"亮点\"],\"improvements\":[\"建议\"]},\"extensions\":[{\"key\":\"搭配\",\"val\":\"==collocation==\"}]}],\"knowledge\":[]}",
       "inputLabel": "写作题目 / 中文句意",
       "inputPlaceholder": "粘贴 Task 1/2 题目或待翻译中文句...",
@@ -140,7 +140,10 @@
         {
           "id": "feedback",
           "label": "第三方考官批改 JSON（FC/LR/GRA/PR）",
-          "extraRules": "仅输出 examinerFeedback 纯对象(source,overall,fc,lr,gra,pr,summary,strengths[],improvements[],upgradedAnswer)供考场导入。"
+          "outputFormat": "examiner-feedback",
+          "extraRules": "仅输出 examinerFeedback 纯对象（无需 notes[] 外壳，含 source,overall,fc,lr,gra,pr,summary,strengths[],improvements[],upgradedAnswer）供考场或智能导入弹窗直接导入。",
+          "skeleton": "{\"source\":\"AI Examiner\",\"overall\":7.0,\"fc\":7.0,\"lr\":7.5,\"gra\":7.0,\"pr\":7.0,\"summary\":\"评语\",\"strengths\":[\"亮点\"],\"improvements\":[\"建议\"],\"upgradedAnswer\":\"Natural upgraded response.\"}",
+          "userBlock": "按雅思口语四维（FC/LR/GRA/PR）批改并仅输出纯 examinerFeedback JSON 对象：\n【题目】：\n{{INPUT}}\n【草稿/转写】：\n{{ATTEMPT}}"
         }
       ],
       "fields": {
@@ -177,16 +180,19 @@
         {
           "id": "md-table",
           "label": "极简 Markdown 表格（免 JSON）",
-          "extraRules": "输出 Markdown 表格(Word|Meaning|Kind|Tier|Tip)，网页导入器自动转换。"
+          "outputFormat": "markdown-table",
+          "extraRules": "直接输出纯 Markdown 表格（严禁输出 JSON），列头为 `| Word | Meaning | Kind | Tier | Tip |`（Kind 填 word/phrase，Tier 填 T1–T4，Tip 支持富文本），网页导入器按表头自动无偏移转换。",
+          "skeleton": "| Word | Meaning | Kind | Tier | Tip |\n| --- | --- | --- | --- | --- |\n| curb emissions | 抑制排放 | phrase | T2 | 替代 ~~cut down~~，搭配 ==impose a tax== |",
+          "userBlock": "按规范直接输出纯 Markdown 词汇表格（无需 JSON，零寒暄）：\n【清单/主题】：\n{{INPUT}}"
         }
       ],
       "fields": {
         "required": ["packs:module,tier(T1-T4),tierLabel,part,title,items[{w,m,k,t}]", "knowledge:module,title,type,headers+rows或items"],
         "autoFilled": ["packs[].id(PK-X-xx)", "knowledge[].id(KB-X-xx)", "k(按空格推断)"],
-        "optional": ["subtitle", "items[].f", "items[].src", "items[].tip(支持富文本!)", "colTypes"],
-        "extensible": "packs[].items[].tip 完全支持 ==高光==/~~避坑~~/`代码`/**加粗**，w/m/f/src 为纯文本。"
+        "optional": ["subtitle", "items[].f", "items[].src", "items[].tip(支持富文本!)", "items[].usage({pos,how,caution,examples[{tag,en,cn}]})", "colTypes"],
+        "extensible": "packs[].items[].tip 与 items[].usage.{pos,how,caution} 完全支持 ==高光==/~~避坑~~/`代码`/**加粗**；w/m/f/src/examples[].en,cn 为纯文本。"
       },
-      "rules": "【词包与知识表规则】\n1. T1(冲7.0必稳/极高频)、T2(冲7.5核心/高频)、T3(冲8.0+高阶/高阶精准)、T4(阅读拓展/拓展认知)。\n2. 切片：T1–T3 每包 20–25 条，T4 最多 40 条。\n3. `packs[].items[].tip` 支持富文本；`w/m/f/src` 纯文本。\n4. KB table：`headers`、`colTypes(key|normal|good|muted)`、`rows[]` 列数严格一致。",
+      "rules": "【词包与知识表规则】\n1. 词典权威基准：词条拼写、词性、可数性([C]/[U]/[C/U]/[U/sing.]/[pl.])、及物/不及物与固定介词严格核对《牛津高阶词典》(OALD)与《柯林斯词典》(Collins COBUILD)，区分语法对错与语域高低，严禁误标。\n2. 真实权威例句标准：若附写作 `items[].usage`（pos 常见位置 / how 如何使用 / caution 避坑 / examples[{tag,en,cn}]），例句须对标 The Economist、New Scientist、Nature、Science、The Lancet、HBR、History Today、The Guardian/FT/ABC 及近 10 年雅思真题真实高频语境；Task 1 例句须明确图表语境（如 According to the chart...），Task 2 例句须合乎真实科学/经济学常识，严禁杜撰虚假调查报告，坚持 100% 原创无版权风险。\n3. 分级与切片：T1(冲7.0必稳/极高频)、T2(冲7.5核心/高频)、T3(冲8.0+高阶/高阶精准)、T4(阅读拓展/拓展认知)；T1–T3 每包 20–25 条，T4 最多 40 条。\n4. KB table：`headers`、`colTypes(key|normal|good|muted)`、`rows[]` 列数严格一致。",
       "skeleton": "{\"packs\":[{\"id\":\"PK-W-01\",\"module\":\"writing\",\"tier\":\"T2\",\"tierLabel\":\"冲 7.5 核心提分词\",\"part\":\"Part 1\",\"title\":\"环保搭配\",\"items\":[{\"w\":\"curb emissions\",\"m\":\"抑制排放\",\"k\":\"phrase\",\"t\":\"T2\",\"f\":\"高频\",\"tip\":\"替代 ~~cut down~~，搭配 ==impose a tax==\"}]}],\"knowledge\":[{\"id\":\"KB-R-01\",\"module\":\"reading\",\"title\":\"同义替换表\",\"type\":\"table\",\"headers\":[\"词汇\",\"高频核心义\",\"语境义\",\"搭配\"],\"colTypes\":[\"key\",\"good\",\"normal\",\"muted\"],\"rows\":[[\"curb (v.)\",\"==抑制==\",\"路缘\",\"`curb demand`\"]]}]}",
       "inputLabel": "原始词汇 / 搭配 / 主题清单",
       "inputPlaceholder": "粘贴生词表、错词本或雅思主题...",
