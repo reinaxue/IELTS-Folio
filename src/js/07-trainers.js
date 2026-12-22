@@ -317,9 +317,9 @@
               <span style="font-size:12px;color:var(--ink-muted);">${escapeHtml(loopHint)}</span>
             </div>
             <div class="diff-chars">${diffMarkup}</div>
-            <div style="font-size:13.5px;">
+            <div class="listen-std-row">
               <strong>标准拼写：</strong><span class="good-chip">${escapeHtml(cur.w)}</span>
-              <span style="margin-left:10px;color:var(--ink-muted);">${escapeHtml(cur.m)}</span>
+              <span class="listen-std-meaning">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(cur.m, 'inline') : escapeHtml(cur.m)}</span>
             </div>
             ${st.lastVariantNote ? `<div style="font-size:12px;color:var(--accent-deep);">💡 ${escapeHtml(st.lastVariantNote)}</div>` : ''}
             ${cur.tip ? `<div style="font-size:12.5px;color:var(--ink-muted);">📌 记忆要点：${formatRich(cur.tip)}</div>` : ''}
@@ -352,8 +352,9 @@
             <span style="font-size:12px;color:var(--ink-faint);">字母数提示：${cur.w.replace(/\s+/g, '').length} 字母${cur.w.includes(' ') ? ` · ${cur.w.split(/\s+/).length} 词` : ''}</span>
           </div>
           ${(st.showHintCn || !supportsTTS) ? `
-            <div style="font-size:15px;font-weight:600;color:var(--ink);">
-              释义提示：${escapeHtml(cur.m)}
+            <div class="listen-hint-meaning">
+              <span class="listen-hint-label">释义提示</span>
+              ${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(cur.m, 'full') : escapeHtml(cur.m)}
             </div>
           ` : `<div style="font-size:12.5px;color:var(--ink-faint);">纯听音盲拼模式已开启（点击上方「朗读单词」听音拼写）</div>`}
 
@@ -597,15 +598,31 @@
   function buildReadingMcqChoices(items, curIdx, allFallbackItems) {
     const cur = items[curIdx];
     if (!cur) return [];
-    const pool = [...items, ...(allFallbackItems || [])].filter(it => it && it.m && it.w.toLowerCase() !== cur.w.toLowerCase() && it.m !== cur.m);
+    const curW = String(cur.w || '').toLowerCase();
+    const curK = cur.k || (curW.includes(' ') ? 'phrase' : 'word');
+    const isCleanCand = it => it && it.m && String(it.w || '').toLowerCase() !== curW && it.m !== cur.m;
+
+    // Prefer same-pack & same-kind distractors first so choice lengths/styles stay uniform
+    // and verbose KB-R note rows never pollute normal pack drills unless pack has < 4 items.
+    const samePack = (items || []).filter(isCleanCand);
+    const samePackSameKind = samePack.filter(it => (it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word')) === curK);
+    const samePackOtherKind = samePack.filter(it => (it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word')) !== curK);
+    const fallbackOnly = (allFallbackItems || []).filter(isCleanCand);
+
     const distractors = [];
     const usedM = new Set([cur.m]);
-    shuffleArray(pool).forEach(it => {
-      if (distractors.length < 3 && !usedM.has(it.m)) {
-        usedM.add(it.m);
-        distractors.push({ text: it.m, correct: false });
-      }
-    });
+    const pushFrom = list => {
+      shuffleArray(list).forEach(it => {
+        if (distractors.length < 3 && !usedM.has(it.m)) {
+          usedM.add(it.m);
+          distractors.push({ text: it.m, correct: false });
+        }
+      });
+    };
+    pushFrom(samePackSameKind);
+    if (distractors.length < 3) pushFrom(samePackOtherKind);
+    if (distractors.length < 3) pushFrom(fallbackOnly);
+
     const fallbackDistractors = ['加速城市扩张与人口迁徙', '维持生态系统的长期稳定', '缺乏足够实证支持的假设', '通过立法手段加以限制'];
     while (distractors.length < 3) {
       const fb = fallbackDistractors[distractors.length % fallbackDistractors.length];
@@ -704,31 +721,59 @@
         bodyHtml = sourceBar + `<div class="empty-state"><h3>当前词源暂无阅读词条</h3><p>切换其他词包或「阅读核心词汇表」即可开始快速识义训练。</p></div>`;
       } else {
         const isAnsweredMcq = st.subMode === 'mcq' && st.mcqPicked !== null;
+        const pickedOpt = isAnsweredMcq ? st.mcqOptions[st.mcqPicked] : null;
+        const pickedCorrect = Boolean(pickedOpt && pickedOpt.correct);
+        const srsRec = (data.srs && data.srs[srsKey('reading', cur.w)]) || null;
+        const curLv = srsRec ? (Number(srsRec.level) || 0) : (isAnsweredMcq ? (pickedCorrect ? 3 : 1) : 0);
+        const activeSrsChoice = curLv >= 3 ? 3 : (curLv === 2 ? 2 : (curLv === 1 ? 1 : 0));
+        const pctProg = st.items.length ? Math.round(((st.idx + 1) / st.items.length) * 100) : 0;
+        const fullMeaningHtml = typeof formatVocabMeaning === 'function' ? formatVocabMeaning(cur.m, 'full') : escapeHtml(cur.m);
+
         const mcqHtml = st.subMode === 'mcq' ? `
           <div class="mcq-grid">
             ${st.mcqOptions.map((opt, oi) => {
               let cls = '';
+              let keyLabel = String(oi + 1);
+              let statusBadge = '';
               if (isAnsweredMcq) {
-                if (opt.correct) cls = 'is-correct';
-                else if (oi === st.mcqPicked) cls = 'is-wrong';
+                if (opt.correct) {
+                  cls = 'is-correct';
+                  keyLabel = '✓';
+                  statusBadge = '<span class="mcq-status-tag is-ok">正确</span>';
+                } else if (oi === st.mcqPicked) {
+                  cls = 'is-wrong';
+                  keyLabel = '✗';
+                  statusBadge = '<span class="mcq-status-tag is-bad">已选</span>';
+                } else {
+                  cls = 'is-dimmed';
+                }
               }
+              const optHtml = typeof formatVocabMeaning === 'function' ? formatVocabMeaning(opt.text, 'mcq') : escapeHtml(opt.text);
               return `
                 <button type="button" class="mcq-opt ${cls}" data-r-mcq="${oi}" ${isAnsweredMcq ? 'disabled' : ''}>
-                  <span class="mcq-key">${oi + 1}</span>
-                  <span>${escapeHtml(opt.text)}</span>
+                  <span class="mcq-key">${keyLabel}</span>
+                  <span class="mcq-opt-body">${optHtml}</span>
+                  ${statusBadge}
                 </button>
               `;
             }).join('')}
           </div>
           ${isAnsweredMcq ? `
-            <div class="flashcard-answer">
-              <div style="font-size:13.5px;"><strong>完整释义：</strong>${escapeHtml(cur.m)}</div>
-              ${cur.tip ? `<div style="font-size:12.5px;color:var(--ink-muted);">📌 ${formatRich(cur.tip)}</div>` : ''}
-              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding-top:6px;">
-                <div class="srs-group">
-                  <button type="button" class="srs-btn srs-1" data-r-srs="1">1 生疏</button>
-                  <button type="button" class="srs-btn srs-2" data-r-srs="2">2 模糊</button>
-                  <button type="button" class="srs-btn srs-3" data-r-srs="3">3 秒认</button>
+            <div class="flashcard-answer ${pickedCorrect ? 'is-ok' : 'is-bad'}">
+              <div class="fa-result-head">
+                <span class="fa-verdict-pill ${pickedCorrect ? 'is-ok' : 'is-bad'}">${pickedCorrect ? '✓ 秒选正确' : '✗ 选错了 · 已加入生疏队列'}</span>
+                <span class="fa-auto-srs">${pickedCorrect ? '已记为「秒认」，下方可手动微调记忆等级' : '请对照下方完整释义与定位提示快速强化'}</span>
+              </div>
+              <div class="fa-meaning-block">
+                <div class="fa-section-label">完整释义</div>
+                <div class="fa-meaning-val">${fullMeaningHtml}</div>
+              </div>
+              ${cur.tip ? `<div class="fa-tip-box"><span class="fa-tip-icon">📌</span><span>${formatRich(cur.tip)}</span></div>` : ''}
+              <div class="fa-foot-row">
+                <div class="srs-group srs-group-crisp">
+                  <button type="button" class="srs-btn srs-1 ${activeSrsChoice === 1 ? 'active' : ''}" data-r-srs="1">1 生疏</button>
+                  <button type="button" class="srs-btn srs-2 ${activeSrsChoice === 2 ? 'active' : ''}" data-r-srs="2">2 模糊</button>
+                  <button type="button" class="srs-btn srs-3 ${activeSrsChoice === 3 ? 'active' : ''}" data-r-srs="3">3 秒认</button>
                 </div>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-read-next">下一词 (Enter) →</button>
               </div>
@@ -736,18 +781,21 @@
           ` : ''}
         ` : `
           ${!st.flipped ? `
-            <div style="text-align:center;padding:18px 0;">
+            <div style="text-align:center;padding:22px 0;">
               <button type="button" class="btn btn-primary" id="btn-read-flip">翻开释义（Space）</button>
             </div>
           ` : `
-            <div class="flashcard-answer">
-              <div style="font-size:15px;font-weight:600;color:var(--ink);">${escapeHtml(cur.m)}</div>
-              ${cur.tip ? `<div style="font-size:12.5px;color:var(--ink-muted);">📌 ${formatRich(cur.tip)}</div>` : ''}
-              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding-top:8px;">
-                <div class="srs-group">
-                  <button type="button" class="srs-btn srs-1" data-r-srs="1">1 生疏 (0天)</button>
-                  <button type="button" class="srs-btn srs-2" data-r-srs="2">2 模糊 (2天)</button>
-                  <button type="button" class="srs-btn srs-3" data-r-srs="3">3 秒认 (进阶)</button>
+            <div class="flashcard-answer is-ok">
+              <div class="fa-meaning-block">
+                <div class="fa-section-label">完整释义</div>
+                <div class="fa-meaning-val">${fullMeaningHtml}</div>
+              </div>
+              ${cur.tip ? `<div class="fa-tip-box"><span class="fa-tip-icon">📌</span><span>${formatRich(cur.tip)}</span></div>` : ''}
+              <div class="fa-foot-row">
+                <div class="srs-group srs-group-crisp">
+                  <button type="button" class="srs-btn srs-1 ${activeSrsChoice === 1 ? 'active' : ''}" data-r-srs="1">1 生疏 (0天)</button>
+                  <button type="button" class="srs-btn srs-2 ${activeSrsChoice === 2 ? 'active' : ''}" data-r-srs="2">2 模糊 (2天)</button>
+                  <button type="button" class="srs-btn srs-3 ${activeSrsChoice === 3 ? 'active' : ''}" data-r-srs="3">3 秒认 (进阶)</button>
                 </div>
                 <button type="button" class="btn btn-sm" id="btn-read-next">跳过 →</button>
               </div>
@@ -756,15 +804,20 @@
         `;
 
         bodyHtml = sourceBar + `
-          <div class="trainer-stage">
-            <div class="trainer-meta-row">
-              <span>进度 ${st.idx + 1} / ${st.items.length}</span>
-              <span>${cur.t ? (TIER_META[cur.t] ? TIER_META[cur.t].short : cur.t) : '阅读核心词'} · 仅考快速识义，不考默写</span>
+          <div class="trainer-stage reading-vocab-stage">
+            <div class="rv-progress-wrap">
+              <div class="trainer-meta-row">
+                <span>进度 <strong>${st.idx + 1}</strong> / ${st.items.length}</span>
+                <span>${cur.t ? (TIER_META[cur.t] ? TIER_META[cur.t].short : cur.t) : '阅读核心词'} · 仅考快速识义，不考默写</span>
+              </div>
+              <div class="rv-progress-track"><div class="rv-progress-fill" style="width:${pctProg}%"></div></div>
             </div>
-            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div class="rv-word-hero">
               <div class="trainer-hero-word">${escapeHtml(cur.w)}</div>
-              ${supportsTTS ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(cur.w)}">🔊 发音</button>` : ''}
-              <span class="kind-pill ${cur.k === 'phrase' ? 'k-phrase' : ''}">${cur.k === 'phrase' ? '词组' : '单词'}</span>
+              <div class="rv-word-pills">
+                ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(cur.w)}">🔊 发音</button>` : ''}
+                <span class="kind-pill ${cur.k === 'phrase' ? 'k-phrase' : ''}">${cur.k === 'phrase' ? '词组' : '单词'}</span>
+              </div>
             </div>
             ${mcqHtml}
           </div>

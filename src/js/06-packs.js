@@ -138,7 +138,7 @@
             ${metaParts.length ? `<div class="pack-sub-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
           </div>
           <div class="pack-meaning-cell">
-            <span class="pack-meaning-text ${hideMeaning ? 'is-masked' : ''}" data-peek-meaning="1">${escapeHtml(it.m)}</span>
+            <span class="pack-meaning-text ${hideMeaning ? 'is-masked' : ''}" data-peek-meaning="1">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(it.m, 'full') : escapeHtml(it.m)}</span>
             ${it.tip ? `<div class="pack-tip-inline">💡 ${formatRich(it.tip)}</div>` : ''}
           </div>
           <div class="srs-group">

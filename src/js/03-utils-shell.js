@@ -111,6 +111,115 @@
     return `<div class="kb-tip-multiline"><span class="kb-tip-ml-icon">${prefix}</span><div class="kb-tip-ml-body">${formatNoteBody(raw)}</div></div>`;
   }
 
+  // =========================================================================
+  // Structured Vocabulary Meaning Parser & Crisp Scannable Renderer
+  // Turns raw dictionary blobs like "phrv.提到,谈及;phrv.指的是;usage.xxx" into
+  // grouped POS pills + clean Chinese senses with zero visual blur.
+  // =========================================================================
+  const VOCAB_POS_RE = /^(?:(?:vi|vt|v|n|adj|adv|prep|conj|pron|int|num|art|phr|phrv|idm|usage|collocation|vlink|pref|suff)\.\s*)+/i;
+
+  function normalizeVocabPosTag(rawTag) {
+    const tokens = (String(rawTag || '').toLowerCase().match(/[a-z]+\./g) || []);
+    if (!tokens.length) return { label: '', cls: '' };
+    const uniq = [];
+    tokens.forEach(t => {
+      let norm = t;
+      if (t === 'vt.' || t === 'vi.' || t === 'vlink.') norm = 'v.';
+      else if (t === 'phrv.' || t === 'phr.' || t === 'usage.' || t === 'collocation.') norm = '短语';
+      else if (t === 'idm.') norm = '习语';
+      if (!uniq.includes(norm)) uniq.push(norm);
+    });
+    const label = uniq.join('/');
+    const first = uniq[0];
+    let cls = 'pos-other';
+    if (first === 'v.') cls = 'pos-v';
+    else if (first === 'n.') cls = 'pos-n';
+    else if (first === 'adj.') cls = 'pos-adj';
+    else if (first === 'adv.') cls = 'pos-adv';
+    else if (first === '短语' || first === '习语') cls = 'pos-phr';
+    return { label, cls };
+  }
+
+  function cleanVocabSenseText(seg, compactMode) {
+    let s = String(seg || '').trim();
+    if (!s) return '';
+    if (compactMode) {
+      // Strip verbose explanatory parenthetical notes containing meta hints or English examples
+      // so 4-choice options stay uniform, scannable, and never leak English answers.
+      s = s.replace(/[（(][^）)]*(?:高频|同义替换|例[:：]|常复数|常考|写作|阅读|听力|口语|专词|替代|[A-Za-z]{4,})[^）)]*[）)]/g, '').trim();
+    }
+    // Tidy cramped dictionary commas/spaces between Chinese meanings
+    s = s.replace(/\s*[,，]\s*/g, '、');
+    s = s.replace(/\s{2,}/g, ' ').replace(/^[、；;，,\s]+|[、；;，,\s]+$/g, '').trim();
+    return s;
+  }
+
+  function parseVocabMeaning(raw, compactMode) {
+    const src = String(raw == null ? '' : raw).trim();
+    if (!src) return [];
+    const parts = src.split(/[;；]+/).map(p => p.trim()).filter(Boolean);
+    const groups = [];
+    const groupByLabel = new Map();
+    let lastPos = { label: '', cls: '' };
+
+    parts.forEach(part => {
+      let rest = part;
+      let pos = lastPos;
+      const m = part.match(VOCAB_POS_RE);
+      if (m) {
+        pos = normalizeVocabPosTag(m[0]);
+        lastPos = pos;
+        rest = part.slice(m[0].length).trim();
+      }
+      const cleaned = cleanVocabSenseText(rest, compactMode);
+      if (!cleaned) return;
+      const key = pos.label || '_plain';
+      if (groupByLabel.has(key)) {
+        const g = groupByLabel.get(key);
+        if (!g.senses.includes(cleaned)) g.senses.push(cleaned);
+      } else {
+        const g = { label: pos.label, cls: pos.cls, senses: [cleaned] };
+        groupByLabel.set(key, g);
+        groups.push(g);
+      }
+    });
+    if (!groups.length && src) {
+      const fallback = cleanVocabSenseText(src.replace(VOCAB_POS_RE, ''), compactMode) || src;
+      groups.push({ label: '', cls: '', senses: [fallback] });
+    }
+    return groups;
+  }
+
+  function formatVocabMeaning(raw, mode) {
+    const isMcq = mode === 'mcq';
+    const isInline = mode === 'inline';
+    const groups = parseVocabMeaning(raw, isMcq);
+    if (!groups.length) return escapeHtml(String(raw || ''));
+
+    if (isMcq) {
+      const visibleGroups = groups.slice(0, 2);
+      const hasMoreGroups = groups.length > 2;
+      const rows = visibleGroups.map((g, gi) => {
+        const maxSenses = visibleGroups.length === 1 ? 3 : 2;
+        let joined = g.senses.slice(0, maxSenses).join('；');
+        const truncated = g.senses.length > maxSenses || (gi === visibleGroups.length - 1 && hasMoreGroups);
+        if (joined.length > 34) {
+          joined = joined.slice(0, 33).replace(/[、；，\s]+$/, '') + '…';
+        } else if (truncated) {
+          joined += '…';
+        }
+        return `<span class="vm-row">${g.label ? `<span class="vm-pos ${g.cls}">${escapeHtml(g.label)}</span>` : ''}<span class="vm-def">${escapeHtml(joined)}</span></span>`;
+      }).join('');
+      return `<span class="vm-list vm-mcq">${rows}</span>`;
+    }
+
+    const rows = groups.map(g => {
+      const defHtml = g.senses.map(s => escapeHtml(s)).join('<span class="vm-sep">；</span>');
+      return `<span class="vm-row">${g.label ? `<span class="vm-pos ${g.cls}">${escapeHtml(g.label)}</span>` : ''}<span class="vm-def">${defHtml}</span></span>`;
+    }).join('');
+    return `<span class="vm-list ${isInline ? 'vm-inline' : 'vm-full'}">${rows}</span>`;
+  }
+
   function shuffleArray(arr) {
     const copy = [...arr];
     for (let i = copy.length - 1; i > 0; i--) {
