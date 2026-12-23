@@ -255,6 +255,10 @@
           : '词库超前免新词 · 释放时长转向模考/精析';
       } else if (cp.todayCompleted) {
         clPaceNote = '✓ 今日节奏已达标';
+      } else if (cp.mandatoryNew > 0 && cp.newTouchedToday >= cp.mandatoryNew && cp.dueMod > 0) {
+        clPaceNote = `新词已达标 · 仅差 ${cp.dueMod} 词到期复习即完成本科`;
+      } else if (cp.isAheadWaived && cp.dueMod > 0) {
+        clPaceNote = `新词已超前豁免 · 清零 ${cp.dueMod} 词到期复习即可打卡`;
       } else if (!cp.hasExamDate) {
         clPaceNote = cp.totalStageParts ? `已触达 ${cp.touchedPct}%` : '按建议稳步推进';
       } else if (!cp.isScopeExtendedTier && !cp.isManualOverride && cp.stageIdx > 0 && !cp.isSprint && cp.stageIdx > calStageIdx) {
@@ -346,6 +350,11 @@
         (!cp.todayCompleted && (cp.isAheadCovered || (cp.activeStageConquered && cp.dueMod === 0))) ? 'is-ahead-covered' : '',
         (!cp.todayCompleted && !cp.isAheadCovered && (cp.paceStatus === 'behind' || cp.paceStatus === 'sprint_t1_choice')) ? 'is-behind' : ''
       ].filter(Boolean).join(' ');
+      const newAlreadyMet = cp.mandatoryNew === 0 || cp.newTouchedToday >= cp.mandatoryNew;
+      const prioritizeDueCta = Boolean(cp.dueMod > 0 && (newAlreadyMet || cp.isPass2Consolidation));
+      const dueCtaHtml = cp.dueMod > 0
+        ? `<button type="button" class="btn ${prioritizeDueCta ? 'btn-primary' : 'btn-accent-soft'} btn-sm" data-cp-jump-due="${m}" title="直接进入本科到期/生疏词复习队列，清零后即可完成本科打卡">🔁 ${prioritizeDueCta ? `清零 ${cp.dueMod} 词复习` : `复 ${cp.dueMod} 词`}</button>`
+        : '';
       const trainBtnLabel = cp.activePartLabel ? `▶ 直达本组训练` : `▶ 专项训练`;
 
       return `
@@ -371,7 +380,8 @@
             </div>
             <div class="cl-actions">
               ${expandBtnHtml}
-              <button type="button" class="btn btn-primary btn-sm" data-cp-jump-train="${m}">${trainBtnLabel}</button>
+              ${dueCtaHtml}
+              <button type="button" class="btn ${prioritizeDueCta ? '' : 'btn-primary '}btn-sm" data-cp-jump-train="${m}">${trainBtnLabel}</button>
               <button type="button" class="btn btn-sm" data-cp-jump-exam="${m}">🎓 进考场</button>
             </div>
           </div>
@@ -976,6 +986,38 @@
         }
         renderAll();
         showToast('已确认保持冲刺全真模考模式（专注错词清零 + 计时模考）');
+      });
+    });
+
+    container.querySelectorAll('[data-cp-jump-due]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mod = btn.dataset.cpJumpDue;
+        const freshData = getMergedData();
+        if (mod === 'listening' && typeof trainerState !== 'undefined' && trainerState.listening) {
+          trainerState.listening.source = 'due';
+          trainerState.listening.manualSourceLock = true;
+          if (typeof initListeningQueue === 'function') initListeningQueue(freshData);
+          navigateTo('listening', 'train');
+          showToast('已进入听力待复习队列，清零后自动完成本科打卡！');
+        } else if (mod === 'reading' && typeof trainerState !== 'undefined' && trainerState.reading) {
+          trainerState.reading.mode = 'vocab';
+          trainerState.reading.source = 'due';
+          trainerState.reading.manualSourceLock = true;
+          if (typeof initReadingVocab === 'function') initReadingVocab(freshData);
+          navigateTo('reading', 'train');
+          showToast('已进入阅读待复习队列，清零后自动完成本科打卡！');
+        } else if (mod === 'writing' && typeof trainerState !== 'undefined' && trainerState.writing) {
+          trainerState.writing.mode = 'collocation';
+          trainerState.writing.source = 'due';
+          trainerState.writing.manualSourceLock = true;
+          if (typeof initWritingCollocations === 'function') initWritingCollocations(freshData);
+          navigateTo('writing', 'train');
+          showToast('已进入写作待复习队列，清零后自动完成本科打卡！');
+        } else {
+          const srsEl = document.querySelector('[data-focus-srs]');
+          if (srsEl) srsEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          else jumpToModuleCheckpoint(mod, 'train');
+        }
       });
     });
 

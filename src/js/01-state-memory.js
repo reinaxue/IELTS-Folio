@@ -1193,11 +1193,35 @@
 
     const mergedMeta = mergeBakedAndLocalState(baseData.meta, localState);
     if (!localState.dailyLog) localState.dailyLog = { ...mergedMeta.dailyLog };
-    const curLog = normalizeDailyLogEntry(mergedMeta.dailyLog[today] || localState.dailyLog[today]);
+    const rawPreToday = mergedMeta.dailyLog[today] || localState.dailyLog[today] || null;
+    const hadGranularBefore = Boolean(
+      rawPreToday && (
+        rawPreToday.byModNew !== undefined ||
+        rawPreToday.byModReview !== undefined ||
+        rawPreToday.byModExam !== undefined ||
+        rawPreToday.byModNote !== undefined
+      )
+    );
+    const curLog = normalizeDailyLogEntry(rawPreToday);
     if (!curLog.byModNew) curLog.byModNew = normalizeModCountMap(curLog.byModNew);
     if (!curLog.byModReview) curLog.byModReview = normalizeModCountMap(curLog.byModReview);
     if (!curLog.byModExam) curLog.byModExam = normalizeModCountMap(curLog.byModExam);
     if (!curLog.byModNote) curLog.byModNote = normalizeModCountMap(curLog.byModNote);
+    if (!hadGranularBefore && curLog.byMod) {
+      // Lossless mid-day upgrade migration: preserve legacy same-day vocab progress across all modules
+      const srsTodayCounts = { writing: 0, speaking: 0, listening: 0, reading: 0 };
+      const allSrs = (mergedBefore && mergedBefore.srs) || {};
+      Object.keys(allSrs).forEach(k => {
+        const rec = allSrs[k];
+        if (rec && rec.updated === today && srsTodayCounts[rec.mod] !== undefined) srsTodayCounts[rec.mod]++;
+      });
+      MODULE_ORDER.forEach(mm => {
+        const leg = Number(curLog.byMod[mm]) || 0;
+        if (leg > 0 && (Number(curLog.byModNew[mm]) || 0) === 0 && srsTodayCounts[mm] > 0) {
+          curLog.byModNew[mm] = Math.min(leg, srsTodayCounts[mm]);
+        }
+      });
+    }
     if (!curLog.startTargets && frozenTargets) {
       curLog.startTargets = frozenTargets;
     }

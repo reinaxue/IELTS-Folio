@@ -464,12 +464,28 @@
 
   function captureBaselineTouched(data) {
     const d = data || (typeof getMergedData === 'function' ? getMergedData() : { packs: [], srs: {} });
+    const today = getTodayIso();
+    const srsMap = d.srs || {};
     const out = {};
     MODULE_ORDER.forEach(m => {
       const modObj = {};
       TIER_ORDER.forEach(t => {
-        const st = getTierItemStats(d, t, m);
-        if (st.touchedItems > 0) modObj[t] = st.touchedItems;
+        // Only anchor words learned BEFORE today so saving/adjusting a plan mid-day never swallows today's work!
+        let priorTouched = 0;
+        const seen = new Set();
+        (d.packs || []).forEach(pk => {
+          if (pk.module !== m || String(pk.tier || 'T1').toUpperCase() !== t) return;
+          (pk.items || []).forEach(it => {
+            const wKey = String(it.w || '').trim().toLowerCase();
+            if (!wKey || seen.has(wKey)) return;
+            seen.add(wKey);
+            const rec = srsMap[srsKey(m, it.w)];
+            if (rec && (Number(rec.level) || 0) >= 1 && rec.updated !== today) {
+              priorTouched++;
+            }
+          });
+        });
+        if (priorTouched > 0) modObj[t] = priorTouched;
       });
       if (Object.keys(modObj).length) out[m] = modObj;
     });
@@ -1183,6 +1199,13 @@
     });
 
     const dueReviewCount = dueInScopeCount + dueOutOfScopeCount;
+    const srsUpdatedTodayByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
+    Object.keys(srsMap).forEach(k => {
+      const rec = srsMap[k];
+      if (rec && rec.updated === today && srsUpdatedTodayByMod[rec.mod] !== undefined) {
+        srsUpdatedTodayByMod[rec.mod]++;
+      }
+    });
     const totalScopeItems = scopeMap.size;
     const masteredSet = d.masteredSet instanceof Set ? d.masteredSet : new Set(Array.isArray(d.meta && d.meta.masteredIds) ? d.meta.masteredIds : []);
     const pendingNotesByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
@@ -1355,9 +1378,16 @@
           rawTodayRec.byModNote !== undefined
         )
       );
-      const effectiveNewToday = hasGranularSchema ? newTouchedToday : legacyModDone;
+      const modGranularSum = newTouchedToday + reviewedToday + examDoneToday + noteDoneToday;
+      const srsUpdToday = srsUpdatedTodayByMod[m] || 0;
+      const recoveredLegacyModNew = (hasGranularSchema && modGranularSum === 0 && legacyModDone > 0 && srsUpdToday > 0)
+        ? Math.min(legacyModDone, srsUpdToday)
+        : 0;
+      const effectiveNewToday = hasGranularSchema
+        ? (modGranularSum > 0 ? newTouchedToday : recoveredLegacyModNew)
+        : legacyModDone;
       const effectiveReviewToday = hasGranularSchema ? reviewedToday : 0;
-      const effectiveVocabToday = hasGranularSchema ? (newTouchedToday + reviewedToday) : legacyModDone;
+      const effectiveVocabToday = hasGranularSchema ? (effectiveNewToday + reviewedToday) : legacyModDone;
 
       const dueMod = dueByMod[m] || 0;
       const reviewStillDue = Math.min(effectiveReviewToday, stillDueReviewedTodayByMod[m] || 0);
@@ -1368,8 +1398,12 @@
       const actualTouchedAtStartOfDay = Math.max(0, actualTouched - effectiveNewToday);
 
       // Baseline-anchored expected progress (A1 mid-prep examDate reschedule guard)
+      // Self-heal Day-1 baseline if saved mid-day after studying today (never swallow today's newly learned words!)
       const rawBaseline = getBaselineTouchedForModTier(plan, m, activeTier);
-      const effBaseline = Math.min(totalStageItems, Math.max(0, rawBaseline));
+      const selfHealedBaseline = (plan.planStartDate === today && rawBaseline > actualTouchedAtStartOfDay)
+        ? actualTouchedAtStartOfDay
+        : rawBaseline;
+      const effBaseline = Math.min(totalStageItems, Math.max(0, selfHealedBaseline));
       const remFromBaseline = Math.max(0, totalStageItems - effBaseline);
 
       let expectedByYesterday = effBaseline;

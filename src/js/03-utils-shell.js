@@ -2061,7 +2061,10 @@
         u.voice = voice;
         if (voice.lang) u.lang = voice.lang;
       }
-      if (typeof o.onEnd === 'function') u.onend = o.onEnd;
+      if (typeof o.onEnd === 'function') {
+        u.onend = o.onEnd;
+        u.onerror = o.onEnd;
+      }
       window.speechSynthesis.speak(u);
       return { ok: true, source: 'tts', voiceName: voice ? voice.name : '', localService: Boolean(voice && voice.localService) };
     } catch (e) {
@@ -2198,6 +2201,10 @@
 
   // 4-Module Targeted Trainer State
   const supportsMic = typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined';
+  const savedTimerModes = (savedUi && savedUi.trainerTimerMode && typeof savedUi.trainerTimerMode === 'object')
+    ? savedUi.trainerTimerMode
+    : {};
+  const initTimerMode = m => (['off', 'standard', 'sprint'].includes(savedTimerModes[m]) ? savedTimerModes[m] : 'standard');
   const trainerState = {
     listening: {
       source: 'starter60',
@@ -2211,6 +2218,11 @@
       lastInput: '',
       lastOk: false,
       lastVariantNote: '',
+      lastTiming: null,
+      timerMode: initTimerMode('listening'),
+      roundTimeSum: 0,
+      roundTimeCount: 0,
+      roundTimedOut: 0,
       sessionRight: 0,
       sessionTotal: 0,
       history: [],
@@ -2229,6 +2241,11 @@
       mcqOptions: [],
       mcqPicked: null,
       flipped: false,
+      lastTiming: null,
+      timerMode: initTimerMode('reading'),
+      roundTimeSum: 0,
+      roundTimeCount: 0,
+      roundTimedOut: 0,
       history: {},
       maxReachedIdx: 0,
       previewOpen: false,
@@ -2244,8 +2261,10 @@
       matchErrors: 0,
       matchResetTimer: null,
       matchRoundToken: 0,
+      matchTiming: null,
       blindIdx: 0,
-      blindRevealed: false
+      blindRevealed: false,
+      blindTiming: null
     },
     writing: {
       mode: 'collocation',
@@ -2257,6 +2276,11 @@
       lastInput: '',
       lastOk: false,
       lastGrammarNote: '',
+      lastTiming: null,
+      timerMode: initTimerMode('writing'),
+      roundTimeSum: 0,
+      roundTimeCount: 0,
+      roundTimedOut: 0,
       synonymHit: null,
       showHint: false,
       hintLevel: 0,
@@ -2270,7 +2294,8 @@
       transIdx: 0,
       transDraft: '',
       transRevealed: false,
-      transShowHint: false
+      transShowHint: false,
+      transTiming: null
     },
     speaking: {
       cardIdx: 0,
@@ -2843,6 +2868,7 @@
       clearTimeout(trainerState.reading.matchResetTimer);
       trainerState.reading.matchResetTimer = null;
     }
+    if (typeof stopDrillTimer === 'function') stopDrillTimer();
     if (examState.active && !(opts && opts.keepExam)) {
       stopExamTimer();
       examState.active = false;

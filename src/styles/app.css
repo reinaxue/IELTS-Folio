@@ -2146,19 +2146,19 @@ textarea.code-area { font-family: var(--font-mono); font-size: 12.5px; min-heigh
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  padding: 22px 26px;
+  padding: 16px 22px;
   box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
 }
 .trainer-top-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px 14px;
-  padding-bottom: 14px;
+  gap: 8px 14px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
 }
 .trainer-mode-tabs {
@@ -2194,8 +2194,8 @@ textarea.code-area { font-family: var(--font-mono); font-size: 12.5px; min-heigh
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
-  padding: 11px 14px;
+  gap: 6px 8px;
+  padding: 8px 12px;
   border-radius: var(--radius-sm);
   background: var(--subtle);
   border: 1px solid var(--line-soft);
@@ -2205,10 +2205,10 @@ textarea.code-area { font-family: var(--font-mono); font-size: 12.5px; min-heigh
   background: var(--canvas);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
-  padding: 22px 22px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 12px;
 }
 .trainer-meta-row {
   display: flex;
@@ -2310,13 +2310,13 @@ textarea.code-area { font-family: var(--font-mono); font-size: 12.5px; min-heigh
 .spell-input.is-bad { border-color: var(--clay); background: var(--clay-bg); color: var(--clay); }
 
 .diff-box {
-  padding: 14px 16px;
+  padding: 12px 15px;
   border-radius: var(--radius-sm);
   background: var(--paper);
   border: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 7px;
 }
 .diff-box.is-ok { border-left: 3.5px solid var(--accent); background: var(--accent-bg); }
 .diff-box.is-bad { border-left: 3.5px solid var(--clay); background: var(--clay-bg); }

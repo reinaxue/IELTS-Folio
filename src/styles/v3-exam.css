@@ -3133,8 +3133,8 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 .listen-hint-meaning {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 10px 13px;
+  gap: 4px;
+  padding: 8px 12px;
   border-radius: var(--radius-sm);
   background: var(--paper);
   border: 1px solid var(--line);
@@ -3685,3 +3685,124 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   padding-top: 10px;
   border-top: 1px solid var(--line-soft);
 }
+
+/* =========================================================================
+   Drill Per-Item Countdown Timer (Coach Soft-Timeout Mode)
+   ========================================================================= */
+.dt-gear-group {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--paper);
+}
+.dt-gear-lbl {
+  padding: 0 7px;
+  font-size: 12px;
+  color: var(--ink-faint);
+  border-right: 1px solid var(--line);
+  line-height: 26px;
+  user-select: none;
+}
+.dt-track {
+  width: 100%;
+  height: 3.5px;
+  border-radius: 99px;
+  background: var(--line-soft);
+  overflow: hidden;
+  margin-top: -4px;
+}
+.dt-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+  transition: width 0.1s linear, background-color 0.2s ease;
+}
+.dt-fill.is-warn { background: var(--ochre); }
+.dt-fill.is-urgent { background: var(--clay); }
+.dt-fill.is-over { background: var(--clay); width: 100% !important; opacity: 0.88; }
+
+.dt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  border: 1px solid var(--accent-border);
+  white-space: nowrap;
+  transition: background-color 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+.dt-pill.is-wait,
+.dt-pill.is-paused {
+  background: var(--subtle);
+  color: var(--ink-muted);
+  border-color: var(--line);
+}
+.dt-pill.is-warn {
+  background: var(--ochre-bg);
+  color: var(--ochre);
+  border-color: var(--ochre-border);
+}
+.dt-pill.is-urgent {
+  background: var(--clay-bg);
+  color: var(--clay);
+  border-color: var(--clay-border);
+  animation: dtUrgentPulse 0.75s ease-in-out infinite;
+}
+.dt-pill.is-over {
+  background: var(--clay-bg);
+  color: var(--clay);
+  border-color: var(--clay-border);
+}
+@keyframes dtUrgentPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.03); opacity: 0.78; }
+}
+
+.dt-speed-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dt-speed-badge.is-fast,
+.dt-speed-badge.is-ok {
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  border: 1px solid var(--accent-border);
+}
+.dt-speed-badge.is-over {
+  background: var(--ochre-bg);
+  color: var(--ochre);
+  border: 1px solid var(--ochre-border);
+}
+.dt-round-stats {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 14px;
+  margin: 6px auto 4px;
+  padding: 6px 14px;
+  border-radius: 99px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.dt-round-stats strong { color: var(--ink); }
+.dt-round-stats .is-over-cnt { color: var(--ochre); font-weight: 700; }
