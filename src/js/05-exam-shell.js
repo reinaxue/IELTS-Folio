@@ -2390,7 +2390,12 @@
                 // Strict latest-only overwrite in IndexedDB for this topic (20-topic LRU cap)
                 if (typeof saveTopicAudio === 'function') saveTopicAudio(card.id, blob, sp.recSeconds);
                 else if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb) speakingAudioDb.saveLatest(card.id, blob, sp.recSeconds);
-                recordTodayActivity(true, 'speaking', Math.max(1, Math.round(sp.recSeconds / 60)));
+                if (sp.recSeconds >= 10) {
+                  sp._recExamLoggedKey = `${card.id}|${sp.recAudioUrl}`;
+                  recordTodayActivity(true, 'speaking', Math.max(1, Math.round(sp.recSeconds / 60)), { examDone: true });
+                } else {
+                  recordTodayActivity(true, 'speaking', 1, { practicalDone: true });
+                }
               }
               if (examState.active && examState.module === 'speaking') renderExamShell(getMergedData());
             };
@@ -2473,7 +2478,11 @@
             lastAttempt: attemptObj
           });
         }
-        recordTodayActivity(true, 'speaking', 3, { examDone: true });
+        const curRecKey = sp.recAudioUrl ? `${card.id}|${sp.recAudioUrl}` : '';
+        if (!curRecKey || sp._recExamLoggedKey !== curRecKey) {
+          if (curRecKey) sp._recExamLoggedKey = curRecKey;
+          recordTodayActivity(true, 'speaking', 3, { examDone: true });
+        }
         const fresh = getMergedData();
         if (typeof renderSidebar === 'function') renderSidebar(fresh);
         if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking');

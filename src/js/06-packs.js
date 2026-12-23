@@ -4,7 +4,9 @@
   // =========================================================================
   function buildPackPlanSignature(data, mod, cp) {
     const plan = typeof getStudyPlan === 'function' ? getStudyPlan(data) : null;
-    const scope = plan ? String(plan.vocabScope || '') : '';
+    const scope = plan
+      ? (typeof getModuleVocabScope === 'function' ? getModuleVocabScope(plan, mod) : String(plan.vocabScope || ''))
+      : '';
     const exam = plan ? String(plan.examDate || '') : '';
     const start = plan ? String(plan.planStartDate || '') : '';
     const ov = (plan && plan.stageOverrides && plan.stageOverrides[mod]) ? String(plan.stageOverrides[mod]) : 'auto';

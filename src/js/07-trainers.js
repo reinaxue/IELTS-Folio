@@ -132,9 +132,13 @@
     return (cpPart || mod === 'listening' || mod === 'speaking' || mod === 'writing') ? 'train' : 'packs';
   }
 
-  function isPackInStudyScope(pack, scope, cp) {
+  function isPackInStudyScope(pack, scope, cp, planOpt, modOpt) {
     if (!pack) return false;
     const tier = String(pack.tier || 'T1').toUpperCase();
+    const effMod = modOpt || pack.module;
+    if (planOpt && effMod && typeof isTierInModuleScope === 'function') {
+      if (isTierInModuleScope(tier, planOpt, effMod)) return true;
+    }
     if (typeof tierInVocabScope === 'function') {
       if (tierInVocabScope(tier, scope)) return true;
     } else {
@@ -154,11 +158,13 @@
     const idx = modPacks.findIndex(p => p.id === currentPackId);
     if (idx < 0 || idx + 1 >= modPacks.length) return null;
     const plan = typeof getStudyPlan === 'function' ? getStudyPlan(data) : null;
-    const scope = (plan && plan.vocabScope) || 'ALL';
+    const scope = (plan && typeof getModuleVocabScope === 'function')
+      ? getModuleVocabScope(plan, mod)
+      : ((plan && plan.vocabScope) || 'ALL');
     if (scope === 'ALL') return null;
     const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
-    if (!isPackInStudyScope(modPacks[idx], scope, cp)) return null;
-    const hasMoreOutside = modPacks.slice(idx + 1).some(p => !isPackInStudyScope(p, scope, cp));
+    if (!isPackInStudyScope(modPacks[idx], scope, cp, plan, mod)) return null;
+    const hasMoreOutside = modPacks.slice(idx + 1).some(p => !isPackInStudyScope(p, scope, cp, plan, mod));
     return hasMoreOutside ? scope : null;
   }
 
@@ -169,19 +175,77 @@
     if (idx < 0 || idx + 1 >= modPacks.length) return null;
     const curPack = modPacks[idx];
     const plan = typeof getStudyPlan === 'function' ? getStudyPlan(data) : null;
-    const scope = (plan && plan.vocabScope) || 'ALL';
+    const scope = (plan && typeof getModuleVocabScope === 'function')
+      ? getModuleVocabScope(plan, mod)
+      : ((plan && plan.vocabScope) || 'ALL');
     const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
-    const curInScope = isPackInStudyScope(curPack, scope, cp);
+    const curInScope = isPackInStudyScope(curPack, scope, cp, plan, mod);
 
     if (curInScope && scope !== 'ALL') {
       for (let i = idx + 1; i < modPacks.length; i++) {
-        if (isPackInStudyScope(modPacks[i], scope, cp)) {
+        if (isPackInStudyScope(modPacks[i], scope, cp, plan, mod)) {
           return modPacks[i];
         }
       }
       return null;
     }
     return modPacks[idx + 1];
+  }
+
+  // A2: Unfinished Part Resume — keep the full Part intact while prioritizing
+  // unseen (level === 0) and L1 weak (level === 1) items at the front of the queue.
+  function prioritizeUnfinishedPackItems(items, mod, srsMap, opts) {
+    const list = Array.isArray(items) ? items : [];
+    const srs = srsMap || {};
+    const shuffleBuckets = Boolean(opts && opts.shuffleBuckets);
+    const unseen = [];
+    const weak = [];
+    const consolidated = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i];
+      if (!it || !it.w) continue;
+      const rec = srs[srsKey(mod, it.w)];
+      const lv = rec ? (Number(rec.level) || 0) : 0;
+      if (lv === 0) unseen.push(it);
+      else if (lv === 1) weak.push(it);
+      else consolidated.push(it);
+    }
+
+    const uOut = shuffleBuckets ? shuffleArray(unseen) : unseen;
+    const wOut = shuffleBuckets ? shuffleArray(weak) : weak;
+    const cOut = shuffleBuckets ? shuffleArray(consolidated) : consolidated;
+    const ordered = [...uOut, ...wOut, ...cOut];
+    const remainingCount = unseen.length + weak.length;
+    const isPartialResume = consolidated.length > 0 && remainingCount > 0;
+
+    return {
+      items: ordered,
+      buckets: { unseen: uOut, weak: wOut, consolidated: cOut },
+      meta: {
+        total: ordered.length,
+        unseenCount: unseen.length,
+        weakCount: weak.length,
+        consolidatedCount: consolidated.length,
+        remainingCount,
+        isPartialResume,
+        isPass2WeakOnly: unseen.length === 0 && weak.length > 0 && consolidated.length > 0,
+        isAllConsolidated: remainingCount === 0 && ordered.length > 0
+      }
+    };
+  }
+
+  function renderTrainerResumeCueBanner(resumeInfo, modLabel) {
+    if (!resumeInfo || !resumeInfo.isPartialResume) return '';
+    const detailBits = [];
+    if (resumeInfo.unseenCount > 0) detailBits.push(`未学 ${resumeInfo.unseenCount}`);
+    if (resumeInfo.weakCount > 0) detailBits.push(`L1 生疏 ${resumeInfo.weakCount}`);
+    const detailStr = detailBits.length ? `（${detailBits.join(' · ')}）` : '';
+    return `
+      <div class="trainer-resume-cue" role="status">
+        <span>⚡ <strong>本组未学优先续练：</strong>已将剩余 <strong>${resumeInfo.remainingCount}</strong> 条${escapeHtml(modLabel || '词条')}${detailStr}置顶优先，已巩固的 ${resumeInfo.consolidatedCount} 条排在后面（整组 ${resumeInfo.total} 条完整保留）</span>
+      </div>
+    `;
   }
 
   function advanceTrainerToPack(data, mod, targetPack) {
@@ -205,9 +269,106 @@
     if (mod === 'listening') initListeningQueue(freshData);
     else if (mod === 'reading') initReadingVocab(freshData);
     else if (mod === 'writing') initWritingCollocations(freshData);
+    st.previewOpen = false;
     renderAll();
-    showToast(`已切入下一组：${targetPack.tier} · ${targetPack.part}`);
+    showToast(`已切入下一组：${targetPack.tier} · ${targetPack.part}（可先预习本组词表或直接开始）`);
     return true;
+  }
+
+  function renderTrainerGroupPreviewPanel(mod, items, st, packLabel) {
+    const list = Array.isArray(items) ? items : [];
+    const hideCn = Boolean(st && st.previewHideCn);
+    const labelText = packLabel || `本组词表（共 ${list.length} 条）`;
+    const rowsHtml = list.map((it, idx) => {
+      const k = it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word');
+      const meanHtml = typeof formatVocabMeaning === 'function'
+        ? formatVocabMeaning(it.m || '', 'inline', { w: it.w, word: it.w, tip: it.tip, k, kind: k, showCountability: true })
+        : escapeHtml(it.m || '');
+      return `
+        <div class="tp-item">
+          <div class="tp-item-top">
+            <span class="tp-num">${idx + 1}</span>
+            <strong class="tp-word">${escapeHtml(it.w)}</strong>
+            <span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>
+            ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn tp-tts" data-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>` : ''}
+          </div>
+          ${!hideCn ? `<div class="tp-mean">${meanHtml}</div>` : `<div class="tp-mean is-hidden">（释义已隐藏 · 点击右上角恢复）</div>`}
+        </div>
+      `;
+    }).join('');
+
+    return `
+      <div class="trainer-stage tp-panel">
+        <div class="tp-head">
+          <div>
+            <strong class="tp-title">👀 练前速览 · ${escapeHtml(labelText)}</strong>
+            <div class="tp-sub">先快速混个眼熟（共 ${list.length} 条），准备好了点右侧按钮立即进入练习</div>
+          </div>
+          <div class="trainer-nav-inline">
+            <button type="button" class="btn btn-sm" id="btn-tp-toggle-cn">${hideCn ? '显示中文释义' : '先隐藏释义自测'}</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-tp-start">▶ 开始本组练习</button>
+          </div>
+        </div>
+        <div class="tp-grid">${rowsHtml}</div>
+        <div class="tp-foot">
+          <span style="font-size:12px;color:var(--ink-faint);">提示：练习中随时可在上方工具栏再次打开「👀 预习词表」</span>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-tp-start-foot">▶ 看好了，开始本组练习 →</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderTrainerPreStartStrip(count, modLabel) {
+    return `
+      <div class="tp-prestart-strip">
+        <span>💡 刚进入本组（共 <strong>${count}</strong> 条${escapeHtml(modLabel || '词条')}）：可先快速浏览一遍本组词表再开始，或直接作答</span>
+        <button type="button" class="btn btn-sm" id="btn-tp-open-prestart">👀 预习本组词表 (${count})</button>
+      </div>
+    `;
+  }
+
+  function bindTrainerGroupPreview(container, mod, st, focusInputId) {
+    const openBtn = document.getElementById('btn-tp-open');
+    const preOpenBtn = document.getElementById('btn-tp-open-prestart');
+    const togglePreview = () => {
+      st.previewOpen = !st.previewOpen;
+      renderAll();
+      if (!st.previewOpen && focusInputId) {
+        const inpEl = document.getElementById(focusInputId);
+        if (inpEl) setTimeout(() => { try { inpEl.focus(); } catch (e) {} }, 20);
+      }
+    };
+    if (openBtn) openBtn.addEventListener('click', togglePreview);
+    if (preOpenBtn) preOpenBtn.addEventListener('click', () => {
+      st.previewOpen = true;
+      renderAll();
+    });
+    const toggleCnBtn = document.getElementById('btn-tp-toggle-cn');
+    if (toggleCnBtn) toggleCnBtn.addEventListener('click', () => {
+      st.previewHideCn = !st.previewHideCn;
+      renderAll();
+    });
+    const startHandler = () => {
+      st.previewOpen = false;
+      renderAll();
+      if (focusInputId) {
+        const inpEl = document.getElementById(focusInputId);
+        if (inpEl) setTimeout(() => { try { inpEl.focus(); } catch (e) {} }, 20);
+      }
+    };
+    const startTop = document.getElementById('btn-tp-start');
+    const startFoot = document.getElementById('btn-tp-start-foot');
+    if (startTop) startTop.addEventListener('click', startHandler);
+    if (startFoot) startFoot.addEventListener('click', startHandler);
+    container.querySelectorAll('.tp-tts[data-speak]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const w = btn.dataset.speak || '';
+        if (!w) return;
+        if (typeof speakWord === 'function') speakWord(w, { rate: 1.0 });
+        else if (typeof speakEnglish === 'function') speakEnglish(w, 1.0);
+      });
+    });
   }
 
   function renderTrainerStageBadgeHtml(mod, cp) {
@@ -313,6 +474,14 @@
       }
     }
 
+    if (st.source === 'pack' && rawList.length) {
+      const prio = prioritizeUnfinishedPackItems(rawList, 'listening', data.srs || {});
+      rawList = prio.items;
+      st.resumeInfo = prio.meta;
+    } else {
+      st.resumeInfo = null;
+    }
+
     st.queue = rawList.map(it => ({
       w: it.w,
       m: it.m,
@@ -329,6 +498,7 @@
     st.sessionTotal = 0;
     st.history = [];
     st.reviewPos = -1;
+    st.previewOpen = false;
     st._checkedAt = 0;
   }
 
@@ -375,13 +545,18 @@
         </select>
       ` : ''}
       <button type="button" class="btn btn-sm" id="btn-listen-restart">重新洗牌本组</button>
+      ${st.queue.length ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? '← 返回练习' : `👀 预习本组词表 (${st.queue.length})`}</button>` : ''}
       <label class="mode-pill ${st.showHintCn ? 'active' : ''}" id="btn-listen-toggle-cn" style="margin-left:auto;">
         <span>${st.showHintCn ? '中文释义提示：开' : '纯听音盲拼：开'}</span>
       </label>
     `;
 
     let stageHtml = '';
-    if (isReviewingHistory && revEntry && revEntry.item) {
+    if (st.previewOpen && st.queue.length) {
+      const curPackObj = (st.source === 'pack' && st.packId) ? modPacks.find(p => p.id === st.packId) : null;
+      const pkLbl = curPackObj ? `${curPackObj.tier} · ${curPackObj.part} · ${curPackObj.title}` : '听力本组词表';
+      stageHtml = renderTrainerGroupPreviewPanel('listening', st.queue, st, pkLbl);
+    } else if (isReviewingHistory && revEntry && revEntry.item) {
       const rItem = revEntry.item;
       const diffMarkup = buildCharDiffHtml(revEntry.lastInput, rItem.w);
       const rSrsRec = (data.srs && data.srs[srsKey('listening', rItem.w)]) || null;
@@ -390,6 +565,8 @@
       const hasPrevHist = st.reviewPos > 0;
       const hasNextHist = st.reviewPos + 1 < st.history.length;
       stageHtml = `
+        ${(st.source === 'pack' && st.resumeInfo && st.resumeInfo.isPartialResume) ? renderTrainerResumeCueBanner(st.resumeInfo, '听力词') : ''}
+        ${(st.sessionTotal === 0 && !st.checked && st.queue.length > 0) ? renderTrainerPreStartStrip(st.queue.length, '听力词') : ''}
         <div class="trainer-stage">
           <div class="trainer-review-banner">
             <span>🔙 正在回看已练词（第 <strong>${st.reviewPos + 1}</strong> / ${st.history.length} 条）· 可随时复听发音、查看用法或微调记忆等级</span>
@@ -498,6 +675,8 @@
       }
 
       stageHtml = `
+        ${(st.source === 'pack' && st.resumeInfo && st.resumeInfo.isPartialResume) ? renderTrainerResumeCueBanner(st.resumeInfo, '听力词') : ''}
+        ${(st.sessionTotal === 0 && !st.checked && st.queue.length > 0) ? renderTrainerPreStartStrip(st.queue.length, '听力词') : ''}
         <div class="trainer-stage">
           <div class="trainer-meta-row">
             <span class="trainer-nav-inline">
@@ -663,6 +842,7 @@
   function bindListeningTrainer(container, data) {
     const st = trainerState.listening;
     bindTrainerStageBadge(container, 'listening');
+    bindTrainerGroupPreview(container, 'listening', st, 'listen-spell-input');
     const enterExam = document.getElementById('btn-listen-enter-exam');
     if (enterExam) enterExam.addEventListener('click', () => openExamSession('listening', 'bundle'));
 
@@ -691,6 +871,7 @@
     if (restartBtn) restartBtn.addEventListener('click', () => {
       initListeningQueue(data);
       st.queue = shuffleArray(st.queue);
+      st.resumeInfo = null;
       renderAll();
       showToast('已重新洗牌本组词条');
     });
@@ -901,6 +1082,14 @@
       list = getDueSrsList(data, 'reading').map(e => ({ w: e.w, m: e.m || '阅读待攻克词', t: 'T2', k: e.w.includes(' ') ? 'phrase' : 'word' }));
     }
 
+    if (st.source === 'pack' && list.length) {
+      const prio = prioritizeUnfinishedPackItems(list, 'reading', data.srs || {});
+      list = prio.items;
+      st.resumeInfo = prio.meta;
+    } else {
+      st.resumeInfo = null;
+    }
+
     st.items = list;
     st.idx = 0;
     st.mcqPicked = null;
@@ -912,6 +1101,7 @@
     st.isRetryWrong = false;
     st.history = {};
     st.maxReachedIdx = 0;
+    st.previewOpen = false;
     st._checkedAt = 0;
     const fallbackPool = extractReadingKbVocab(data);
     st.mcqOptions = buildReadingMcqChoices(st.items, 0, fallbackPool);
@@ -971,6 +1161,7 @@
               ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>${p.id === cpPartId ? '📍 ' : ''}${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('')}
             </select>
           ` : ''}
+          ${st.items.length ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? '← 返回练习' : `👀 预习本组词表 (${st.items.length})`}</button>` : ''}
           <div class="speed-group" style="margin-left:auto;">
             <button type="button" class="speed-btn ${st.subMode === 'mcq' ? 'active' : ''}" data-r-sub="mcq">4 选 1 秒选</button>
             <button type="button" class="speed-btn ${st.subMode === 'flash' ? 'active' : ''}" data-r-sub="flash">极速翻卡秒认</button>
@@ -988,6 +1179,10 @@
             </div>
           </div>
         `;
+      } else if (st.previewOpen) {
+        const curPackObj = (st.source === 'pack' && st.packId) ? modPacks.find(p => p.id === st.packId) : null;
+        const pkLbl = curPackObj ? `${curPackObj.tier} · ${curPackObj.part} · ${curPackObj.title}` : '阅读本组词表';
+        bodyHtml = sourceBar + renderTrainerGroupPreviewPanel('reading', st.items, st, pkLbl);
       } else if (st.roundDone) {
         const nextPack = (st.source === 'pack' && st.packId) ? getNextPackForModule(data, 'reading', st.packId) : null;
         const completedScope = (!nextPack && st.source === 'pack' && st.packId) ? hasOutOfScopePacksAfter(data, 'reading', st.packId) : null;
@@ -999,7 +1194,8 @@
         const titlePrefix = st.isRetryWrong
           ? '本组错词回炉'
           : (curPackObj ? `${curPackObj.tier} · ${curPackObj.part}` : '本组阅读词条');
-        bodyHtml = sourceBar + `
+        bodyHtml = sourceBar +
+          ((st.idx === 0 && st.roundTotal === 0 && st.mcqPicked === null && !st.flipped) ? renderTrainerPreStartStrip(st.items.length, '阅读词') : '') + `
           <div class="trainer-stage reading-vocab-stage">
             <div class="empty-state" style="padding:28px 18px;border:none;background:transparent;box-shadow:none;">
               <h3>🎉 ${escapeHtml(titlePrefix)} 已全部刷完！（${st.items.length} / ${st.items.length}）</h3>
@@ -1113,7 +1309,9 @@
         `;
 
         const isReviewingEarlierRead = Boolean(st.history && st.history[st.idx] && st.idx < (st.maxReachedIdx || 0));
-        bodyHtml = sourceBar + `
+        bodyHtml = sourceBar +
+          ((st.source === 'pack' && !st.isRetryWrong && st.resumeInfo && st.resumeInfo.isPartialResume) ? renderTrainerResumeCueBanner(st.resumeInfo, '阅读词') : '') +
+          ((st.idx === 0 && st.roundTotal === 0 && st.mcqPicked === null && !st.flipped) ? renderTrainerPreStartStrip(st.items.length, '阅读词') : '') + `
           <div class="trainer-stage reading-vocab-stage">
             <div class="rv-progress-wrap">
               <div class="trainer-meta-row">
@@ -1353,6 +1551,7 @@
   function bindReadingTrainer(container, data) {
     const st = trainerState.reading;
     bindTrainerStageBadge(container, 'reading');
+    bindTrainerGroupPreview(container, 'reading', st, '');
     container.querySelectorAll('[data-r-mode]').forEach(btn => {
       btn.addEventListener('click', () => {
         if (st.matchResetTimer) { clearTimeout(st.matchResetTimer); st.matchResetTimer = null; }
@@ -1494,7 +1693,7 @@
       if (st.selLeft === st.selRight) {
         st.matchedIds.add(st.selLeft);
         if (leftPair) setSrsRating('reading', leftPair.right, `同义替换：${leftPair.left}`, 3, true, true);
-        else recordTodayActivity(true, 'reading', 0.4);
+        else recordTodayActivity(true, 'reading', 0.4, { vocabReview: true });
         st.selLeft = null;
         st.selRight = null;
         st.mismatchPair = null;
@@ -1503,7 +1702,7 @@
         st.mismatchPair = { left: st.selLeft, right: st.selRight };
         st.matchErrors += 1;
         if (leftPair) setSrsRating('reading', leftPair.right, `同义替换：${leftPair.left}`, 1, true, false);
-        else recordTodayActivity(false, 'reading', 0.4);
+        else recordTodayActivity(false, 'reading', 0.4, { vocabReview: true });
         const tokenSnapshot = st.matchRoundToken;
         renderAll();
         st.matchResetTimer = setTimeout(() => {
@@ -1541,7 +1740,11 @@
 
     const rNotes = data.notes.filter(n => n.module === 'reading' && n.readingAnatomy);
     const revBtn = document.getElementById('btn-blind-reveal');
-    if (revBtn) revBtn.addEventListener('click', () => { st.blindRevealed = true; recordTodayActivity(true, 'reading', 1); renderAll(); });
+    if (revBtn) revBtn.addEventListener('click', () => {
+      if (!st.blindRevealed) recordTodayActivity(true, 'reading', 1, { noteDone: true });
+      st.blindRevealed = true;
+      renderAll();
+    });
     const hideBtn = document.getElementById('btn-blind-hide');
     if (hideBtn) hideBtn.addEventListener('click', () => { st.blindRevealed = false; renderAll(); });
     const openEx = document.getElementById('btn-blind-open-exam');
@@ -1638,12 +1841,25 @@
       });
     }
 
+    if (st.source === 'pack' && list.length) {
+      const prio = prioritizeUnfinishedPackItems(list, 'writing', data.srs || {});
+      list = prio.items;
+      st.resumeInfo = prio.meta;
+    } else {
+      st.resumeInfo = null;
+    }
+
     st.items = list;
     st.idx = 0;
     st.checked = false;
     st.lastInput = '';
     st.lastOk = false;
+    st.lastGrammarNote = '';
+    st.synonymHit = null;
+    st.synonymAccepted = false;
     st.showHint = false;
+    st.hintLevel = 0;
+    st.exampleIdx = pickRandomWritingExampleIdx(list[0], -1);
     st.roundDone = false;
     st.roundRight = 0;
     st.roundTotal = 0;
@@ -1651,7 +1867,42 @@
     st.isRetryWrong = false;
     st.history = {};
     st.maxReachedIdx = 0;
+    st.previewOpen = false;
     st._checkedAt = 0;
+  }
+
+  function pickRandomWritingExampleIdx(item, avoidIdx) {
+    const exs = (item && item.usage && Array.isArray(item.usage.examples))
+      ? item.usage.examples.filter(e => e && e.en && e.cn)
+      : [];
+    if (!exs.length) return 0;
+    const validIdxs = [];
+    for (let i = 0; i < exs.length; i++) {
+      if (typeof buildWritingClozePrompt === 'function' && buildWritingClozePrompt(exs[i].en, item.w, 0).matched) {
+        validIdxs.push(i);
+      }
+    }
+    const pool = validIdxs.length ? validIdxs : exs.map((_, i) => i);
+    if (pool.length === 1) return pool[0];
+    const filtered = (typeof avoidIdx === 'number' && avoidIdx >= 0)
+      ? pool.filter(i => i !== avoidIdx)
+      : pool;
+    const pickPool = filtered.length ? filtered : pool;
+    return pickPool[Math.floor(Math.random() * pickPool.length)];
+  }
+
+  function getActiveWritingClozeInfo(st, cur) {
+    const exs = (cur && cur.usage && Array.isArray(cur.usage.examples))
+      ? cur.usage.examples.filter(e => e && e.en && e.cn)
+      : [];
+    if (!exs.length) return { hasExample: false, ex: null, exCount: 0, cloze: { matched: false } };
+    const eIdx = Math.max(0, Math.min(exs.length - 1, Number(st.exampleIdx) || 0));
+    const ex = exs[eIdx];
+    const effHint = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0);
+    const cloze = typeof buildWritingClozePrompt === 'function'
+      ? buildWritingClozePrompt(ex.en, cur.w, effHint)
+      : { matched: false };
+    return { hasExample: Boolean(cloze && cloze.matched), ex, exCount: exs.length, exIdx: eIdx, cloze };
   }
 
   function renderWritingTrainer(data) {
@@ -1689,12 +1940,20 @@
               ${modPacks.map(p => `<option value="${escapeHtml(p.id)}" ${st.packId === p.id ? 'selected' : ''}>${p.id === cpPartId ? '📍 ' : ''}${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('')}
             </select>
           ` : ''}
-          <button type="button" class="btn btn-sm" id="btn-write-shuffle" style="margin-left:auto;">随机洗牌</button>
+          <button type="button" class="btn btn-sm" id="btn-write-shuffle">随机洗牌</button>
+          ${st.items.length ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? '← 返回练习' : `👀 预习本组词组 (${st.items.length})`}</button>` : ''}
+          <label class="mode-pill ${st.alwaysShowHint ? 'active' : ''}" id="btn-write-toggle-hint" style="margin-left:auto;" title="开启后默认在空格槽位露出首字母，关闭则仅显示词数/字母数槽位">
+            <span>${st.alwaysShowHint ? '常驻首字母：开' : '常驻首字母：关'}</span>
+          </label>
         </div>
       `;
 
       if (!st.items.length) {
         bodyHtml = sourceBar + `<div class="empty-state"><h3>当前词源暂无写作搭配</h3><p>切换写作分级词包或「范文自动抽取高分搭配」即可开始手敲拼写训练。</p></div>`;
+      } else if (st.previewOpen) {
+        const curPackObj = (st.source === 'pack' && st.packId) ? modPacks.find(p => p.id === st.packId) : null;
+        const pkLbl = curPackObj ? `${curPackObj.tier} · ${curPackObj.part} · ${curPackObj.title}` : '写作本组词组/词条';
+        bodyHtml = sourceBar + renderTrainerGroupPreviewPanel('writing', st.items, st, pkLbl);
       } else if (st.roundDone) {
         const nextPack = (st.source === 'pack' && st.packId) ? getNextPackForModule(data, 'writing', st.packId) : null;
         const completedScope = (!nextPack && st.source === 'pack' && st.packId) ? hasOutOfScopePacksAfter(data, 'writing', st.packId) : null;
@@ -1723,8 +1982,14 @@
         `;
       } else {
         const isLastColloc = st.idx >= st.items.length - 1;
-        const wordCount = cur.w.trim().split(/\s+/).length;
         const curKind = cur.k || (String(cur.w || '').includes(' ') ? 'phrase' : 'word');
+        const effHintLevel = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0);
+        const clozePack = getActiveWritingClozeInfo(st, cur);
+        const coreStripped = typeof stripWritingPlaceholders === 'function' ? stripWritingPlaceholders(cur.w) : cur.w;
+        const wordCount = clozePack.hasExample
+          ? (clozePack.cloze.anchorWordCount || coreStripped.split(/\s+/).filter(Boolean).length)
+          : coreStripped.trim().split(/\s+/).filter(Boolean).length;
+        const letterCount = coreStripped.replace(/[^a-zA-Z]/g, '').length;
         const wSrsRec = (data.srs && data.srs[srsKey('writing', cur.w)]) || null;
         const wLv = wSrsRec ? (Number(wSrsRec.level) || 0) : (st.checked ? (st.lastOk ? 3 : 1) : 0);
         const wActiveSrs = wLv >= 3 ? 3 : (wLv === 2 ? 2 : (wLv === 1 ? 1 : 0));
@@ -1741,7 +2006,59 @@
         const writingUsageCardHtml = typeof renderWritingUsagePanel === 'function'
           ? renderWritingUsagePanel(cur, { compact: false })
           : '';
-        bodyHtml = sourceBar + `
+        const singleWordSlot = typeof formatWordSkeletonHint === 'function'
+          ? formatWordSkeletonHint(cur.w, effHintLevel, clozePack.hasExample ? clozePack.cloze.expectedInSentence : '')
+          : makeClozeHint(cur.w);
+        const synHintMask = typeof formatWordSkeletonHint === 'function'
+          ? formatWordSkeletonHint(cur.w, 1, clozePack.hasExample ? clozePack.cloze.expectedInSentence : '')
+          : makeClozeHint(cur.w);
+        const hintBtnLabel = effHintLevel <= 0 ? '首字母提示' : (effHintLevel === 1 ? '再露尾字母' : '已显首尾线索');
+
+        const promptBlockHtml = clozePack.hasExample ? `
+          <div class="wc-cloze-card">
+            <div class="wc-cloze-head">
+              <span class="wc-cloze-kicker">📝 语境挖空 · 按句意补全目标${curKind === 'phrase' ? '搭配' : '词'}（${wordCount} 词${clozePack.cloze.hasSplitGap ? '拆分结构' : ''}）</span>
+              <div class="trainer-nav-inline">
+                ${clozePack.ex.tag ? `<span class="wu-ex-tag">${escapeHtml(clozePack.ex.tag)}</span>` : ''}
+                ${clozePack.exCount > 1 && !st.checked ? `<button type="button" class="btn-xs-nav" id="btn-write-swap-ex" title="切换另一条不同句位的权威例句">🎲 换一句例句 (${clozePack.exIdx + 1}/${clozePack.exCount})</button>` : ''}
+              </div>
+            </div>
+            <div class="wc-cloze-en">
+              ${st.checked ? (clozePack.cloze.revealHtml || highlightWritingPhraseInExample(clozePack.ex.en, cur.w)) : clozePack.cloze.clozeHtml}
+            </div>
+            <div class="wc-cloze-cn">${escapeHtml(clozePack.ex.cn)}</div>
+            <div class="wc-target-cue">
+              <span class="wc-target-cue-lbl">目标释义</span>
+              <span class="wc-target-cue-body">${promptMeaningHtml}</span>
+            </div>
+          </div>
+        ` : `
+          <div class="listen-hint-meaning">
+            <span class="listen-hint-label">中文提示</span>
+            ${promptMeaningHtml}
+            <div class="wc-word-slot-row">
+              <span class="wc-slot-badge">${curKind === 'phrase' ? `${wordCount} 词` : `${letterCount} 字母`}</span>
+              <span class="wc-slot-mask">${escapeHtml(singleWordSlot)}</span>
+            </div>
+          </div>
+        `;
+
+        const synonymPromptHtml = (!st.checked && st.synonymHit) ? `
+          <div class="wc-syn-box">
+            <div class="wc-syn-head">
+              <strong>✨ 同义替换成立！</strong>
+              <span>「<code>${escapeHtml(st.synonymHit.input)}</code>」在雅思学术语境中语义地道，已不计错题。本卡重点演练的是 <strong>${wordCount} 词</strong>目标表达（<code class="wc-syn-clue">${escapeHtml(synHintMask)}</code>）：</span>
+            </div>
+            <div class="wc-syn-actions">
+              <button type="button" class="btn btn-sm" id="btn-write-syn-retry">✍️ 再敲一次目标词</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-write-accept-syn">✓ 直接展开目标用法卡并过关 →</button>
+            </div>
+          </div>
+        ` : '';
+
+        bodyHtml = sourceBar +
+          ((st.source === 'pack' && !st.isRetryWrong && st.resumeInfo && st.resumeInfo.isPartialResume) ? renderTrainerResumeCueBanner(st.resumeInfo, '写作搭配/词') : '') +
+          ((st.idx === 0 && st.roundTotal === 0 && !st.checked && !st.synonymHit) ? renderTrainerPreStartStrip(st.items.length, '写作搭配/词') : '') + `
           <div class="trainer-stage">
             <div class="trainer-meta-row">
               <span class="trainer-nav-inline">
@@ -1751,7 +2068,7 @@
               </span>
               <span style="display:inline-flex;align-items:center;gap:6px;">
                 <span class="kind-pill ${curKind === 'phrase' ? 'k-phrase' : ''}">${curKind === 'phrase' ? '词组' : '单词'}</span>
-                <span>精确核对拼写与介词搭配 · 共 ${wordCount} 个词</span>
+                <span>${clozePack.hasExample ? `语境挖空 · 共 ${wordCount} 词（原型或变位均可）` : `精确核对拼写 · 共 ${letterCount} 字母`}</span>
               </span>
             </div>
             ${isReviewingEarlierWrite ? `
@@ -1763,34 +2080,52 @@
                 </div>
               </div>
             ` : ''}
-            <div class="listen-hint-meaning">
-              <span class="listen-hint-label">中文提示</span>
-              ${promptMeaningHtml}
-            </div>
-            ${st.showHint ? `<div style="font-family:var(--font-mono);font-size:14.5px;color:var(--accent-deep);background:var(--accent-bg);padding:8px 12px;border-radius:8px;border:1px solid var(--accent-border);">首字母线索：${escapeHtml(makeClozeHint(cur.w))}</div>` : ''}
+            ${promptBlockHtml}
 
             <div class="spell-input-row">
-              <input type="text" class="spell-input ${st.checked ? (st.lastOk ? 'is-ok' : 'is-bad') : ''}" id="write-cloze-input"
+              <input type="text" class="spell-input ${st.checked ? (st.lastOk ? 'is-ok' : 'is-bad') : (st.synonymHit ? 'is-syn' : '')}" id="write-cloze-input"
                 value="${escapeHtml(st.lastInput)}" autocomplete="off" spellcheck="false"
-                placeholder="手敲对应的英文核心搭配或高分词（注意介词与单复数）..." ${st.checked ? 'readonly' : ''}>
+                placeholder="${clozePack.hasExample ? '手敲空格中的英文搭配（原型或句中变位均可，免敲 sth/sb）...' : '手敲对应的英文高分词（支持英美拼写与同义词智能识别）...'}" ${st.checked ? 'readonly' : ''}>
               ${!st.checked ? `
                 <button type="button" class="btn btn-primary" id="btn-write-check">核对搭配 (Enter)</button>
-                <button type="button" class="btn" id="btn-write-hint">首字母提示</button>
+                <button type="button" class="btn" id="btn-write-hint" ${effHintLevel >= 2 ? 'disabled' : ''}>${hintBtnLabel}</button>
                 <button type="button" class="btn" id="btn-write-giveup">看答案</button>
               ` : `
                 <button type="button" class="btn" id="btn-write-retry-cur-inline">↻ 重练此词</button>
               `}
             </div>
+            ${synonymPromptHtml}
 
             ${st.checked ? `
               <div class="diff-box ${st.lastOk ? 'is-ok' : 'is-bad'}">
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
                   <strong style="font-size:13.5px;color:${st.lastOk ? 'var(--accent-deep)' : 'var(--clay)'};">
-                    ${st.lastOk ? '✓ 搭配拼写与介词完全精准！' : '✗ 存在拼写或介词差异（红=误拼/多词，琥珀=漏词）：'}
+                    ${st.lastOk ? '✓ 搭配拼写与语境匹配通过！' : '✗ 存在拼写或介词差异（红=误拼/多词，琥珀=漏词）：'}
                   </strong>
                   <span style="font-size:12px;color:var(--ink-muted);">${st.lastOk ? '已记为「牢记」，先浏览下方用法与高分例句，按 Enter 下一题' : '已记为「生疏」，请结合下方用法卡与避坑点强化记忆'}</span>
                 </div>
-                <div class="diff-chars" style="font-size:16px;">${buildWordDiffHtml(st.lastInput, cur.w)}</div>
+                ${st.lastGrammarNote ? `<div style="font-size:12.5px;color:var(--accent-deep);font-weight:600;">💡 ${escapeHtml(st.lastGrammarNote)}</div>` : ''}
+                ${st.synonymAccepted ? `
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;">
+                    <span class="good-chip">${escapeHtml(st.lastInput)}</span>
+                    <span style="color:var(--ink-faint);font-weight:700;">≈</span>
+                    <span class="good-chip">${escapeHtml(cur.w)}</span>
+                  </div>
+                ` : `
+                  <div class="diff-chars" style="font-size:16px;">${buildWordDiffHtml(st.lastInput, (function pickDiffRef() {
+                    if (!st.lastOk) return cur.w;
+                    const candidates = [
+                      clozePack.hasExample ? clozePack.cloze.expectedInSentence : '',
+                      clozePack.hasExample ? clozePack.cloze.anchorTextJoined : '',
+                      coreStripped,
+                      cur.w
+                    ].filter(Boolean);
+                    for (let i = 0; i < candidates.length; i++) {
+                      if (checkSpellingMatch(st.lastInput, candidates[i]).ok) return candidates[i];
+                    }
+                    return st.lastInput || cur.w;
+                  })())}</div>
+                `}
                 <div class="listen-std-row">
                   <strong>标准高分表达：</strong><span class="good-chip">${escapeHtml(cur.w)}</span>
                   <span class="kind-pill ${curKind === 'phrase' ? 'k-phrase' : ''}">${curKind === 'phrase' ? '词组' : '单词'}</span>
@@ -1909,15 +2244,23 @@
     st.roundDone = false;
     st.idx = Math.max(0, Math.min(st.items.length - 1, targetIdx));
     st.showHint = false;
+    st.hintLevel = 0;
+    st.synonymHit = null;
     const hist = (st.history && st.history[st.idx]) || null;
     if (hist && hist.checked) {
       st.checked = true;
       st.lastInput = hist.lastInput || '';
       st.lastOk = Boolean(hist.lastOk);
+      st.lastGrammarNote = hist.lastGrammarNote || '';
+      st.synonymAccepted = Boolean(hist.synonymAccepted);
+      st.exampleIdx = typeof hist.exampleIdx === 'number' ? hist.exampleIdx : 0;
     } else {
       st.checked = false;
       st.lastInput = '';
       st.lastOk = false;
+      st.lastGrammarNote = '';
+      st.synonymAccepted = false;
+      st.exampleIdx = pickRandomWritingExampleIdx(st.items[st.idx], -1);
     }
   }
 
@@ -1940,7 +2283,12 @@
     st.checked = false;
     st.lastInput = '';
     st.lastOk = false;
+    st.lastGrammarNote = '';
+    st.synonymHit = null;
+    st.synonymAccepted = false;
     st.showHint = false;
+    st.hintLevel = 0;
+    st.exampleIdx = pickRandomWritingExampleIdx(st.items[st.idx], st.exampleIdx);
     st._checkedAt = 0;
     renderAll();
     const inp = document.getElementById('write-cloze-input');
@@ -1960,25 +2308,93 @@
     }
   }
 
-  function submitWritingColloc(forceGiveUp) {
+  function acceptWritingSynonymAndPass() {
+    const st = trainerState.writing;
+    const cur = st.items[st.idx];
+    if (!cur || !st.synonymHit) return;
+    const synIn = st.synonymHit.input || '';
+    if (!st.history || typeof st.history !== 'object') st.history = {};
+    const alreadyRecorded = Boolean(st.history[st.idx]);
+    st.lastInput = synIn;
+    st.lastOk = true;
+    st.synonymAccepted = true;
+    st.lastGrammarNote = `同义替换「${synIn}」已认可过关！建议顺手对比下方目标搭配「${cur.w}」的用法卡`;
+    st.synonymHit = null;
+    st.checked = true;
+    st._checkedAt = Date.now();
+    st.history[st.idx] = {
+      lastInput: synIn,
+      lastOk: true,
+      synonymAccepted: true,
+      lastGrammarNote: st.lastGrammarNote,
+      exampleIdx: st.exampleIdx,
+      checked: true
+    };
+    st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
+    if (!alreadyRecorded) {
+      st.roundTotal = (st.roundTotal || 0) + 1;
+      st.roundRight = (st.roundRight || 0) + 1;
+    }
+    setSrsRating('writing', cur.w, cur.m, 3, !alreadyRecorded, true, '');
+    renderAll();
+  }
+
+  function submitWritingColloc(forceGiveUp, dataOpt) {
     const st = trainerState.writing;
     const cur = st.items[st.idx];
     if (!cur || st.checked) return;
     const inp = document.getElementById('write-cloze-input');
     const val = forceGiveUp ? '' : (inp ? inp.value.trim() : '');
     if (!forceGiveUp && !val) { showToast('请先输入英文搭配，或点击「首字母提示」'); return; }
-    const res = forceGiveUp ? { ok: false } : checkSpellingMatch(val, cur.w);
+
+    const clozePack = getActiveWritingClozeInfo(st, cur);
+    const data = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    const allWItems = data && Array.isArray(data.packs)
+      ? data.packs.filter(p => p.module === 'writing').flatMap(p => p.items || [])
+      : st.items;
+
+    let res;
+    if (forceGiveUp) {
+      res = { status: 'wrong', note: '' };
+    } else if (typeof checkWritingCollocationAnswer === 'function') {
+      res = checkWritingCollocationAnswer(val, cur, clozePack.cloze, allWItems);
+    } else {
+      const m = checkSpellingMatch(val, cur.w);
+      res = { status: m.ok ? 'exact' : 'wrong', note: m.variantNote || '' };
+    }
+
+    if (res.status === 'synonym') {
+      st.lastInput = val;
+      st.synonymHit = { input: val };
+      st._checkedAt = Date.now();
+      renderAll();
+      const inp2 = document.getElementById('write-cloze-input');
+      if (inp2) { inp2.focus(); inp2.select(); }
+      return;
+    }
+
+    const isOk = res.status === 'exact';
     if (!st.history || typeof st.history !== 'object') st.history = {};
     const alreadyRecorded = Boolean(st.history[st.idx]);
     st.lastInput = val;
-    st.lastOk = res.ok;
+    st.lastOk = isOk;
+    st.synonymAccepted = false;
+    st.lastGrammarNote = res.note || '';
+    st.synonymHit = null;
     st.checked = true;
     st._checkedAt = Date.now();
-    st.history[st.idx] = { lastInput: val, lastOk: res.ok, checked: true };
+    st.history[st.idx] = {
+      lastInput: val,
+      lastOk: isOk,
+      synonymAccepted: false,
+      lastGrammarNote: st.lastGrammarNote,
+      exampleIdx: st.exampleIdx,
+      checked: true
+    };
     st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
     if (!alreadyRecorded) {
       st.roundTotal = (st.roundTotal || 0) + 1;
-      if (res.ok) {
+      if (isOk) {
         st.roundRight = (st.roundRight || 0) + 1;
       } else {
         if (!Array.isArray(st.roundWrongItems)) st.roundWrongItems = [];
@@ -1987,7 +2403,7 @@
         }
       }
     }
-    setSrsRating('writing', cur.w, cur.m, res.ok ? 3 : 1, !alreadyRecorded, res.ok, res.ok ? '' : val);
+    setSrsRating('writing', cur.w, cur.m, isOk ? 3 : 1, !alreadyRecorded, isOk, isOk ? '' : val);
     renderAll();
   }
 
@@ -1999,7 +2415,10 @@
       st.checked = false;
       st.lastInput = '';
       st.lastOk = false;
+      st.lastGrammarNote = '';
+      st.synonymHit = null;
       st.showHint = false;
+      st.hintLevel = 0;
       renderAll();
       return;
     }
@@ -2027,6 +2446,7 @@
   function bindWritingTrainer(container, data) {
     const st = trainerState.writing;
     bindTrainerStageBadge(container, 'writing');
+    bindTrainerGroupPreview(container, 'writing', st, 'write-cloze-input');
     const openEx = document.getElementById('btn-write-open-exam');
     if (openEx) openEx.addEventListener('click', () => openExamSession('writing', 'bundle'));
 
@@ -2059,11 +2479,16 @@
     const shufBtn = document.getElementById('btn-write-shuffle');
     if (shufBtn) shufBtn.addEventListener('click', () => {
       st.items = shuffleArray(st.items);
+      st.resumeInfo = null;
       st.idx = 0;
       st.checked = false;
       st.lastInput = '';
       st.lastOk = false;
+      st.lastGrammarNote = '';
+      st.synonymHit = null;
       st.showHint = false;
+      st.hintLevel = 0;
+      st.exampleIdx = pickRandomWritingExampleIdx(st.items[0], -1);
       st.roundDone = false;
       st.roundRight = 0;
       st.roundTotal = 0;
@@ -2074,6 +2499,21 @@
       st._checkedAt = 0;
       renderAll();
       showToast('已重新洗牌本组搭配');
+    });
+    const toggleHintBtn = document.getElementById('btn-write-toggle-hint');
+    if (toggleHintBtn) toggleHintBtn.addEventListener('click', () => {
+      st.alwaysShowHint = !st.alwaysShowHint;
+      if (typeof saveUiMemory === 'function') saveUiMemory({ writeAlwaysHint: st.alwaysShowHint });
+      renderAll();
+    });
+    const swapExBtn = document.getElementById('btn-write-swap-ex');
+    if (swapExBtn) swapExBtn.addEventListener('click', () => {
+      const cur = st.items[st.idx];
+      if (!cur) return;
+      st.exampleIdx = pickRandomWritingExampleIdx(cur, st.exampleIdx);
+      renderAll();
+      const inpEl = document.getElementById('write-cloze-input');
+      if (inpEl) inpEl.focus();
     });
 
     const prevWriteBtn = document.getElementById('btn-write-prev');
@@ -2089,6 +2529,14 @@
     const jumpWriteLatestBtn2 = document.getElementById('btn-write-jump-latest-2');
     if (jumpWriteLatestBtn2) jumpWriteLatestBtn2.addEventListener('click', jumpWritingToLatest);
 
+    const synRetryBtn = document.getElementById('btn-write-syn-retry');
+    if (synRetryBtn) synRetryBtn.addEventListener('click', () => {
+      const inpEl = document.getElementById('write-cloze-input');
+      if (inpEl) { inpEl.value = ''; st.lastInput = ''; inpEl.focus(); }
+    });
+    const synAcceptBtn = document.getElementById('btn-write-accept-syn');
+    if (synAcceptBtn) synAcceptBtn.addEventListener('click', acceptWritingSynonymAndPass);
+
     const inp = document.getElementById('write-cloze-input');
     if (inp) {
       if (!st.checked) setTimeout(() => { try { inp.focus(); } catch (e) {} }, 20);
@@ -2098,16 +2546,23 @@
           e.preventDefault();
           e.stopPropagation();
           if (st.checked) advanceWritingColloc();
-          else submitWritingColloc(false);
+          else submitWritingColloc(false, data);
         }
       });
     }
     const chkBtn = document.getElementById('btn-write-check');
-    if (chkBtn) chkBtn.addEventListener('click', () => submitWritingColloc(false));
+    if (chkBtn) chkBtn.addEventListener('click', () => submitWritingColloc(false, data));
     const hintBtn = document.getElementById('btn-write-hint');
-    if (hintBtn) hintBtn.addEventListener('click', () => { st.showHint = true; renderAll(); });
+    if (hintBtn) hintBtn.addEventListener('click', () => {
+      const eff = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0);
+      st.hintLevel = Math.min(2, eff + 1);
+      st.showHint = true;
+      renderAll();
+      const inpEl = document.getElementById('write-cloze-input');
+      if (inpEl) inpEl.focus();
+    });
     const giveBtn = document.getElementById('btn-write-giveup');
-    if (giveBtn) giveBtn.addEventListener('click', () => submitWritingColloc(true));
+    if (giveBtn) giveBtn.addEventListener('click', () => submitWritingColloc(true, data));
     const nextBtn = document.getElementById('btn-write-next');
     if (nextBtn) nextBtn.addEventListener('click', advanceWritingColloc);
     const nextPackWriteBtn = document.getElementById('btn-write-next-pack');
@@ -2124,7 +2579,11 @@
       st.checked = false;
       st.lastInput = '';
       st.lastOk = false;
+      st.lastGrammarNote = '';
+      st.synonymHit = null;
       st.showHint = false;
+      st.hintLevel = 0;
+      st.exampleIdx = pickRandomWritingExampleIdx(wrongs[0], -1);
       st.roundDone = false;
       st.roundRight = 0;
       st.roundTotal = 0;
@@ -2316,7 +2775,27 @@
     if (pool.length < 4) {
       SPEAKING_STARTER_CHUNKS.forEach(c => pushPhrase(c.w, c.m, c.k || 'phrase', c.tip || ''));
     }
-    st.activePhrases = shuffleArray(pool).slice(0, 4);
+    // A2: Prioritize unseen (level 0) -> L1 weak (level 1) -> consolidated (L2+) in active Part
+    const prevDrawnSet = new Set((st.activePhrases || []).map(p => String(p && p.w || '').trim().toLowerCase()));
+    const prio = prioritizeUnfinishedPackItems(pool, 'speaking', data.srs || {}, { shuffleBuckets: true });
+    st.resumeInfo = prio.meta;
+    const pickFromBucket = (bucket, need, outArr, chosenSet) => {
+      const freshFirst = bucket.filter(it => !prevDrawnSet.has(String(it.w || '').trim().toLowerCase()));
+      const rest = bucket.filter(it => prevDrawnSet.has(String(it.w || '').trim().toLowerCase()));
+      const seq = [...freshFirst, ...rest];
+      for (let i = 0; i < seq.length && outArr.length < need; i++) {
+        const k = String(seq[i].w || '').trim().toLowerCase();
+        if (!k || chosenSet.has(k)) continue;
+        chosenSet.add(k);
+        outArr.push(seq[i]);
+      }
+    };
+    const pickedPhrases = [];
+    const chosenKeys = new Set();
+    pickFromBucket(prio.buckets.unseen, 4, pickedPhrases, chosenKeys);
+    pickFromBucket(prio.buckets.weak, 4, pickedPhrases, chosenKeys);
+    pickFromBucket(prio.buckets.consolidated, 4, pickedPhrases, chosenKeys);
+    st.activePhrases = pickedPhrases;
     st.usedPhrases = new Set();
     if (!(st.sessionAwardedPhrases instanceof Set)) st.sessionAwardedPhrases = new Set();
   }
@@ -2442,7 +2921,7 @@
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
                 <div>
                   <strong style="font-size:13.5px;">🎯 目标词块调用打卡（已用出 <span id="sp-used-count">${usedCnt}</span> / ${st.activePhrases.length}）</strong>
-                  <div style="font-size:11.5px;color:var(--ink-faint);">开口说到某个词块时顺手点亮它，绝不中断当前录音！</div>
+                  <div style="font-size:11.5px;color:var(--ink-faint);">开口说到某个词块时顺手点亮它，绝不中断当前录音！${(st.resumeInfo && st.resumeInfo.isPartialResume) ? ` · <strong style="color:var(--accent-deep);">⚡ 本组未学优先（余 ${st.resumeInfo.remainingCount}/${st.resumeInfo.total} 未学/生疏）</strong>` : ''}</div>
                 </div>
                 <div style="display:flex;gap:6px;">
                   <button type="button" class="btn btn-sm" id="btn-speak-toggle-cn">${st.showPhraseCn ? '隐去中文' : '显示中文'}</button>
@@ -2525,17 +3004,19 @@
     if (cardSel) cardSel.addEventListener('change', () => { cleanupSpeakingResources(); st.cardIdx = Number(cardSel.value); renderAll(); });
     const packSel = document.getElementById('speak-pack-sel');
     if (packSel) packSel.addEventListener('change', () => {
+      const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
       st.packId = packSel.value;
-      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'speaking') : null;
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(freshData, 'speaking') : null;
       const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
       st.manualSourceLock = Boolean(cpPartId && st.packId !== cpPartId);
-      drawSpeakingPhrases(data);
+      drawSpeakingPhrases(freshData);
       renderAll();
     });
     const drawBtn = document.getElementById('btn-speak-draw');
     if (drawBtn) drawBtn.addEventListener('click', () => {
       if (st.isRecording) { showToast('录音进行中，停止后再换词块'); return; }
-      drawSpeakingPhrases(data); renderAll();
+      const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
+      drawSpeakingPhrases(freshData); renderAll();
     });
     const cnBtn = document.getElementById('btn-speak-toggle-cn');
     if (cnBtn) cnBtn.addEventListener('click', () => {
@@ -2663,7 +3144,12 @@
               st.recAudioTopicId = card.id;
               if (typeof saveTopicAudio === 'function') saveTopicAudio(card.id, blob, st.recSeconds);
               else if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb) speakingAudioDb.saveLatest(card.id, blob, st.recSeconds);
-              recordTodayActivity(true, 'speaking', Math.max(1, Math.round(st.recSeconds / 60)));
+              if (st.recSeconds >= 10) {
+                st._recExamLoggedKey = `${card.id}|${st.recAudioUrl}`;
+                recordTodayActivity(true, 'speaking', Math.max(1, Math.round(st.recSeconds / 60)), { examDone: true });
+              } else {
+                recordTodayActivity(true, 'speaking', 1, { practicalDone: true });
+              }
             }
             if (currentModule === 'speaking' && currentView === 'train') renderAll();
           };
@@ -2740,7 +3226,11 @@
           lastAttempt: attemptObj
         });
       }
-      recordTodayActivity(true, 'speaking', 3, { examDone: true });
+      const curRecKey = st.recAudioUrl ? `${card.id}|${st.recAudioUrl}` : '';
+      if (!curRecKey || st._recExamLoggedKey !== curRecKey) {
+        if (curRecKey) st._recExamLoggedKey = curRecKey;
+        recordTodayActivity(true, 'speaking', 3, { examDone: true });
+      }
       const fresh = getMergedData();
       if (typeof renderSidebar === 'function') renderSidebar(fresh);
       if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking');

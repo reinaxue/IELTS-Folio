@@ -260,7 +260,11 @@ def _merge_srs(
     return merged
 
 
-def _merge_daily_log(existing: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+def _merge_daily_log(
+    existing: dict[str, Any],
+    incoming: dict[str, Any],
+    inc_is_newer: bool = True,
+) -> dict[str, Any]:
     merged = copy.deepcopy(existing) if isinstance(existing, dict) else {}
     if not isinstance(incoming, dict):
         return merged
@@ -287,13 +291,36 @@ def _merge_daily_log(existing: dict[str, Any], incoming: dict[str, Any]) -> dict
                 out[num_k] = max(cv, iv)
             elif isinstance(iv, (int, float)) and not isinstance(iv, bool):
                 out[num_k] = iv
-        cur_bm = cur.get("byMod") if isinstance(cur.get("byMod"), dict) else {}
-        inc_bm = inc.get("byMod") if isinstance(inc.get("byMod"), dict) else {}
-        if cur_bm or inc_bm:
-            bm: dict[str, int] = {}
-            for m in set(cur_bm.keys()) | set(inc_bm.keys()):
-                bm[m] = max(int(cur_bm.get(m) or 0), int(inc_bm.get(m) or 0))
-            out["byMod"] = bm
+        for mod_map_k in ("byMod", "byModNew", "byModReview", "byModExam", "byModNote", "startTargets"):
+            cur_bm = cur.get(mod_map_k) if isinstance(cur.get(mod_map_k), dict) else {}
+            inc_bm = inc.get(mod_map_k) if isinstance(inc.get(mod_map_k), dict) else {}
+            if cur_bm or inc_bm:
+                bm: dict[str, int] = {}
+                if mod_map_k == "startTargets":
+                    pref = inc_bm if (inc_is_newer and inc_bm) else (cur_bm if (not inc_is_newer and cur_bm) else (inc_bm or cur_bm))
+                    fallback = cur_bm if pref is inc_bm else inc_bm
+                    for m in set(pref.keys()) | set(fallback.keys()):
+                        if m not in validate_mod.MODULES:
+                            continue
+                        pv = pref.get(m)
+                        fv = fallback.get(m)
+                        p_int = int(pv) if isinstance(pv, (int, float)) and not isinstance(pv, bool) and pv >= 0 else None
+                        f_int = int(fv) if isinstance(fv, (int, float)) and not isinstance(fv, bool) and fv >= 0 else None
+                        if p_int is not None:
+                            bm[m] = p_int
+                        elif f_int is not None:
+                            bm[m] = f_int
+                else:
+                    for m in set(cur_bm.keys()) | set(inc_bm.keys()):
+                        if m not in validate_mod.MODULES:
+                            continue
+                        cv = cur_bm.get(m)
+                        iv = inc_bm.get(m)
+                        c_int = int(cv) if isinstance(cv, (int, float)) and not isinstance(cv, bool) and cv >= 0 else None
+                        i_int = int(iv) if isinstance(iv, (int, float)) and not isinstance(iv, bool) and iv >= 0 else None
+                        bm[m] = max(c_int or 0, i_int or 0)
+                if bm:
+                    out[mod_map_k] = bm
         merged[day] = out
     return merged
 
@@ -445,7 +472,7 @@ def _merge_study_plan(
     incoming: Any,
     inc_is_newer: bool,
 ) -> dict[str, Any]:
-    """Losslessly merge studyPlan preserving planStartDate and per-module stageOverrides."""
+    """Losslessly merge studyPlan preserving planStartDate, baselineTouched, scopeOverrides, stageOverrides & aheadStrategy."""
     if not isinstance(incoming, dict):
         return copy.deepcopy(existing) if isinstance(existing, dict) else {}
     if not isinstance(existing, dict):
@@ -460,6 +487,16 @@ def _merge_study_plan(
     if not w_start and l_start and winner.get("examDate") == loser.get("examDate"):
         winner["planStartDate"] = l_start
 
+    # Preserve baselineTouched when winner omitted it while examDate & planStartDate match
+    w_bt = winner.get("baselineTouched") if isinstance(winner.get("baselineTouched"), dict) else {}
+    l_bt = loser.get("baselineTouched") if isinstance(loser.get("baselineTouched"), dict) else {}
+    same_plan_window = (
+        winner.get("examDate") == loser.get("examDate")
+        and str(winner.get("planStartDate") or "").strip() == str(loser.get("planStartDate") or "").strip()
+    )
+    if not w_bt and l_bt and same_plan_window:
+        winner["baselineTouched"] = copy.deepcopy(l_bt)
+
     # Merge stageOverrides per module without dropping untouched modules
     l_ov = loser.get("stageOverrides") if isinstance(loser.get("stageOverrides"), dict) else {}
     w_ov = winner.get("stageOverrides") if isinstance(winner.get("stageOverrides"), dict) else {}
@@ -471,6 +508,45 @@ def _merge_study_plan(
                 merged_ov[m] = val
         if merged_ov:
             winner["stageOverrides"] = merged_ov
+
+    # Respect explicit cleared `{}` or changed global vocabScope, while losslessly merging multi-tab overrides under same vocabScope
+    l_sov = loser.get("scopeOverrides") if isinstance(loser.get("scopeOverrides"), dict) else {}
+    w_has_sov = "scopeOverrides" in winner and isinstance(winner.get("scopeOverrides"), dict)
+    w_sov = winner.get("scopeOverrides") if w_has_sov else {}
+    same_global_scope = winner.get("vocabScope") == loser.get("vocabScope")
+    if w_has_sov and len(w_sov) == 0:
+        winner["scopeOverrides"] = {}
+    elif w_has_sov:
+        merged_sov: dict[str, str] = {}
+        for m in validate_mod.MODULES:
+            if m in w_sov:
+                val = w_sov.get(m)
+            elif same_global_scope:
+                val = l_sov.get(m)
+            else:
+                val = None
+            if isinstance(val, str) and val in validate_mod.VALID_VOCAB_SCOPES:
+                merged_sov[m] = val
+        winner["scopeOverrides"] = merged_sov
+    elif l_sov and same_global_scope:
+        merged_sov = {}
+        for m in validate_mod.MODULES:
+            val = l_sov.get(m)
+            if isinstance(val, str) and val in validate_mod.VALID_VOCAB_SCOPES:
+                merged_sov[m] = val
+        if merged_sov:
+            winner["scopeOverrides"] = merged_sov
+    else:
+        winner.pop("scopeOverrides", None)
+
+    # Preserve aheadStrategy if valid
+    w_as = winner.get("aheadStrategy")
+    l_as = loser.get("aheadStrategy")
+    if w_as not in validate_mod.VALID_AHEAD_STRATEGIES:
+        if l_as in validate_mod.VALID_AHEAD_STRATEGIES:
+            winner["aheadStrategy"] = l_as
+        else:
+            winner.pop("aheadStrategy", None)
 
     return winner
 
@@ -767,7 +843,7 @@ def sync_state(
 
     if isinstance(inc_meta.get("dailyLog"), dict):
         updated_meta["dailyLog"] = _merge_daily_log(
-            updated_meta.get("dailyLog") or {}, inc_meta["dailyLog"]
+            updated_meta.get("dailyLog") or {}, inc_meta["dailyLog"], inc_is_newer=inc_is_newer
         )
 
     if isinstance(inc_meta.get("noteMemory"), dict):

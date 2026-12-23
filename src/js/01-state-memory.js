@@ -632,7 +632,7 @@
       dailyLog: mergedDailyLog,
       noteMemory: mergedNoteMemory,
       kbMemory: mergedKbMemory,
-      studyPlan: newerLoc.studyPlan || baseLoc.studyPlan || null,
+      studyPlan: mergeStudyPlanObjects(baseLoc.studyPlan, newerLoc.studyPlan),
       uiMemory: mergedUi,
       stateUpdatedAt: newerTs >= olderTs ? (newerTs || getNowIso()) : olderTs,
       dirty: Boolean(baseLoc.dirty || newerLoc.dirty)
@@ -768,23 +768,82 @@
     return out;
   }
 
-  function normalizeDailyLogEntry(v) {
-    const src = (v && typeof v === 'object') ? v : {};
-    const byMod = {};
-    MODULE_ORDER.forEach(m => {
-      byMod[m] = Number((src.byMod || {})[m]) || 0;
-    });
-    return {
-      done: Number(src.done) || 0,
-      correct: Number(src.correct) || 0,
-      minutes: Math.round((Number(src.minutes) || 0) * 10) / 10,
-      byMod,
-      examDone: Math.max(Number(src.examDone) || 0, Number(src.examsCompleted) || 0),
-      vocabDone: Number(src.vocabDone) || 0
-    };
+  function mergeStudyPlanObjects(olderPlan, newerPlan) {
+    if (!newerPlan || typeof newerPlan !== 'object') return olderPlan && typeof olderPlan === 'object' ? { ...olderPlan } : null;
+    if (!olderPlan || typeof olderPlan !== 'object') return { ...newerPlan };
+    const out = { ...olderPlan, ...newerPlan };
+    const sameExam = String(newerPlan.examDate || '').trim() === String(olderPlan.examDate || '').trim();
+    if (!String(out.planStartDate || '').trim() && olderPlan.planStartDate && sameExam) {
+      out.planStartDate = olderPlan.planStartDate;
+    }
+    const sameWindow = sameExam && String(out.planStartDate || '').trim() === String(olderPlan.planStartDate || '').trim();
+    if ((!out.baselineTouched || !Object.keys(out.baselineTouched).length) && olderPlan.baselineTouched && sameWindow) {
+      out.baselineTouched = JSON.parse(JSON.stringify(olderPlan.baselineTouched));
+    }
+    if (olderPlan.stageOverrides || newerPlan.stageOverrides) {
+      out.stageOverrides = { ...(olderPlan.stageOverrides || {}), ...(newerPlan.stageOverrides || {}) };
+    }
+    const sameScope = String(newerPlan.vocabScope || '') === String(olderPlan.vocabScope || '');
+    if (newerPlan.scopeOverrides && typeof newerPlan.scopeOverrides === 'object') {
+      out.scopeOverrides = { ...newerPlan.scopeOverrides };
+    } else if (newerPlan.scopeOverrides === undefined && sameScope && olderPlan.scopeOverrides && typeof olderPlan.scopeOverrides === 'object') {
+      out.scopeOverrides = { ...olderPlan.scopeOverrides };
+    } else {
+      out.scopeOverrides = {};
+    }
+    if (!out.aheadStrategy && olderPlan.aheadStrategy) {
+      out.aheadStrategy = olderPlan.aheadStrategy;
+    }
+    return out;
   }
 
-  function mergeDailyLogMaps(bakedLog, localLog) {
+  function normalizeModCountMap(rawMap) {
+    const out = {};
+    const src = (rawMap && typeof rawMap === 'object') ? rawMap : {};
+    MODULE_ORDER.forEach(m => {
+      out[m] = Math.max(0, Math.round(Number(src[m]) || 0));
+    });
+    return out;
+  }
+
+  function normalizeStartTargetsMap(rawMap) {
+    if (!rawMap || typeof rawMap !== 'object') return null;
+    const out = {};
+    let hasAny = false;
+    MODULE_ORDER.forEach(m => {
+      const v = rawMap[m];
+      if (v !== undefined && v !== null && v !== '' && !isNaN(Number(v)) && Number(v) >= 0) {
+        out[m] = Math.round(Number(v));
+        hasAny = true;
+      }
+    });
+    return hasAny ? out : null;
+  }
+
+  function normalizeDailyLogEntry(v) {
+    const src = (v && typeof v === 'object') ? v : {};
+    const entry = {
+      done: Math.max(0, Math.round(Number(src.done) || 0)),
+      correct: Math.max(0, Math.round(Number(src.correct) || 0)),
+      minutes: Math.max(0, Math.round((Number(src.minutes) || 0) * 10) / 10),
+      byMod: normalizeModCountMap(src.byMod),
+      examDone: Math.max(0, Math.round(Math.max(Number(src.examDone) || 0, Number(src.examsCompleted) || 0))),
+      vocabDone: Math.max(0, Math.round(Number(src.vocabDone) || 0)),
+      notesReviewed: Math.max(0, Math.round(Number(src.notesReviewed) || 0))
+    };
+    const hasGranular = Boolean(src.byModNew || src.byModReview || src.byModExam || src.byModNote);
+    if (hasGranular) {
+      entry.byModNew = normalizeModCountMap(src.byModNew);
+      entry.byModReview = normalizeModCountMap(src.byModReview);
+      entry.byModExam = normalizeModCountMap(src.byModExam);
+      entry.byModNote = normalizeModCountMap(src.byModNote);
+    }
+    const st = normalizeStartTargetsMap(src.startTargets);
+    if (st) entry.startTargets = st;
+    return entry;
+  }
+
+  function mergeDailyLogMaps(bakedLog, localLog, preferLocalTargets) {
     const out = {};
     const b = (bakedLog && typeof bakedLog === 'object') ? bakedLog : {};
     const l = (localLog && typeof localLog === 'object') ? localLog : {};
@@ -794,18 +853,47 @@
       const lv = l[d] ? normalizeDailyLogEntry(l[d]) : null;
       if (!bv) { out[d] = lv; return; }
       if (!lv) { out[d] = bv; return; }
-      const byMod = {};
-      MODULE_ORDER.forEach(m => {
-        byMod[m] = Math.max(bv.byMod[m], lv.byMod[m]);
-      });
-      out[d] = {
+      const mergeMapMax = (ma, mb) => {
+        const res = {};
+        MODULE_ORDER.forEach(m => {
+          res[m] = Math.max(Number((ma || {})[m]) || 0, Number((mb || {})[m]) || 0);
+        });
+        return res;
+      };
+      const merged = {
         done: Math.max(bv.done, lv.done),
         correct: Math.max(bv.correct, lv.correct),
         minutes: Math.max(bv.minutes, lv.minutes),
-        byMod,
+        byMod: mergeMapMax(bv.byMod, lv.byMod),
         examDone: Math.max(bv.examDone, lv.examDone),
-        vocabDone: Math.max(bv.vocabDone, lv.vocabDone)
+        vocabDone: Math.max(bv.vocabDone, lv.vocabDone),
+        notesReviewed: Math.max(bv.notesReviewed || 0, lv.notesReviewed || 0)
       };
+      const anyGranular = Boolean(
+        bv.byModNew || bv.byModReview || bv.byModExam || bv.byModNote ||
+        lv.byModNew || lv.byModReview || lv.byModExam || lv.byModNote
+      );
+      if (anyGranular) {
+        merged.byModNew = mergeMapMax(bv.byModNew, lv.byModNew);
+        merged.byModReview = mergeMapMax(bv.byModReview, lv.byModReview);
+        merged.byModExam = mergeMapMax(bv.byModExam, lv.byModExam);
+        merged.byModNote = mergeMapMax(bv.byModNote, lv.byModNote);
+      }
+      if (preferLocalTargets && lv.startTargets) {
+        merged.startTargets = { ...lv.startTargets };
+      } else if (bv.startTargets || lv.startTargets) {
+        const st = {};
+        let hasSt = false;
+        MODULE_ORDER.forEach(m => {
+          const bHas = bv.startTargets && typeof bv.startTargets[m] === 'number';
+          const lHas = lv.startTargets && typeof lv.startTargets[m] === 'number';
+          if (bHas && lHas) { st[m] = Math.max(bv.startTargets[m], lv.startTargets[m]); hasSt = true; }
+          else if (bHas) { st[m] = bv.startTargets[m]; hasSt = true; }
+          else if (lHas) { st[m] = lv.startTargets[m]; hasSt = true; }
+        });
+        if (hasSt) merged.startTargets = st;
+      }
+      out[d] = merged;
     });
     return out;
   }
@@ -952,13 +1040,13 @@
       : (Array.isArray(bm.masteredIds) ? bm.masteredIds : (loc.masteredIds || []));
 
     const srs = mergeSrsMaps(bm.srs, loc.srs, bakedTs, localTs);
-    const dailyLog = mergeDailyLogMaps(bm.dailyLog, loc.dailyLog);
+    const dailyLog = mergeDailyLogMaps(bm.dailyLog, loc.dailyLog, localWinsScalar);
     const noteMemory = mergeNoteMemoryMaps(bm.noteMemory, loc.noteMemory, bm.speakingFeedback, null, bakedTs, localTs);
     const kbMemory = mergeTimestampedMap(bm.kbMemory, loc.kbMemory, bakedTs, localTs);
 
     const studyPlan = (loc.studyPlan && (localWinsScalar || !bm.studyPlan))
-      ? loc.studyPlan
-      : (bm.studyPlan || loc.studyPlan || null);
+      ? mergeStudyPlanObjects(bm.studyPlan, loc.studyPlan)
+      : mergeStudyPlanObjects(loc.studyPlan, bm.studyPlan);
 
     const bmUi = (bm.uiMemory && typeof bm.uiMemory === 'object') ? bm.uiMemory : {};
     const locUi = (loc.uiMemory && typeof loc.uiMemory === 'object') ? loc.uiMemory : {};
@@ -1085,25 +1173,56 @@
   }
 
   function recordTodayActivity(isCorrect, modOpt, minutesDelta, extraFlags) {
+    const flags = extraFlags && typeof extraFlags === 'object' ? extraFlags : {};
+    if (flags.duplicate) {
+      markDirty();
+      return;
+    }
     const today = getTodayIso();
+    const mergedBefore = getMergedData();
+    const curLogPre = (mergedBefore.dailyLog && mergedBefore.dailyLog[today]) || null;
+    let frozenTargets = flags.startTargets ? normalizeStartTargetsMap(flags.startTargets) : null;
+    if (!frozenTargets && !(curLogPre && curLogPre.startTargets) && typeof computeStartTargetsSnapshot === 'function') {
+      frozenTargets = normalizeStartTargetsMap(computeStartTargetsSnapshot(mergedBefore));
+    }
+
     const st = getTodayStatsObj();
     st.done += 1;
     if (isCorrect) st.correct += 1;
     localState.todayStats = st;
 
     const mergedMeta = mergeBakedAndLocalState(baseData.meta, localState);
-    if (!localState.dailyLog) localState.dailyLog = mergedMeta.dailyLog;
-    const curLog = normalizeDailyLogEntry(localState.dailyLog[today]);
+    if (!localState.dailyLog) localState.dailyLog = { ...mergedMeta.dailyLog };
+    const curLog = normalizeDailyLogEntry(mergedMeta.dailyLog[today] || localState.dailyLog[today]);
+    if (!curLog.byModNew) curLog.byModNew = normalizeModCountMap(curLog.byModNew);
+    if (!curLog.byModReview) curLog.byModReview = normalizeModCountMap(curLog.byModReview);
+    if (!curLog.byModExam) curLog.byModExam = normalizeModCountMap(curLog.byModExam);
+    if (!curLog.byModNote) curLog.byModNote = normalizeModCountMap(curLog.byModNote);
+    if (!curLog.startTargets && frozenTargets) {
+      curLog.startTargets = frozenTargets;
+    }
     curLog.done = Math.max(curLog.done + 1, st.done);
     if (isCorrect) curLog.correct = Math.max(curLog.correct + 1, st.correct);
     curLog.minutes = Math.round(((Number(curLog.minutes) || 0) + (Number(minutesDelta) || 0.5)) * 10) / 10;
-    if (modOpt && MODULE_ORDER.includes(modOpt)) {
+    const validMod = Boolean(modOpt && MODULE_ORDER.includes(modOpt));
+    if (validMod) {
       curLog.byMod[modOpt] = (Number(curLog.byMod[modOpt]) || 0) + 1;
     }
-    if (extraFlags && (extraFlags.examDone || extraFlags.examCompleted)) {
+    if (flags.examDone || flags.examCompleted) {
       curLog.examDone = (Number(curLog.examDone) || 0) + 1;
+      if (validMod) curLog.byModExam[modOpt] = (Number(curLog.byModExam[modOpt]) || 0) + 1;
     }
-    if (extraFlags && extraFlags.vocabDone) {
+    if (flags.noteDone) {
+      curLog.notesReviewed = (Number(curLog.notesReviewed) || 0) + 1;
+      if (validMod) curLog.byModNote[modOpt] = (Number(curLog.byModNote[modOpt]) || 0) + 1;
+    }
+    if (flags.vocabNew) {
+      curLog.vocabDone = (Number(curLog.vocabDone) || 0) + 1;
+      if (validMod) curLog.byModNew[modOpt] = (Number(curLog.byModNew[modOpt]) || 0) + 1;
+    } else if (flags.vocabReview) {
+      curLog.vocabDone = (Number(curLog.vocabDone) || 0) + 1;
+      if (validMod) curLog.byModReview[modOpt] = (Number(curLog.byModReview[modOpt]) || 0) + 1;
+    } else if (flags.vocabDone) {
       curLog.vocabDone = (Number(curLog.vocabDone) || 0) + 1;
     }
     localState.dailyLog[today] = curLog;
@@ -1381,6 +1500,18 @@
   // =========================================================================
   // 6-Tier Adaptive SRS + Minimal Note/KB Memory Helpers
   // =========================================================================
+  function getTodaySrsTrackObj(uiMem, today) {
+    const raw = (uiMem && uiMem.srsTodayTrack && typeof uiMem.srsTodayTrack === 'object' && uiMem.srsTodayTrack.date === today)
+      ? uiMem.srsTodayTrack
+      : null;
+    return {
+      date: today,
+      creditedNew: Array.isArray(raw && raw.creditedNew) ? raw.creditedNew.slice() : [],
+      creditedReview: Array.isArray(raw && raw.creditedReview) ? raw.creditedReview.slice() : [],
+      untracked: Array.isArray(raw && raw.untracked) ? raw.untracked.slice() : []
+    };
+  }
+
   function setSrsRating(mod, word, meaning, ratingChoice, trackProgress, explicitCorrect, typoStr) {
     const merged = getMergedData();
     if (localState.srs === null) localState.srs = { ...merged.srs };
@@ -1388,6 +1519,29 @@
     const prev = localState.srs[key] || {};
     const prevLv = Number(prev.level) || 0;
     const today = getTodayIso();
+    const prevUpdated = String(prev.updated || (prev.updatedAt ? String(prev.updatedAt).slice(0, 10) : ''));
+
+    // Track per-day credited vs untracked (e.g. exam/manual trackProgress=false) touches so:
+    // (a) duplicate trainer clicks never inflate daily counters, and
+    // (b) clearing an exam-wrong word in trainer still receives proper vocab review credit!
+    const srsTrack = getTodaySrsTrackObj(merged.uiMemory, today);
+    const creditedNewSet = new Set(srsTrack.creditedNew);
+    const creditedRevSet = new Set(srsTrack.creditedReview);
+    const untrackedSet = new Set(srsTrack.untracked);
+    const alreadyCreditedToday = Boolean(
+      creditedNewSet.has(key) ||
+      creditedRevSet.has(key) ||
+      (prevLv > 0 && prevUpdated === today && !untrackedSet.has(key))
+    );
+
+    // Freeze start-of-day new-word targets BEFORE mutating localState.srs so unseen counts match start-of-day
+    let preStartTargets = null;
+    if (trackProgress && !alreadyCreditedToday) {
+      const todayLog = merged.dailyLog && merged.dailyLog[today];
+      if (!(todayLog && todayLog.startTargets) && typeof computeStartTargetsSnapshot === 'function') {
+        preStartTargets = computeStartTargetsSnapshot(merged);
+      }
+    }
 
     let nextLevel = 1;
     if (ratingChoice === 1) nextLevel = 1;
@@ -1426,10 +1580,41 @@
     if (recentTypos.length) rec.recentTypos = recentTypos.slice(0, 3);
 
     localState.srs[key] = rec;
+    if (!localState.uiMemory || typeof localState.uiMemory !== 'object') {
+      localState.uiMemory = merged.uiMemory ? { ...merged.uiMemory } : {};
+    }
+
     if (trackProgress) {
-      const isOk = explicitCorrect !== undefined && explicitCorrect !== null ? Boolean(explicitCorrect) : nextLevel >= 2;
-      recordTodayActivity(isOk, mod, 0.5, { vocabDone: true });
+      if (alreadyCreditedToday) {
+        // Duplicate click / re-rating of the same word today must NEVER inflate daily new/review counters
+        markDirty();
+      } else {
+        const isOk = explicitCorrect !== undefined && explicitCorrect !== null ? Boolean(explicitCorrect) : nextLevel >= 2;
+        const isNewCredit = prevLv === 0;
+        untrackedSet.delete(key);
+        if (isNewCredit) creditedNewSet.add(key);
+        else creditedRevSet.add(key);
+        localState.uiMemory.srsTodayTrack = {
+          date: today,
+          creditedNew: Array.from(creditedNewSet),
+          creditedReview: Array.from(creditedRevSet),
+          untracked: Array.from(untrackedSet)
+        };
+        const flags = isNewCredit
+          ? { vocabDone: true, vocabNew: true, startTargets: preStartTargets }
+          : { vocabDone: true, vocabReview: true, startTargets: preStartTargets };
+        recordTodayActivity(isOk, mod, 0.5, flags);
+      }
     } else {
+      if (!creditedNewSet.has(key) && !creditedRevSet.has(key)) {
+        untrackedSet.add(key);
+        localState.uiMemory.srsTodayTrack = {
+          date: today,
+          creditedNew: Array.from(creditedNewSet),
+          creditedReview: Array.from(creditedRevSet),
+          untracked: Array.from(untrackedSet)
+        };
+      }
       markDirty();
     }
     return rec;

@@ -1568,6 +1568,8 @@
     if (tags.has(prev)) sel.value = prev;
   }
 
+  const masteredLoggedToday = new Set();
+
   function bindCommonMasteryButtons(container, data) {
     container.querySelectorAll('[data-master-id]').forEach(btn => {
       btn.addEventListener('click', e => {
@@ -1575,9 +1577,38 @@
         const id = btn.dataset.masterId;
         const set = new Set(data.masteredSet);
         const nowMastered = !set.has(id);
-        if (nowMastered) { set.add(id); showToast('已标记为「已掌握」'); }
-        else { set.delete(id); showToast('已移回「待复习」'); }
-        updateNoteMemory(id, { level: nowMastered ? 5 : 1 }, nowMastered);
+        const today = typeof getTodayIso === 'function' ? getTodayIso() : '';
+        const prevMem = (data.noteMemory && data.noteMemory[id]) || null;
+        const noteObj = (data.notes || []).find(n => n && n.id === id) || null;
+        const logKey = `${today}|${id}`;
+        if (nowMastered) {
+          set.add(id);
+          showToast('已标记为「已掌握」（已记入今日精析进度）');
+        } else {
+          set.delete(id);
+          showToast('已移回「待复习」');
+        }
+        const alreadyLoggedNoteToday = Boolean(
+          masteredLoggedToday.has(logKey) ||
+          (prevMem && prevMem.masteredLoggedDate === today) ||
+          (prevMem && prevMem.lastReviewed === today && Number(prevMem.level) >= 5)
+        );
+        const shouldCreditNote = Boolean(
+          nowMastered &&
+          noteObj &&
+          MODULE_ORDER.includes(noteObj.module) &&
+          !alreadyLoggedNoteToday &&
+          typeof recordTodayActivity === 'function'
+        );
+        const memPatch = { level: nowMastered ? 5 : 1 };
+        if (shouldCreditNote || (prevMem && prevMem.masteredLoggedDate === today)) {
+          memPatch.masteredLoggedDate = today;
+        }
+        updateNoteMemory(id, memPatch, nowMastered);
+        if (shouldCreditNote) {
+          masteredLoggedToday.add(logKey);
+          recordTodayActivity(true, noteObj.module, 2, { noteDone: true });
+        }
         renderAll();
       });
     });
@@ -1599,10 +1630,14 @@
 
     const toneCls = (cp.todayCompleted || cp.paceStatus === 'done')
       ? 'is-done'
-      : (cp.paceStatus === 'behind' ? 'is-behind' : (cp.paceStatus === 'ahead' ? 'is-ahead' : ''));
+      : (cp.isAheadCovered
+        ? 'is-ahead-covered'
+        : ((cp.paceStatus === 'behind' || cp.paceStatus === 'sprint_t1_choice')
+          ? 'is-behind'
+          : (cp.paceStatus === 'ahead' ? 'is-ahead' : '')));
 
     let statusText = String(cp.paceLabel || '').trim();
-    if (cp.todayCompleted && !statusText.includes('已达标')) {
+    if (cp.todayCompleted && !cp.isAheadCovered && !statusText.includes('已达标') && !statusText.includes('已通关')) {
       statusText = statusText ? `✓ 今日节奏已达标 · ${statusText}` : '✓ 今日节奏已达标';
     } else if (!statusText) {
       statusText = cp.activePartLabel ? `当前 ${cp.activePartLabel}` : `已触达 ${cp.touchedPct || 0}%`;
@@ -1615,12 +1650,15 @@
     const selVal = cp.isManualOverride && cp.overrideValue ? cp.overrideValue : 'auto';
     const partLabel = cp.activePartLabel || (cp.activePart && cp.activePart.part) || '';
     const ctaTargetText = partLabel ? `${cp.activeTier} ${partLabel}` : cp.activeTier;
+    const expandBtnHtml = (cp.scopeConqueredEarly && cp.nextExpandScope)
+      ? `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-mod-cp-expand" data-next-scope="${escapeHtml(cp.nextExpandScope)}" title="仅将本模块词库拓展至 ${escapeHtml(cp.nextExpandScope)}，其余科目保持原计划">➕ 拓展本科至 ${escapeHtml(cp.nextExpandScope)}</button>`
+      : '';
 
     return `
       <div class="mod-checkpoint-strip ${toneCls}" data-cp-mod="${escapeHtml(mod)}">
         <div class="mcs-left">
           <span class="mcs-stage-pill t-${escapeHtml(cp.activeTier)}">🧭 ${escapeHtml(stageMain)}${escapeHtml(deadlineText)}</span>
-          <span class="intensity-pill is-${escapeHtml(cp.tierId || 'balanced')}">${escapeHtml(intensityText)}</span>
+          <span class="intensity-pill is-${escapeHtml(cp.tierId || 'balanced')}" title="L1 复习 ${cp.layer1Minutes || 0}m + L2 新词 ${cp.layer2Minutes || 0}m + L3 实战 ${cp.layer3Minutes || 0}m">${escapeHtml(intensityText)}</span>
           <span class="mcs-status ${toneCls}">${escapeHtml(statusText)}</span>
           <select class="mcs-stage-sel" id="mod-cp-stage-select" title="切换本模块攻克阶段（跟随计划自动推进，或手动指定词库分级）" aria-label="本模块阶段选择">
             <option value="auto" ${selVal === 'auto' ? 'selected' : ''}>跟随计划(自动)</option>
@@ -1628,6 +1666,7 @@
           </select>
         </div>
         <div class="mcs-right">
+          ${expandBtnHtml}
           <button type="button" class="btn btn-primary btn-sm" id="btn-mod-cp-cta" title="锁定本模块今日计划节奏点并立即开启训练">▶ 直达今日节奏点（${escapeHtml(ctaTargetText)}）</button>
           <button type="button" class="btn btn-sm" id="btn-mod-cp-packs" title="在分级词库中直接定位到本组词表">📦 看本组词表</button>
         </div>
@@ -1664,6 +1703,15 @@
           navigateTo(mod, resolved || targetView);
         } else {
           navigateTo(mod, targetView);
+        }
+      });
+    }
+    const expandBtn = document.getElementById('btn-mod-cp-expand');
+    if (expandBtn) {
+      expandBtn.addEventListener('click', () => {
+        const nextScope = expandBtn.dataset.nextScope;
+        if (nextScope && typeof setModuleScopeOverride === 'function') {
+          setModuleScopeOverride(mod, nextScope);
         }
       });
     }

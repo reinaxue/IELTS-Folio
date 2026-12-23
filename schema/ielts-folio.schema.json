@@ -85,6 +85,17 @@
               }
             },
             "vocabScope": { "type": "string", "enum": ["T1", "T1+T2", "T1-T3", "ALL"] },
+            "scopeOverrides": {
+              "type": "object",
+              "description": "Optional per-module vocabScope override ('T1'|'T1+T2'|'T1-T3'|'ALL') allowing ahead/conquered modules to expand independently.",
+              "additionalProperties": false,
+              "properties": {
+                "listening": { "type": "string", "enum": ["T1", "T1+T2", "T1-T3", "ALL"] },
+                "reading": { "type": "string", "enum": ["T1", "T1+T2", "T1-T3", "ALL"] },
+                "writing": { "type": "string", "enum": ["T1", "T1+T2", "T1-T3", "ALL"] },
+                "speaking": { "type": "string", "enum": ["T1", "T1+T2", "T1-T3", "ALL"] }
+              }
+            },
             "stageOverrides": {
               "type": "object",
               "description": "Optional per-module sequential stage override ('auto' or 'T1'|'T2'|'T3'|'T4').",
@@ -94,6 +105,58 @@
                 "reading": { "type": "string", "enum": ["auto", "T1", "T2", "T3", "T4"] },
                 "writing": { "type": "string", "enum": ["auto", "T1", "T2", "T3", "T4"] },
                 "speaking": { "type": "string", "enum": ["auto", "T1", "T2", "T3", "T4"] }
+              }
+            },
+            "aheadStrategy": {
+              "type": "string",
+              "enum": ["rebalance", "keep_pace"],
+              "description": "Optional adaptive behavior for ahead-of-schedule modules (default: 'rebalance')."
+            },
+            "baselineTouched": {
+              "type": "object",
+              "description": "Optional per-module per-tier touched word count snapshot captured when examDate/planStartDate is initialized or rescheduled.",
+              "additionalProperties": false,
+              "properties": {
+                "listening": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "T1": { "type": "integer", "minimum": 0 },
+                    "T2": { "type": "integer", "minimum": 0 },
+                    "T3": { "type": "integer", "minimum": 0 },
+                    "T4": { "type": "integer", "minimum": 0 }
+                  }
+                },
+                "reading": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "T1": { "type": "integer", "minimum": 0 },
+                    "T2": { "type": "integer", "minimum": 0 },
+                    "T3": { "type": "integer", "minimum": 0 },
+                    "T4": { "type": "integer", "minimum": 0 }
+                  }
+                },
+                "writing": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "T1": { "type": "integer", "minimum": 0 },
+                    "T2": { "type": "integer", "minimum": 0 },
+                    "T3": { "type": "integer", "minimum": 0 },
+                    "T4": { "type": "integer", "minimum": 0 }
+                  }
+                },
+                "speaking": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "T1": { "type": "integer", "minimum": 0 },
+                    "T2": { "type": "integer", "minimum": 0 },
+                    "T3": { "type": "integer", "minimum": 0 },
+                    "T4": { "type": "integer", "minimum": 0 }
+                  }
+                }
               }
             },
             "studyDaysPerWeek": { "type": "integer", "minimum": 1, "maximum": 7 },
@@ -155,6 +218,11 @@
               "correct": { "type": "integer", "minimum": 0 },
               "minutes": { "type": "number", "minimum": 0 },
               "byMod": { "type": "object" },
+              "byModNew": { "type": "object" },
+              "byModReview": { "type": "object" },
+              "byModExam": { "type": "object" },
+              "byModNote": { "type": "object" },
+              "startTargets": { "type": "object" },
               "examDone": { "type": "integer", "minimum": 0 },
               "vocabDone": { "type": "integer", "minimum": 0 },
               "notesReviewed": { "type": "integer", "minimum": 0 },

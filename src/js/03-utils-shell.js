@@ -430,11 +430,37 @@
     understand: 'understand|understands|understood|understanding',
     wear: 'wear|wears|wore|worn|wearing',
     win: 'win|wins|won|winning',
-    write: 'write|writes|wrote|written|writing'
+    write: 'write|writes|wrote|written|writing',
+    die: 'die|dies|died|dying',
+    tie: 'tie|ties|tied|tying'
   };
 
   function wuEscapeRegex(s) {
     return String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function wuInflectSingleBase(low, allowInflect) {
+    if (!allowInflect) return wuEscapeRegex(low);
+    if (WU_IRREG_VERB_FORMS[low]) return '(?:' + WU_IRREG_VERB_FORMS[low] + ')';
+    if (low.length >= 3 && /^[a-z]+$/.test(low)) {
+      if (low.endsWith('ie')) {
+        const stem = wuEscapeRegex(low.slice(0, -2));
+        return `(?:${wuEscapeRegex(low)}[sd]?|${stem}ying)`;
+      }
+      if (low.endsWith('y') && !/[aeiou]y$/.test(low)) {
+        const stem = wuEscapeRegex(low.slice(0, -1));
+        return `(?:${wuEscapeRegex(low)}(?:ing)?|${stem}(?:ies|ied))`;
+      }
+      if (low.endsWith('e') && !low.endsWith('ee')) {
+        const stem = wuEscapeRegex(low.slice(0, -1));
+        return `(?:${wuEscapeRegex(low)}[sd]?|${stem}ing)`;
+      }
+      const dbl = /[bcdfghjklmnpqrstvwxz]$/.test(low) && /[aeiou][bcdfghjklmnpqrstvwxz]$/.test(low)
+        ? `|${wuEscapeRegex(low + low.slice(-1))}(?:ed|ing)`
+        : '';
+      return `(?:${wuEscapeRegex(low)}(?:s|es|ed|ing)?${dbl})`;
+    }
+    return wuEscapeRegex(low);
   }
 
   function wuWordRegexToken(tok, allowInflect) {
@@ -444,21 +470,14 @@
       return '(?:' + clean.split('/').map(part => wuWordRegexToken(part, allowInflect)).filter(Boolean).join('|') + ')';
     }
     const low = clean.toLowerCase();
-    if (allowInflect) {
-      if (WU_IRREG_VERB_FORMS[low]) return '(?:' + WU_IRREG_VERB_FORMS[low] + ')';
-      if (low.length >= 3 && /^[a-z]+$/.test(low)) {
-        if (low.endsWith('y') && !/[aeiou]y$/.test(low)) {
-          const stem = wuEscapeRegex(low.slice(0, -1));
-          return `(?:${wuEscapeRegex(low)}(?:ing)?|${stem}(?:ies|ied))`;
-        }
-        if (low.endsWith('e') && !low.endsWith('ee')) {
-          const stem = wuEscapeRegex(low.slice(0, -1));
-          return `(?:${wuEscapeRegex(low)}[sd]?|${stem}ing)`;
-        }
-        return `${wuEscapeRegex(low)}(?:s|es|ed|ing)?`;
-      }
-    }
-    return wuEscapeRegex(clean);
+    const forms = new Set([low]);
+    if (typeof UK_US_EQUIV !== 'undefined' && UK_US_EQUIV[low]) forms.add(UK_US_EQUIV[low]);
+    if (low.endsWith('ize')) forms.add(low.slice(0, -3) + 'ise');
+    else if (low.endsWith('ise') && low.length >= 6) forms.add(low.slice(0, -3) + 'ize');
+    else if (low.endsWith('yze')) forms.add(low.slice(0, -3) + 'yse');
+    else if (low.endsWith('yse') && low.length >= 6) forms.add(low.slice(0, -3) + 'yze');
+    const alts = Array.from(forms).map(f => wuInflectSingleBase(f, allowInflect));
+    return alts.length > 1 ? `(?:${alts.join('|')})` : alts[0];
   }
 
   function highlightWritingPhraseInExample(enText, targetPhrase) {
@@ -516,6 +535,550 @@
       }
     } catch (_) {}
     return escapeHtml(rawEn);
+  }
+
+  // =========================================================================
+  // Writing Context Cloze, Progressive Slot Masking & Academic Synonym Matcher
+  // =========================================================================
+  const WU_REV_IRREG_MAP = (function buildReverseIrregMap() {
+    const rev = Object.create(null);
+    Object.keys(WU_IRREG_VERB_FORMS).forEach(base => {
+      WU_IRREG_VERB_FORMS[base].split('|').forEach(form => {
+        if (form && !rev[form]) rev[form] = base;
+      });
+    });
+    return rev;
+  })();
+
+  function maskWordSlot(word, hintLevel) {
+    const raw = String(word || '').trim();
+    if (!raw) return '____';
+    const clean = raw.replace(/[^a-zA-Z0-9'-]/g, '');
+    const len = clean.length;
+    if (len <= 0) return '____';
+    const lvl = Number(hintLevel) || 0;
+    if (lvl <= 0) {
+      return '_'.repeat(Math.min(10, Math.max(1, len)));
+    }
+    if (len === 1) return clean[0];
+    if (lvl === 1 || len <= 2) {
+      return clean[0] + '_'.repeat(Math.max(1, Math.min(9, len - 1)));
+    }
+    return clean[0] + '_'.repeat(Math.max(1, Math.min(8, len - 2))) + clean[len - 1];
+  }
+
+  function extractWritingCoreSegments(targetPhrase) {
+    const raw = String(targetPhrase || '').trim();
+    if (!raw) return [];
+    const norm = raw
+      .replace(/[…]+|\.{2,}/g, ' __GAP__ ')
+      .replace(/\bone's\b/gi, ' __POSS__ ')
+      .replace(/\b(?:sth|sb)\.?\/?(?:sth|sb)?\.?/gi, ' __GAP__ ')
+      .replace(/\bto\s+do\b/gi, 'to')
+      .replace(/\bdoing\b/gi, ' __GAP__ ')
+      .replace(/\bdo\b$/gi, '')
+      .replace(/\b[AB]\b/g, ' __GAP__ ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const tokens = norm.split(' ').filter(Boolean);
+    const segments = [];
+    let cur = [];
+    tokens.forEach(tok => {
+      if (tok === '__GAP__' || tok === '__POSS__') {
+        if (cur.length) {
+          segments.push({ type: 'anchor', tokens: cur });
+          cur = [];
+        }
+        if (!segments.length || segments[segments.length - 1].type !== 'gap') {
+          segments.push({ type: 'gap', kind: tok });
+        }
+      } else {
+        cur.push(tok);
+      }
+    });
+    if (cur.length) segments.push({ type: 'anchor', tokens: cur });
+    while (segments.length && segments[0].type === 'gap') segments.shift();
+    while (segments.length && segments[segments.length - 1].type === 'gap') segments.pop();
+    return segments;
+  }
+
+  function formatWordSkeletonHint(targetPhrase, hintLevel, expectedText) {
+    const src = String(expectedText || '').trim();
+    if (src && !src.includes('...')) {
+      return src.split(/\s+/).filter(Boolean).map(tok => maskWordSlot(tok, hintLevel)).join(' ');
+    }
+    const segs = extractWritingCoreSegments(targetPhrase);
+    if (!segs.length) return maskWordSlot(targetPhrase, hintLevel);
+    return segs.map(seg => {
+      if (seg.type === 'gap') return '…';
+      return seg.tokens.map(tok => {
+        const firstAlt = tok.includes('/') ? tok.split('/')[0] : tok;
+        return maskWordSlot(firstAlt, hintLevel);
+      }).join(' ');
+    }).join(' ');
+  }
+
+  function buildWritingClozePrompt(enText, targetPhrase, hintLevel) {
+    const rawEn = String(enText || '').trim();
+    const rawTarget = String(targetPhrase || '').trim();
+    const fallback = {
+      matched: false,
+      clozeHtml: '',
+      expectedInSentence: '',
+      anchorTextJoined: '',
+      anchorWordCount: 0,
+      hasSplitGap: false
+    };
+    if (!rawEn || !rawTarget) return fallback;
+
+    const segs = extractWritingCoreSegments(rawTarget);
+    const anchorSegs = segs.filter(s => s.type === 'anchor');
+    if (!anchorSegs.length) return fallback;
+
+    const anchorWordCount = anchorSegs.reduce((sum, s) => sum + s.tokens.length, 0);
+    const hasSplitGap = anchorSegs.length > 1;
+
+    // Build regex capturing each anchor segment AND each intervening gap cleanly
+    // CRITICAL: optional intervening modifiers (e.g. "severe", "acutely", "viable low-carbon") are ALWAYS
+    // captured in 'gap' groups so they remain VISIBLE to the learner and NEVER swallowed into blank slots!
+    const reParts = [];
+    const groupRoles = [];
+    let anchorSeen = 0;
+
+    const NON_INFLECT_WORDS = /^(?:in|on|at|to|of|for|from|with|by|about|into|over|under|as|than|and|or|but|not|no|the|a|an|that|this|out|up|down|off|away|back|through|between|among|against|upon|across|beyond|without|towards|toward|also|only)$/i;
+    const MOD_PREP_WORDS = /^(?:of|on|in|to|from|with|for|about|over|by|as|into|against)$/i;
+
+    const pushAnchor = pat => { reParts.push(`(${pat})`); groupRoles.push('anchor'); };
+    const pushGap = pat => { reParts.push(`(${pat})`); groupRoles.push('gap'); };
+
+    const pushTokenRun = (toks, segIsFirst) => {
+      let buf = [];
+      const flushBuf = () => {
+        if (buf.length) {
+          pushAnchor(buf.join('\\s+'));
+          buf = [];
+        }
+      };
+
+      for (let i = 0; i < toks.length; i++) {
+        const t = toks[i];
+        const tLow = t.toLowerCase();
+        const nextTok = i + 1 < toks.length ? toks[i + 1] : '';
+        const nextLow = nextTok.toLowerCase();
+
+        // Optional leading "be" verb (e.g. "be aware of" -> "become [acutely] aware of" or reduced "composed [exclusively] of")
+        if (segIsFirst && i === 0 && tLow === 'be' && toks.length >= 2) {
+          reParts.push('(?:(be|is|are|was|were|been|being|become|becomes|became|becoming|remain|remains|remained|prove|proves|proved|proven)(\\s+(?:[a-z-]+\\s+){0,2}))?');
+          groupRoles.push('anchor', 'gap');
+          continue;
+        }
+        // Optional leading article "a/an" (e.g. "an alternative to" -> "a [viable low-carbon] alternative to", never eating preceding words!)
+        if (segIsFirst && i === 0 && (tLow === 'a' || tLow === 'an') && toks.length >= 2) {
+          reParts.push('(?:(an?|the)(\\s+(?:[a-z-]+\\s+){0,3}))?');
+          groupRoles.push('anchor', 'gap');
+          continue;
+        }
+
+        // Interior article "a/an" (e.g. "pose a threat" -> "poses a [severe] threat", "have an impact on" -> "have a [devastating and irreversible] impact on")
+        if (i > 0 && (tLow === 'a' || tLow === 'an') && nextTok) {
+          flushBuf();
+          reParts.push('(?:(\\s+)(an?|the))?');
+          groupRoles.push('gap', 'anchor');
+          pushGap('\\s+(?:[a-z-]+\\s+){0,3}');
+          continue;
+        }
+
+        const isLeadVerb = (segIsFirst && i === 0) ||
+          (segIsFirst && i === 1 && /^(?:be|not|no|to|a|an)$/i.test(toks[0]));
+        const isNounAfterCue = i > 0 && /^(?:a|an|the|of|in|on)$/i.test(toks[i - 1]);
+        const isLastContent = i === toks.length - 1 && !NON_INFLECT_WORDS.test(tLow);
+        const allowInflect = isLeadVerb || isNounAfterCue || isLastContent || anchorWordCount === 1;
+        buf.push(wuWordRegexToken(t, allowInflect));
+
+        // Optional visible gap inside specific academic frames:
+        if (nextTok) {
+          // "but [it/they] also"
+          if (tLow === 'but' && nextLow === 'also') {
+            flushBuf();
+            pushGap('\\s+(?:(?:it|they|he|she|we|this|that|[a-z-]+)\\s+)?');
+          }
+          // "of [paramount] importance"
+          else if (tLow === 'of' && !NON_INFLECT_WORDS.test(nextLow)) {
+            flushBuf();
+            pushGap('\\s+(?:[a-z-]+\\s+)?');
+          }
+          // "composed [predominantly] of", "in order [not] to", "so as [not] to"
+          else if (nextLow === 'to' || (MOD_PREP_WORDS.test(nextLow) && !NON_INFLECT_WORDS.test(tLow))) {
+            flushBuf();
+            pushGap('\\s+(?:(?:not|[a-z-]+ly)\\s+)?');
+          }
+        }
+      }
+      flushBuf();
+    };
+
+    segs.forEach(seg => {
+      if (seg.type === 'gap') {
+        if (seg.kind === '__POSS__') {
+          pushGap("\\s+(?:[A-Za-z]+['’]s|[A-Za-z]+s['’]|their|our|its|his|her|one['’]s|the)(?:\\s+[a-z-]+){0,3}\\s+");
+        } else {
+          pushGap("\\s+(?:[^.?!;]{1,120}?\\s+)?");
+        }
+      } else {
+        pushTokenRun(seg.tokens, anchorSeen === 0);
+        anchorSeen += 1;
+      }
+    });
+
+    const renderBlankSpan = matchedAnchor => {
+      const words = String(matchedAnchor || '').trim().split(/\s+/).filter(Boolean);
+      const slots = words.map(w => `<span class="wc-blank">${escapeHtml(maskWordSlot(w, hintLevel))}</span>`).join(' ');
+      return `<span class="wc-blank-group">${slots}</span>`;
+    };
+
+    try {
+      const fullRe = new RegExp(`\\b${reParts.join('')}\\b`, 'i');
+      const m = fullRe.exec(rawEn);
+      if (m) {
+        const start = m.index;
+        const end = start + m[0].length;
+        // Merge contiguous anchor pieces separated only by whitespace so expectedInSentence has no bogus "..."
+        const chunks = [];
+        for (let gi = 0; gi < groupRoles.length; gi++) {
+          const val = m[gi + 1] || '';
+          if (!val) continue;
+          const role = groupRoles[gi];
+          if (role === 'anchor') {
+            const trimmed = val.trim();
+            if (!trimmed) continue;
+            if (chunks.length && chunks[chunks.length - 1].role === 'anchor') {
+              chunks[chunks.length - 1].text += ' ' + trimmed;
+            } else {
+              chunks.push({ role: 'anchor', text: trimmed });
+            }
+          } else {
+            if (!val.trim()) {
+              // Whitespace-only gap between two anchors -> merge directly when next anchor arrives
+              if (chunks.length && chunks[chunks.length - 1].role === 'anchor') {
+                chunks.push({ role: 'ws', text: val });
+              } else {
+                chunks.push({ role: 'gap', text: val });
+              }
+            } else {
+              chunks.push({ role: 'gap', text: val });
+            }
+          }
+        }
+        // Collapse [anchor, ws, anchor] -> single anchor
+        const merged = [];
+        for (let ci = 0; ci < chunks.length; ci++) {
+          const c = chunks[ci];
+          if (c.role === 'ws' && merged.length && merged[merged.length - 1].role === 'anchor' && ci + 1 < chunks.length && chunks[ci + 1].role === 'anchor') {
+            merged[merged.length - 1].text += ' ' + chunks[ci + 1].text;
+            ci += 1;
+          } else if (c.role === 'ws') {
+            merged.push({ role: 'gap', text: c.text });
+          } else {
+            merged.push(c);
+          }
+        }
+        const matchedAnchors = [];
+        let innerHtml = '';
+        let revealInnerHtml = '';
+        let actuallySplit = false;
+        merged.forEach(c => {
+          if (c.role === 'anchor') {
+            matchedAnchors.push(c.text);
+            innerHtml += renderBlankSpan(c.text);
+            revealInnerHtml += `<mark class="wu-hl">${escapeHtml(c.text)}</mark>`;
+          } else {
+            if (c.text.trim()) actuallySplit = true;
+            innerHtml += escapeHtml(c.text);
+            revealInnerHtml += escapeHtml(c.text);
+          }
+        });
+        const expectedInSentence = actuallySplit ? matchedAnchors.join(' ... ') : matchedAnchors.join(' ');
+        const anchorTextJoined = matchedAnchors.join(' ');
+        const clozeHtml = `${escapeHtml(rawEn.slice(0, start))}${innerHtml}${escapeHtml(rawEn.slice(end))}`;
+        const revealHtml = `${escapeHtml(rawEn.slice(0, start))}${revealInnerHtml}${escapeHtml(rawEn.slice(end))}`;
+        return {
+          matched: true,
+          clozeHtml,
+          revealHtml,
+          expectedInSentence,
+          anchorTextJoined,
+          anchorWordCount: anchorTextJoined.split(/\s+/).filter(Boolean).length || anchorWordCount,
+          hasSplitGap: actuallySplit
+        };
+      }
+    } catch (_) {}
+
+    // Fallback: flexible split match or passive noun-fronted verb phrase (e.g. "measures should be taken to", "conclusions should not be drawn", "impact that ... has on", "advantage on ... over")
+    try {
+      const flatTokens = [];
+      anchorSegs.forEach(s => s.tokens.forEach(t => flatTokens.push(t)));
+      const coreNoLeadArt = (flatTokens.length >= 2 && /^(?:a|an|the)$/i.test(flatTokens[0]))
+        ? flatTokens.slice(1)
+        : flatTokens;
+      if (coreNoLeadArt.length >= 2 && coreNoLeadArt.length <= 5) {
+        const leadPat = wuWordRegexToken(coreNoLeadArt[0], true);
+        const restPat = coreNoLeadArt.slice(1).map((t, idx) => wuWordRegexToken(t, idx === coreNoLeadArt.length - 2 && !NON_INFLECT_WORDS.test(t.toLowerCase()))).join('\\s+');
+        const flexRe = new RegExp(`\\b(${leadPat})(\\s+[^.?!;]{1,56}?\\s+)(${restPat})\\b`, 'i');
+        const m2 = flexRe.exec(rawEn);
+        if (m2) {
+          const start = m2.index;
+          const end = start + m2[0].length;
+          const a1 = m2[1].trim();
+          const mid = m2[2];
+          const a2 = m2[3].trim();
+          const innerHtml = `${renderBlankSpan(a1)}${escapeHtml(mid)}${renderBlankSpan(a2)}`;
+          const revealInnerHtml = `<mark class="wu-hl">${escapeHtml(a1)}</mark>${escapeHtml(mid)}<mark class="wu-hl">${escapeHtml(a2)}</mark>`;
+          return {
+            matched: true,
+            clozeHtml: `${escapeHtml(rawEn.slice(0, start))}${innerHtml}${escapeHtml(rawEn.slice(end))}`,
+            revealHtml: `${escapeHtml(rawEn.slice(0, start))}${revealInnerHtml}${escapeHtml(rawEn.slice(end))}`,
+            expectedInSentence: `${a1} ... ${a2}`,
+            anchorTextJoined: `${a1} ${a2}`,
+            anchorWordCount: `${a1} ${a2}`.split(/\s+/).filter(Boolean).length,
+            hasSplitGap: true
+          };
+        }
+        // Passive / relative noun-fronted verb phrase (skipping interior a/an/the: "conclusions should not be drawn", "impact that ... has on")
+        const objIdx = /^(?:a|an|the)$/i.test(coreNoLeadArt[1]) && coreNoLeadArt.length >= 3 ? 2 : 1;
+        if (objIdx < coreNoLeadArt.length && !NON_INFLECT_WORDS.test(coreNoLeadArt[objIdx].toLowerCase())) {
+          const objPat = wuWordRegexToken(coreNoLeadArt[objIdx], true);
+          const tailTokens = coreNoLeadArt.slice(objIdx + 1);
+          const tailPat = tailTokens.map(t => wuWordRegexToken(t, false)).join('\\s+');
+          const verbTail = tailPat ? `(?:${leadPat}\\s+${tailPat})` : leadPat;
+          const passRe = new RegExp(`\\b(${objPat})(\\s+[^.?!;]{1,64}?\\s+)(${verbTail})\\b`, 'i');
+          const m3 = passRe.exec(rawEn);
+          if (m3) {
+            const start = m3.index;
+            const end = start + m3[0].length;
+            const p1 = m3[1].trim();
+            const mid = m3[2];
+            const p2 = m3[3].trim();
+            const innerHtml = `${renderBlankSpan(p1)}${escapeHtml(mid)}${renderBlankSpan(p2)}`;
+            const revealInnerHtml = `<mark class="wu-hl">${escapeHtml(p1)}</mark>${escapeHtml(mid)}<mark class="wu-hl">${escapeHtml(p2)}</mark>`;
+            return {
+              matched: true,
+              clozeHtml: `${escapeHtml(rawEn.slice(0, start))}${innerHtml}${escapeHtml(rawEn.slice(end))}`,
+              revealHtml: `${escapeHtml(rawEn.slice(0, start))}${revealInnerHtml}${escapeHtml(rawEn.slice(end))}`,
+              expectedInSentence: `${p1} ... ${p2}`,
+              anchorTextJoined: `${p1} ${p2}`,
+              anchorWordCount: `${p1} ${p2}`.split(/\s+/).filter(Boolean).length,
+              hasSplitGap: true
+            };
+          }
+        }
+      }
+    } catch (_) {}
+
+    return fallback;
+  }
+
+  function lemmatizeSingleWord(tok) {
+    const low = String(tok || '').trim().toLowerCase().replace(/^[^a-z]+|[^a-z'-]+$/g, '');
+    if (!low) return '';
+    if (UK_US_EQUIV[low]) {
+      const ukForm = low;
+      if (WU_REV_IRREG_MAP[ukForm]) return WU_REV_IRREG_MAP[ukForm];
+    }
+    if (WU_REV_IRREG_MAP[low]) return WU_REV_IRREG_MAP[low];
+    if (low.length >= 5 && low.endsWith('ied')) return low.slice(0, -3) + 'y';
+    if (low.length >= 5 && low.endsWith('ies')) return low.slice(0, -3) + 'y';
+    if (low.length >= 5 && low.endsWith('ing')) {
+      const stem = low.slice(0, -3);
+      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) return stem.slice(0, -1);
+      return stem;
+    }
+    if (low.length >= 4 && low.endsWith('ed')) {
+      const stem = low.slice(0, -2);
+      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) return stem.slice(0, -1);
+      return stem;
+    }
+    if (low.length >= 4 && low.endsWith('es') && /(?:ch|sh|x|z|s|o)es$/.test(low)) return low.slice(0, -2);
+    if (low.length >= 4 && low.endsWith('s') && !low.endsWith('ss') && !low.endsWith('us') && !low.endsWith('is')) return low.slice(0, -1);
+    return low;
+  }
+
+  function normalizeWritingExprForLookup(expr) {
+    const base = normEllipsisSpacing(expr)
+      .replace(/\.{3,}/g, ' ')
+      .replace(/\b(?:sth|sb)\.?\/?(?:sth|sb)?\.?/gi, ' ')
+      .replace(/\bone's\b/gi, ' ')
+      .replace(/\b(?:do|doing)\b$/gi, ' ')
+      .replace(/\b[ab]\b/gi, (m, off, s) => {
+        // Only strip uppercase template A/B placeholders from raw expr; normEllipsisSpacing lowercased already
+        return m;
+      })
+      .replace(/\s+/g, ' ')
+      .trim();
+    return base;
+  }
+
+  function stripWritingPlaceholders(rawExpr) {
+    const segs = extractWritingCoreSegments(rawExpr);
+    if (!segs.length) return normEllipsisSpacing(rawExpr);
+    const out = [];
+    segs.forEach(s => {
+      if (s.type === 'anchor') s.tokens.forEach(t => out.push(t.toLowerCase()));
+    });
+    return out.join(' ').trim();
+  }
+
+  function expandWritingCandidateBases(rawExpr) {
+    const out = new Set();
+    // Strip uppercase A/B placeholders BEFORE expandSlashVariants lowercases them!
+    const preCleaned = String(rawExpr || '').replace(/\b[AB]\b/g, ' ... ');
+    const variants = expandSlashVariants(preCleaned);
+    variants.forEach(v => {
+      const stripped = stripWritingPlaceholders(v);
+      if (stripped) out.add(stripped);
+      const plain = normEllipsisSpacing(v).replace(/\s*\.{3,}\s*/g, ' ').replace(/\s+/g, ' ').trim();
+      if (plain) out.add(plain);
+      if (stripped.startsWith('be ')) out.add(stripped.slice(3).trim());
+      if (stripped.startsWith('a ') || stripped.startsWith('an ')) out.add(stripped.replace(/^an?\s+/, '').trim());
+      // Lemmatized first word (e.g. "occurred" -> "occur", "took place" -> "take place", "mitigating" -> "mitigate")
+      const toks = stripped.split(' ').filter(Boolean);
+      if (toks.length) {
+        const l0 = lemmatizeSingleWord(toks[0]);
+        if (l0 && l0 !== toks[0]) {
+          out.add([l0, ...toks.slice(1)].join(' '));
+          // Also handle silent-e restoration (e.g., mitigating -> mitigat -> mitigate, causing -> caus -> cause)
+          if (!l0.endsWith('e')) out.add([l0 + 'e', ...toks.slice(1)].join(' '));
+        }
+        // UK/US equivalence on first token
+        if (UK_US_EQUIV[toks[0]]) out.add([UK_US_EQUIV[toks[0]], ...toks.slice(1)].join(' '));
+        if (l0 && UK_US_EQUIV[l0]) out.add([UK_US_EQUIV[l0], ...toks.slice(1)].join(' '));
+        if (l0 && UK_US_EQUIV[l0 + 'e']) out.add([UK_US_EQUIV[l0 + 'e'], ...toks.slice(1)].join(' '));
+      }
+    });
+    return Array.from(out).filter(Boolean);
+  }
+
+  const WRITING_SYNONYM_INDEX = (function buildSynonymIndex() {
+    const map = new Map();
+    if (typeof WRITING_SYNONYM_CLUSTERS === 'undefined' || !Array.isArray(WRITING_SYNONYM_CLUSTERS)) return map;
+    WRITING_SYNONYM_CLUSTERS.forEach((cluster, cid) => {
+      if (!Array.isArray(cluster)) return;
+      cluster.forEach(expr => {
+        const key = String(expr || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (!key) return;
+        const forms = new Set([key]);
+        if (key.startsWith('be ')) forms.add(key.slice(3));
+        if (key.startsWith('a ') || key.startsWith('an ')) forms.add(key.replace(/^an?\s+/, ''));
+        forms.forEach(f => {
+          if (!map.has(f)) map.set(f, new Set());
+          map.get(f).add(cid);
+        });
+      });
+    });
+    return map;
+  })();
+
+  function checkWritingCollocationAnswer(gotRaw, item, clozeInfo, allWritingItems) {
+    const gotTrim = String(gotRaw || '').trim();
+    const targetRaw = String((item && item.w) || '').trim();
+    if (!gotTrim || !targetRaw) return { status: 'wrong', note: '' };
+
+    const expectedInSent = (clozeInfo && clozeInfo.matched && clozeInfo.expectedInSentence)
+      ? clozeInfo.expectedInSentence.trim()
+      : '';
+    const anchorJoined = (clozeInfo && clozeInfo.matched && clozeInfo.anchorTextJoined)
+      ? clozeInfo.anchorTextJoined.trim()
+      : '';
+
+    // 1A. Exact match against in-sentence inflected form (e.g. "took place", "results in", "distinguish ... from", "distinguish from")
+    if (expectedInSent) {
+      const mSent = checkSpellingMatch(gotTrim, expectedInSent);
+      if (mSent.ok) return { status: 'exact', note: mSent.variantNote || '' };
+    }
+    if (anchorJoined && anchorJoined !== expectedInSent) {
+      const mAnc = checkSpellingMatch(gotTrim, anchorJoined);
+      if (mAnc.ok) return { status: 'exact', note: mAnc.variantNote || '' };
+    }
+
+    // 1B. Exact match against dictionary base form or placeholder-stripped core form
+    const baseMatch = checkSpellingMatch(gotTrim, targetRaw);
+    const strippedTarget = stripWritingPlaceholders(targetRaw);
+    const strippedMatch = strippedTarget ? checkSpellingMatch(gotTrim, strippedTarget) : { ok: false, variantNote: '' };
+    // Also accept omitting trailing "to" for infinitive frames like "take measures" vs "take measures to do"
+    const noTrailTo = strippedTarget.endsWith(' to') ? strippedTarget.slice(0, -3).trim() : '';
+    const noTrailToMatch = (noTrailTo && noTrailTo.includes(' ')) ? checkSpellingMatch(gotTrim, noTrailTo) : { ok: false, variantNote: '' };
+
+    if (baseMatch.ok || strippedMatch.ok || noTrailToMatch.ok) {
+      const vNote = baseMatch.variantNote || strippedMatch.variantNote || noTrailToMatch.variantNote || '';
+      const sentNorm = expectedInSent.toLowerCase().replace(/\s*\.{3,}\s*/g, ' ').replace(/\s+/g, ' ').trim();
+      const gotNorm = gotTrim.toLowerCase().replace(/\s*\.{3,}\s*/g, ' ').replace(/\s+/g, ' ').trim();
+      const sentArtNeutral = sentNorm.replace(/\ban\b/g, 'a');
+      const gotArtNeutral = gotNorm.replace(/\ban\b/g, 'a');
+      let tenseNote = '';
+      if (sentNorm && gotNorm && sentNorm !== gotNorm && sentArtNeutral !== gotArtNeutral && !sentNorm.includes('/')) {
+        tenseNote = `搭配拼写精准！提示：本句语境中需变位为「${expectedInSent}」`;
+      }
+      return { status: 'exact', note: [vNote, tenseNote].filter(Boolean).join(' · ') };
+    }
+
+    // 1C. Accept natural verb/plural inflection of the exact target expression (e.g. "results in" / "posed a threat" / "mitigated")
+    const gotForms = expandWritingCandidateBases(gotTrim);
+    const targetForms = expandWritingCandidateBases(targetRaw);
+    const targetFormSet = new Set(targetForms);
+    if (gotForms.some(gf => targetFormSet.has(gf))) {
+      const sentNorm = expectedInSent.toLowerCase().replace(/\s*\.{3,}\s*/g, ' ').replace(/\s+/g, ' ').trim();
+      const gotNorm = gotTrim.toLowerCase().replace(/\s*\.{3,}\s*/g, ' ').replace(/\s+/g, ' ').trim();
+      const tenseNote = (sentNorm && gotNorm && sentNorm !== gotNorm)
+        ? `搭配核对通过！提示：本句语境中标准变位为「${expectedInSent}」`
+        : '';
+      return { status: 'exact', note: tenseNote };
+    }
+
+    // 2A. Curated IELTS Academic Synonym Cluster check (soft prompt — NOT marked wrong!)
+    const targetClusters = new Set();
+    targetForms.forEach(tf => {
+      const cids = WRITING_SYNONYM_INDEX.get(tf);
+      if (cids) cids.forEach(c => targetClusters.add(c));
+    });
+    if (targetClusters.size > 0) {
+      for (let i = 0; i < gotForms.length; i++) {
+        const cids = WRITING_SYNONYM_INDEX.get(gotForms[i]);
+        if (cids) {
+          for (const cid of cids) {
+            if (targetClusters.has(cid)) {
+              return { status: 'synonym', synonymWord: gotTrim, note: '' };
+            }
+          }
+        }
+      }
+    }
+
+    // 2B. Dynamic pack-level synonym fallback (if user typed another writing pack expression sharing a specific Chinese sense)
+    if (Array.isArray(allWritingItems) && allWritingItems.length && item && item.m) {
+      const extractCnGlosses = rawM => {
+        const clean = String(rawM || '').replace(/[a-z]+\./gi, '').replace(/[（(][^）)]*[）)]/g, '');
+        return new Set(clean.split(/[;；,，、/\s]+/).map(s => s.trim()).filter(s => s.length >= 2));
+      };
+      const targetCn = extractCnGlosses(item.m);
+      if (targetCn.size > 0) {
+        const gotFormSet = new Set(gotForms);
+        for (let i = 0; i < allWritingItems.length; i++) {
+          const other = allWritingItems[i];
+          if (!other || !other.w || other.w.toLowerCase() === targetRaw.toLowerCase()) continue;
+          const otherForms = expandWritingCandidateBases(other.w);
+          if (otherForms.some(of => gotFormSet.has(of))) {
+            const otherCn = extractCnGlosses(other.m);
+            for (const g of otherCn) {
+              if (targetCn.has(g)) {
+                return { status: 'synonym', synonymWord: gotTrim, note: '' };
+              }
+            }
+          }
+        }
+      }
+    }
+
+    return { status: 'wrong', note: '' };
   }
 
   function buildWritingUsageFallback(item) {
@@ -1652,6 +2215,8 @@
       sessionTotal: 0,
       history: [],
       reviewPos: -1,
+      previewOpen: false,
+      previewHideCn: false,
       _checkedAt: 0
     },
     reading: {
@@ -1666,6 +2231,8 @@
       flipped: false,
       history: {},
       maxReachedIdx: 0,
+      previewOpen: false,
+      previewHideCn: false,
       _checkedAt: 0,
       matchPool: [],
       matchRound: [],
@@ -1689,9 +2256,16 @@
       checked: false,
       lastInput: '',
       lastOk: false,
+      lastGrammarNote: '',
+      synonymHit: null,
       showHint: false,
+      hintLevel: 0,
+      alwaysShowHint: Boolean(savedUi.writeAlwaysHint),
+      exampleIdx: 0,
       history: {},
       maxReachedIdx: 0,
+      previewOpen: false,
+      previewHideCn: false,
       _checkedAt: 0,
       transIdx: 0,
       transDraft: '',

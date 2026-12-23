@@ -43,6 +43,7 @@ VALID_PACK_TIERS = {"T1", "T2", "T3", "T4"}
 VALID_PACK_KINDS = {"word", "phrase"}
 VALID_VOCAB_SCOPES = {"T1", "T1+T2", "T1-T3", "ALL"}
 VALID_STAGE_OVERRIDES = {"auto", "T1", "T2", "T3", "T4"}
+VALID_AHEAD_STRATEGIES = {"rebalance", "keep_pace"}
 VALID_SUBQUESTION_KINDS = {"question", "drill"}
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -903,6 +904,18 @@ def validate_meta_and_modules(
                 errors.append(
                     f"{sctx}.vocabScope: must be one of {sorted(VALID_VOCAB_SCOPES)}, got {sp['vocabScope']!r}"
                 )
+            if "scopeOverrides" in sp and sp["scopeOverrides"] is not None:
+                sov = sp["scopeOverrides"]
+                if not isinstance(sov, dict):
+                    errors.append(f"{sctx}.scopeOverrides: must be an object")
+                else:
+                    for mk, mv in sov.items():
+                        if mk not in MODULES:
+                            errors.append(f"{sctx}.scopeOverrides.{mk}: unknown module")
+                        elif mv is not None and (not isinstance(mv, str) or mv not in VALID_VOCAB_SCOPES):
+                            errors.append(
+                                f"{sctx}.scopeOverrides.{mk}: must be one of {sorted(VALID_VOCAB_SCOPES)}, got {mv!r}"
+                            )
             if "stageOverrides" in sp and sp["stageOverrides"] is not None:
                 ov = sp["stageOverrides"]
                 if not isinstance(ov, dict):
@@ -915,6 +928,28 @@ def validate_meta_and_modules(
                             errors.append(
                                 f"{sctx}.stageOverrides.{mk}: must be one of {sorted(VALID_STAGE_OVERRIDES)}, got {mv!r}"
                             )
+            if "aheadStrategy" in sp and sp["aheadStrategy"] is not None:
+                if not isinstance(sp["aheadStrategy"], str) or sp["aheadStrategy"] not in VALID_AHEAD_STRATEGIES:
+                    errors.append(
+                        f"{sctx}.aheadStrategy: must be one of {sorted(VALID_AHEAD_STRATEGIES)}, got {sp['aheadStrategy']!r}"
+                    )
+            if "baselineTouched" in sp and sp["baselineTouched"] is not None:
+                bt = sp["baselineTouched"]
+                if not isinstance(bt, dict):
+                    errors.append(f"{sctx}.baselineTouched: must be an object")
+                else:
+                    for mk, mv in bt.items():
+                        if mk not in MODULES:
+                            errors.append(f"{sctx}.baselineTouched.{mk}: unknown module")
+                        elif mv is not None:
+                            if not isinstance(mv, dict):
+                                errors.append(f"{sctx}.baselineTouched.{mk}: must be an object")
+                            else:
+                                for tk, tv in mv.items():
+                                    if tk not in VALID_PACK_TIERS:
+                                        errors.append(f"{sctx}.baselineTouched.{mk}.{tk}: unknown tier")
+                                    elif tv is not None and (not isinstance(tv, int) or isinstance(tv, bool) or tv < 0):
+                                        errors.append(f"{sctx}.baselineTouched.{mk}.{tk}: must be a non-negative integer")
             for num_k, lo, hi in (
                 ("targetOverall", 4, 9),
                 ("studyDaysPerWeek", 1, 7),
@@ -992,8 +1027,17 @@ def validate_meta_and_modules(
                         nv = day_v[nk]
                         if not isinstance(nv, (int, float)) or isinstance(nv, bool) or nv < 0:
                             errors.append(f"{ctx}.dailyLog[{day_k!r}].{nk}: must be non-negative number")
-                if "byMod" in day_v and day_v["byMod"] is not None and not isinstance(day_v["byMod"], dict):
-                    errors.append(f"{ctx}.dailyLog[{day_k!r}].byMod: must be an object")
+                for mod_map_k in ("byMod", "byModNew", "byModReview", "byModExam", "byModNote", "startTargets"):
+                    if mod_map_k in day_v and day_v[mod_map_k] is not None:
+                        mm_val = day_v[mod_map_k]
+                        if not isinstance(mm_val, dict):
+                            errors.append(f"{ctx}.dailyLog[{day_k!r}].{mod_map_k}: must be an object")
+                        else:
+                            for mk, mv in mm_val.items():
+                                if mk not in MODULES:
+                                    errors.append(f"{ctx}.dailyLog[{day_k!r}].{mod_map_k}.{mk}: unknown module")
+                                elif mv is not None and (not isinstance(mv, (int, float)) or isinstance(mv, bool) or mv < 0):
+                                    errors.append(f"{ctx}.dailyLog[{day_k!r}].{mod_map_k}.{mk}: must be non-negative number")
 
     if "noteMemory" in meta and meta["noteMemory"] is not None:
         nm = meta["noteMemory"]

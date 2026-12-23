@@ -3433,6 +3433,10 @@
 
     if (currentModule === 'listening') {
       const st = trainerState.listening;
+      if (st.previewOpen) {
+        if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); st.previewOpen = false; renderAll(); }
+        return;
+      }
       const isRev = typeof st.reviewPos === 'number' && st.reviewPos >= 0 && st.history && st.history[st.reviewPos];
       const cur = isRev ? st.history[st.reviewPos].item : st.queue[0];
       if (e.key === 'ArrowLeft' && typeof goPrevListeningWord === 'function') {
@@ -3471,6 +3475,10 @@
       }
     } else if (currentModule === 'reading') {
       const st = trainerState.reading;
+      if (st.previewOpen) {
+        if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); st.previewOpen = false; renderAll(); }
+        return;
+      }
       if (st.mode === 'vocab' && e.key === 'ArrowLeft' && typeof goPrevReadingVocab === 'function') {
         e.preventDefault();
         goPrevReadingVocab(data);
@@ -3526,11 +3534,15 @@
       } else if (st.mode === 'blind' && e.code === 'Space' && !st.blindRevealed) {
         e.preventDefault();
         st.blindRevealed = true;
-        recordTodayActivity(true, 'reading', 1);
+        recordTodayActivity(true, 'reading', 1, { noteDone: true });
         renderAll();
       }
     } else if (currentModule === 'writing') {
       const st = trainerState.writing;
+      if (st.previewOpen) {
+        if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); st.previewOpen = false; renderAll(); }
+        return;
+      }
       if (st.mode === 'collocation' && e.key === 'ArrowLeft' && typeof goPrevWritingColloc === 'function') {
         e.preventDefault();
         goPrevWritingColloc();
