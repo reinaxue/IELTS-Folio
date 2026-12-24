@@ -715,7 +715,18 @@ function loadV10Harness(opts = {}) {
       renderExaminerFeedbackCard: typeof renderExaminerFeedbackCard === 'function' ? renderExaminerFeedbackCard : null,
       parseExaminerFeedbackText: typeof parseExaminerFeedbackText === 'function' ? parseExaminerFeedbackText : null,
       mergeNoteMemoryMaps: typeof mergeNoteMemoryMaps === 'function' ? mergeNoteMemoryMaps : null,
-      stripReadingTitleSpoiler: typeof stripReadingTitleSpoiler === 'function' ? stripReadingTitleSpoiler : null
+      stripReadingTitleSpoiler: typeof stripReadingTitleSpoiler === 'function' ? stripReadingTitleSpoiler : null,
+      alignShadowSpeech: typeof alignShadowSpeech === 'function' ? alignShadowSpeech : null,
+      getSpeakingShadowOptions: typeof getSpeakingShadowOptions === 'function' ? getSpeakingShadowOptions : null,
+      renderSpeakingShadowCardHtml: typeof renderSpeakingShadowCardHtml === 'function' ? renderSpeakingShadowCardHtml : null,
+      getSpeakingTimerPresets: typeof getSpeakingTimerPresets === 'function' ? getSpeakingTimerPresets : null,
+      getSpeakingTimerElapsedSec: typeof getSpeakingTimerElapsedSec === 'function' ? getSpeakingTimerElapsedSec : null,
+      getSpeakingShadowMeta: typeof getSpeakingShadowMeta === 'function' ? getSpeakingShadowMeta : null,
+      getSpeakingPaceView: typeof getSpeakingPaceView === 'function' ? getSpeakingPaceView : null,
+      renderSpeakingTimerBoxHtml: typeof renderSpeakingTimerBoxHtml === 'function' ? renderSpeakingTimerBoxHtml : null,
+      renderSpeakingRecorderBoxHtml: typeof renderSpeakingRecorderBoxHtml === 'function' ? renderSpeakingRecorderBoxHtml : null,
+      applySpeakingCardDefaults: typeof applySpeakingCardDefaults === 'function' ? applySpeakingCardDefaults : null,
+      trainerState: typeof trainerState !== 'undefined' ? trainerState : null
     };
   })();`;
   vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v10.js' });
@@ -1386,6 +1397,158 @@ function loadV10Harness(opts = {}) {
   assert.equal(strip(undefined), '');
 
   console.log('  [PASS] Reading V12: stripReadingTitleSpoiler() strips spoiler verdicts while preserving normal parentheticals');
+}
+
+// 15. Speaking V13: Band 7.0-7.5 Dual-Stance Shadow & Recite Engine
+{
+  const h = loadV10Harness({
+    files: [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '05-exam-shell.js'
+    ]
+  });
+  const v = h.api;
+  assert.equal(typeof v.alignShadowSpeech, 'function', 'alignShadowSpeech must be defined');
+  assert.equal(typeof v.getSpeakingShadowOptions, 'function', 'getSpeakingShadowOptions must be defined');
+  assert.equal(typeof v.renderSpeakingShadowCardHtml, 'function', 'renderSpeakingShadowCardHtml must be defined');
+
+  // 1) Exact match & contraction expansion (I'm <-> I am, don't <-> do not)
+  const aExact = v.alignShadowSpeech("I'm definitely a morning person and I don't skip breakfast.", "I am definitely a morning person and I do not skip breakfast.");
+  assert.equal(aExact.accuracyPct, 100, 'Contraction expansion should achieve 100% accuracy');
+  assert.equal(aExact.missedWords.length, 0, 'No missed words on exact contraction match');
+
+  // 2) UK/US spelling equivalence (favourite <-> favorite, colour <-> color, centre <-> center)
+  const aUkUs = v.alignShadowSpeech('My favourite colour is near the centre.', 'My favorite color is near the center.');
+  assert.equal(aUkUs.accuracyPct, 100, 'UK/US spelling variants should align at 100%');
+
+  // 3) Missing words & misheard substitution
+  const aMiss = v.alignShadowSpeech('My head feels really clear right after breakfast.', 'My head feels clear right after lunch.');
+  assert.ok(aMiss.accuracyPct > 50 && aMiss.accuracyPct < 100, `Expected partial match, got ${aMiss.accuracyPct}%`);
+  assert.ok(aMiss.tokens.some(t => t.word === 'really' && t.status === 'miss'), 'Omitted word must be flagged miss');
+  assert.ok(aMiss.tokens.some(t => t.word === 'breakfast' && t.status === 'sub' && t.heard === 'lunch'), 'Substituted word must be flagged sub with heard token');
+
+  // 4) Starter P1/P2/P3 dual-stance Band 7.0-7.5 options + Band 8.0 upgrade tab
+  const p1Card = v.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P1');
+  const p1Opts = v.getSpeakingShadowOptions(p1Card, 0);
+  assert.ok(p1Opts.length >= 3, 'S-STARTER-P1 Q1 must provide dual stances A/B + Band 8.0 tab');
+  assert.ok(p1Opts[0].band.includes('7.0'), 'Default stance A must be Band 7.0-7.5 tier');
+  assert.ok(p1Opts[1].band.includes('7.0'), 'Default stance B must be Band 7.0-7.5 tier');
+
+  // 5) Shadow card HTML renders pause slashes, stress underlines, and cloze blanks
+  const htmlFull = v.renderSpeakingShadowCardHtml(p1Card, { qIdx: 0, shadowStanceIdx: 0, shadowCloze: false, shadowPeeked: new Set() });
+  assert.ok(htmlFull.includes('sp-stress') && htmlFull.includes('sp-slash'), 'Full shadow mode must render stress underlines and pause slashes');
+  const htmlCloze = v.renderSpeakingShadowCardHtml(p1Card, { qIdx: 0, shadowStanceIdx: 0, shadowCloze: true, shadowPeeked: new Set() });
+  assert.ok(htmlCloze.includes('data-sh-peek='), 'Cloze shadow mode must render clickable peek blanks');
+
+  // 6) Local check + grading prompt include shadowAlign and target reference script
+  const localDiag = v.analyzeSpeakingLocalCheck({
+    card: p1Card, part: 'P1', transcript: 'I am definitely a morning person.', durationSec: 28,
+    targetPhrases: [], referenceScript: p1Opts[0]
+  });
+  assert.ok(localDiag.shadowAlign && localDiag.shadowAlign.total > 5, 'Local check must attach shadowAlign when referenceScript is provided');
+  const shadowPrompt = v.buildSpeakingGradingPrompt(p1Card, '', [], {
+    part: 'P1', qIdx: 0, durationSec: 28, transcript: 'I am definitely a morning person.',
+    localDiag, referenceScript: p1Opts[0]
+  });
+  assert.ok(shadowPrompt.includes('【跟读目标例句'), 'Shadow grading prompt must embed target reference script');
+  assert.ok(shadowPrompt.includes('【本地识别对照】'), 'Shadow grading prompt must embed local alignment clue');
+
+  console.log('  [PASS] Speaking V13: Band 7.0-7.5 dual-stance shadowing, LCS alignment, cloze & pronunciation prompt');
+}
+
+// 16. Speaking V14: Part-scoped adaptive pace console (zero cross-Part clutter, shadow duration sync, P2 2-step prep->speak, count-up elapsed)
+{
+  const h = loadV10Harness({
+    files: [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '05-exam-shell.js'
+    ]
+  });
+  const v = h.api;
+  const p1Card = v.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P1');
+  const p2Card = v.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P2');
+  const p3Card = v.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P3');
+
+  // 1) Part-scoped presets never leak unrelated Parts
+  assert.deepEqual(Array.from(v.getSpeakingTimerPresets(p1Card), x => x.id), ['30', '40', 'up']);
+  assert.deepEqual(Array.from(v.getSpeakingTimerPresets(p2Card), x => x.id), ['chain', '120', 'up']);
+  assert.deepEqual(Array.from(v.getSpeakingTimerPresets(p3Card), x => x.id), ['55', '70', 'up']);
+  assert.deepEqual(Array.from(v.getSpeakingTimerPresets(p1Card, { examStrict: true }), x => x.id), ['30', '40']);
+
+  // 2) Elapsed calculation for both countdown & count-up
+  assert.equal(v.getSpeakingTimerElapsedSec({ timerMode: 'down', timerPreset: 30, timerLeft: 12 }), 18);
+  assert.equal(v.getSpeakingTimerElapsedSec({ timerMode: 'up', timerElapsed: 27, timerPreset: 30, timerLeft: 0 }), 27);
+
+  // 3) P1 Shadow mode syncs to left script word count & strips P2/P3 presets + self-heals stale autoChain
+  const staleP1Sp = { qIdx: 0, practiceMode: 'shadow', shadowStanceIdx: 0, autoChain: true, phase: 'prep', timerMode: 'down', timerPreset: 60, timerLeft: 60, timerElapsed: 0, timerRunning: false, isRecording: false, transcripts: {} };
+  const p1Html = v.renderSpeakingTimerBoxHtml(p1Card, staleP1Sp, { slotKey: 'S-STARTER-P1#Q1' });
+  assert.equal(staleP1Sp.autoChain, false, 'P1 render must clear stale P2 autoChain');
+  assert.equal(staleP1Sp.timerPreset, 30, 'P1 render must restore 30s preset');
+  assert.ok(p1Html.includes('跟读节奏 · Part 1 Q1'), 'P1 shadow timer must reflect left shadow mode & Q1');
+  assert.ok(p1Html.includes('词 约'), 'P1 shadow timer must show estimated script speaking seconds');
+  assert.ok(!p1Html.includes('1:00→2:00') && !p1Html.includes('55s'), 'P1 timer must not show P2/P3 presets');
+
+  // 4) P2 prep phase shows clickable 2-stage stepper + prep primary CTA in unified recorder
+  const p2Sp = { qIdx: 0, practiceMode: 'blind', autoChain: true, phase: 'prep', timerMode: 'down', timerPreset: 60, timerLeft: 60, timerElapsed: 0, speakSecTarget: 120, timerRunning: false, isRecording: false, transcripts: {} };
+  const p2TimerHtml = v.renderSpeakingTimerBoxHtml(p2Card, p2Sp, { slotKey: 'S-STARTER-P2' });
+  const p2RecHtml = v.renderSpeakingRecorderBoxHtml(p2Card, p2Sp, 'S-STARTER-P2', { unified: true });
+  assert.ok(p2TimerHtml.includes('sp-p2-steps') && p2TimerHtml.includes('data-sp-phase="prep"') && p2TimerHtml.includes('data-sp-phase="speak"'), 'P2 must render clickable 2-step prep->speak stepper');
+  assert.ok(!p2TimerHtml.includes('30s') && !p2TimerHtml.includes('55s'), 'P2 timer must not show P1/P3 presets');
+  assert.ok(p2RecHtml.includes('btn-sp-prep-start') && p2RecHtml.includes('开始 1m 速记'), 'P2 prep unified recorder must promote 1m prep CTA even without mic');
+  assert.ok(!p2RecHtml.includes('recorder-head'), 'Unified recorder must omit redundant outer header');
+
+  // 5) Pacing target zone & sweet-spot tone detection + overtime tracking
+  const p3SpGood = { qIdx: 0, practiceMode: 'blind', autoChain: false, phase: 'speak', timerMode: 'down', timerPreset: 55, timerLeft: 7, timerElapsed: 0, timerOvertime: 0, timerRunning: true, isRecording: true };
+  const p3View = v.getSpeakingPaceView(p3Card, p3SpGood, { isExam: false });
+  assert.equal(p3View.elapsed, 48);
+  assert.equal(p3View.tone, 'is-good', '48s spoken in Part 3 (45-65s target) must highlight is-good');
+  assert.ok(p3View.statusText.includes('达标节奏'), 'In-range speaking status must confirm sweet-spot pace');
+
+  // 6) Overtime recording past 00:00 keeps elapsed, +MM:SS display, and warn tone accurate
+  const p1OverOk = { qIdx: 0, practiceMode: 'blind', autoChain: false, phase: 'speak', timerMode: 'down', timerPreset: 30, timerLeft: 0, timerElapsed: 0, timerOvertime: 5, timerRunning: false, isRecording: true };
+  assert.equal(v.getSpeakingTimerElapsedSec(p1OverOk), 35, 'Overtime must add to countdown elapsed');
+  const p1OverOkView = v.getSpeakingPaceView(p1Card, p1OverOk, { isExam: false });
+  assert.equal(p1OverOkView.displayText, '+00:05', 'Overtime display must show +00:05');
+  assert.equal(p1OverOkView.tone, 'is-good', '35s in P1 (25-40s target) must stay is-good');
+  const p1OverWarn = { ...p1OverOk, timerOvertime: 12 };
+  const p1OverWarnView = v.getSpeakingPaceView(p1Card, p1OverWarn, { isExam: false });
+  assert.equal(p1OverWarnView.displayText, '+00:12');
+  assert.equal(p1OverWarnView.tone, 'is-warn', '42s in P1 (>40s target) must switch to is-warn');
+  assert.ok(p1OverWarnView.statusText.includes('已超建议时长'), 'Over-target status must warn');
+
+  // 7) P2 in Shadow mode defaults directly to speak (skipping 1m prep), while P2 Exam keeps 1m prep
+  v.trainerState.speaking.practiceMode = 'shadow';
+  v.applySpeakingCardDefaults(p2Card, { isExam: false });
+  assert.equal(v.trainerState.speaking.phase, 'speak', 'P2 Shadow must default to speak phase');
+  assert.equal(v.trainerState.speaking.autoChain, false, 'P2 Shadow must not force autoChain prep');
+  assert.equal(v.trainerState.speaking.timerPreset, 120, 'P2 Shadow must default to 120s monologue budget');
+  const p2ShHtml = v.renderSpeakingTimerBoxHtml(p2Card, v.trainerState.speaking, { slotKey: 'S-STARTER-P2' });
+  assert.ok(p2ShHtml.includes('跟读节奏 · Part 2') && p2ShHtml.includes('词 约'), 'P2 Shadow must display script word count & duration');
+  assert.ok(!p2ShHtml.includes('sp-p2-steps'), 'P2 Shadow default must not show 1m prep stepper');
+  assert.ok(p2ShHtml.includes('id="sp-pace-zone"'), 'Timer track must always render #sp-pace-zone for live transitions');
+
+  v.applySpeakingCardDefaults(p2Card, { isExam: true });
+  assert.equal(v.trainerState.speaking.phase, 'prep', 'P2 Exam must default to 1m prep phase');
+  assert.equal(v.trainerState.speaking.autoChain, true, 'P2 Exam must default to autoChain');
+  const p2PrepHtml = v.renderSpeakingTimerBoxHtml(p2Card, v.trainerState.speaking, { slotKey: 'S-STARTER-P2', isExam: true });
+  assert.ok(p2PrepHtml.includes('id="btn-timer-toggle" style="display:none"'), 'P2 prep must hide redundant 仅计时 toggle');
+  assert.ok(p2PrepHtml.includes('data-has-slot="1"'), 'Slot badge must mark data-has-slot=1 to prevent phase overwrite');
+
+  // 8) Active recording locks timer toggle & reset controls
+  const recP1Sp = { qIdx: 0, practiceMode: 'shadow', shadowStanceIdx: 0, autoChain: false, phase: 'speak', timerMode: 'down', timerPreset: 30, timerLeft: 25, timerElapsed: 0, timerOvertime: 0, timerRunning: true, isRecording: true };
+  const recP1Html = v.renderSpeakingTimerBoxHtml(p1Card, recP1Sp, { slotKey: 'S-STARTER-P1#Q1' });
+  assert.ok(recP1Html.includes('id="btn-timer-toggle" disabled') && recP1Html.includes('同步计时'), 'Active recording must lock timer toggle');
+  assert.ok(recP1Html.includes('id="btn-timer-reset" title="重置" disabled'), 'Active recording must lock timer reset');
+
+  console.log('  [PASS] Speaking V14: Part-scoped adaptive pace console, shadow duration sync & P2 2-step flow');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

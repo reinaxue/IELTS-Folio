@@ -70,68 +70,68 @@
   };
 
   // Curated 60 High-Frequency IELTS Listening Spelling Traps (Built-in Offline Starter Pack)
-  const LISTENING_STARTER_60 = [
-    { w: 'accommodation', m: '住宿；膳宿', tip: 'ac-com-mo-da-tion：牢记双 c 双 m，Part 1 租房必考' },
-    { w: 'questionnaire', m: '调查问卷', tip: 'ques-tion-naire：双 n + 法语后缀 -aire' },
-    { w: 'environment', m: '环境', tip: 'en-vi-ron-ment：英音弱读易漏中间的 n' },
-    { w: 'government', m: '政府', tip: 'go-vern-ment：连读常吞掉中间的 n' },
-    { w: 'exhibition', m: '展览会', tip: 'ex-hi-bi-tion：h 不发音但必须拼写' },
-    { w: 'restaurant', m: '餐厅', tip: 'res-tau-rant：中间为 au，不是 ao' },
-    { w: 'maintenance', m: '维护；保养', tip: 'main-ten-ance：中间是 ten，不是动词 maintain 的 tain' },
-    { w: 'committee', m: '委员会', tip: 'com-mit-tee：双 m、双 t、双 e 三组双写' },
-    { w: 'colleague', m: '同事', tip: 'col-league：双 l + -eague 结尾' },
-    { w: 'laboratory', m: '实验室', tip: 'la-bo-ra-to-ry：英音常吞倒数第二个 o' },
-    { w: 'schedule', m: '日程表；计划', tip: 'sche-dule：英音读 /ˈʃedjuːl/，sch- 开头' },
-    { w: 'necessary', m: '必要的', tip: 'ne-ces-sa-ry：一 c 双 s（一件衬衫两只袖）' },
-    { w: 'definitely', m: '明确地；肯定地', tip: 'de-fi-nite-ly：词根 finite，不是 -nately' },
-    { w: 'separate', m: '分开的；分离', tip: 'se-pa-rate：中间是 par，切忌误拼 seperate' },
-    { w: 'calendar', m: '日历', tip: 'ca-len-dar：结尾是 -dar，不是 -der' },
-    { w: 'brochure', m: '宣传手册', tip: 'bro-chure：法语词尾 -chure，读 /ʃə/' },
-    { w: 'itinerary', m: '旅行行程单', tip: 'i-ti-ne-ra-ry：注意 i-ti-ne-ra-ry 五音节' },
-    { w: 'receipt', m: '收据；发票', tip: 're-ceipt：p 不发音，且先 e 后 i' },
-    { w: 'mortgage', m: '按揭贷款', tip: 'mort-gage：第一个 t 不发音' },
-    { w: 'insurance', m: '保险', tip: 'in-su-rance：-ance 结尾，Part 1 租车/租房高频' },
-    { w: 'guarantee', m: '保修；保证', tip: 'gua-ran-tee：gua- 开头 + 结尾双 e' },
-    { w: 'archaeology', m: '考古学', tip: 'ar-chae-o-lo-gy：英式保留 ae（也兼容 archeology）' },
-    { w: 'architecture', m: '建筑学；建筑风格', tip: 'ar-chi-tec-ture：ch 读 /k/' },
-    { w: 'psychology', m: '心理学', tip: 'psy-cho-lo-gy：开头 p 不发音' },
-    { w: 'vegetarian', m: '素食者；素食的', tip: 've-ge-ta-ri-an：结尾 -tarian' },
-    { w: 'nutrition', m: '营养', tip: 'nu-tri-tion：单 t + -tion，Part 4 健康讲座高频' },
-    { w: 'symptom', m: '症状', tip: 'symp-tom：y + mp，易漏写中间的 p' },
-    { w: 'allergy', m: '过敏症', tip: 'al-ler-gy：双 l + -gy' },
-    { w: 'pharmacy', m: '药房；药店', tip: 'phar-ma-cy：ph- 开头，-cy 结尾' },
-    { w: 'pedestrian', m: '行人', tip: 'pe-des-tri-an：Part 2 地图题高频词' },
-    { w: 'bicycle', m: '自行车', tip: 'bi-cy-cle：注意中间是 y，结尾 -cle' },
-    { w: 'commuter', m: '通勤者', tip: 'com-mu-ter：双 m + -er' },
-    { w: 'passenger', m: '乘客', tip: 'pas-sen-ger：双 s + -en-ger' },
-    { w: 'luggage', m: '行李（不可数）', tip: 'lug-gage：双 g，注意不可加复数 -s' },
-    { w: 'departure', m: '出发；启程', tip: 'de-par-ture：中间 par + -ture' },
-    { w: 'curriculum', m: '全部课程体系', tip: 'cur-ri-cu-lum：双 r + -culum' },
-    { w: 'dissertation', m: '学位论文', tip: 'dis-ser-ta-tion：双 s，Part 3 学术讨论高频' },
-    { w: 'scholarship', m: '奖学金', tip: 'scho-lar-ship：scho- 开头 + -lar-' },
-    { w: 'certificate', m: '证书；证明', tip: 'cer-ti-fi-cate：-ti-fi-cate' },
-    { w: 'appointment', m: '预约；约会', tip: 'ap-point-ment：双 p + point + ment' },
-    { w: 'application', m: '申请；应用', tip: 'ap-pli-ca-tion：双 p' },
-    { w: 'registration', m: '注册；登记', tip: 're-gis-tra-tion：re-gis-tra-tion' },
-    { w: 'cancellation', m: '取消', tip: 'can-cel-la-tion：英式双 l（也兼容单 l）' },
-    { w: 'cafeteria', m: '自助餐厅', tip: 'ca-fe-te-ri-a：-te-ri-a 结尾' },
-    { w: 'dormitory', m: '学生宿舍', tip: 'dor-mi-to-ry：结尾 -tory' },
-    { w: 'auditorium', m: '礼堂；观众席', tip: 'au-di-to-ri-um：au- 开头 + -orium' },
-    { w: 'rehearsal', m: '排练；彩排', tip: 're-hear-sal：中间是 hear，不可漏 a' },
-    { w: 'orchestra', m: '管弦乐队', tip: 'or-ches-tra：ch 读 /k/' },
-    { w: 'sculpture', m: '雕塑；雕像', tip: 'sculp-ture：易漏写 p' },
-    { w: 'microscope', m: '显微镜', tip: 'mi-cro-scope：micro + scope' },
-    { w: 'telescope', m: '望远镜', tip: 'te-le-scope：tele + scope' },
-    { w: 'satellite', m: '卫星', tip: 'sa-tel-lite：单 t 双 l，易错写成双 t' },
-    { w: 'fertiliser', m: '化肥；肥料', tip: 'fer-ti-li-ser：英式 -ser（兼容美式 fertilizer）' },
-    { w: 'pesticide', m: '杀虫剂；农药', tip: 'pes-ti-cide：pest + i + cide' },
-    { w: 'irrigation', m: '灌溉', tip: 'ir-ri-ga-tion：双 r，Part 4 农业史高频' },
-    { w: 'glacier', m: '冰川', tip: 'gla-cier：结尾 -cier，不是 -sher' },
-    { w: 'volcano', m: '火山', tip: 'vol-ca-no：单 l，复数 volcanoes / volcanos' },
-    { w: 'erosion', m: '侵蚀；水土流失', tip: 'e-ro-sion：单 r + -sion' },
-    { w: 'aluminium', m: '铝', tip: 'a-lu-mi-ni-um：英式含第二个 i（兼容美式 aluminum）' },
-    { w: 'electricity', m: '电力；电', tip: 'e-lec-tri-ci-ty：-tri-ci-ty 音节清晰' }
-  ];
+  const LISTENING_STARTER_60 = (
+    'accommodation|住宿；膳宿|ac-com-mo-da-tion：牢记双 c 双 m，Part 1 租房必考\n' +
+    'questionnaire|调查问卷|ques-tion-naire：双 n + 法语后缀 -aire\n' +
+    'environment|环境|en-vi-ron-ment：英音弱读易漏中间的 n\n' +
+    'government|政府|go-vern-ment：连读常吞掉中间的 n\n' +
+    'exhibition|展览会|ex-hi-bi-tion：h 不发音但必须拼写\n' +
+    'restaurant|餐厅|res-tau-rant：中间为 au，不是 ao\n' +
+    'maintenance|维护；保养|main-ten-ance：中间是 ten，不是动词 maintain 的 tain\n' +
+    'committee|委员会|com-mit-tee：双 m、双 t、双 e 三组双写\n' +
+    'colleague|同事|col-league：双 l + -eague 结尾\n' +
+    'laboratory|实验室|la-bo-ra-to-ry：英音常吞倒数第二个 o\n' +
+    'schedule|日程表；计划|sche-dule：英音读 /ˈʃedjuːl/，sch- 开头\n' +
+    'necessary|必要的|ne-ces-sa-ry：一 c 双 s（一件衬衫两只袖）\n' +
+    'definitely|明确地；肯定地|de-fi-nite-ly：词根 finite，不是 -nately\n' +
+    'separate|分开的；分离|se-pa-rate：中间是 par，切忌误拼 seperate\n' +
+    'calendar|日历|ca-len-dar：结尾是 -dar，不是 -der\n' +
+    'brochure|宣传手册|bro-chure：法语词尾 -chure，读 /ʃə/\n' +
+    'itinerary|旅行行程单|i-ti-ne-ra-ry：注意 i-ti-ne-ra-ry 五音节\n' +
+    'receipt|收据；发票|re-ceipt：p 不发音，且先 e 后 i\n' +
+    'mortgage|按揭贷款|mort-gage：第一个 t 不发音\n' +
+    'insurance|保险|in-su-rance：-ance 结尾，Part 1 租车/租房高频\n' +
+    'guarantee|保修；保证|gua-ran-tee：gua- 开头 + 结尾双 e\n' +
+    'archaeology|考古学|ar-chae-o-lo-gy：英式保留 ae（也兼容 archeology）\n' +
+    'architecture|建筑学；建筑风格|ar-chi-tec-ture：ch 读 /k/\n' +
+    'psychology|心理学|psy-cho-lo-gy：开头 p 不发音\n' +
+    'vegetarian|素食者；素食的|ve-ge-ta-ri-an：结尾 -tarian\n' +
+    'nutrition|营养|nu-tri-tion：单 t + -tion，Part 4 健康讲座高频\n' +
+    'symptom|症状|symp-tom：y + mp，易漏写中间的 p\n' +
+    'allergy|过敏症|al-ler-gy：双 l + -gy\n' +
+    'pharmacy|药房；药店|phar-ma-cy：ph- 开头，-cy 结尾\n' +
+    'pedestrian|行人|pe-des-tri-an：Part 2 地图题高频词\n' +
+    'bicycle|自行车|bi-cy-cle：注意中间是 y，结尾 -cle\n' +
+    'commuter|通勤者|com-mu-ter：双 m + -er\n' +
+    'passenger|乘客|pas-sen-ger：双 s + -en-ger\n' +
+    'luggage|行李（不可数）|lug-gage：双 g，注意不可加复数 -s\n' +
+    'departure|出发；启程|de-par-ture：中间 par + -ture\n' +
+    'curriculum|全部课程体系|cur-ri-cu-lum：双 r + -culum\n' +
+    'dissertation|学位论文|dis-ser-ta-tion：双 s，Part 3 学术讨论高频\n' +
+    'scholarship|奖学金|scho-lar-ship：scho- 开头 + -lar-\n' +
+    'certificate|证书；证明|cer-ti-fi-cate：-ti-fi-cate\n' +
+    'appointment|预约；约会|ap-point-ment：双 p + point + ment\n' +
+    'application|申请；应用|ap-pli-ca-tion：双 p\n' +
+    'registration|注册；登记|re-gis-tra-tion：re-gis-tra-tion\n' +
+    'cancellation|取消|can-cel-la-tion：英式双 l（也兼容单 l）\n' +
+    'cafeteria|自助餐厅|ca-fe-te-ri-a：-te-ri-a 结尾\n' +
+    'dormitory|学生宿舍|dor-mi-to-ry：结尾 -tory\n' +
+    'auditorium|礼堂；观众席|au-di-to-ri-um：au- 开头 + -orium\n' +
+    'rehearsal|排练；彩排|re-hear-sal：中间是 hear，不可漏 a\n' +
+    'orchestra|管弦乐队|or-ches-tra：ch 读 /k/\n' +
+    'sculpture|雕塑；雕像|sculp-ture：易漏写 p\n' +
+    'microscope|显微镜|mi-cro-scope：micro + scope\n' +
+    'telescope|望远镜|te-le-scope：tele + scope\n' +
+    'satellite|卫星|sa-tel-lite：单 t 双 l，易错写成双 t\n' +
+    'fertiliser|化肥；肥料|fer-ti-li-ser：英式 -ser（兼容美式 fertilizer）\n' +
+    'pesticide|杀虫剂；农药|pest + i + cide\n' +
+    'irrigation|灌溉|ir-ri-ga-tion：双 r，Part 4 农业史高频\n' +
+    'glacier|冰川|gla-cier：结尾 -cier，不是 -sher\n' +
+    'volcano|火山|vol-ca-no：单 l，复数 volcanoes / volcanos\n' +
+    'erosion|侵蚀；水土流失|e-ro-sion：单 r + -sion\n' +
+    'aluminium|铝|a-lu-mi-ni-um：英式含第二个 i（兼容美式 aluminum）\n' +
+    'electricity|电力；电|e-lec-tri-ci-ty：-tri-ci-ty 音节清晰'
+  ).split('\n').map(r => { const [w, m, tip] = r.split('|'); return { w, m, tip }; });
 
   // Built-in Starter Listening Part 1 & Part 4 CD-IELTS Exam Mini-Sets (works even when personal profile has 0 Listening notes)
   const LISTENING_EXAM_STARTERS = [
@@ -359,7 +359,11 @@
       ['直接亮明倾向（morning person / night owl）', '补 1 个具体生活细节', '自然口语词块收尾，控制在 25–40s'],
       ['Band 8.0 (Q1)', "I'm definitely more of a morning person. My head feels clearer after coffee, so I knock out demanding tasks before noon. By evening my energy dips and I'd rather unwind.", '`knock out`、`energy dips`、`unwind` 地道自然。'],
       'a morning person:早起高效型的人|knock out demanding tasks:搞定烧脑任务|energy dips:精力下滑|unwind after a long day:忙碌后放松',
-      ['自然缩略 `I\'m / I\'d rather`，在 `so / by evening` 处略停顿。']
+      ['自然缩略 `I\'m / I\'d rather`，在 `so / by evening` 处略停顿。'],
+      [[0, [
+        ['早起派 (A)', "I'm more of a *morning* person. / My mind feels *fresh* after breakfast, / so I can *focus* much better on hard tasks. / By night I usually feel *tired* / and just want to *relax*.", '我更偏早起型。早饭后脑子很清醒，处理难题更能集中精力；到了晚上通常比较累，只想放松一下。', 'morning|fresh|focus|tired|relax'],
+        ['熬夜派 (B)', "I'm more of a *night* person. / It's really *quiet* late at night, / so I can *get* a lot done / without getting *distracted*. / In the morning, I'm still *sleepy*.", '我更偏夜猫子。深夜很安静，不容易分心，效率很高；早上我还很困。', 'night|quiet|get|distracted|sleepy']
+      ]]]
     ],
     [
       'S-STARTER-P2', 1, 'Part 2 · Cue Card', 120, 'Describe a skill you learned that took a lot of patience',
@@ -367,7 +371,11 @@
       ['What the skill is and why you decided to learn it', 'How you learned it and what difficulties you faced', 'How long it took before you felt confident', 'And explain how learning this skill has benefited you'],
       ['Band 8.0 叙事范答', "If I had to pick one skill, it would be cooking proper meals from scratch. I picked it up two years ago when I first lived alone and got fed up with pricey takeaways. At first it was a steep learning curve—I kept misjudging the heat. Still, sticking with it taught me to slow down, and cooking now helps me recharge my batteries.", '`from scratch`、`steep learning curve`、`recharge my batteries` 兼顾流利与地道。'],
       'from scratch:从零开始|a steep learning curve:陡峭的学习曲线|stick with it:坚持下去|recharge my batteries:给自己充电',
-      ['过去经历注意 `-ed` 尾音清晰（learned / picked / misjudged），重读 `steep / actually`。']
+      ['过去经历注意 `-ed` 尾音清晰（learned / picked / misjudged），重读 `steep / actually`。'],
+      [[0, [
+        ['做饭案例 (A)', "I'd like to talk about *cooking* real meals at home. / I started learning two years ago / when I began living *alone* and got tired of takeaways. / At first it was really *tricky* / because I often burned the food. / After a few months of *practice*, I became confident, / and now cooking helps me *relax* after work.", '我想说在家做饭。两年前独居吃腻外卖开始学，起初常炒糊挺难的；练了几个月变熟练，现在下班做饭能帮我放松。', 'cooking|alone|tricky|practice|relax'],
+        ['乐器/运动案例 (B)', "A skill that took me real *patience* was learning to *swim*. / I signed up for lessons last summer / because I wanted a healthy way to *exercise*. / In the beginning I felt *nervous* about breathing in the water. / It took about two months to feel *comfortable*, / and now it's my favourite way to stay *fit*.", '最考验耐心的是学游泳。去年夏天想健康锻炼报了班，起初在水里换气很紧张；练了两个月才自如，现在是我最爱的健身方式。', 'patience|swim|exercise|nervous|comfortable|fit']
+      ]]]
     ],
     [
       'S-STARTER-P3', 1, 'Part 3 · Patience & Tech', 55, 'Technology, Patience & Skill Mastery',
@@ -375,7 +383,11 @@
       ['先给分寸判断（By and large...）', '拆解因果：即时满足如何改变预期', '用 `That said` 补另一面体现辩证'],
       ['Band 8.0 (Q1)', "By and large, yes. We've grown so used to instant gratification—same-day delivery, short clips, immediate replies—that waiting feels frustrating. That said, tech is a double-edged sword: it erodes patience for minor delays yet gives self-motivated learners instant access to tutorials.", '`By and large` + 三连举例 + `That said / double-edged sword`。'],
       'instant gratification:即时满足|a double-edged sword:双刃剑|by and large:总体而言|strike a healthy balance:找到良性平衡',
-      ['三项列举（same-day delivery ↗, short clips ↗, immediate replies ↘）用升升落语调。']
+      ['三项列举（same-day delivery ↗, short clips ↗, immediate replies ↘）用升升落语调。'],
+      [[0, [
+        ['赞同变急躁 (A)', "Overall, *yes*. / We're so used to *fast* delivery, short videos, and quick replies / that waiting even a few minutes feels *annoying*. / However, I still think technology is *helpful* / when people use it to learn new *skills*.", '总体来说是的。习惯了极速配送、短视频和秒回，等几分钟都觉得烦；但用它学新技能时依然很有帮助。', 'yes|fast|annoying|helpful|skills'],
+        ['辩证不认同 (B)', "Not *necessarily*. / Technology does make daily life *faster*, / so people expect quick results for *simple* things. / Still, when it comes to *important* goals like learning a language, / most people know it still takes *time*.", '未必如此。科技确实让日常小事变快、让人期待即时结果，但面对学语言这类重要目标，大家仍明白需要时间积累。', 'necessarily|faster|simple|important|time']
+      ]]]
     ],
     [
       'S-STARTER-P1B', 2, 'Part 1 · Hometown', 30, 'Hometown & Local Neighbourhood',
@@ -425,30 +437,18 @@
       'use it as a crutch:当成拐杖过度依赖|spot blind spots:发现思维盲区|on the flip side:反过来看|think on your feet:临场快速反应',
       ['对比结构 `crutch` vs `sparring partner` 用对比重音突出核心观点。']
     ]
-  ].map(([id, mockSet, part, timeLimitSec, title, qOrCue, cuePoints, ver, idiomsStr, pronunciationTips]) => ({
+  ].map(([id, mockSet, part, timeLimitSec, title, qOrCue, cuePoints, ver, idiomsStr, pronunciationTips, shRaw]) => ({
     id, mockSet, part, timeLimitSec, title,
     prompt: Array.isArray(qOrCue) ? qOrCue.map((q, i) => `${i + 1}) ${q}`).join(' ') : qOrCue,
     ...(Array.isArray(qOrCue) ? { questions: qOrCue } : { cueCardTitle: qOrCue }),
     cuePoints,
     versions: [{ tag: ver[0], text: ver[1], note: ver[2] }],
     idioms: idiomsStr.split('|').map(s => { const [phrase, meaning] = s.split(':'); return { phrase, meaning }; }),
-    pronunciationTips
+    pronunciationTips,
+    ...(shRaw ? { shadowScripts: shRaw.map(([qIdx, stList]) => ({ qIdx, stances: stList.map(([label, marked, cn, cl]) => ({ label, band: '7.0–7.5', marked, text: marked.replace(/\*/g, '').replace(/\s*\/\s*/g, ' ').replace(/\s+/g, ' ').trim(), cn, cloze: cl.split('|') })) })) } : {})
   }));
 
-  const SPEAKING_STARTER_CHUNKS = [
-    { w: 'off the beaten track', m: '人迹罕至的、小众清静的' },
-    { w: 'a breath of fresh air', m: '令人耳目一新的事物' },
-    { w: 'lose track of time', m: '沉浸其中忘记时间' },
-    { w: 'recharge my batteries', m: '放松恢复精力' },
-    { w: 'a double-edged sword', m: '双刃剑（利弊并存）' },
-    { w: 'come at the expense of', m: '以牺牲……为代价' },
-    { w: 'strike a healthy balance', m: '找到良性平衡点' },
-    { w: 'a steep learning curve', m: '陡峭的学习曲线' },
-    { w: 'on the flip side', m: '另一方面；反过来看' },
-    { w: 'by and large', m: '总体而言；大体上' },
-    { w: 'make a world of difference', m: '产生天壤之别的影响' },
-    { w: 'from scratch', m: '从零开始；白手起家' }
-  ];
+  const SPEAKING_STARTER_CHUNKS = SPEAKING_STARTER_CARDS.flatMap(c => (c.idioms || []).map(x => ({ w: x.phrase, m: x.meaning }))).slice(0, 12);
 
   // =========================================================================
   // IELTS Grammar Knowledge Tables (Noun Countability, Irregular Plurals,

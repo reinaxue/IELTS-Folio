@@ -289,24 +289,118 @@ def compress_payload_for_html(payload: dict[str, Any]) -> dict[str, Any]:
 # =============================================================================
 
 
+_CSS_MATH_FUNCS = frozenset({"calc", "min", "max", "clamp"})
+_CSS_HEX6_RE = re.compile(r"^#([0-9a-fA-F])\1([0-9a-fA-F])\2([0-9a-fA-F])\3$")
+_CSS_PROP_NAME_RE = re.compile(r"^[a-zA-Z_-][a-zA-Z0-9_-]*$")
+
+
+def _css_peek_is_declaration(css: str, start: int) -> bool:
+    """Return True if a CSS declaration terminator (`;` or `}`) precedes `{` outside strings/parens."""
+    n = len(css)
+    i = start
+    pdepth = 0
+    while i < n:
+        ch = css[i]
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            if end == -1:
+                return True
+            i = end + 2
+            continue
+        if ch in ('"', "'"):
+            q = ch
+            i += 1
+            while i < n:
+                if css[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if css[i] == q:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "(":
+            pdepth += 1
+        elif ch == ")":
+            pdepth = max(0, pdepth - 1)
+        elif pdepth == 0:
+            if ch in (";", "}"):
+                return True
+            if ch == "{":
+                return False
+        i += 1
+    return True
+
+
+def _css_prev_ident(out: list[str]) -> str:
+    """Return the trailing CSS identifier immediately before the current position in `out`."""
+    chars: list[str] = []
+    for part in reversed(out):
+        for ch in reversed(part):
+            if ch.isalnum() or ch in ("-", "_"):
+                chars.append(ch)
+            else:
+                return "".join(reversed(chars))
+    return "".join(reversed(chars))
+
+
+def _css_since_last_delim(out: list[str]) -> str:
+    """Return characters emitted since the last `{`, `}`, or `;`."""
+    chunks: list[str] = []
+    for part in reversed(out):
+        idx = max(part.rfind("{"), part.rfind("}"), part.rfind(";"))
+        if idx != -1:
+            chunks.append(part[idx + 1 :])
+            break
+        chunks.append(part)
+    return "".join(reversed(chunks))
+
+
+def _css_next_non_ws(css: str, start: int) -> tuple[str, str]:
+    """Return the next two characters after skipping whitespace and block comments."""
+    n = len(css)
+    i = start
+    while i < n:
+        ch = css[i]
+        if ch in " \t\r\n\f":
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and css[i + 1] == "*":
+            end = css.find("*/", i + 2)
+            if end == -1:
+                return ("", "")
+            i = end + 2
+            continue
+        return (ch, css[i + 1] if i + 1 < n else "")
+    return ("", "")
+
+
 def minify_css(css: str) -> str:
     """Safely strip CSS comments and redundant whitespace while preserving strings, url(), and calc().
 
     Conservative rules guarantee zero selector or calc() corruption:
     - Preserves string literals ("...", '...') and url(...) verbatim.
     - Strips /* ... */ block comments.
-    - Collapses runs of whitespace to single spaces.
-    - Removes spaces adjacent to `{`, `}`, `;`, `,`, and spaces immediately after `:` inside blocks.
-    - Never removes spaces around `+`, `-`, `*`, `/` or before `:` (preserving descendant `:hover`).
+    - Tracks paren depth and math function state (`calc`, `min`, `max`, `clamp`) so spaces around
+      `+` / `-` inside math expressions are NEVER stripped.
+    - Removes spaces adjacent to `{`, `}`, `;`, `,`, `)` and combinators `>`, `+`, `~` outside math
+      functions (preserving unary `+5px` values).
+    - Drops space before `!important`, around property declaration colons (while keeping descendant
+      pseudo-selectors like `a :hover` safe), and after `:` in media feature parens `(max-width:720px)`.
+    - Shortens repeatable 6-digit hex colors (`#ffffff` -> `#fff`) and leading zeros (`0.5` -> `.5`)
+      inside declaration blocks.
     """
     n = len(css)
     i = 0
     out: list[str] = []
     brace_depth = 0
+    paren_math_stack: list[bool] = []
     pending_space = False
+    suppress_next_space = False
 
     while i < n:
         ch = css[i]
+        in_math_fn = bool(paren_math_stack and paren_math_stack[-1])
 
         # 1. Strip /* ... */ block comments
         if ch == "/" and i + 1 < n and css[i + 1] == "*":
@@ -318,9 +412,10 @@ def minify_css(css: str) -> str:
 
         # 2. Preserve quoted strings verbatim
         if ch in ('"', "'"):
-            if pending_space and out and out[-1] not in ("{", "}", ";", ",", ":", "("):
+            if pending_space and not suppress_next_space and out and out[-1] not in ("{", "}", ";", ",", "("):
                 out.append(" ")
             pending_space = False
+            suppress_next_space = False
             quote = ch
             start = i
             i += 1
@@ -337,9 +432,10 @@ def minify_css(css: str) -> str:
 
         # 3. Preserve url(...) verbatim
         if ch in ("u", "U") and css[i : i + 4].lower() == "url(":
-            if pending_space and out and out[-1] not in ("{", "}", ";", ",", ":", "("):
+            if pending_space and not suppress_next_space and out and out[-1] not in ("{", "}", ";", ",", "("):
                 out.append(" ")
             pending_space = False
+            suppress_next_space = False
             start = i
             i += 4
             while i < n and css[i] != ")":
@@ -367,15 +463,17 @@ def minify_css(css: str) -> str:
             i += 1
             continue
 
-        # 5. Structural punctuation
+        # 5. Structural punctuation & parens
         if ch == "{":
             pending_space = False
+            suppress_next_space = True
             brace_depth += 1
             out.append("{")
             i += 1
             continue
         if ch == "}":
             pending_space = False
+            suppress_next_space = True
             if out and out[-1] == ";":
                 out.pop()
             brace_depth = max(0, brace_depth - 1)
@@ -384,29 +482,106 @@ def minify_css(css: str) -> str:
             continue
         if ch in (";", ","):
             pending_space = False
+            suppress_next_space = True
             out.append(ch)
             i += 1
             continue
-        if ch == ":" and brace_depth > 0:
-            # Inside declaration block: preserve space BEFORE ':' (rare descendant selector in nested CSS),
-            # but strip space AFTER ':' on next token via out[-1] check below.
-            if pending_space and out and out[-1] not in ("{", "}", ";", ",", ":"):
-                # In standard CSS declarations (`color: red`), drop space before `:` too only if
-                # previous char looks like property name? Safer: check if inside @media or declaration.
-                # Keep space before `:` if not sure? Wait: inside @media (...) `(max-width: 720px)` has no space before `:`.
-                # Dropping space before `:` ONLY when brace_depth > 0 could hurt nested CSS selectors,
-                # so keeping `pending_space` before `:` untouched when present is 100% safe and costs ~0 bytes.
+        if ch == "(":
+            if pending_space and not suppress_next_space and out and out[-1] not in ("{", "}", ";", ",", "("):
+                out.append(" ")
+            prev_fn = "" if pending_space else _css_prev_ident(out).lower()
+            paren_math_stack.append(in_math_fn or prev_fn in _CSS_MATH_FUNCS)
+            pending_space = False
+            suppress_next_space = True
+            out.append("(")
+            i += 1
+            continue
+        if ch == ")":
+            pending_space = False
+            suppress_next_space = False
+            if paren_math_stack:
+                paren_math_stack.pop()
+            out.append(")")
+            i += 1
+            continue
+
+        # 6. Drop space before !important
+        if ch == "!" and css[i : i + 10].lower() == "!important":
+            pending_space = False
+            suppress_next_space = False
+            out.append("!important")
+            i += 10
+            continue
+
+        # 7. Combinators `>`, `~`, `+` outside math functions
+        if ch in (">", "~") and not in_math_fn:
+            pending_space = False
+            suppress_next_space = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "+" and not in_math_fn:
+            nxt, nxt2 = _css_next_non_ws(css, i + 1)
+            is_unary_num = nxt.isdigit() or (nxt == "." and nxt2.isdigit())
+            if not is_unary_num:
+                pending_space = False
+                suppress_next_space = True
+                out.append("+")
+                i += 1
+                continue
+
+        # 8. Colon handling: declarations, media feature parens, and pseudo-selectors
+        if ch == ":":
+            if brace_depth > 0 and not paren_math_stack:
+                before = _css_since_last_delim(out)
+                if _CSS_PROP_NAME_RE.match(before) and _css_peek_is_declaration(css, i + 1):
+                    pending_space = False
+                    suppress_next_space = True
+                    out.append(":")
+                    i += 1
+                    continue
+            elif paren_math_stack and not pending_space and out and (out[-1][-1].isalnum() or out[-1][-1] in ("-", "_")):
+                suppress_next_space = True
+                out.append(":")
+                i += 1
+                continue
+            if pending_space and not suppress_next_space and out and out[-1] not in ("{", "}", ";", ",", "("):
                 out.append(" ")
             pending_space = False
+            suppress_next_space = False
             out.append(":")
             i += 1
             continue
 
-        if pending_space and out:
+        # 9. Inside declaration blocks: shorten #aabbcc -> #abc and 0.x -> .x
+        if ch == "#" and brace_depth > 0 and i + 6 < n:
+            cand = css[i : i + 7]
+            after_ok = (i + 7 == n) or not (css[i + 7].isalnum() or css[i + 7] in ("-", "_"))
+            if after_ok and _CSS_HEX6_RE.match(cand):
+                if pending_space and not suppress_next_space and out and out[-1] not in ("{", "}", ";", ",", "("):
+                    out.append(" ")
+                pending_space = False
+                suppress_next_space = False
+                out.append("#" + cand[1] + cand[3] + cand[5])
+                i += 7
+                continue
+
+        if ch == "0" and brace_depth > 0 and i + 2 < n and css[i + 1] == "." and css[i + 2].isdigit():
+            prev_char = out[-1][-1] if out else ""
+            if pending_space or prev_char in ("", ":", ",", "(", "{", ";", " "):
+                if pending_space and not suppress_next_space and out and out[-1] not in ("{", "}", ";", ",", "("):
+                    out.append(" ")
+                pending_space = False
+                suppress_next_space = False
+                i += 1
+                continue
+
+        if pending_space and not suppress_next_space and out:
             prev = out[-1]
-            if prev not in ("{", "}", ";", ",", "(") and not (prev == ":" and brace_depth > 0):
+            if prev not in ("{", "}", ";", ",", "("):
                 out.append(" ")
         pending_space = False
+        suppress_next_space = False
         out.append(ch)
         i += 1
 
@@ -436,26 +611,298 @@ def _js_needs_space(prev_tok: str, next_tok: str) -> bool:
         return True
     if p_last.isdigit() and n_first == ".":
         return True
+    if prev_tok == "<" and next_tok.startswith("!"):
+        return True
     return False
 
 
-_HTML_BLOCK_TAG_RE = re.compile(
-    r">\n(<(?:div|section|header|footer|main|aside|nav|table|thead|tbody|tr|td|th|ul|ol|li|"
-    r"form|label|select|option|h[1-6]|p|/div|/section|/header|/footer|/main|/aside|/nav|"
-    r"/table|/thead|/tbody|/tr|/td|/th|/ul|/ol|/li|/form|/label|/select|/option|/h[1-6]|/p)\b)"
+_JS_RESTRICTED_PREV = frozenset(
+    {"return", "throw", "break", "continue", "yield", "await", "++", "--"}
 )
+_JS_SAFE_NL_AFTER = frozenset(
+    {
+        ";",
+        "{",
+        "(",
+        "[",
+        ",",
+        "?",
+        ":",
+        "=",
+        "&",
+        "|",
+        "+",
+        "-",
+        "*",
+        "%",
+        "<",
+        ">",
+        "^",
+        "!",
+        "~",
+        ".",
+        "=>",
+        "&&",
+        "||",
+        "??",
+        "===",
+        "!==",
+        "==",
+        "!=",
+        "<=",
+        ">=",
+        "+=",
+        "-=",
+        "*=",
+        "/=",
+        "%=",
+        "**",
+        "<<",
+        ">>",
+        ">>>",
+        "?.",
+        "${",
+    }
+)
+_JS_SAFE_NL_BEFORE = frozenset(
+    {")", "]", ",", ".", "?", ":", "&&", "||", "??", "else", "catch", "finally"}
+)
+_JS_BLOCK_PAREN_KEYWORDS = frozenset({"if", "while", "for", "with", "switch", "catch"})
+_JS_STMT_START_PREV = frozenset({"", ";", "{", "}", "export", "default"})
+_JS_MULTI_OPS = (
+    "===",
+    "!==",
+    ">>>",
+    "&&=",
+    "||=",
+    "??=",
+    "**=",
+    "...",
+    "==",
+    "!=",
+    "<=",
+    ">=",
+    "&&",
+    "||",
+    "??",
+    "=>",
+    "++",
+    "--",
+    "+=",
+    "-=",
+    "*=",
+    "/=",
+    "%=",
+    "<<",
+    ">>",
+    "**",
+    "?.",
+)
+
+_INLINE_STYLE_ATTR_RE = re.compile(r'(\sstyle=")([^"]*)(")', re.IGNORECASE)
+_HTML_TAG_DETECT_RE = re.compile(r"</?[a-z][a-z0-9-]*[\s>/]", re.IGNORECASE)
+_HTML_TPL_INTERTAG_NL_RE = re.compile(r"(<[^>]+>)\n(<(/?[a-zA-Z][a-zA-Z0-9-]*))")
+_HTML_TPL_INLINE_TAGS = frozenset(
+    {
+        "span",
+        "a",
+        "strong",
+        "em",
+        "b",
+        "i",
+        "code",
+        "kbd",
+        "small",
+        "sub",
+        "sup",
+        "label",
+        "button",
+        "input",
+        "select",
+        "textarea",
+        "svg",
+        "img",
+        "abbr",
+        "mark",
+    }
+)
+_HTML_TPL_BLOCK_TAG_SET = frozenset(
+    {
+        "html",
+        "head",
+        "meta",
+        "title",
+        "style",
+        "body",
+        "div",
+        "aside",
+        "main",
+        "header",
+        "footer",
+        "section",
+        "nav",
+        "article",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
+        "ul",
+        "ol",
+        "li",
+        "table",
+        "thead",
+        "tbody",
+        "tr",
+        "td",
+        "th",
+        "form",
+        "fieldset",
+        "legend",
+        "option",
+        "optgroup",
+        "details",
+        "summary",
+        "script",
+        "hr",
+        "br",
+    }
+)
+_HTML_LAST_TAG_RE = re.compile(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)[^>]*>$")
+_HTML_FIRST_TAG_RE = re.compile(r"^<(/?)([a-zA-Z][a-zA-Z0-9-]*)\b")
+
+
+def _minify_inline_style_attrs(text: str) -> str:
+    """Safely trim redundant spaces and trailing `;` inside HTML `style=\"...\"` attributes."""
+    if 'style="' not in text and 'STYLE="' not in text:
+        return text
+
+    def _clean(match: re.Match[str]) -> str:
+        val = match.group(2)
+        low = val.lower()
+        if "calc(" in low or "url(" in low or "'" in val:
+            return match.group(0)
+        cleaned = re.sub(r"\s*;\s*", ";", val.strip())
+        cleaned = re.sub(r"\s*:\s*", ":", cleaned)
+        cleaned = cleaned.rstrip(";")
+        return match.group(1) + cleaned + match.group(3)
+
+    return _INLINE_STYLE_ATTR_RE.sub(_clean, text)
+
+
+def _collapse_tpl_intertag_nl(match: re.Match[str]) -> str:
+    left = match.group(1)
+    right_raw = match.group(2)
+    mr = re.match(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)", right_raw)
+    ml = re.match(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)", left)
+    if not ml or not mr:
+        return match.group(0)
+    is_left_close = ml.group(1) == "/"
+    left_name = ml.group(2).lower()
+    is_right_close = mr.group(1) == "/"
+    right_name = mr.group(2).lower()
+    if (
+        left_name in _HTML_TPL_INLINE_TAGS
+        and right_name in _HTML_TPL_INLINE_TAGS
+        and not is_right_close
+        and (is_left_close or left_name in ("input", "img"))
+    ):
+        return left + " " + right_raw
+    return left + right_raw
 
 
 def _trim_html_template_body(body: str) -> str:
-    """Safely trim multi-space indentation inside HTML template literal fragments (skipping <pre>/<textarea>)."""
-    if "<" not in body or ">" not in body:
+    """Safely collapse inter-tag whitespace/newlines and inline style spaces inside HTML template fragments.
+
+    Never modifies fragments containing `<pre>`, `<textarea>`, `<code>`, or `white-space:pre`.
+    """
+    if "<" not in body and ">" not in body:
         return body
     low = body.lower()
-    if "<pre" in low or "<textarea" in low:
+    if "<pre" in low or "<textarea" in low or "<code" in low or "white-space:pre" in low or "white-space: pre" in low:
         return body
-    body = re.sub(r"\r?\n[ \t]{2,}", "\n", body)
-    body = _HTML_BLOCK_TAG_RE.sub(r">\1", body)
-    return body
+    if not _HTML_TAG_DETECT_RE.search(body):
+        return body
+    return _trim_html_template_chunks([body])[0]
+
+
+def _trim_html_template_chunks(chunks: list[str]) -> list[str]:
+    """Safely collapse whitespace across all static chunks of one HTML template literal."""
+    if not chunks:
+        return chunks
+    joined = "".join(chunks)
+    if "<" not in joined or ">" not in joined:
+        return chunks
+    low = joined.lower()
+    if "<pre" in low or "<textarea" in low or "<code" in low or "white-space:pre" in low or "white-space: pre" in low:
+        return chunks
+    if not _HTML_TAG_DETECT_RE.search(joined):
+        return chunks
+    if "</" not in low and not low.lstrip().startswith("<"):
+        return chunks
+
+    total = len(chunks)
+    result: list[str] = []
+    for idx, raw in enumerate(chunks):
+        s = _minify_inline_style_attrs(raw)
+        s = re.sub(r"[ \t]*\r?\n[ \t]*", "\n", s)
+
+        # Collapse `>\n<` while keeping a single space between adjacent inline tags
+        prev_s = None
+        while prev_s != s:
+            prev_s = s
+            s = _HTML_TPL_INTERTAG_NL_RE.sub(_collapse_tpl_intertag_nl, s)
+
+        # Collapse `>\n` (after block or opening tags) and `\n<` (before block or closing tags)
+        def _after_tag_nl(m: re.Match[str]) -> str:
+            tag_text = m.group(1)
+            ml = re.match(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)", tag_text)
+            if ml:
+                is_close = ml.group(1) == "/"
+                tname = ml.group(2).lower()
+                if tname in _HTML_TPL_BLOCK_TAG_SET or not is_close:
+                    return tag_text
+            return tag_text + " "
+
+        def _before_tag_nl(m: re.Match[str]) -> str:
+            tag_start = m.group(1)
+            mr = re.match(r"<(/?)([a-zA-Z][a-zA-Z0-9-]*)", tag_start)
+            if mr:
+                is_close = mr.group(1) == "/"
+                tname = mr.group(2).lower()
+                if tname in _HTML_TPL_BLOCK_TAG_SET or is_close:
+                    return tag_start
+            return " " + tag_start
+
+        s = re.sub(r"(<[^>]+>)\n", _after_tag_nl, s)
+        s = re.sub(r"\n(<(/?[a-zA-Z][a-zA-Z0-9-]*))", _before_tag_nl, s)
+
+        # Pure-newline/whitespace chunk between two `${...}` interpolations
+        if s == "\n":
+            prev_end_block = False
+            next_start_block = False
+            if idx > 0:
+                ml = _HTML_LAST_TAG_RE.search(chunks[idx - 1].rstrip())
+                if ml and ml.group(2).lower() in _HTML_TPL_BLOCK_TAG_SET:
+                    prev_end_block = True
+            if idx + 1 < total:
+                mr = _HTML_FIRST_TAG_RE.match(chunks[idx + 1].lstrip())
+                if mr and mr.group(2).lower() in _HTML_TPL_BLOCK_TAG_SET:
+                    next_start_block = True
+            s = "" if (prev_end_block or next_start_block) else " "
+        else:
+            s = s.replace("\n", " ")
+
+        s = re.sub(r" {2,}", " ", s)
+        if idx == 0:
+            s = re.sub(r"^ +(?=<)", "", s)
+        if idx == total - 1:
+            s = re.sub(r"(?<=>) +$", "", s)
+        result.append(s)
+
+    return result
 
 
 def minify_js_safe(js: str) -> str:
@@ -463,42 +910,80 @@ def minify_js_safe(js: str) -> str:
 
     Lexically aware of:
     - Single-quoted and double-quoted string literals (`'...'`, `"..."`)
-    - Template literals with arbitrarily nested `${ ... }` expressions
+    - Template literals with arbitrarily nested `${ ... }` expressions (whole-template HTML trimming)
     - Regex literals (`/pattern/flags`, including `[...]` character classes and escapes) vs division `/`
-    - Preserves newlines everywhere Automatic Semicolon Insertion (ASI) could apply (only drops newlines
-      directly after `;`, `{`, `(`, `[`, `,` where ASI is syntactically impossible).
+    - ECMAScript §11.9.1 ASI boundaries:
+      * Always drops `\\n` before `}` (closing brace is an unconditional ASI boundary)
+      * Drops `\\n` after operators/delimiters where ASI is impossible
+      * Drops `\\n` before `)`, `]`, `,`, `.`, `?`, `:`, `&&`, `||`, `??`, `else`, `catch`, `finally`
+        when `last_tok` is NOT a restricted-production token (`return`, `throw`, `break`, `continue`,
+        `yield`, `await`, `++`, `--`)
+      * Drops `\\n` after closing `}` of statement blocks (`if/for/while/switch/try/catch/finally/function`)
+      * Drops redundant `;` immediately before `}` when not an empty-statement body
     """
     n = len(js)
     i = 0
-    out: list[str] = []
+    root_out: list[str] = []
+    tpl_frames: list[dict[str, Any]] = []
 
-    tpl_brace_stack: list[int] = []
     paren_is_control: list[bool] = []
+    paren_is_block_hdr: list[bool] = []
+    brace_is_block: list[bool] = []
 
     can_start_regex = True
     last_ident = ""
     last_non_ws_char = ""
     last_tok = ""
+    prev_tok = ""
+    last_rparen_was_control = False
+    last_rparen_was_block_hdr = False
+    prev_was_control_rparen = False
+    last_closed_brace_was_block = False
+    func_decl_pending = False
+    async_stmt_start = False
     pending_space = False
     pending_nl = False
 
+    def cur_out() -> list[str]:
+        return tpl_frames[-1]["expr_buf"] if tpl_frames else root_out
+
     def flush_sep(next_tok: str) -> None:
         nonlocal pending_space, pending_nl
+        buf = cur_out()
         if pending_nl:
-            if last_tok in (";", "{", "(", "[", ",", "?", ":", "=", "&", "|"):
+            drop_nl = (
+                next_tok == "}"
+                or last_tok in _JS_SAFE_NL_AFTER
+                or (next_tok in _JS_SAFE_NL_BEFORE and last_tok not in _JS_RESTRICTED_PREV)
+                or (last_tok == "}" and last_closed_brace_was_block)
+            )
+            if drop_nl:
                 if _js_needs_space(last_tok, next_tok):
-                    out.append(" ")
-            elif out and out[-1] != "\n":
-                out.append("\n")
+                    buf.append(" ")
+            elif buf and buf[-1] != "\n":
+                buf.append("\n")
         elif pending_space:
             if _js_needs_space(last_tok, next_tok):
-                out.append(" ")
+                buf.append(" ")
         pending_space = False
         pending_nl = False
 
+    def advance_tok(tok: str) -> None:
+        nonlocal prev_tok, last_tok, prev_was_control_rparen, last_rparen_was_control
+        nonlocal last_rparen_was_block_hdr, last_closed_brace_was_block
+        prev_tok = last_tok
+        prev_was_control_rparen = last_rparen_was_control
+        last_tok = tok
+        if tok != ")":
+            last_rparen_was_control = False
+            last_rparen_was_block_hdr = False
+        if tok != "}":
+            last_closed_brace_was_block = False
+
     def scan_template_body(pos: int) -> int:
-        """Copy template literal body starting after opening `` ` `` or closing `}` of `${...}`."""
-        nonlocal can_start_regex, last_ident, last_non_ws_char, last_tok, pending_space, pending_nl
+        """Scan static template body until closing `` ` `` or `${` interpolation."""
+        nonlocal can_start_regex, last_ident, last_non_ws_char
+        nonlocal pending_space, pending_nl, func_decl_pending, async_stmt_start
         start = pos
         while pos < n:
             c = js[pos]
@@ -506,28 +991,46 @@ def minify_js_safe(js: str) -> str:
                 pos += 2
                 continue
             if c == "`":
-                out.append(_trim_html_template_body(js[start:pos]) + "`")
+                frame = tpl_frames.pop()
+                frame["chunks"].append(js[start:pos])
+                cleaned = _trim_html_template_chunks(frame["chunks"])
+                pieces = ["`", cleaned[0]]
+                for expr_txt, chunk_txt in zip(frame["exprs"], cleaned[1:]):
+                    pieces.append("${")
+                    pieces.append(expr_txt)
+                    pieces.append("}")
+                    pieces.append(chunk_txt)
+                pieces.append("`")
+                cur_out().append("".join(pieces))
                 pos += 1
                 can_start_regex = False
                 last_ident = ""
                 last_non_ws_char = "`"
-                last_tok = "`"
+                advance_tok("`")
+                func_decl_pending = False
+                async_stmt_start = False
                 pending_space = False
                 pending_nl = False
                 return pos
             if c == "$" and pos + 1 < n and js[pos + 1] == "{":
-                out.append(_trim_html_template_body(js[start:pos]) + "${")
+                frame = tpl_frames[-1]
+                frame["chunks"].append(js[start:pos])
+                frame["brace_depth"] = 0
+                frame["expr_buf"] = []
                 pos += 2
-                tpl_brace_stack.append(0)
                 can_start_regex = True
                 last_ident = ""
                 last_non_ws_char = "{"
-                last_tok = "${"
+                advance_tok("${")
+                func_decl_pending = False
+                async_stmt_start = False
                 pending_space = False
                 pending_nl = False
                 return pos
             pos += 1
-        out.append(js[start:pos])
+        frame = tpl_frames.pop()
+        frame["chunks"].append(js[start:pos])
+        cur_out().append("`" + "".join(frame["chunks"]))
         return pos
 
     while i < n:
@@ -584,17 +1087,19 @@ def minify_js_safe(js: str) -> str:
                 i += 1
             tok = js[start:i]
             flush_sep(tok)
-            out.append(tok)
+            cur_out().append(tok)
             can_start_regex = False
             last_ident = ""
             last_non_ws_char = quote
-            last_tok = tok
+            advance_tok(tok)
+            func_decl_pending = False
+            async_stmt_start = False
             continue
 
         # Template literal `` `...` ``
         if ch == "`":
             flush_sep("`")
-            out.append("`")
+            tpl_frames.append({"brace_depth": 0, "chunks": [], "exprs": [], "expr_buf": []})
             i = scan_template_body(i + 1)
             continue
 
@@ -626,66 +1131,100 @@ def minify_js_safe(js: str) -> str:
                 i += 1
             tok = js[start:i]
             flush_sep(tok)
-            out.append(tok)
+            cur_out().append(tok)
             can_start_regex = False
             last_ident = ""
             last_non_ws_char = "/"
-            last_tok = tok
+            advance_tok(tok)
+            func_decl_pending = False
+            async_stmt_start = False
             continue
 
         # Closing brace `}`: check if it closes a template `${ ... }` expression
         if ch == "}":
-            if tpl_brace_stack:
-                if tpl_brace_stack[-1] == 0:
-                    tpl_brace_stack.pop()
+            if tpl_frames:
+                if tpl_frames[-1]["brace_depth"] == 0:
+                    frame = tpl_frames[-1]
+                    frame["exprs"].append("".join(frame["expr_buf"]))
+                    frame["expr_buf"] = []
                     pending_space = False
                     pending_nl = False
-                    out.append("}")
                     i = scan_template_body(i + 1)
                     continue
                 else:
-                    tpl_brace_stack[-1] -= 1
+                    tpl_frames[-1]["brace_depth"] -= 1
+            buf = cur_out()
+            if (
+                last_tok == ";"
+                and buf
+                and buf[-1] == ";"
+                and not prev_was_control_rparen
+                and prev_tok not in ("else", "do", ":", ";", "{")
+            ):
+                buf.pop()
+                last_tok = prev_tok
             flush_sep("}")
-            out.append("}")
+            buf.append("}")
             i += 1
+            was_block = brace_is_block.pop() if brace_is_block else False
             can_start_regex = True
             last_ident = ""
             last_non_ws_char = "}"
-            last_tok = "}"
+            advance_tok("}")
+            last_closed_brace_was_block = was_block
+            func_decl_pending = False
+            async_stmt_start = False
             continue
 
         if ch == "{":
-            if tpl_brace_stack:
-                tpl_brace_stack[-1] += 1
+            if tpl_frames:
+                tpl_frames[-1]["brace_depth"] += 1
+            is_blk = (
+                last_tok in ("else", "try", "finally", "do")
+                or (last_tok == ")" and last_rparen_was_block_hdr)
+            )
+            brace_is_block.append(is_blk)
             flush_sep("{")
-            out.append("{")
+            cur_out().append("{")
             i += 1
             can_start_regex = True
             last_ident = ""
             last_non_ws_char = "{"
-            last_tok = "{"
+            advance_tok("{")
+            func_decl_pending = False
+            async_stmt_start = False
             continue
 
         if ch == "(":
-            paren_is_control.append(last_ident in _JS_CONTROL_PAREN_KEYWORDS)
+            is_ctrl = last_ident in _JS_CONTROL_PAREN_KEYWORDS
+            is_blk_hdr = (last_ident in _JS_BLOCK_PAREN_KEYWORDS) or func_decl_pending
+            paren_is_control.append(is_ctrl)
+            paren_is_block_hdr.append(is_blk_hdr)
             flush_sep("(")
-            out.append("(")
+            cur_out().append("(")
             i += 1
             can_start_regex = True
             last_ident = ""
             last_non_ws_char = "("
-            last_tok = "("
+            advance_tok("(")
+            func_decl_pending = False
+            async_stmt_start = False
             continue
 
         if ch == ")":
             was_ctrl = paren_is_control.pop() if paren_is_control else False
+            was_blk_hdr = paren_is_block_hdr.pop() if paren_is_block_hdr else False
             flush_sep(")")
-            out.append(")")
+            cur_out().append(")")
             i += 1
             can_start_regex = was_ctrl
             last_ident = ""
             last_non_ws_char = ")"
-            last_tok = ")"
+            advance_tok(")")
+            last_rparen_was_control = was_ctrl
+            last_rparen_was_block_hdr = was_blk_hdr
+            func_decl_pending = False
+            async_stmt_start = False
             continue
 
         if _is_js_ident_start(ch):
@@ -694,15 +1233,29 @@ def minify_js_safe(js: str) -> str:
             while i < n and _is_js_ident_part(js[i]):
                 i += 1
             word = js[start:i]
+            prev_before_word = last_tok
+            was_prop = last_non_ws_char == "."
             flush_sep(word)
-            out.append(word)
-            if last_non_ws_char != "." and word in _JS_REGEX_PREV_KEYWORDS:
+            cur_out().append(word)
+            if not was_prop and word in _JS_REGEX_PREV_KEYWORDS:
                 can_start_regex = True
             else:
                 can_start_regex = False
-            last_ident = word if last_non_ws_char != "." else ""
+            last_ident = word if not was_prop else ""
             last_non_ws_char = word[-1]
-            last_tok = word
+            advance_tok(word)
+            if not was_prop and word == "async":
+                async_stmt_start = prev_before_word in _JS_STMT_START_PREV
+                func_decl_pending = False
+            elif not was_prop and word == "function":
+                func_decl_pending = (prev_before_word in _JS_STMT_START_PREV) or async_stmt_start
+                async_stmt_start = False
+            elif func_decl_pending and not was_prop:
+                # Identifier naming a function declaration: `function foo(...)`
+                async_stmt_start = False
+            else:
+                func_decl_pending = False
+                async_stmt_start = False
             continue
 
         if ch.isdigit():
@@ -712,32 +1265,367 @@ def minify_js_safe(js: str) -> str:
                 i += 1
             num = js[start:i]
             flush_sep(num)
-            out.append(num)
+            cur_out().append(num)
             can_start_regex = False
             last_ident = ""
             last_non_ws_char = "0"
-            last_tok = num
+            advance_tok(num)
+            func_decl_pending = False
+            async_stmt_start = False
             continue
 
-        if ch in ("+", "-") and i + 1 < n and js[i + 1] == ch:
-            tok = ch + ch
-            flush_sep(tok)
-            out.append(tok)
-            i += 2
+        matched_op = ""
+        for op in _JS_MULTI_OPS:
+            if js.startswith(op, i):
+                matched_op = op
+                break
+        if matched_op:
+            flush_sep(matched_op)
+            cur_out().append(matched_op)
+            i += len(matched_op)
             last_ident = ""
-            last_non_ws_char = ch
-            last_tok = tok
+            last_non_ws_char = matched_op[-1]
+            advance_tok(matched_op)
+            if matched_op not in ("++", "--"):
+                can_start_regex = matched_op != "?."
+            func_decl_pending = False
+            async_stmt_start = False
             continue
 
         flush_sep(ch)
-        out.append(ch)
+        cur_out().append(ch)
         i += 1
         last_ident = ""
         last_non_ws_char = ch
-        last_tok = ch
+        if ch != "*":
+            func_decl_pending = False
+        async_stmt_start = False
+        advance_tok(ch)
         can_start_regex = ch not in ("]", ".")
 
-    return "".join(out).strip()
+    return "".join(root_out).strip()
+
+
+_JS_BUILTIN_ALIAS_SPECS: tuple[tuple[str, str, str, str], ...] = (
+    ("document", "getElementById", "_g", "_g=s=>document.getElementById(s)"),
+    ("document", "querySelectorAll", "_qa", "_qa=s=>document.querySelectorAll(s)"),
+    ("document", "querySelector", "_q", "_q=s=>document.querySelector(s)"),
+    ("document", "createElement", "_ce", "_ce=s=>document.createElement(s)"),
+    ("Array", "isArray", "_ia", "_ia=Array.isArray"),
+    ("Object", "keys", "_ok", "_ok=Object.keys"),
+    ("Object", "values", "_ov", "_ov=Object.values"),
+    ("JSON", "stringify", "_js", "_js=JSON.stringify"),
+    ("JSON", "parse", "_jp", "_jp=JSON.parse"),
+    ("Math", "max", "_mx", "_mx=Math.max"),
+    ("Math", "min", "_mn", "_mn=Math.min"),
+    ("Math", "round", "_mr", "_mr=Math.round"),
+    ("Math", "floor", "_mf", "_mf=Math.floor"),
+    ("Math", "ceil", "_mc", "_mc=Math.ceil"),
+)
+
+_JS_GLOBAL_FN_ALIAS_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("String", "_S", "_S=String"),
+    ("Number", "_N", "_N=Number"),
+    ("Boolean", "_B", "_B=Boolean"),
+)
+
+
+def alias_js_builtins_in_iife(js: str) -> str:
+    """Safely alias high-frequency immutable global built-in calls inside a bundled IIFE.
+
+    Lexically tokenizes JS so strings, template literals, regexes, and property chains
+    (`.document.getElementById`) are never touched. Verifies zero identifier collisions
+    and zero local shadowing of global constructors/namespaces before applying.
+    """
+    prefix = "(function(){"
+    if not (js.startswith(prefix) and js.endswith("})();")):
+        return js
+
+    # Quick safety guard against local shadowing or alias identifier collision
+    for global_name in ("document", "Array", "Object", "JSON", "Math", "String", "Number", "Boolean"):
+        if re.search(rf"\b(?:const|let|var|function|class)\s+{global_name}\b", js):
+            return js
+
+    alias_lookup: dict[tuple[str, str], tuple[str, str]] = {}
+    for obj, meth, alias, decl in _JS_BUILTIN_ALIAS_SPECS:
+        if re.search(rf"\b{re.escape(alias)}\b", js):
+            continue
+        alias_lookup[(obj, meth)] = (alias, decl)
+
+    fn_alias_lookup: dict[str, tuple[str, str]] = {}
+    for fn_name, alias, decl in _JS_GLOBAL_FN_ALIAS_SPECS:
+        if re.search(rf"\b{re.escape(alias)}\b", js):
+            continue
+        fn_alias_lookup[fn_name] = (alias, decl)
+
+    if not alias_lookup and not fn_alias_lookup:
+        return js
+
+    # Tokenize the body inside `(function(){ ... })();` preserving exact strings/templates/regexes
+    body = js[len(prefix) : -5]
+    tokens: list[tuple[str, str]] = []
+    n = len(body)
+    i = 0
+    tpl_brace_stack: list[int] = []
+    paren_is_control: list[bool] = []
+    can_start_regex = True
+    last_ident = ""
+    last_non_ws = ""
+
+    def scan_tpl_raw(pos: int) -> int:
+        nonlocal can_start_regex, last_ident, last_non_ws
+        start = pos
+        while pos < n:
+            c = body[pos]
+            if c == "\\" and pos + 1 < n:
+                pos += 2
+                continue
+            if c == "`":
+                tokens.append(("raw", body[start : pos + 1]))
+                can_start_regex = False
+                last_ident = ""
+                last_non_ws = "`"
+                return pos + 1
+            if c == "$" and pos + 1 < n and body[pos + 1] == "{":
+                tokens.append(("raw", body[start : pos + 2]))
+                tpl_brace_stack.append(0)
+                can_start_regex = True
+                last_ident = ""
+                last_non_ws = "{"
+                return pos + 2
+            pos += 1
+        tokens.append(("raw", body[start:pos]))
+        return pos
+
+    while i < n:
+        ch = body[i]
+        if ch in ('"', "'"):
+            q = ch
+            start = i
+            i += 1
+            while i < n:
+                if body[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if body[i] == q:
+                    i += 1
+                    break
+                i += 1
+            tokens.append(("raw", body[start:i]))
+            can_start_regex = False
+            last_ident = ""
+            last_non_ws = q
+            continue
+        if ch == "`":
+            tokens.append(("raw", "`"))
+            i = scan_tpl_raw(i + 1)
+            continue
+        if ch == "/" and can_start_regex:
+            start = i
+            i += 1
+            in_class = False
+            while i < n:
+                c = body[i]
+                if c == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                    i += 1
+                    continue
+                if c == "]":
+                    in_class = False
+                    i += 1
+                    continue
+                if c == "/" and not in_class:
+                    i += 1
+                    while i < n and body[i].isalpha():
+                        i += 1
+                    break
+                if c in ("\r", "\n"):
+                    break
+                i += 1
+            tokens.append(("raw", body[start:i]))
+            can_start_regex = False
+            last_ident = ""
+            last_non_ws = "/"
+            continue
+        if ch == "}":
+            if tpl_brace_stack:
+                if tpl_brace_stack[-1] == 0:
+                    tpl_brace_stack.pop()
+                    tokens.append(("raw", "}"))
+                    i = scan_tpl_raw(i + 1)
+                    continue
+                else:
+                    tpl_brace_stack[-1] -= 1
+            tokens.append(("punct", "}"))
+            i += 1
+            can_start_regex = True
+            last_ident = ""
+            last_non_ws = "}"
+            continue
+        if ch == "{":
+            if tpl_brace_stack:
+                tpl_brace_stack[-1] += 1
+            tokens.append(("punct", "{"))
+            i += 1
+            can_start_regex = True
+            last_ident = ""
+            last_non_ws = "{"
+            continue
+        if ch == "(":
+            paren_is_control.append(last_ident in _JS_CONTROL_PAREN_KEYWORDS)
+            tokens.append(("punct", "("))
+            i += 1
+            can_start_regex = True
+            last_ident = ""
+            last_non_ws = "("
+            continue
+        if ch == ")":
+            was_ctrl = paren_is_control.pop() if paren_is_control else False
+            tokens.append(("punct", ")"))
+            i += 1
+            can_start_regex = was_ctrl
+            last_ident = ""
+            last_non_ws = ")"
+            continue
+        if ch in (" ", "\t", "\r", "\n"):
+            tokens.append(("ws", ch))
+            i += 1
+            continue
+        if _is_js_ident_start(ch):
+            start = i
+            i += 1
+            while i < n and _is_js_ident_part(body[i]):
+                i += 1
+            word = body[start:i]
+            tokens.append(("ident", word))
+            can_start_regex = last_non_ws != "." and word in _JS_REGEX_PREV_KEYWORDS
+            last_ident = word if last_non_ws != "." else ""
+            last_non_ws = word[-1]
+            continue
+        if ch.isdigit():
+            start = i
+            i += 1
+            while i < n and (body[i].isalnum() or body[i] in (".", "_")):
+                i += 1
+            tokens.append(("raw", body[start:i]))
+            can_start_regex = False
+            last_ident = ""
+            last_non_ws = "0"
+            continue
+        if body.startswith("?.", i):
+            tokens.append(("punct", "?."))
+            i += 2
+            last_ident = ""
+            last_non_ws = "."
+            can_start_regex = False
+            continue
+        tokens.append(("punct", ch))
+        i += 1
+        last_ident = ""
+        last_non_ws = ch
+        can_start_regex = ch not in ("]", ".")
+
+    # Count eligible call-site occurrences for each candidate alias
+    counts: dict[tuple[str, str], int] = {}
+    fn_counts: dict[str, int] = {}
+    _fn_disallowed_prev = frozenset({".", "?.", "new", "function", "class", "const", "let", "var", "get", "set"})
+    tlen = len(tokens)
+    prev_non_ws_tok = ""
+    for idx in range(tlen):
+        tk, tv = tokens[idx]
+        if tk == "ws":
+            continue
+        if (
+            tk == "ident"
+            and prev_non_ws_tok not in (".", "?.")
+            and idx + 3 < tlen
+            and tokens[idx + 1] == ("punct", ".")
+            and tokens[idx + 2][0] == "ident"
+            and tokens[idx + 3] == ("punct", "(")
+        ):
+            key = (tv, tokens[idx + 2][1])
+            if key in alias_lookup:
+                counts[key] = counts.get(key, 0) + 1
+        elif (
+            tk == "ident"
+            and tv in fn_alias_lookup
+            and prev_non_ws_tok not in _fn_disallowed_prev
+            and idx + 1 < tlen
+            and tokens[idx + 1] == ("punct", "(")
+        ):
+            fn_counts[tv] = fn_counts.get(tv, 0) + 1
+        prev_non_ws_tok = tv
+
+    # Keep only aliases that yield a net byte reduction
+    active: dict[tuple[str, str], str] = {}
+    active_fn: dict[str, str] = {}
+    decls: list[str] = []
+    for obj, meth, alias, decl in _JS_BUILTIN_ALIAS_SPECS:
+        key = (obj, meth)
+        cnt = counts.get(key, 0)
+        if cnt <= 0 or key not in alias_lookup:
+            continue
+        saved = (len(obj) + 1 + len(meth) - len(alias)) * cnt - (len(decl) + 1)
+        if saved > 16:
+            active[key] = alias
+            decls.append(decl)
+
+    for fn_name, alias, decl in _JS_GLOBAL_FN_ALIAS_SPECS:
+        cnt = fn_counts.get(fn_name, 0)
+        if cnt <= 0 or fn_name not in fn_alias_lookup:
+            continue
+        saved = (len(fn_name) - len(alias)) * cnt - (len(decl) + 1)
+        if saved > 16:
+            active_fn[fn_name] = alias
+            decls.append(decl)
+
+    if not active and not active_fn:
+        return js
+
+    # Rewrite matched call sites in a single pass
+    out_parts: list[str] = []
+    idx = 0
+    prev_non_ws_tok = ""
+    while idx < tlen:
+        tk, tv = tokens[idx]
+        if (
+            tk == "ident"
+            and prev_non_ws_tok not in (".", "?.")
+            and idx + 3 < tlen
+            and tokens[idx + 1] == ("punct", ".")
+            and tokens[idx + 2][0] == "ident"
+            and tokens[idx + 3] == ("punct", "(")
+        ):
+            key = (tv, tokens[idx + 2][1])
+            if key in active:
+                alias = active[key]
+                out_parts.append(alias)
+                out_parts.append("(")
+                prev_non_ws_tok = "("
+                idx += 4
+                continue
+        if (
+            tk == "ident"
+            and tv in active_fn
+            and prev_non_ws_tok not in _fn_disallowed_prev
+            and idx + 1 < tlen
+            and tokens[idx + 1] == ("punct", "(")
+        ):
+            out_parts.append(active_fn[tv])
+            out_parts.append("(")
+            prev_non_ws_tok = "("
+            idx += 2
+            continue
+        out_parts.append(tv)
+        if tk != "ws":
+            prev_non_ws_tok = tv
+        idx += 1
+
+    header = "const " + ",".join(decls) + ";"
+    return prefix + header + "".join(out_parts) + "})();"
 
 
 _WF_POS_TABLE = ("n", "adj", "v", "adv", "prep", "conj", "num")
@@ -920,6 +1808,7 @@ def minify_html_shell(template_html: str) -> str:
             out.append(part)
             continue
         cleaned = re.sub(r"<!--[\s\S]*?-->", "", part)
+        cleaned = _minify_inline_style_attrs(cleaned)
         cleaned = "\n".join(line.strip() for line in cleaned.splitlines() if line.strip())
         cleaned = _HTML_TAG_NL_RE.sub(_collapse_tag_nl, cleaned)
         cleaned = _HTML_OPEN_BLOCK_NL_RE.sub(r"\1", cleaned)
@@ -1287,7 +2176,8 @@ def bundle_js(src_dir: Path, minify: bool = True) -> str:
         combined = _read_source_text(legacy_app).rstrip()
     if minify:
         combined = encode_word_family_clusters_js(combined)
-        return minify_js_safe(combined)
+        combined = minify_js_safe(combined)
+        return alias_js_builtins_in_iife(combined)
     return combined
 
 

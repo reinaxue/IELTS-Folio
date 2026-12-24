@@ -878,32 +878,9 @@
 
   function startSpeakingTrainerTimer(st, card) {
     if (!st) return;
-    if (st.timerHandle) { clearInterval(st.timerHandle); st.timerHandle = null; }
-    if (st.timerLeft <= 0) st.timerLeft = st.timerPreset;
-    st.timerRunning = true;
-    const tbNow = document.getElementById('btn-timer-toggle');
-    if (tbNow) tbNow.textContent = '暂停计时';
-    st.timerHandle = setInterval(() => {
-      st.timerLeft = Math.max(0, st.timerLeft - 1);
-      updateSpeakingTimerDom();
-      if (st.timerLeft <= 0) {
-        if (st.autoChain && st.phase === 'prep') {
-          const spSec = Number(st.speakSecTarget) || 120;
-          st.phase = 'speak'; st.timerPreset = spSec; st.timerLeft = spSec;
-          playExamChime('switch');
-          const pill = document.getElementById('sp-phase-pill');
-          if (pill) pill.textContent = typeof getSpeakingPhaseBadgeText === 'function' ? getSpeakingPhaseBadgeText(st, card) : `独白阶段 ${formatTimer(spSec)}`;
-          updateSpeakingTimerDom();
-          showToast(`🔔 1 分钟准备完毕！自动进入 ${formatTimer(spSec)} 独白`);
-        } else {
-          clearInterval(st.timerHandle); st.timerHandle = null; st.timerRunning = false;
-          playExamChime('done');
-          const tb = document.getElementById('btn-timer-toggle');
-          if (tb) tb.textContent = '开始计时';
-          showToast('⏱️ 倒计时结束！干得漂亮！');
-        }
-      }
-    }, 1000);
+    if (typeof startSpeakingClock === 'function') {
+      startSpeakingClock(card || st._activeCardRef, { badgeId: 'sp-phase-pill', isExam: false });
+    }
   }
 
   function resumeTrainerFromExit(mod) {
@@ -1005,8 +982,9 @@
     const data = typeof getMergedData === 'function' ? getMergedData() : null, srsMap = (data && data.srs) || {};
     const skipLobby = Boolean(data && data.uiMemory && data.uiMemory.skipReadyLobby === true);
     const sig = `${mod}|${labelText}|${list.length}|${list[0] ? list[0].w : ''}`;
-    if (st && (st._previewPeekSig !== sig || !(st._previewPeek instanceof Set))) { st._previewPeekSig = sig; st._previewPeek = new Set(); }
+    if (st && (st._previewPeekSig !== sig || !(st._previewPeek instanceof Set))) { st._previewPeekSig = sig; st._previewPeek = new Set(); st._previewScrollTop = 0; }
     const peekSet = (st && st._previewPeek) || new Set();
+    if (st) { st._previewWords = []; st._previewMeans = []; }
     let unseenCnt = 0, weakCnt = 0, solidCnt = 0;
     const rowsHtml = list.map((it, idx) => {
       const k = it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word');
@@ -1018,21 +996,27 @@
         ? formatVocabMeaning(it.m || '', 'inline', { w: it.w, word: it.w, tip: it.tip, k, kind: k, showCountability: true }) : escapeHtml(it.m || '');
       const isPk = hideCn && peekSet.has(idx), isMask = hideCn && !isPk;
       const wc = String(it.w || '').trim().split(/\s+/).filter(Boolean).length;
-      const pkAttr = ` data-tp-peek="${idx}" title="点击收起" style="cursor:pointer;"`;
-      const wordHtml = (isOut && isMask)
-        ? `<button type="button" class="tp-peek-pill" data-tp-peek="${idx}">🙈 点击偷看英文（${wc} 词）</button>`
-        : `<strong class="tp-word"${isOut && isPk ? pkAttr : ''}>${escapeHtml(it.w)}</strong>`;
+      if (st) { st._previewWords[idx] = { w: it.w, wc, k }; st._previewMeans[idx] = meanHtml; }
+      const pkAttr = ` data-tp-peek="${idx}" title="点此收起"`;
+      const kindPillHtml = `<span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>`;
+      const ttsBtnHtml = (supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn tp-tts" data-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>` : '';
+      if (isOut && hideCn) {
+        const ansHtml = isMask
+          ? `<div class="tp-en-ans"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">${wc > 1 ? `👁 英文 · ${wc}词` : '👁 英文'}</button></div>`
+          : `<div class="tp-en-ans"><span class="tp-en-reveal"${pkAttr}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</span></div>`;
+        return `<div class="tp-item${isMask ? ' is-masked' : ' is-peeked'}" data-tp-word="${escapeHtml(it.w)}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><div class="tp-mean tp-prompt-cn">${meanHtml}</div>${ttsBtnHtml}</div>${ansHtml}</div>`;
+      }
       const meanBoxHtml = (!isOut && isMask)
-        ? `<div class="tp-mean"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">🙈 点击偷看释义</button></div>`
+        ? `<div class="tp-mean"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">👁 释义</button></div>`
         : `<div class="tp-mean"${!isOut && isPk ? pkAttr : ''}>${meanHtml}</div>`;
-      return `<div class="tp-item${isMask ? ' is-masked' : ''}"><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span>${wordHtml}<span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn tp-tts" data-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>` : ''}</div>${meanBoxHtml}</div>`;
+      return `<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}" data-tp-word="${escapeHtml(it.w)}"><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}${ttsBtnHtml}</div>${meanBoxHtml}</div>`;
     }).join('');
     const badgeBits = [`共 ${list.length} 条`];
     if (unseenCnt) badgeBits.push(`未学 ${unseenCnt}`);
     if (weakCnt) badgeBits.push(`生疏 ${weakCnt}`);
     if (solidCnt) badgeBits.push(`已巩固 ${solidCnt}`);
     const resumeHint = (st && st.resumeInfo && st.resumeInfo.isPartialResume) ? `（剩余 ${st.resumeInfo.remainingCount}/${st.resumeInfo.total} 置顶）` : '';
-    return `<div class="trainer-stage tp-panel ${isLobby ? 'is-lobby' : ''}"><div class="tp-head"><div style="min-width:0;"><div class="tp-title-row"><strong class="tp-title">${isLobby ? '🏁 练前缓冲 · ' : '👀 词表速览 · '}${escapeHtml(labelText)}</strong><span class="tp-lobby-badge is-paused">⏱ 倒计时暂未开始</span></div><div class="tp-sub">${escapeHtml(badgeBits.join(' · '))}${escapeHtml(resumeHint)} — 先速览词条或自测，准备好再开练</div></div><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-toggle-cn">${isOut ? (hideCn ? '👁 显示英文' : '🙈 隐藏英文自测') : (hideCn ? '👁 显示释义' : '🙈 隐藏释义自测')}</button><button type="button" class="btn btn-sm" id="btn-tp-exit">${isLobby ? `← 返回${escapeHtml(rt.label || '今日待攻克')}` : '← 回到当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start">▶ 开始本组练习 (Enter)</button></div></div><div class="tp-grid">${rowsHtml}</div><div class="tp-foot"><label class="tp-lobby-pref" title="勾选后进入本组前先预热，不直接计时"><input type="checkbox" id="chk-tp-lobby-pref" ${skipLobby ? '' : 'checked'}><span>直达本组前先进入缓冲预热页（推荐）</span></label><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-exit-foot">${isLobby ? '← 暂不练，退出' : '← 返回当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start-foot">▶ 开始练习 (Enter) →</button></div></div></div>`;
+    return `<div class="trainer-stage tp-panel trainer-preview-card ${isLobby ? 'is-lobby' : ''}"><div class="tp-head"><div style="min-width:0;"><div class="tp-title-row"><strong class="tp-title">${isLobby ? '🏁 练前缓冲 · ' : '👀 词表速览 · '}${escapeHtml(labelText)}</strong><span class="tp-lobby-badge is-paused">⏱ 倒计时暂未开始</span></div><div class="tp-sub">${escapeHtml(badgeBits.join(' · '))}${escapeHtml(resumeHint)} · 点击卡片空白或单词即可发音</div></div><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-toggle-cn">${isOut ? (hideCn ? '👁 显英文' : '🙈 隐英文') : (hideCn ? '👁 显释义' : '🙈 隐释义')}</button><button type="button" class="btn btn-sm" id="btn-tp-exit">${isLobby ? `← 返回${escapeHtml(rt.label || '今日待攻克')}` : '← 回到当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start">▶ 开始本组练习 (Enter)</button></div></div><div class="tp-grid">${rowsHtml}</div><div class="tp-foot"><label class="tp-lobby-pref" title="勾选后进入本组前先预热，不直接计时"><input type="checkbox" id="chk-tp-lobby-pref" ${skipLobby ? '' : 'checked'}><span>直达本组前先进入缓冲预热页（推荐）</span></label><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-exit-foot">${isLobby ? '← 暂不练，退出' : '← 返回当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start-foot">▶ 开始练习 (Enter) →</button></div></div></div>`;
   }
 
   function renderTrainerPreStartStrip(count, modLabel) {
@@ -1048,7 +1032,13 @@
     const openBtn = document.getElementById('btn-tp-open');
     const preOpenBtn = document.getElementById('btn-tp-open-prestart');
     const togglePreview = () => {
+      if (mod === 'speaking' && st.isRecording) { showToast('录音中，请先停止'); return; }
       st.previewOpen = !st.previewOpen;
+      if (st.previewOpen && mod === 'speaking' && st.timerRunning) {
+        if (st.timerHandle) { clearInterval(st.timerHandle); st.timerHandle = null; }
+        st.timerRunning = false;
+        st._wasTimerRunningBeforeExit = true;
+      }
       const shouldResumeSp = !st.previewOpen && mod === 'speaking' && Boolean(st._wasTimerRunningBeforeExit);
       if (!st.previewOpen) {
         st._isReadyLobby = false;
@@ -1069,27 +1059,64 @@
       st.exitConfirmOpen = false;
       renderAll();
     });
+    const tpGrid = container.querySelector('.tp-grid');
+    if (tpGrid && st._previewScrollTop > 0) {
+      tpGrid.scrollTop = st._previewScrollTop;
+    }
     const toggleCnBtn = document.getElementById('btn-tp-toggle-cn');
     if (toggleCnBtn) toggleCnBtn.addEventListener('click', () => {
+      st._previewScrollTop = tpGrid ? tpGrid.scrollTop : 0;
       st.previewHideCn = !st.previewHideCn;
       st._previewPeek = new Set();
       renderAll();
     });
-    container.querySelectorAll('[data-tp-peek]').forEach(el => {
-      el.addEventListener('click', e => {
+    if (tpGrid) tpGrid.addEventListener('click', e => {
+      const el = e.target && e.target.closest && e.target.closest('[data-tp-peek]');
+      if (el) {
         e.stopPropagation();
-        const i = Number(el.dataset.tpPeek);
+        const i = Number(el.dataset.tpPeek), card = el.closest('.tp-item');
+        if (!card || isNaN(i)) return;
         if (!(st._previewPeek instanceof Set)) st._previewPeek = new Set();
-        if (st._previewPeek.has(i)) st._previewPeek.delete(i);
-        else st._previewPeek.add(i);
-        renderAll();
-      });
+        const on = !st._previewPeek.has(i);
+        on ? st._previewPeek.add(i) : st._previewPeek.delete(i);
+        card.classList.toggle('is-masked', !on);
+        card.classList.toggle('is-peeked', on);
+        if (mod !== 'reading') {
+          card.toggleAttribute('data-tp-en-hidden', !on);
+          const ab = card.querySelector('.tp-en-ans');
+          const info = (st._previewWords && st._previewWords[i]) || { w: '', wc: 1, k: 'word' };
+          if (ab) {
+            ab.innerHTML = on
+              ? `<span class="tp-en-reveal" data-tp-peek="${i}" title="点此收起"><strong class="tp-word">${escapeHtml(info.w)}</strong><span class="kind-pill ${info.k === 'phrase' ? 'k-phrase' : ''}">${info.k === 'phrase' ? '词组' : '单词'}</span></span>`
+              : `<button type="button" class="tp-peek-pill" data-tp-peek="${i}">${info.wc > 1 ? `👁 英文 · ${info.wc}词` : '👁 英文'}</button>`;
+          }
+        } else {
+          const mb = card.querySelector('.tp-mean');
+          if (mb) {
+            mb.innerHTML = on ? ((st._previewMeans && st._previewMeans[i]) || '') : `<button type="button" class="tp-peek-pill" data-tp-peek="${i}">👁 释义</button>`;
+            if (on) { mb.dataset.tpPeek = String(i); mb.title = '点此收起'; }
+            else { delete mb.dataset.tpPeek; mb.removeAttribute('title'); }
+          }
+        }
+        return;
+      }
+      const card = e.target && e.target.closest && e.target.closest('.tp-item');
+      if (!card) return;
+      if (e.target.closest('button, a, input, select, textarea, summary, [data-tp-peek], [data-speak], [data-speak-text], [data-wf-more], .wf-strip')) return;
+      if (window.getSelection && window.getSelection().toString().trim().length > 0) return;
+      if (card.hasAttribute('data-tp-en-hidden')) return;
+      const w = card.dataset.tpWord || '';
+      if (!w) return;
+      if (typeof speakWord === 'function') speakWord(w, { rate: 1.0 });
+      else if (typeof speakText === 'function') speakText(w, { rate: 1.0 });
+      pulseSpeakingCard(card, tpGrid);
     });
     const startHandler = () => {
       const shouldResumeSp = mod === 'speaking' && Boolean(st._wasTimerRunningBeforeExit);
       st.previewOpen = false;
       st._isReadyLobby = false;
       st.exitConfirmOpen = false;
+      st._previewScrollTop = 0;
       if (mod === 'speaking') st._wasTimerRunningBeforeExit = false;
       renderAll();
       if (shouldResumeSp) startSpeakingTrainerTimer(st);
@@ -1126,11 +1153,46 @@
       btn.addEventListener('click', e => {
         e.stopPropagation();
         const w = btn.dataset.speak || '';
-        if (!w) return;
-        if (typeof speakWord === 'function') speakWord(w, { rate: 1.0 });
-        else if (typeof speakEnglish === 'function') speakEnglish(w, 1.0);
+        if (w) { speakWord(w, { rate: 1.0 }); pulseSpeakingCard(btn.closest('.tp-item'), tpGrid); }
       });
     });
+  }
+
+  function pulseSpeakingCard(card, scope) {
+    if (!card) return;
+    if (scope) scope.querySelectorAll('.is-speaking').forEach(el => {
+      if (el !== card) { if (el._spkT) { clearTimeout(el._spkT); el._spkT = 0; } el.classList.remove('is-speaking'); }
+    });
+    if (card._spkT) clearTimeout(card._spkT);
+    card.classList.remove('is-speaking');
+    void card.offsetWidth;
+    card.classList.add('is-speaking');
+    card._spkT = setTimeout(() => { card.classList.remove('is-speaking'); card._spkT = 0; }, 460);
+  }
+
+  function bindTrainerSpeakBtns(container) {
+    container.querySelectorAll('[data-speak]:not(.tp-tts)').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const w = btn.dataset.speak || '';
+      if (w) {
+        speakWord(w, { rate: 1.0 });
+        const row = btn.closest('.sp-idiom-row, .phrase-chip');
+        if (row) pulseSpeakingCard(row, container);
+      }
+    }));
+    container.querySelectorAll('[data-speak-sentence],[data-speak-text]').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
+      const t = btn.dataset.speakSentence || btn.dataset.speakText || '';
+      if (t) speakText(t, { rate: btn.dataset.speakSentence ? 0.96 : 1.0 });
+    }));
+    container.querySelectorAll('.sp-idiom-row[data-idiom-speak]').forEach(row => row.addEventListener('click', e => {
+      if (e.target && e.target.closest && e.target.closest('button, a, input, select, textarea, summary, [data-speak], [data-speak-text]')) return;
+      if (window.getSelection && window.getSelection().toString().trim().length > 0) return;
+      const w = row.dataset.idiomSpeak || '';
+      if (!w) return;
+      speakWord(w, { rate: 1.0 });
+      pulseSpeakingCard(row, container);
+    }));
   }
 
   function renderTrainerCompactHead(data, mod, cp, opts) {
@@ -1903,15 +1965,7 @@
     const nextBtn = document.getElementById('btn-listen-next');
     if (nextBtn) nextBtn.addEventListener('click', advanceListeningQueue);
 
-    container.querySelectorAll('[data-speak]:not(.tp-tts)').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        const w = btn.dataset.speak || '';
-        if (!w) return;
-        if (typeof speakWord === 'function') speakWord(w, { rate: 1.0 });
-        else if (typeof speakEnglish === 'function') speakEnglish(w, 1.0);
-      });
-    });
+    bindTrainerSpeakBtns(container);
 
     container.querySelectorAll('[data-train-srs]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -2776,20 +2830,7 @@
       });
     });
 
-    container.querySelectorAll('[data-speak]:not(.tp-tts)').forEach(btn => btn.addEventListener('click', e => {
-      e.stopPropagation();
-      const w = btn.dataset.speak || '';
-      if (!w) return;
-      if (typeof speakWord === 'function') speakWord(w, { rate: 1.0 });
-      else speakEnglish(w, 1.0);
-    }));
-    container.querySelectorAll('[data-speak-sentence]').forEach(btn => btn.addEventListener('click', e => {
-      e.stopPropagation();
-      const txt = btn.dataset.speakSentence || '';
-      if (!txt) return;
-      if (typeof speakText === 'function') speakText(txt, { rate: 0.96 });
-      else speakEnglish(txt, 0.96);
-    }));
+    bindTrainerSpeakBtns(container);
     container.querySelectorAll('[data-r-mcq]').forEach(btn => btn.addEventListener('click', () => pickReadingMcq(Number(btn.dataset.rMcq), data)));
     const flipBtn = document.getElementById('btn-read-flip');
     if (flipBtn) flipBtn.addEventListener('click', () => {
@@ -4247,20 +4288,7 @@
       });
     });
 
-    container.querySelectorAll('[data-speak]:not(.tp-tts)').forEach(btn => btn.addEventListener('click', e => {
-      e.stopPropagation();
-      const w = btn.dataset.speak || '';
-      if (!w) return;
-      if (typeof speakWord === 'function') speakWord(w, { rate: 1.0 });
-      else speakEnglish(w, 1.0);
-    }));
-    container.querySelectorAll('[data-speak-sentence]').forEach(btn => btn.addEventListener('click', e => {
-      e.stopPropagation();
-      const txt = btn.dataset.speakSentence || '';
-      if (!txt) return;
-      if (typeof speakText === 'function') speakText(txt, { rate: 0.96 });
-      else speakEnglish(txt, 0.96);
-    }));
+    bindTrainerSpeakBtns(container);
 
     const tPool = data.notes.filter(n => n.module === 'writing' && n.prompt && n.writingVersions && n.writingVersions.length);
     const activePool = tPool.length ? tPool : WRITING_TRANSLATION_FALLBACK;
@@ -4481,22 +4509,6 @@
     if (!(st.sessionAwardedPhrases instanceof Set)) st.sessionAwardedPhrases = new Set();
   }
 
-  function updateSpeakingTimerDom() {
-    const st = trainerState.speaking;
-    const scope = (typeof examState !== 'undefined' && examState.active && document.getElementById('exam-stage-root')) || document;
-    const disp = scope.querySelector('#speak-timer-display');
-    const fill = scope.querySelector('#speak-timer-fill');
-    if (disp) {
-      disp.textContent = formatTimer(st.timerLeft);
-      const warnThresh = Math.min(15, Math.max(5, Math.ceil((st.timerPreset || 60) * 0.25)));
-      disp.classList.toggle('is-warn', st.timerLeft <= warnThresh && st.timerLeft > 0);
-    }
-    if (fill) {
-      const pct = Math.max(0, Math.round((st.timerLeft / Math.max(1, st.timerPreset)) * 100));
-      fill.style.width = pct + '%';
-    }
-  }
-
   function renderSpeakingTrainer(data) {
     const st = trainerState.speaking;
     const modPacks = data.packs.filter(p => p.module === 'speaking');
@@ -4524,12 +4536,15 @@
     const hasCardIdioms = Boolean(card.idioms && card.idioms.length);
     const refHintHtml = renderSpeakingRefHintCard(card.id, data, false);
     const fbObj = typeof getExaminerFeedback === 'function' ? getExaminerFeedback(data, card.id) : null;
-    const transcriptVal = (st.transcripts && st.transcripts[slotKey]) || '';
     const localDiag = (st.localDiagBySlot && st.localDiagBySlot[slotKey]) || null;
 
+    const hasShadow = getSpeakingShadowOptions(card, st.qIdx).length > 0;
+    const isShadowMode = Boolean(hasShadow && st.practiceMode === 'shadow');
     const promptStageHtml = renderSpeakingPromptStageHtml(card, st, {
-      ttsBtnId: 'btn-sp-examiner-tts', peekBtnId: 'btn-sp-peek-text', qAttr: 'data-sp-qidx', prepId: 'sp-prep-scratchpad'
+      ttsBtnId: 'btn-sp-examiner-tts', peekBtnId: 'btn-sp-peek-text', qAttr: 'data-sp-qidx', prepId: 'sp-prep-scratchpad',
+      forceShowText: isShadowMode, hidePeekBtn: isShadowMode, hideHints: isShadowMode
     });
+    const shadowCardHtml = isShadowMode ? renderSpeakingShadowCardHtml(card, st) : '';
 
     const activeTab = st.studyTab || 'models';
     const studyTabBody = renderSpeakingStudySectionHtml(card, activeTab, refHintHtml);
@@ -4537,7 +4552,8 @@
     const studyDrawerHtml = `<details class="sp-study-drawer" id="sp-study-drawer" ${st.studyDrawerOpen ? 'open' : ''}><summary class="sp-study-summary"><span>📚 考后学习与精评（范答 · 地道表达 · 发音 · 考官评语${fbObj ? ' ●' : ''}）</span><span class="sp-study-caret">展开 / 收起</span></summary><div class="sp-study-body"><div class="sp-study-tabs"><button type="button" class="mode-pill ${activeTab === 'models' ? 'active' : ''}" data-sp-study-tab="models">Band 8.0+ 范答</button><button type="button" class="mode-pill ${activeTab === 'idioms' ? 'active' : ''}" data-sp-study-tab="idioms">地道表达 (${(card.idioms || []).length})</button><button type="button" class="mode-pill ${activeTab === 'pr' ? 'active' : ''}" data-sp-study-tab="pr">发音提示</button><button type="button" class="mode-pill ${activeTab === 'feedback' ? 'active' : ''}" data-sp-study-tab="feedback">考官评语${fbObj ? ' ●' : ''}</button></div><div class="sp-study-panel">${studyTabBody}</div></div></details>`;
 
     const recorderHtml = renderSpeakingRecorderBoxHtml(card, st, slotKey, {
-      topicBtnHtml: (!isP2 && questions.length > 1) ? `<button type="button" class="btn btn-sm" id="btn-sp-copy-topic-prompt" title="打包 Q1..Q${questions.length} 全部回答">📦 全话题包</button>` : ''
+      topicBtnHtml: (!isP2 && questions.length > 1) ? `<button type="button" class="btn btn-sm" id="btn-sp-copy-topic-prompt" title="打包 Q1..Q${questions.length} 全部回答">📦 全话题包</button>` : '',
+      extraFootHtml: '<button type="button" class="btn btn-sm" id="btn-sp-save-session" title="保存本次录音转写与进度">✓ 保存记录</button>'
     });
 
     return `
@@ -4565,7 +4581,8 @@
             </select>
           ` : ''}
           ${(modPacks.length || st.activePhrases.length) ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? '← 返回训练' : '👀 预习词块'}</button>` : ''}
-          ${!isP2 ? `<button type="button" class="mode-pill ${st.blindListen ? 'active' : ''}" id="btn-sp-blind" style="margin-left:auto;">${st.blindListen ? '盲听模式：开' : '盲听模式：关'}</button>` : `<span class="pack-tier-tag t-T1" style="margin-left:auto;">Part 2 题卡模式</span>`}
+          ${hasShadow ? `<button type="button" class="mode-pill ${isShadowMode ? 'active' : ''}" id="btn-sp-mode-shadow" style="margin-left:auto;">${isShadowMode ? '🗣️ 跟读背诵中' : '🗣️ 切跟读背诵'}</button>` : ''}
+          ${!isP2 && !isShadowMode ? `<button type="button" class="mode-pill ${st.blindListen ? 'active' : ''}" id="btn-sp-blind"${hasShadow ? '' : ' style="margin-left:auto;"'}>${st.blindListen ? '盲听模式：开' : '盲听模式：关'}</button>` : (!isShadowMode ? `<span class="pack-tier-tag t-T1" style="margin-left:auto;">Part 2 题卡模式</span>` : '')}
         </div>
 
         ${st.previewOpen ? (() => {
@@ -4577,6 +4594,7 @@
         <div class="speaking-trainer-grid">
           <div class="sp-col-left">
             ${promptStageHtml}
+            ${shadowCardHtml}
 
             <div class="cue-card-box" id="sp-phrases-box" style="background:var(--paper);">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
@@ -4596,14 +4614,24 @@
                     : escapeHtml(ph.m);
                   return `
                     <div role="button" tabindex="0" class="phrase-chip ${used ? 'is-used' : ''}" data-use-phrase="${escapeHtml(ph.w)}" data-use-m="${escapeHtml(ph.m)}" title="${escapeHtml(ph.m)}">
-                      <span class="phrase-chip-en">${used ? '✓ ' : '○ '}${escapeHtml(ph.w)}</span>
+                      <div class="phrase-chip-top">
+                        <span class="phrase-chip-en">${used ? '✓ ' : '○ '}${escapeHtml(ph.w)}</span>
+                        ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="phrase-chip-tts" data-speak="${escapeHtml(ph.w)}" title="朗读词块">🔊</button>` : ''}
+                      </div>
                       ${st.showPhraseCn ? `<span class="phrase-chip-cn">${phMeaningHtml}</span>` : ''}
                     </div>
                   `;
                 }).join('')}
               </div>
             </div>
+          </div>
 
+          <div class="sp-col-right">
+            <div class="sp-console">
+              ${renderSpeakingTimerBoxHtml(card, st, { badgeId: 'sp-phase-pill', presetAttr: 'data-timer-preset', slotKey })}
+              ${recorderHtml}
+            </div>
+            ${renderLocalPrecheckCardHtml(localDiag, card.id)}
             ${fbObj && !st.studyDrawerOpen ? `
               <div class="sp-fb-banner">
                 <span>📌 本题已有考官评语（Overall <strong>${Number((fbObj.scores && fbObj.scores.overall) || fbObj.overall || 7.0).toFixed(1)}</strong>）</span>
@@ -4611,13 +4639,6 @@
               </div>
             ` : ''}
             ${studyDrawerHtml}
-          </div>
-
-          <div class="sp-col-right">
-            ${renderSpeakingTimerBoxHtml(card, st, { title: 'Part 自适应计时', badgeId: 'sp-phase-pill', presetAttr: 'data-timer-preset' })}
-            ${recorderHtml}
-            ${renderLocalPrecheckCardHtml(localDiag, card.id)}
-            ${renderSpeakingSelfRatingBoxHtml(st, { overallId: 'tr-sp-overall-val', saveBtnId: 'btn-sp-save-session', rateAttr: 'data-tr-sp-rate' })}
           </div>
         </div>
         `}
@@ -4684,7 +4705,38 @@
       if (st.isRecording) { showToast('录音进行中，请先停止录音'); return; }
       st.showPhraseCn = !st.showPhraseCn; renderAll();
     });
-    if (card) onClick('btn-sp-examiner-tts', () => (typeof speakText === 'function' ? speakText(activeQ, { rate: 1.0 }) : speakEnglish(activeQ, 1.0)));
+    onClick('btn-sp-mode-shadow', () => {
+      if (st.isRecording) { showToast('录音中，请先停止'); return; }
+      st.practiceMode = st.practiceMode === 'shadow' ? 'blind' : 'shadow';
+      st.shadowCloze = false; st.shadowPeeked = new Set();
+      if (part === 'P2' && !st.timerRunning) {
+        const ss = Number(st.speakSecTarget) || 120;
+        const sh = st.practiceMode === 'shadow';
+        st.autoChain = !sh; st.phase = sh ? 'speak' : 'prep'; st.timerMode = 'down';
+        st.timerPreset = st.timerLeft = sh ? ss : 60; st.timerElapsed = st.timerOvertime = 0;
+      }
+      renderAll();
+    });
+    container.querySelectorAll('[data-sh-stance]').forEach(btn => btn.addEventListener('click', () => {
+      st.shadowStanceIdx = Number(btn.dataset.shStance) || 0;
+      st.shadowPeeked = new Set();
+      renderAll();
+    }));
+    const activeShadow = st.practiceMode === 'shadow' ? getActiveShadowScript(card, st) : null;
+    if (activeShadow) {
+      onClick('btn-sh-tts-slow', () => speakText(activeShadow.text, { rate: 0.85 }));
+      onClick('btn-sh-tts-norm', () => speakText(activeShadow.text, { rate: 1.0 }));
+    }
+    onClick('btn-sh-cloze', () => { st.shadowCloze = !st.shadowCloze; st.shadowPeeked = new Set(); renderAll(); });
+    container.querySelectorAll('[data-sh-peek]').forEach(btn => btn.addEventListener('click', () => {
+      const si = Number(btn.dataset.shPeek), w = btn.dataset.shW || '';
+      if (!(st.shadowPeeked instanceof Set)) st.shadowPeeked = new Set();
+      const on = !st.shadowPeeked.has(si);
+      on ? st.shadowPeeked.add(si) : st.shadowPeeked.delete(si);
+      btn.classList.toggle('is-open', on);
+      btn.textContent = on ? w : '_'.repeat(Math.min(8, Math.max(4, w.length)));
+    }));
+    if (card) onClick('btn-sp-examiner-tts', () => speakText(activeQ, { rate: 1.0 }));
     onClick('btn-sp-blind', () => { st.blindListen = !st.blindListen; st.qTextRevealed = !st.blindListen; renderAll(); });
     onClick('btn-sp-peek-text', () => {
       if (!st.blindListen) { st.blindListen = true; st.qTextRevealed = false; } else st.qTextRevealed = !st.qTextRevealed;
@@ -4702,9 +4754,18 @@
       renderAll();
     }));
     const studyDrawer = document.getElementById('sp-study-drawer');
-    if (studyDrawer) studyDrawer.addEventListener('toggle', () => { st.studyDrawerOpen = studyDrawer.open; });
-    container.querySelectorAll('[data-sp-study-tab]').forEach(btn => btn.addEventListener('click', () => { st.studyTab = btn.dataset.spStudyTab || 'models'; st.studyDrawerOpen = true; renderAll(); }));
-    onClick('btn-sp-open-fb-tab', () => { st.studyTab = 'feedback'; st.studyDrawerOpen = true; renderAll(); });
+    if (studyDrawer) {
+      studyDrawer.addEventListener('toggle', () => {
+        st.studyDrawerOpen = studyDrawer.open;
+        if (studyDrawer.open) studyDrawer.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      });
+      if (st._scrollStudyIntoView && studyDrawer.open) {
+        st._scrollStudyIntoView = false;
+        studyDrawer.scrollIntoView({ block: 'end' });
+      }
+    }
+    container.querySelectorAll('[data-sp-study-tab]').forEach(btn => btn.addEventListener('click', () => { st.studyTab = btn.dataset.spStudyTab || 'models'; st.studyDrawerOpen = true; st._scrollStudyIntoView = true; renderAll(); }));
+    onClick('btn-sp-open-fb-tab', () => { st.studyTab = 'feedback'; st.studyDrawerOpen = true; st._scrollStudyIntoView = true; renderAll(); });
     const prepTa = document.getElementById('sp-prep-scratchpad');
     if (prepTa && card) prepTa.addEventListener('input', () => { st.prepNotes[card.id] = prepTa.value; });
 
@@ -4736,14 +4797,13 @@
     onClick('btn-sp-run-check', () => {
       const tr = (st.transcripts && st.transcripts[slotKey]) || '';
       autoLightChunksFromText(tr);
-      const dur = (st.recordedSlots && st.recordedSlots[slotKey] && st.recordedSlots[slotKey].durationSec) || st.recSeconds || Math.max(0, st.timerPreset - st.timerLeft);
+      const dur = (st.recordedSlots && st.recordedSlots[slotKey] && st.recordedSlots[slotKey].durationSec) || st.recSeconds || getSpeakingTimerElapsedSec(st);
       if (!st.localDiagBySlot) st.localDiagBySlot = {};
-      st.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({ card, part, transcript: tr, durationSec: dur, acousticStats: (st.acousticBySlot && st.acousticBySlot[slotKey]) || null, targetPhrases: st.activePhrases });
+      st.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({ card, part, transcript: tr, durationSec: dur, acousticStats: (st.acousticBySlot && st.acousticBySlot[slotKey]) || null, targetPhrases: st.activePhrases, referenceScript: st.practiceMode === 'shadow' ? getActiveShadowScript(card, st) : null });
       if (!st.isRecording) renderAll();
       showToast(st.isRecording ? '录音进行中，停止后将显示本地体检结果' : '🩺 本地初步体检已更新！');
     });
-    container.querySelectorAll('[data-speak]:not(.tp-tts)').forEach(btn => btn.addEventListener('click', e => { e.stopPropagation(); const w = btn.dataset.speak || ''; if (w) (typeof speakWord === 'function' ? speakWord(w, { rate: 1.0 }) : speakEnglish(w, 1.0)); }));
-    container.querySelectorAll('[data-speak-text]').forEach(btn => btn.addEventListener('click', e => { e.stopPropagation(); const t = btn.dataset.speakText || ''; if (t) (typeof speakText === 'function' ? speakText(t, { rate: 1.0 }) : speakEnglish(t, 1.0)); }));
+    bindTrainerSpeakBtns(container);
 
     const toggleSpeakingPhraseChip = btn => {
       const w = btn.dataset.usePhrase, m = btn.dataset.useM || '', enEl = btn.querySelector('.phrase-chip-en');
@@ -4759,9 +4819,9 @@
       btn.addEventListener('keydown', e => { if (e.target === btn && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleSpeakingPhraseChip(btn); } });
     });
 
-    bindSpeakingTimerControls(container, card, { presetAttr: 'data-timer-preset', badgeId: 'sp-phase-pill', onRefresh: () => renderAll() });
+    bindSpeakingTimerControls(container, card, { presetAttr: 'data-timer-preset', badgeId: 'sp-phase-pill', prepInputId: 'sp-prep-scratchpad', onRefresh: () => renderAll() });
     if (card) onClick('btn-rec-start', () => startSpeakingRecordingSession(card, slotKey, {
-      stopBtnId: 'btn-rec-stop', transcriptId: 'sp-transcript-input', targetPhrases: st.activePhrases, onTranscriptLive: autoLightChunksFromText,
+      badgeId: 'sp-phase-pill', isExam: false, stopBtnId: 'btn-rec-stop', transcriptId: 'sp-transcript-input', targetPhrases: st.activePhrases, onTranscriptLive: autoLightChunksFromText,
       isStillActive: () => currentModule === 'speaking' && currentView === 'train' && !(typeof examState !== 'undefined' && examState.active),
       onRefresh: () => renderAll()
     }));
@@ -4771,16 +4831,8 @@
     if (card) onClick('btn-sp-copy-prompt', () => copySpeakingGradingBundle(card, slotKey, questions, 'single'));
     if (card) onClick('btn-sp-copy-topic-prompt', () => copySpeakingGradingBundle(card, slotKey, questions, 'topic'));
     container.querySelectorAll('[data-open-sf-modal]').forEach(btn => btn.addEventListener('click', () => openSpeakingFeedbackModal(btn.dataset.openSfModal, 'speaking')));
-    const updateTrSpeakingOverall = () => {
-      const ov = calcIeltsOverall({ listening: st.selfRatings.fc, reading: st.selfRatings.lr, writing: st.selfRatings.gra, speaking: st.selfRatings.pr }) || 7.0;
-      const ovEl = document.getElementById('tr-sp-overall-val'); if (ovEl) ovEl.textContent = ov.toFixed(1);
-    };
-    container.querySelectorAll('[data-tr-sp-rate]').forEach(sel => {
-      const fn = () => { st.selfRatings[sel.dataset.trSpRate] = Number(sel.value) || 7.0; updateTrSpeakingOverall(); };
-      sel.addEventListener('change', fn); sel.addEventListener('input', fn);
-    });
     const saveSessBtn = document.getElementById('btn-sp-save-session');
     if (saveSessBtn && card) saveSessBtn.addEventListener('click', () => saveSpeakingAttemptSession(card, slotKey, questions, {
-      onAfterSave: () => { if (!st.isRecording) renderAll(); else updateTrSpeakingOverall(); }
+      onAfterSave: () => { if (!st.isRecording) renderAll(); }
     }));
   }

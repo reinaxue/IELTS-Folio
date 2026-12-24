@@ -228,7 +228,7 @@
         : '';
 
       return `
-        <div class="pack-item-row">
+        <div class="pack-item-row" data-pack-word="${escapeHtml(it.w)}">
           <span class="pack-idx">${String(idx + 1).padStart(2, '0')}</span>
           <div class="pack-word-cell">
             <div class="pack-word-line">
@@ -482,7 +482,7 @@
         <div class="pack-search-row">
           <input type="text" class="search-input" id="pack-search-input" value="${escapeHtml(ui.query)}" placeholder="在本模块词库中搜索单词、词组或中文释义...（Ctrl+K）">
           <button type="button" class="mode-pill ${ui.hideMeaning ? 'active' : ''}" id="btn-toggle-mask">
-            ${ui.hideMeaning ? '遮挡释义：开' : '遮挡释义：关'}
+            ${ui.hideMeaning ? '👁 显释义' : '🙈 隐释义'}
           </button>
           <button type="button" class="btn btn-sm" id="btn-pack-quick-add">⚡ 极速录词</button>
         </div>
@@ -602,11 +602,24 @@
       });
     });
 
+    const pulsePackRow = row => {
+      if (!row) return;
+      regionEl.querySelectorAll('.pack-item-row.is-speaking').forEach(el => {
+        if (el !== row) { if (el._spkT) { clearTimeout(el._spkT); el._spkT = 0; } el.classList.remove('is-speaking'); }
+      });
+      if (row._spkT) clearTimeout(row._spkT);
+      row.classList.remove('is-speaking');
+      void row.offsetWidth;
+      row.classList.add('is-speaking');
+      row._spkT = setTimeout(() => { row.classList.remove('is-speaking'); row._spkT = 0; }, 460);
+    };
+
     regionEl.querySelectorAll('[data-speak]').forEach(btn => {
       btn.addEventListener('click', e => {
         e.stopPropagation();
         if (typeof speakWord === 'function') speakWord(btn.dataset.speak, { rate: 1.0 });
         else speakEnglish(btn.dataset.speak, 1.0);
+        pulsePackRow(btn.closest('.pack-item-row'));
       });
     });
     regionEl.querySelectorAll('[data-speak-sentence]').forEach(btn => {
@@ -620,9 +633,26 @@
     });
 
     regionEl.querySelectorAll('[data-peek-meaning]').forEach(el => {
-      el.addEventListener('click', () => {
-        if (el.classList.contains('is-masked')) el.classList.toggle('is-peeked');
+      el.addEventListener('click', e => {
+        if (el.classList.contains('is-masked')) {
+          e.stopPropagation();
+          el.classList.toggle('is-peeked');
+        }
       });
+    });
+
+    const packItemsCard = regionEl.querySelector('.pack-items-card');
+    if (packItemsCard) packItemsCard.addEventListener('click', e => {
+      const row = e.target && e.target.closest && e.target.closest('.pack-item-row');
+      if (!row) return;
+      if (e.target.closest('button, a, input, select, textarea, summary, details, [data-speak], [data-speak-sentence], [data-speak-text], [data-wf-more], .wf-strip, .srs-btn, [data-pack-srs], [data-action], [data-del-custom-w], .pack-meaning-text.is-masked')) return;
+      if (window.getSelection && window.getSelection().toString().trim().length > 0) return;
+      const w = row.dataset.packWord || '';
+      if (!w) return;
+      if (typeof speakWord === 'function') speakWord(w, { rate: 1.0 });
+      else if (typeof speakText === 'function') speakText(w, { rate: 1.0 });
+      else speakEnglish(w, 1.0);
+      pulsePackRow(row);
     });
 
     // Bug 9 Fix: Delete custom words cleanly with tombstone (handles baked PK-*-CUSTOM items too!)
@@ -748,7 +778,7 @@
       maskBtn.addEventListener('click', () => {
         ui.hideMeaning = !ui.hideMeaning;
         maskBtn.classList.toggle('active', ui.hideMeaning);
-        maskBtn.textContent = ui.hideMeaning ? '遮挡释义：开' : '遮挡释义：关';
+        maskBtn.textContent = ui.hideMeaning ? '👁 显释义' : '🙈 隐释义';
         refreshPackDynamicRegion(mod);
       });
     }

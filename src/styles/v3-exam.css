@@ -3,10 +3,10 @@
    3-Layer Memory, History & Reverse Pacing Styles
    ========================================================================== */
 
-/* Font-Size Scaling (A- / A / A+) */
+/* Official CD-IELTS 3-Tier Font-Size Scale (A- / A Standard 16px / A+) */
 [data-font="sm"] { --exam-font-scale: 0.92; }
 [data-font="md"] { --exam-font-scale: 1; }
-[data-font="lg"] { --exam-font-scale: 1.14; }
+[data-font="lg"] { --exam-font-scale: 1.15; }
 
 .exam-passage-body,
 .exam-q-text,
@@ -15,11 +15,27 @@
 .ra-sentence,
 .ra-passage-body,
 .en-hero,
-.dict-sentence {
-  font-size: calc(15.5px * var(--exam-font-scale, 1));
+.dict-sentence,
+.prompt-text,
+.wc-cloze-en,
+.trans-box {
+  font-family: var(--font-en);
+  font-size: calc(16px * var(--exam-font-scale, 1));
+  line-height: 1.6;
 }
-[data-font="lg"] .prompt-text { font-size: 17.5px; }
-[data-font="sm"] .prompt-text { font-size: 14.5px; }
+.tp-word,
+.pack-word,
+.word-title,
+.phrase-chip-en,
+.vocab-word,
+.spell-input,
+.cloze-input,
+.exam-gap-input,
+.dict-input {
+  font-family: var(--font-en);
+  font-size: calc(16px * var(--exam-font-scale, 1));
+  font-weight: 700;
+}
 
 .module-header-right,
 .header-action-bar {
@@ -32,7 +48,7 @@
 .header-pill-btn {
   white-space: nowrap;
   padding: 5px 10px;
-  font-size: 12px;
+  font-size: 12.5px;
   border-radius: 8px;
   line-height: 1.35;
   flex-shrink: 0;
@@ -47,7 +63,7 @@
   gap: 4px;
 }
 .accent-caret {
-  font-size: 10px;
+  font-size: 11px;
   opacity: 0.72;
   margin-left: 1px;
 }
@@ -302,7 +318,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 .sc-days.is-urgent { color: var(--clay); }
 .sc-days.is-warn { color: var(--ochre); }
 .sc-phase-pill {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 7px;
   border-radius: 99px;
@@ -566,8 +582,9 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   letter-spacing: 0.04em;
 }
 .exam-section-title {
-  font-size: 14.5px;
+  font-size: calc(16px * var(--exam-font-scale, 1));
   font-weight: 700;
+  line-height: 1.4;
   color: var(--ink);
 }
 .exam-top-center {
@@ -653,8 +670,9 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 
 /* Reading Passage Highlighter + Inline Notes */
 .exam-passage-body {
-  font-family: var(--font-hero);
-  line-height: 1.92;
+  font-family: var(--font-en);
+  font-size: calc(16px * var(--exam-font-scale, 1));
+  line-height: 1.6;
   color: var(--ink);
   white-space: pre-wrap;
   user-select: text;
@@ -676,7 +694,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   align-items: center;
   justify-content: center;
   font-family: var(--font-cn);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   padding: 0 5px;
   margin-left: 3px;
@@ -793,7 +811,9 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   background: var(--paper);
   cursor: pointer;
   transition: all 0.14s ease;
-  font-size: 13.8px;
+  font-family: var(--font-en);
+  font-size: calc(15px * var(--exam-font-scale, 1));
+  line-height: 1.5;
 }
 .exam-radio-row:hover { border-color: var(--accent-border); background: var(--accent-wash); }
 .exam-radio-row.is-selected {
@@ -837,8 +857,8 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   background: var(--paper);
   color: var(--ink);
   font-family: var(--font-en);
-  font-size: 15px;
-  font-weight: 600;
+  font-size: calc(16px * var(--exam-font-scale, 1));
+  font-weight: 700;
   outline: none;
 }
 .exam-gap-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
@@ -876,7 +896,9 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   border-radius: var(--radius-sm);
   background: var(--subtle);
   border: 1.5px solid var(--line-strong);
-  line-height: 1.75;
+  font-family: var(--font-en);
+  font-size: calc(16px * var(--exam-font-scale, 1));
+  line-height: 1.6;
   color: var(--ink);
 }
 .exam-writing-editor {
@@ -889,7 +911,8 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   background: var(--canvas);
   color: var(--ink);
   font-family: var(--font-en);
-  line-height: 1.78;
+  font-size: calc(16px * var(--exam-font-scale, 1));
+  line-height: 1.6;
   resize: vertical;
   outline: none;
 }
@@ -973,7 +996,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   position: absolute;
   top: -7px;
   right: -5px;
-  font-size: 9px;
+  font-size: 11px;
 }
 .exam-nav-num.is-review-ok {
   background: var(--accent-solid);
@@ -1254,7 +1277,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   background: var(--accent-solid);
   color: var(--ink-on-solid);
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
 }
 
@@ -1646,7 +1669,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   white-space: nowrap;
 }
 .rm-state-badge {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 7px;
   border-radius: 99px;
@@ -1708,7 +1731,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   margin-top: 2px;
 }
 .rm-here-chip {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 6px;
   border-radius: 5px;
@@ -1870,7 +1893,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 }
 .cl-slip-pill {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 99px;
@@ -2565,8 +2588,8 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   gap: 5px;
 }
 .kb-tip-text {
-  font-size: calc(13.5px * var(--exam-font-scale, 1));
-  line-height: 1.66;
+  font-size: calc(14px * var(--exam-font-scale, 1));
+  line-height: 1.6;
   color: var(--ink);
   word-break: break-word;
 }
@@ -2652,7 +2675,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   display: inline-flex;
   align-items: center;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   padding: 1px 7px;
   border-radius: 5px;
@@ -2664,7 +2687,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 /* Freeform Markdown-Lite Note Body (.kb-note-body) */
 .kb-note-body {
   font-size: calc(14px * var(--exam-font-scale, 1));
-  line-height: 1.78;
+  line-height: 1.6;
   color: var(--ink);
   display: flex;
   flex-direction: column;
@@ -2673,8 +2696,9 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 .kb-note-body .kb-note-h,
 .kb-note-body h3,
 .kb-note-body h4 {
-  font-size: 14.5px;
+  font-size: calc(16px * var(--exam-font-scale, 1));
   font-weight: 700;
+  line-height: 1.4;
   color: var(--accent-deep);
   margin: 6px 0 0;
   padding-bottom: 3px;
@@ -2874,7 +2898,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   display: inline-flex;
   align-items: center;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   padding: 1px 6px;
   border-radius: 99px;
@@ -3320,11 +3344,10 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   color: var(--accent-deep);
 }
 .wc-cloze-en {
-  font-family: var(--font-hero);
-  font-size: 16.5px;
-  line-height: 1.85;
+  font-family: var(--font-en);
+  font-size: calc(16px * var(--exam-font-scale, 1));
+  line-height: 1.6;
   color: var(--ink);
-  letter-spacing: 0.005em;
 }
 .wc-cloze-cn {
   font-size: 13.5px;
@@ -3466,7 +3489,9 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   border-bottom: 1px solid var(--line-soft);
 }
 .tp-title {
-  font-size: 15px;
+  font-size: calc(16px * var(--exam-font-scale, 1));
+  font-weight: 700;
+  line-height: 1.4;
   color: var(--ink);
 }
 .tp-sub {
@@ -3513,8 +3538,10 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   font-variant-numeric: tabular-nums;
 }
 .tp-word {
-  font-family: var(--font-hero);
-  font-size: 14.5px;
+  font-family: var(--font-en);
+  font-size: calc(16px * var(--exam-font-scale, 1));
+  font-weight: 700;
+  line-height: 1.4;
   color: var(--ink);
 }
 .tp-tts {
@@ -3968,20 +3995,11 @@ body.is-trainer-focus .pinned-tips-strip summary {
   gap: 4px;
 }
 .wu-panel.is-tabbed .wu-ex-en {
-  font-size: 13.5px;
+  font-family: var(--font-en);
+  font-size: 14.5px;
   line-height: 1.5;
 }
 .wu-panel.is-tabbed .wu-ex-cn {
   font-size: 12px;
   line-height: 1.45;
-}
-
-/* Tighter Speaking Timer inside Trainer Focus */
-body.is-trainer-focus .timer-box {
-  padding: 13px 15px;
-  gap: 9px;
-}
-body.is-trainer-focus .timer-display {
-  font-size: 30px;
-  padding: 4px 0;
 }

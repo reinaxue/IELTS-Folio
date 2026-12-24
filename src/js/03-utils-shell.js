@@ -2585,6 +2585,10 @@
       activePhrases: [],
       usedPhrases: new Set(),
       showPhraseCn: true,
+      practiceMode: 'shadow',
+      shadowStanceIdx: 0,
+      shadowCloze: false,
+      shadowPeeked: new Set(),
       blindListen: true,
       qTextRevealed: false,
       hintsOpen: false,
@@ -2597,11 +2601,15 @@
       recordedSlots: {},
       autoChain: false,
       phase: 'speak',
+      timerMode: 'down',
       timerPreset: 30,
       timerLeft: 30,
+      timerElapsed: 0,
+      timerOvertime: 0,
       speakSecTarget: 120,
       timerRunning: false,
       timerHandle: null,
+      _timerLinkedToRec: false,
       isRecording: false,
       recSeconds: 0,
       recTimerHandle: null,
@@ -2687,6 +2695,8 @@
     sp._preloadSeq = (sp._preloadSeq || 0) + 1;
     sp._preloadedSlotKey = null;
     sp._wasTimerRunningBeforeExit = false;
+    sp._timerLinkedToRec = false;
+    sp.timerOvertime = 0;
     stopSpeakingTelemetry(sp);
     if (sp.timerHandle) {
       clearInterval(sp.timerHandle);
@@ -2953,7 +2963,7 @@
 
   // Visual Style & Dark/Light Mode
   function applyStyle(styleId) {
-    const valid = ['botanical', 'oxford', 'minimal'];
+    const valid = ['botanical', 'oxford', 'minimal', 'cdielts'];
     const target = valid.includes(styleId) ? styleId : 'botanical';
     document.documentElement.setAttribute('data-style', target);
     document.querySelectorAll('#style-switcher .style-chip').forEach(btn => {
@@ -2965,7 +2975,7 @@
   const paramStyle = (urlParams.get('style') || '').toLowerCase();
   let storedStyle = '';
   try { storedStyle = localStorage.getItem(STYLE_KEY) || ''; } catch (e) {}
-  const savedStyle = ['botanical', 'oxford', 'minimal'].includes(paramStyle)
+  const savedStyle = ['botanical', 'oxford', 'minimal', 'cdielts'].includes(paramStyle)
     ? paramStyle
     : (storedStyle || (baseData.meta && baseData.meta.defaultTheme) || 'botanical');
   applyStyle(savedStyle);

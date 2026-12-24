@@ -32,7 +32,7 @@ MODULE_PREFIX = {
     "reading": "R",
 }
 
-VALID_THEMES = {"botanical", "oxford", "minimal"}
+VALID_THEMES = {"botanical", "oxford", "minimal", "cdielts"}
 VALID_DIAG_TYPES = {"grammar", "vocab", "register", "good"}
 VALID_SEG_ROLES = {"plain", "subj", "verb", "obj", "mod", "purp", "conflict"}
 VALID_STEP_KINDS = {"step", "warn"}
@@ -175,6 +175,34 @@ def _validate_speaking_card(card: Any, ctx: str, errors: list[str]) -> None:
                 _check_optional_str(item, "example", ictx, errors)
     if "pronunciationTips" in card:
         _check_str_list(card["pronunciationTips"], f"{ctx}.pronunciationTips", errors)
+    if "shadowScripts" in card and card["shadowScripts"] is not None:
+        ss = card["shadowScripts"]
+        if not isinstance(ss, list):
+            errors.append(f"{ctx}.shadowScripts: must be a list")
+        else:
+            for s_idx, item in enumerate(ss):
+                sctx = f"{ctx}.shadowScripts[{s_idx}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{sctx}: must be an object")
+                    continue
+                _check_optional_nonneg_int(item, "qIdx", sctx, errors)
+                stances = item.get("stances")
+                if not isinstance(stances, list) or not stances:
+                    errors.append(f"{sctx}.stances: must be a non-empty list")
+                else:
+                    for st_idx, st_obj in enumerate(stances):
+                        stctx = f"{sctx}.stances[{st_idx}]"
+                        if not isinstance(st_obj, dict):
+                            errors.append(f"{stctx}: must be an object")
+                            continue
+                        if not _is_non_empty_str(st_obj.get("text")):
+                            errors.append(f"{stctx}.text: required non-empty string")
+                        _check_optional_str(st_obj, "label", stctx, errors)
+                        _check_optional_str(st_obj, "band", stctx, errors)
+                        _check_optional_str(st_obj, "marked", stctx, errors)
+                        _check_optional_str(st_obj, "cn", stctx, errors)
+                        if "cloze" in st_obj and st_obj["cloze"] is not None:
+                            _check_str_list(st_obj["cloze"], f"{stctx}.cloze", errors)
 
 
 def _validate_listening_card(card: Any, ctx: str, errors: list[str]) -> None:

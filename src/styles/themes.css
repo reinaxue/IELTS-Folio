@@ -1,5 +1,5 @@
 /* ==========================================================================
-   IELTS Folio · Curated Reading Themes (Botanical / Oxford / Minimal)
+   IELTS Folio · Curated Reading Themes (Botanical / Oxford / Minimal / CD-IELTS)
    Each theme defines both Light and Dark tokens cleanly.
    ========================================================================== */
 
@@ -45,9 +45,9 @@
   --shadow: 0 2px 12px rgba(36, 43, 38, 0.038);
   --shadow-lg: 0 10px 30px rgba(36, 43, 38, 0.12);
 
-  --font-cn: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-en: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-  --font-hero: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-cn: Arial, "Helvetica Neue", Helvetica, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-en: Arial, "Helvetica Neue", Helvetica, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-hero: Arial, "Helvetica Neue", Helvetica, "PingFang SC", "Microsoft YaHei", sans-serif;
   --font-mono: Consolas, "SFMono-Regular", Menlo, Monaco, monospace;
 }
 
@@ -92,7 +92,7 @@
   --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
 }
 
-/* Theme B · Oxford Editorial (牛津书房 · 暖纸衬线外刊风) */
+/* Theme B · Oxford Editorial (牛津书房 · 暖纸护眼风) */
 [data-style="oxford"] {
   --canvas: #f7f4ee;
   --sidebar: #f1ece3;
@@ -117,7 +117,6 @@
   --radius: 7px;
   --radius-sm: 6px;
   --shadow: 0 1px 4px rgba(31, 29, 26, 0.045);
-  --font-hero: Georgia, "Times New Roman", Cambria, serif;
 }
 
 [data-style="oxford"][data-theme="dark"] {
@@ -142,14 +141,6 @@
   --ochre-solid: #8c6122;
   --clay-solid: #9c433b;
   --ink-on-solid: #f4f9f6;
-}
-
-[data-style="oxford"] .module-title-wrap h1 {
-  font-family: Georgia, "Songti SC", "STSong", serif;
-}
-[data-style="oxford"] .en-hero {
-  font-size: 17.5px;
-  font-weight: 500;
 }
 
 /* Theme C · Minimal Studio (极简现代 · Notion / Craft 无框流式) */
@@ -177,7 +168,6 @@
   --radius: 10px;
   --radius-sm: 8px;
   --shadow: none;
-  --font-hero: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
 }
 
 [data-style="minimal"][data-theme="dark"] {
@@ -215,5 +205,96 @@
 [data-style="minimal"] .nav-btn.active {
   background: var(--subtle);
   border-color: transparent;
+  box-shadow: none;
+}
+
+/* Theme D · Official CD-IELTS Exam Mode (真考机考 · Inspera / BC / IDP 临床高对比) */
+[data-style="cdielts"] {
+  --canvas: #eef2f6;
+  --sidebar: #e5ebf2;
+  --paper: #ffffff;
+  --subtle: #f4f7fa;
+  --ink: #111827;
+  --ink-muted: #374151;
+  --ink-faint: #4b5563;
+  --line: #cbd5e1;
+  --line-soft: #e2e8f0;
+  --line-strong: #94a3b8;
+
+  --accent: #005eb8;
+  --accent-deep: #00448a;
+  --accent-solid: #005eb8;
+  --accent-solid-hover: #00448a;
+  --accent-bg: #e6f0fa;
+  --accent-wash: rgba(0, 94, 184, 0.06);
+  --accent-border: #b3d1f0;
+
+  --clay: #b91c1c;
+  --clay-solid: #b91c1c;
+  --clay-bg: #fef2f2;
+  --clay-border: #fecaca;
+  --ochre: #92400e;
+  --ochre-solid: #b45309;
+  --ochre-bg: #fef9c3;
+  --ochre-border: #fde047;
+  --slate: #1d4ed8;
+  --slate-bg: #eff6ff;
+  --slate-border: #bfdbfe;
+  --plum: #6d28d9;
+  --plum-bg: #f5f3ff;
+  --plum-border: #ddd6fe;
+  --ink-on-solid: #ffffff;
+
+  --radius: 6px;
+  --radius-sm: 4px;
+  --shadow: none;
+  --shadow-lg: 0 4px 16px rgba(15, 23, 42, 0.12);
+}
+
+[data-style="cdielts"][data-theme="dark"] {
+  --canvas: #0b0e13;
+  --sidebar: #11161f;
+  --paper: #161b22;
+  --subtle: #1e2530;
+  --ink: #f8fafc;
+  --ink-muted: #cbd5e1;
+  --ink-faint: #94a3b8;
+  --line: #334155;
+  --line-soft: #243041;
+  --line-strong: #475569;
+
+  --accent: #60a5fa;
+  --accent-deep: #93c5fd;
+  --accent-solid: #1d6fd6;
+  --accent-solid-hover: #1558ad;
+  --accent-bg: rgba(96, 165, 250, 0.14);
+  --accent-wash: rgba(96, 165, 250, 0.08);
+  --accent-border: rgba(96, 165, 250, 0.34);
+
+  --ochre: #facc15;
+  --ochre-solid: #a16207;
+  --ochre-bg: rgba(250, 204, 21, 0.14);
+  --ochre-border: rgba(250, 204, 21, 0.34);
+  --clay: #f87171;
+  --clay-solid: #b91c1c;
+  --clay-bg: rgba(248, 113, 113, 0.14);
+  --clay-border: rgba(248, 113, 113, 0.32);
+  --slate: #93c5fd;
+  --slate-bg: rgba(59, 130, 246, 0.14);
+  --slate-border: rgba(147, 197, 253, 0.3);
+  --plum: #c4b5fd;
+  --plum-bg: rgba(139, 92, 246, 0.15);
+  --plum-border: rgba(196, 181, 253, 0.3);
+  --ink-on-solid: #ffffff;
+
+  --shadow: none;
+  --shadow-lg: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+[data-style="cdielts"] .note-card,
+[data-style="cdielts"] .kb-card,
+[data-style="cdielts"] .cue-card-box,
+[data-style="cdielts"] .sp-console {
+  border: 1px solid var(--line);
   box-shadow: none;
 }

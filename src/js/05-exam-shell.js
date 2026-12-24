@@ -112,8 +112,154 @@
       title: n.title, cueCardTitle: sc.cueCardTitle || '', prompt: n.prompt,
       questions: Array.isArray(sc.questions) ? sc.questions : null,
       cuePoints: sc.cuePoints || [], versions: sc.versions || n.writingVersions || [],
-      idioms: sc.idioms || [], pronunciationTips: sc.pronunciationTips || [], isStarter: false
+      idioms: sc.idioms || [], pronunciationTips: sc.pronunciationTips || [],
+      shadowScripts: Array.isArray(sc.shadowScripts) ? sc.shadowScripts : null, isStarter: false
     };
+  }
+
+  const SH_CONTR = { "i'm": 'i am', "i'd": 'i would', "i've": 'i have', "i'll": 'i will', "it's": 'it is', "that's": 'that is', "there's": 'there is', "we're": 'we are', "we've": 'we have', "they're": 'they are', "don't": 'do not', "doesn't": 'does not', "didn't": 'did not', "can't": 'cannot', "won't": 'will not', "isn't": 'is not', "aren't": 'are not', "wasn't": 'was not', "weren't": 'were not', "haven't": 'have not', "hasn't": 'has not', "wouldn't": 'would not', "couldn't": 'could not', "shouldn't": 'should not' };
+
+  function getSpeakingShadowOptions(card, qIdx) {
+    const out = [], qi = Number(qIdx) || 0;
+    const ss = card && Array.isArray(card.shadowScripts) ? card.shadowScripts : [];
+    const hit = ss.find(s => Number(s && s.qIdx) === qi) || (detectSpeakingPart(card) === 'P2' ? ss[0] : null);
+    if (hit && Array.isArray(hit.stances)) {
+      hit.stances.forEach(s => {
+        if (s && s.text) out.push({ label: s.label || '立场 A', band: s.band || '7.0–7.5', text: s.text, marked: s.marked || s.text, cn: s.cn || '', cloze: Array.isArray(s.cloze) ? s.cloze : [] });
+      });
+    }
+    const vers = card && Array.isArray(card.versions) ? card.versions : [];
+    const qTagRe = new RegExp(`\\bQ${qi + 1}\\b`, 'i');
+    vers.forEach(v => {
+      if (!v || !v.text) return;
+      if (detectSpeakingPart(card) !== 'P2' && /\bQ\d+\b/i.test(v.tag || '') && !qTagRe.test(v.tag || '')) return;
+      out.push({ label: v.tag || 'Band 8.0 进阶', band: '8.0+', text: v.text, marked: v.text, cn: v.note ? stripRich(v.note) : '', cloze: [] });
+    });
+    return out;
+  }
+
+  function getActiveShadowScript(card, sp) {
+    const opts = getSpeakingShadowOptions(card, sp ? sp.qIdx : 0);
+    if (!opts.length) return null;
+    const idx = Math.min(opts.length - 1, Math.max(0, Number(sp && sp.shadowStanceIdx) || 0));
+    return opts[idx];
+  }
+
+  function alignShadowSpeech(referenceText, transcript) {
+    const canon = w => {
+      let b = w;
+      if (typeof wfGetSpellingVariants === 'function') wfGetSpellingVariants(w).forEach(v => { if (v < b) b = v; });
+      else if (typeof UK_US_EQUIV !== 'undefined' && UK_US_EQUIV[w] && UK_US_EQUIV[w] < b) b = UK_US_EQUIV[w];
+      return b;
+    };
+    const normToks = s => {
+      const raw = String(s || '').replace(/[’‘]/g, "'").match(/[a-zA-Z]+(?:'[a-zA-Z]+)?/g) || [];
+      const out = [];
+      raw.forEach(w => {
+        const lw = w.toLowerCase();
+        const exp = SH_CONTR[lw];
+        if (exp) exp.split(' ').forEach(p => out.push({ orig: w, norm: canon(p) }));
+        else out.push({ orig: w, norm: canon(lw) });
+      });
+      return out;
+    };
+    const rToks = normToks(referenceText), hToks = normToks(transcript);
+    if (!rToks.length) return null;
+    const n = rToks.length, m = hToks.length;
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = rToks[i].norm === hToks[j].norm ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const tokens = [];
+    let i = 0, j = 0, matched = 0;
+    while (i < n) {
+      if (j < m && rToks[i].norm === hToks[j].norm) {
+        tokens.push({ word: rToks[i].orig, status: 'ok' });
+        matched++; i++; j++;
+      } else if (j < m && dp[i][j + 1] > dp[i + 1][j]) {
+        j++;
+      } else {
+        const heard = (j < m && dp[i + 1][j + 1] === dp[i][j]) ? hToks[j++].orig : '';
+        tokens.push({ word: rToks[i].orig, status: heard ? 'sub' : 'miss', heard });
+        i++;
+      }
+    }
+    // Collapse duplicate contraction display tokens (keep status ok if all parts ok)
+    const collapsed = [];
+    tokens.forEach(t => {
+      const prev = collapsed[collapsed.length - 1];
+      if (prev && prev.word === t.word && t.word.includes("'")) {
+        if (t.status !== 'ok') { prev.status = t.status; if (t.heard) prev.heard = t.heard; }
+      } else collapsed.push({ ...t });
+    });
+    const okC = collapsed.filter(t => t.status === 'ok').length;
+    const accuracyPct = Math.round((okC / Math.max(1, collapsed.length)) * 100);
+    const missedWords = collapsed.filter(t => t.status !== 'ok').map(t => t.heard ? `${t.word}(听成:${t.heard})` : t.word);
+    return { accuracyPct, matched: okC, total: collapsed.length, missedWords, tokens: collapsed };
+  }
+
+  const SH_ACRONYM_RE = /^(?:AI|IT|UK|US|TV|ID|PC|VR|GPS|CEO|MBA|NGO|COVID|IELTS|CD|FAA|VIP)$/;
+
+  function normalizeShadowStressCase(raw) {
+    const s = String(raw || '');
+    const normWord = (w, cap) => {
+      if (SH_ACRONYM_RE.test(w)) return w;
+      const lw = w.toLowerCase();
+      return cap ? lw[0].toUpperCase() + lw.slice(1) : lw;
+    };
+    return s.replace(/\*([^*]+)\*/g, (_full, inner, offset) => {
+      const before = s.slice(0, offset).replace(/(?:\s*\/\s*|\s)+$/g, '');
+      const atStart = !before || /[.!?]["'”’)]*$/.test(before);
+      let first = true;
+      const norm = inner.replace(/\b(?:[A-Z]{2,}|A(?=\s+[A-Z]{2,}))\b/g, (w, idx) => {
+        const cap = atStart && first && idx === 0;
+        first = false;
+        return normWord(w, cap);
+      });
+      return `*${norm}*`;
+    });
+  }
+
+  function renderSpeakingShadowCardHtml(card, sp) {
+    const opts = getSpeakingShadowOptions(card, sp.qIdx);
+    if (!opts.length) return '';
+    const idx = Math.min(opts.length - 1, Math.max(0, Number(sp.shadowStanceIdx) || 0));
+    const cur = opts[idx];
+    const isCloze = Boolean(sp.shadowCloze);
+    const peekSet = (sp.shadowPeeked instanceof Set) ? sp.shadowPeeked : new Set();
+    const tabs = opts.map((o, oi) => `<button type="button" class="mode-pill ${oi === idx ? 'active' : ''}" data-sh-stance="${oi}">${escapeHtml(o.label)}</button>`).join('');
+    const normMarked = normalizeShadowStressCase(cur.marked || cur.text);
+    let bodyHtml = '';
+    if (!isCloze) {
+      bodyHtml = escapeHtml(normMarked)
+        .replace(/\s*\/\s*/g, '\u0001')
+        .replace(/\*([^*]+)\*/g, '<u class="sp-stress">$1</u>')
+        .replace(/\u0001/g, ' <span class="sp-slash">/</span> ');
+    } else {
+      const clWords = (cur.cloze && cur.cloze.length)
+        ? cur.cloze.map(w => w.toLowerCase())
+        : (cur.text.match(/[a-zA-Z]{5,}/g) || []).filter((w, wi) => wi % 3 === 0).slice(0, 6).map(w => w.toLowerCase());
+      const used = new Set();
+      let slotI = 0;
+      bodyHtml = escapeHtml(normMarked)
+        .replace(/\*([^*]+)\*/g, '$1')
+        .replace(/\s*\/\s*/g, '\u0001')
+        .replace(/\b([a-zA-Z]{3,})\b/g, m => {
+          const lw = m.toLowerCase();
+          if (clWords.includes(lw) && !used.has(lw)) {
+            used.add(lw);
+            const si = slotI++;
+            return peekSet.has(si)
+              ? `<button type="button" class="sp-cloze-blank is-open" data-sh-peek="${si}" data-sh-w="${escapeHtml(m)}">${escapeHtml(m)}</button>`
+              : `<button type="button" class="sp-cloze-blank" data-sh-peek="${si}" data-sh-w="${escapeHtml(m)}">${'_'.repeat(Math.min(8, Math.max(4, m.length)))}</button>`;
+          }
+          return m;
+        })
+        .replace(/\u0001/g, ' <span class="sp-slash">/</span> ');
+    }
+    return `<div class="cue-card-box sp-shadow-card" id="sp-shadow-card"><div class="sp-between" style="margin-bottom:6px;"><div class="sp-row">${tabs}</div><div class="sp-row">${supportsTTS ? `<button type="button" class="btn btn-sm" id="btn-sh-tts-slow">🔊 0.85x</button><button type="button" class="btn btn-primary btn-sm" id="btn-sh-tts-norm">🔊 原速跟读</button>` : ''}<button type="button" class="btn btn-sm" id="btn-sh-cloze">${isCloze ? '👁 完整' : '🙈 挖空'}</button></div></div><div class="sp-shadow-text">${bodyHtml}</div>${cur.cn ? `<div class="sp-shadow-cn">${escapeHtml(cur.cn)}</div>` : ''}<div class="sp-faint" style="margin-top:4px;">💡 <code>/</code> 为自然换气停顿 · 下划线为重读词 · 录完自动逐词比对发音清晰度，导出 <code>.wav</code> 可发给 Antigravity 听音精批</div></div>`;
   }
 
   function clearSpeakingRecordingSlot(slotKey, onRefresh) {
@@ -124,7 +270,6 @@
     if (sp.acousticBySlot) delete sp.acousticBySlot[slotKey];
     if (sp.localDiagBySlot) delete sp.localDiagBySlot[slotKey];
     if (typeof deleteTopicAudio === 'function') deleteTopicAudio(slotKey);
-    else if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb) speakingAudioDb.deleteLatest(slotKey);
     if (onRefresh) onRefresh();
   }
 
@@ -133,7 +278,7 @@
       ? `<div class="speaking-box" style="margin:0;">${card.versions.map(v => `<div class="ver-entry"><div class="sp-between">${v.tag ? `<div class="ver-tag">${escapeHtml(v.tag)}</div>` : '<span></span>'}${supportsTTS ? `<button type="button" class="btn btn-sm" data-speak-text="${escapeHtml(v.text)}">🔊 试听</button>` : ''}</div><div class="en-hero" style="font-size:13.8px;">${escapeHtml(v.text)}</div>${v.note ? `<div class="ver-note">${formatRich(v.note)}</div>` : ''}</div>`).join('')}</div>`
       : '';
     const idHtml = (card.idioms && card.idioms.length)
-      ? `<div class="sp-idiom-list">${card.idioms.map(id => `<div class="sp-idiom-row"><div><strong>${escapeHtml(id.phrase)}</strong>${supportsTTS ? `<button type="button" class="btn btn-sm" style="padding:1px 6px;margin-left:6px;font-size:11px;" data-speak="${escapeHtml(id.phrase)}">🔊</button>` : ''}</div><span>${escapeHtml(id.meaning)}</span></div>`).join('')}</div>`
+      ? `<div class="sp-idiom-list">${card.idioms.map(id => `<div class="sp-idiom-row" data-idiom-speak="${escapeHtml(id.phrase)}"><div><strong>${escapeHtml(id.phrase)}</strong>${supportsTTS ? `<button type="button" class="btn btn-sm sp-idiom-tts" data-speak="${escapeHtml(id.phrase)}">🔊</button>` : ''}</div><span>${escapeHtml(id.meaning)}</span></div>`).join('')}</div>`
       : '';
     const prHtml = (card.pronunciationTips && card.pronunciationTips.length)
       ? `<ul class="cue-list">${card.pronunciationTips.map(pt => `<li>${formatRich(pt)}</li>`).join('')}</ul>`
@@ -216,38 +361,29 @@
 
   function getSpeakingPhaseBadgeText(sp, card) {
     const part = detectSpeakingPart(card);
-    if (sp.autoChain) {
+    if (sp && sp.timerMode === 'up') return `${part} · 正计时`;
+    if (sp.autoChain && part === 'P2') {
       const spSec = Number(sp.speakSecTarget) || 120;
-      return sp.phase === 'prep' ? '准备阶段 1:00' : `独白阶段 ${formatTimer(spSec)}`;
+      return sp.phase === 'prep' ? '准备 1:00' : `独白 ${formatTimer(spSec)}`;
     }
     if (part === 'P1') return `Part 1 · ${sp.timerPreset}s`;
     if (part === 'P3') return `Part 3 · ${sp.timerPreset}s`;
-    return `${formatTimer(sp.timerPreset)} 计时`;
+    return `${formatTimer(sp.timerPreset)} 独白`;
   }
 
   function applySpeakingCardDefaults(card, opts) {
     if (!card) return;
-    const sp = trainerState.speaking;
-    const spec = getSpeakingTimerSpec(card);
-    const keepQ = Boolean(opts && opts.keepQuestion);
-    const keepBlind = Boolean(opts && opts.keepBlind);
+    const sp = trainerState.speaking, spec = getSpeakingTimerSpec(card);
+    const isEx = Boolean((opts && opts.isExam) || (typeof examState !== 'undefined' && examState.active));
     if (sp.timerHandle) { clearInterval(sp.timerHandle); sp.timerHandle = null; }
-    sp.timerRunning = false;
-    sp.activeCardId = card.id;
-    sp.autoChain = spec.autoChain;
-    sp.phase = spec.phase;
-    sp.timerPreset = spec.presetSec;
-    sp.timerLeft = spec.presetSec;
-    sp.speakSecTarget = spec.speakSec;
-    if (!keepQ) sp.qIdx = 0;
-    sp.qTextRevealed = false;
-    sp.hintsOpen = false;
-    if (!keepBlind) {
-      sp.blindListen = spec.part !== 'P2';
-    }
-    if (spec.part === 'P2') {
-      sp.blindListen = false;
-    }
+    sp.timerRunning = sp._timerLinkedToRec = sp.shadowCloze = sp.qTextRevealed = sp.hintsOpen = false;
+    sp.activeCardId = card.id; sp.timerMode = 'down'; sp.timerElapsed = sp.timerOvertime = 0; sp.speakSecTarget = spec.speakSec;
+    if (!(opts && opts.keepQuestion)) sp.qIdx = 0;
+    sp.shadowStanceIdx = 0; sp.shadowPeeked = new Set();
+    const p2Sh = spec.part === 'P2' && !isEx && sp.practiceMode === 'shadow' && Boolean(getActiveShadowScript(card, sp));
+    sp.autoChain = p2Sh ? false : spec.autoChain; sp.phase = p2Sh ? 'speak' : spec.phase;
+    sp.timerPreset = sp.timerLeft = p2Sh ? spec.speakSec : spec.presetSec;
+    sp.blindListen = spec.part === 'P2' ? false : ((opts && opts.keepBlind) ? sp.blindListen : true);
   }
 
   function encodePcm16ToWavBuffer(samples, sampleRate) {
@@ -312,9 +448,8 @@
   async function triggerSpeakingAudioExport(slotKey) {
     const sp = trainerState.speaking;
     let srcBlob = sp.recAudioBlob;
-    if (!srcBlob && slotKey) {
-      const loader = typeof loadTopicAudio === 'function' ? loadTopicAudio : (typeof speakingAudioDb !== 'undefined' && speakingAudioDb ? speakingAudioDb.loadLatest : null);
-      if (loader) { try { const r = await loader(slotKey); if (r && r.blob) srcBlob = r.blob; } catch (e) {} }
+    if (!srcBlob && slotKey && typeof loadTopicAudio === 'function') {
+      try { const r = await loadTopicAudio(slotKey); if (r && r.blob) srcBlob = r.blob; } catch (e) {}
     }
     if (!srcBlob) { showToast('当前题位暂无录音'); return; }
     const res = await convertAudioBlobToWav16k(srcBlob);
@@ -488,16 +623,28 @@
     if (cliches.length) pushC('cliche', 'LR', 'issue', '书面模板腔警告', `${cliches.join(' / ')} → 改用 That said / Honestly`);
     if (chinglishFlags.length) pushC('chinglish', 'GRA', 'issue', `中式表达 (${chinglishFlags.length})`, chinglishFlags.map(f => `${f.match} → ${f.suggestion}`).join('；'));
     if (pastTenseCheck.applicable && !pastTenseCheck.ok) pushC('past', 'GRA', 'warn', 'Part 2 过去时偏少', '回忆经历注意过去式一致性（learned / went / felt）');
+    const shadowAlign = (p.referenceScript && p.referenceScript.text && transcript)
+      ? alignShadowSpeech(p.referenceScript.text, transcript)
+      : null;
+    if (shadowAlign) {
+      const sSt = shadowAlign.accuracyPct >= 85 ? 'good' : (shadowAlign.accuracyPct >= 65 ? 'warn' : 'issue');
+      const missPreview = shadowAlign.missedWords.slice(0, 5).join(' · ');
+      pushC('shadow', 'PR', sSt, `跟读识别清晰度 ${shadowAlign.accuracyPct}%（${shadowAlign.matched}/${shadowAlign.total}词）`, missPreview ? `漏读/听偏：${missPreview}` : '全部目标词清晰命中！');
+    }
     const prChecklist = (Array.isArray(card.pronunciationTips) && card.pronunciationTips.length) ? card.pronunciationTips : ['注意自然缩略（I\'m / I\'d）与关键词重音。'];
     const issueCnt = checks.filter(c => c.status === 'issue').length;
     const warnCnt = checks.filter(c => c.status === 'warn').length;
     const overallBandHint = (durationSec === 0 && wordCount === 0)
       ? '暂无录音与文本 · 请先录音或输入回答'
-      : (issueCnt ? '发现书面腔/中式表达 · 建议先微调再精批' : (warnCnt >= 2 ? '基础达标 · 优化节奏后发考官精批' : '初步体检良好 · 导出 .wav 发给 Antigravity 精批'));
+      : (shadowAlign
+        ? (shadowAlign.accuracyPct >= 85 ? '清晰度优秀 · 发 .wav 给 Antigravity 精批重音语调' : '先重点重读琥珀色词 · 再发 .wav 给 Antigravity 纠音')
+        : (issueCnt ? '发现书面腔/中式表达 · 建议先微调再精批' : (warnCnt >= 2 ? '基础达标 · 优化节奏后发考官精批' : '初步体检良好 · 导出 .wav 发给 Antigravity 精批')));
     return {
       disclaimer: '本地初步体检（非官方打分）', part, durationSec, targetRange: [spec.targetMinSec, spec.targetMaxSec],
       wordCount, wpm, ttr, acoustic, fillers: { count: fillerTotal, items: fillerItems },
-      discourseMarkers, matchedChunks, cliches, chinglishFlags, pastTenseCheck, prChecklist, checks, overallBandHint
+      discourseMarkers, matchedChunks, cliches, chinglishFlags, pastTenseCheck, shadowAlign,
+      referenceLabel: p.referenceScript ? `${p.referenceScript.label} (${p.referenceScript.band || '7.0–7.5'})` : '',
+      prChecklist, checks, overallBandHint
     };
   }
 
@@ -506,7 +653,11 @@
     const durT = diag.durationSec > 0 ? `${diag.durationSec}s` : '—';
     const wpmT = diag.wpm !== null ? `${diag.wpm}` : '—';
     const pT = (diag.acoustic && diag.acoustic.speechPct !== null) ? `${diag.acoustic.hesitationPauses}次` : '—';
-    const cT = `${(diag.matchedChunks || []).length}个`;
+    const cT = diag.shadowAlign ? `${diag.shadowAlign.accuracyPct}%` : `${(diag.matchedChunks || []).length}个`;
+    const cLbl = diag.shadowAlign ? '跟读清晰度' : '词块命中';
+    const alignHtml = (diag.shadowAlign && diag.shadowAlign.tokens && diag.shadowAlign.tokens.length)
+      ? `<div class="sp-align-strip" title="绿=识别清晰命中；琥珀=漏读或发音听偏">${diag.shadowAlign.tokens.map(t => `<span class="sp-aw sp-aw-${t.status}"${t.heard ? ` title="听成: ${escapeHtml(t.heard)}"` : ''}>${escapeHtml(t.word)}${t.heard ? `<em>→${escapeHtml(t.heard)}</em>` : ''}</span>`).join('')}</div>`
+      : '';
     const chkHtml = diag.checks.length
       ? `<div class="sp-check-list">${diag.checks.map(c => `<div class="sp-check-item is-${escapeHtml(c.status)}"><span class="sp-check-dim">${escapeHtml(c.dim)}</span><div class="sp-check-body"><strong>${escapeHtml(c.label)}</strong> · ${escapeHtml(c.detail)}</div></div>`).join('')}</div>`
       : '<div class="sp-faint">录完音或输入文本后自动生成初步体检。</div>';
@@ -514,7 +665,7 @@
       ? `<div class="sp-pr-check"><span class="sp-check-dim">PR</span><span>自查：${diag.prChecklist.map(t => formatRich(t)).join(' · ')}</span></div>`
       : '';
     const m = (l, v) => `<div class="sp-metric-pill"><span>${l}</span><strong>${v}</strong></div>`;
-    return `<div class="sp-precheck-card" id="sp-local-precheck-card"><div class="sp-precheck-head"><strong style="font-size:12.5px;">🩺 ${escapeHtml(diag.disclaimer)}</strong><span class="sp-precheck-hint">${escapeHtml(diag.overallBandHint)}</span></div><div class="sp-precheck-metrics">${m('时长', durT)}${m('语速 WPM', wpmT)}${m('停顿&gt;1.5s', pT)}${m('词块命中', cT)}</div>${chkHtml}${prHtml}</div>`;
+    return `<div class="sp-precheck-card" id="sp-local-precheck-card"><div class="sp-precheck-head"><strong style="font-size:12.5px;">🩺 ${escapeHtml(diag.disclaimer)}</strong><span class="sp-precheck-hint">${escapeHtml(diag.overallBandHint)}</span></div><div class="sp-precheck-metrics">${m('时长', durT)}${m('语速 WPM', wpmT)}${m('停顿&gt;1.5s', pT)}${m(cLbl, cT)}</div>${alignHtml}${chkHtml}${prHtml}</div>`;
   }
 
   function renderSpeakingPromptStageHtml(card, sp, opts) {
@@ -538,89 +689,173 @@
       return `<button type="button" class="sp-q-pill ${qi === sp.qIdx ? 'is-active' : ''} ${done ? 'is-done' : ''}" ${qAttr}="${qi}">Q${qi + 1}${done ? ' ✓' : ''}</button>`;
     }).join('');
     const body = !showText
-      ? `<div class="sp-blind-console" id="${o.blindConsoleId || 'sp-blind-console'}"><div class="sp-blind-title">🎧 全真盲听考官提问（Q${sp.qIdx + 1} / ${qs.length}）</div><div class="sp-blind-sub">真实考场 ${part} 不展示题干。先点击考官读题，再立即开口作答！</div><div class="sp-row" style="justify-content:center;margin-top:8px;">${supportsTTS ? `<button type="button" class="btn btn-primary btn-sm" id="${ttsId}">🔊 考官读本题 (Q${sp.qIdx + 1})</button>` : ''}<button type="button" class="btn btn-sm" id="${peekId}">👁 显示文字</button></div></div>`
-      : `<div class="sp-question-text" id="${o.qTextId || 'sp-question-text'}">Q${sp.qIdx + 1}. ${escapeHtml(activeQ)}</div><div class="sp-row" style="margin-top:8px;">${supportsTTS ? `<button type="button" class="btn btn-primary btn-sm" id="${ttsId}">🔊 考官再读一遍</button>` : ''}${!o.hidePeekBtn ? `<button type="button" class="btn btn-sm" id="${peekId}">${sp.blindListen ? '🙈 恢复盲听' : '🎧 切回盲听'}</button>` : ''}</div>`;
+      ? `<div class="sp-blind-console" id="${o.blindConsoleId || 'sp-blind-console'}"><div class="sp-blind-title">🎧 全真盲听考官提问（Q${sp.qIdx + 1} / ${qs.length}）</div><div class="sp-blind-sub">真实考场 ${part} 不展示题干。先点击考官读题，再立即开口作答！</div><div class="sp-row" style="justify-content:center;margin-top:8px;">${supportsTTS ? `<button type="button" class="btn btn-primary btn-sm" id="${ttsId}">🔊 考官读本题 (Q${sp.qIdx + 1})</button>` : ''}<button type="button" class="btn btn-sm" id="${peekId}">👁 题干</button></div></div>`
+      : `<div class="sp-question-text" id="${o.qTextId || 'sp-question-text'}">Q${sp.qIdx + 1}. ${escapeHtml(activeQ)}</div><div class="sp-row" style="margin-top:8px;">${supportsTTS ? `<button type="button" class="btn btn-primary btn-sm" id="${ttsId}">🔊 考官再读一遍</button>` : ''}${!o.hidePeekBtn ? `<button type="button" class="btn btn-sm" id="${peekId}">${sp.blindListen ? '🙈 隐题干' : '🎧 盲听'}</button>` : ''}</div>`;
     const hints = (!o.hideHints && card.cuePoints && card.cuePoints.length)
       ? `<div class="sp-hints-wrap"><button type="button" class="btn btn-sm" id="btn-sp-toggle-hints">${sp.hintsOpen ? '▾ 收起思路提示' : '💡 思路提示（默认折叠）'}</button>${sp.hintsOpen ? `<ul class="cue-list" style="margin-top:6px;">${card.cuePoints.map(pt => `<li>${formatRich(pt)}</li>`).join('')}</ul>` : ''}</div>`
       : '';
     return `<div class="cue-card-box sp-examiner-stage" style="background:var(--canvas);"><div class="sp-between" style="margin-bottom:8px;"><span class="mini-label" style="margin:0;">${escapeHtml(card.part || part)} · ${part === 'P1' ? '30s/题' : '55s/题'}</span><div class="sp-q-stepper" id="sp-q-stepper">${pills}</div></div>${body}${hints}</div>`;
   }
 
+  const spScope = () => (typeof examState !== 'undefined' && examState.active && document.getElementById('exam-stage-root')) || document;
+
+  function getSpeakingTimerElapsedSec(sp) {
+    return !sp ? 0 : (sp.timerMode === 'up' ? Math.max(0, Number(sp.timerElapsed) || 0) : Math.max(0, (Number(sp.timerPreset) || 0) - (Number(sp.timerLeft) || 0)) + Math.max(0, Number(sp.timerOvertime) || 0));
+  }
+
+  function getSpeakingTimerPresets(card, opts) {
+    const s = getSpeakingTimerSpec(card), p = s.part, f = (opts && opts.examStrict) ? [] : [{ id: 'up', label: '正计', title: '自由正向计时' }];
+    if (p === 'P2') {
+      const l = s.speakSec % 60 === 0 ? `${s.speakSec / 60}m` : formatTimer(s.speakSec);
+      return [{ id: 'chain', label: `1m→${l}`, title: `1:00速记后进入${formatTimer(s.speakSec)}独白` }, { id: String(s.speakSec), label: `${l}独白`, title: `直接${formatTimer(s.speakSec)}独白` }, ...f];
+    }
+    const a = s.presetSec, b = p === 'P1' ? (a === 40 ? 45 : 40) : (a === 70 ? 80 : 70);
+    return [{ id: String(a), label: `${a}s`, title: `${p} 标准 ${a}s` }, { id: String(b), label: `${b}s`, title: `${p} 充裕 ${b}s` }, ...f];
+  }
+
+  function getSpeakingShadowMeta(card, sp, isExam) {
+    if (isExam || !sp || sp.practiceMode !== 'shadow') return null;
+    const sc = getActiveShadowScript(card, sp), words = sc && sc.text ? (String(sc.text).match(/[a-zA-Z]+(?:'[a-zA-Z]+)?/g) || []).length : 0;
+    if (!words) return null;
+    const estSec = Math.max(8, Math.round(words / 2.25));
+    return { active: true, label: sc.label || '跟读', words, estSec, minSec: Math.max(6, Math.round(estSec * 0.78)), maxSec: Math.round(estSec * 1.32) };
+  }
+
+  function getSpeakingPaceView(card, sp, opts) {
+    const spec = getSpeakingTimerSpec(card), part = spec.part, isUp = sp.timerMode === 'up', isPrep = part === 'P2' && sp.phase === 'prep' && !isUp;
+    const sh = getSpeakingShadowMeta(card, sp, Boolean(opts && opts.isExam)), el = getSpeakingTimerElapsedSec(sp), ds = isUp ? el : Math.max(0, Number(sp.timerLeft) || 0);
+    const over = !isUp && !isPrep ? Math.max(0, Number(sp.timerOvertime) || 0) : 0, displayText = over > 0 ? `+${formatTimer(over)}` : formatTimer(ds);
+    const maxS = isPrep ? Math.max(1, Number(sp.timerPreset) || 60) : (!isUp ? Math.max(1, Number(sp.timerPreset) || spec.speakSec) : (sh ? Math.max(20, Math.round(sh.estSec * 1.6)) : Math.max(spec.targetMaxSec + 10, 40)));
+    const pct = Math.min(100, Math.max(0, Math.round((el / maxS) * 100))), tMin = sh ? sh.minSec : spec.targetMinSec, tMax = sh ? sh.maxSec : spec.targetMaxSec;
+    const zoneLeft = isPrep ? 0 : Math.min(94, Math.max(0, Math.round((tMin / maxS) * 100))), zoneWidth = isPrep ? 0 : Math.max(0, Math.min(100, Math.max(zoneLeft + 5, Math.round((tMax / maxS) * 100))) - zoneLeft);
+    const inZ = el >= tMin && el <= tMax, tone = isPrep ? (ds <= 10 && ds > 0 ? 'is-warn' : '') : (el > 0 ? ((el > tMax || (!isUp && over === 0 && ds <= 5 && ds > 0)) ? 'is-warn' : (inZ ? 'is-good' : '')) : '');
+    const rng = `${spec.targetMinSec}–${spec.targetMaxSec}s`;
+    const statusText = isPrep
+      ? (sp.timerRunning ? (ds <= 10 ? `最后 ${ds}s · 准备开口！` : '速记中 · 左栏记 6–8 关键词') : (el > 0 ? `已速记 ${el}s · 剩 ${formatTimer(ds)}` : '左栏速记 6–8 关键词 · 到点转独白'))
+      : ((sp.isRecording || sp.timerRunning)
+        ? `${sh ? (inZ ? '✓ 节奏自然' : (el > tMax ? '略慢于原速' : '跟读中')) : (inZ ? '✓ 达标节奏' : (el > tMax ? '已超建议时长' : (sp.isRecording ? '录音中' : '计时中')))} · 已说 ${el}s（${sh ? `参考 ~${sh.estSec}s` : `目标 ${rng}`}）`
+        : (el > 0 ? `上次 ${el}s · ${sh ? `${sh.label} ~${sh.estSec}s` : `${part} 建议 ${rng}`}` : `${sh ? `${sh.label} · ${sh.words}词 约${sh.estSec}s` : `目标 ${rng}`} · 开录同步计时`));
+    return { part, spec, isUp, isPrep, shMeta: sh, elapsed: el, overtime: over, displaySec: ds, displayText, pct, zoneLeft, zoneWidth, tone, statusText };
+  }
+
+  function updateSpeakingTimerDom(cardOpt) {
+    const sp = trainerState.speaking, card = cardOpt || sp._activeCardRef, sc = spScope(), v = card ? getSpeakingPaceView(card, sp, { isExam: sp._isExamContext }) : null;
+    const st = el => { if (el) { el.classList.toggle('is-warn', Boolean(v && v.tone === 'is-warn')); el.classList.toggle('is-good', Boolean(v && v.tone === 'is-good')); } };
+    const q = s => sc.querySelector(s), d = q('#speak-timer-display'), f = q('#speak-timer-fill'), z = q('#sp-pace-zone'), s = q('#sp-timer-status'), t = q('#btn-timer-toggle'), r = q('#btn-timer-reset'), p = q('#btn-sp-prep-start');
+    if (d) { d.textContent = v ? v.displayText : formatTimer(sp.timerMode === 'up' ? sp.timerElapsed : sp.timerLeft); st(d); }
+    if (f) { f.style.width = (v ? v.pct : 0) + '%'; st(f); }
+    if (z && v) { z.style.left = v.zoneLeft + '%'; z.style.width = v.zoneWidth + '%'; z.style.display = v.zoneWidth > 0 ? '' : 'none'; }
+    if (s && v) { s.textContent = v.statusText; st(s); }
+    if (t) {
+      t.style.display = (v && v.isPrep) ? 'none' : '';
+      t.disabled = Boolean(sp.isRecording);
+      t.textContent = sp.isRecording ? '● 同步计时' : (sp.timerRunning ? '⏸ 暂停' : ((v && v.elapsed > 0) ? '▶ 继续' : '▶ 仅计时'));
+      t.classList.toggle('is-running', Boolean(sp.timerRunning || sp.isRecording));
+    }
+    if (r) r.disabled = Boolean(sp.isRecording);
+    if (p) p.textContent = sp.timerRunning ? '⏸ 暂停速记' : ((v && v.elapsed > 0) ? '▶ 继续速记' : '⏱️ 开始 1m 速记');
+  }
+
+  function stopSpeakingClock() {
+    const sp = trainerState.speaking;
+    if (sp.timerHandle) { clearInterval(sp.timerHandle); sp.timerHandle = null; }
+    sp.timerRunning = sp._wasTimerRunningBeforeExit = sp._timerLinkedToRec = false;
+    updateSpeakingTimerDom();
+  }
+
+  function startSpeakingClock(cardArg, opts) {
+    const o = opts || {}, sp = trainerState.speaking, card = cardArg || sp._activeCardRef;
+    if (card) sp._activeCardRef = card;
+    if (typeof o.isExam === 'boolean') sp._isExamContext = o.isExam;
+    const bid = o.badgeId || (sp._isExamContext ? 'exam-sp-phase-badge' : 'sp-phase-pill');
+    if (sp.timerHandle) { clearInterval(sp.timerHandle); sp.timerHandle = null; }
+    if (o.linkedToRec) sp._timerLinkedToRec = true;
+    if (sp.timerMode === 'up') { if (o.resetFresh) sp.timerElapsed = 0; } else if (o.resetFresh || sp.timerLeft <= 0) { sp.timerLeft = sp.timerPreset; sp.timerOvertime = 0; }
+    sp.timerRunning = true; updateSpeakingTimerDom(card);
+    sp.timerHandle = setInterval(() => {
+      if (sp.timerMode === 'up') { sp.timerElapsed = (Number(sp.timerElapsed) || 0) + 1; updateSpeakingTimerDom(card); return; }
+      sp.timerLeft = Math.max(0, (Number(sp.timerLeft) || 0) - 1); updateSpeakingTimerDom(card);
+      if (sp.timerLeft > 0) return;
+      if (sp.autoChain && sp.phase === 'prep' && detectSpeakingPart(card) === 'P2') {
+        const ss = Number(sp.speakSecTarget) || 120, q = sel => spScope().querySelector(sel);
+        sp.phase = 'speak'; sp.timerPreset = sp.timerLeft = ss; sp.timerOvertime = 0; playExamChime('switch');
+        const pb = q('#' + bid), pS = q('#sp-p2-steps [data-sp-phase="prep"]'), sS = q('#sp-p2-steps [data-sp-phase="speak"]'), prB = q('#btn-sp-prep-start'), rcB = q('#btn-rec-start, #exam-rec-start');
+        if (pb && !pb.dataset.hasSlot) pb.textContent = getSpeakingPhaseBadgeText(sp, card);
+        if (pS) { pS.classList.remove('is-active'); pS.classList.add('is-done'); pS.textContent = '✓ 1:00 速记准备'; }
+        if (sS) sS.classList.add('is-active');
+        if (prB) prB.style.display = 'none';
+        if (rcB) { rcB.classList.add('btn-primary'); rcB.textContent = '🎙️ 录音并计时'; }
+        updateSpeakingTimerDom(card); showToast(`🔔 1m准备完毕！转入 ${formatTimer(ss)} 独白`);
+      } else {
+        stopSpeakingClock(); playExamChime('done');
+        showToast(sp.isRecording ? '⏱️ 参考时长已到！可自然收尾后停止' : `⏱️ ${getSpeakingPhaseBadgeText(sp, card)} 计时结束！`);
+      }
+    }, 1000);
+  }
+
   function renderSpeakingTimerBoxHtml(card, sp, opts) {
-    const o = opts || {}, pct = Math.max(0, Math.round((sp.timerLeft / Math.max(1, sp.timerPreset)) * 100)), pAttr = o.presetAttr || 'data-timer-preset';
-    return `<div class="timer-box"><div class="sp-between"><div class="mini-label" style="margin:0;">${o.title || 'Part 自适应计时'}</div><span class="pack-tier-tag t-T1" id="${o.badgeId || 'sp-phase-pill'}">${escapeHtml(getSpeakingPhaseBadgeText(sp, card))}</span></div><div class="speed-group" style="width:100%;"><button type="button" class="speed-btn ${!sp.autoChain && sp.timerPreset === 30 ? 'active' : ''}" ${pAttr}="30" style="flex:1;">30s P1</button><button type="button" class="speed-btn ${sp.autoChain ? 'active' : ''}" ${pAttr}="chain" style="flex:1.2;">1:00→2:00</button><button type="button" class="speed-btn ${!sp.autoChain && sp.timerPreset === 120 ? 'active' : ''}" ${pAttr}="120" style="flex:1;">2m 独白</button><button type="button" class="speed-btn ${!sp.autoChain && sp.timerPreset === 55 ? 'active' : ''}" ${pAttr}="55" style="flex:1;">55s P3</button></div><div class="sp-row" style="gap:10px;flex-wrap:nowrap;"><div class="timer-display ${sp.timerLeft <= 10 && sp.timerLeft > 0 ? 'is-warn' : ''}" id="speak-timer-display" style="padding:2px 0;font-size:28px;min-width:86px;">${formatTimer(sp.timerLeft)}</div><div style="flex:1;display:flex;flex-direction:column;gap:6px;"><div class="progress-track"><div class="progress-fill" id="speak-timer-fill" style="width:${pct}%"></div></div><div class="sp-row"><button type="button" class="btn btn-primary btn-sm" id="btn-timer-toggle">${sp.timerRunning ? '暂停计时' : '开始计时'}</button><button type="button" class="btn btn-sm" id="btn-timer-reset">重置</button></div></div></div></div>`;
+    const o = opts || {}, spec = getSpeakingTimerSpec(card), part = spec.part, pAttr = o.presetAttr || 'data-timer-preset';
+    if (part !== 'P2' && sp.autoChain) { sp.autoChain = false; sp.phase = 'speak'; sp.timerPreset = sp.timerLeft = spec.presetSec; sp.timerOvertime = 0; }
+    else if (part === 'P2' && sp.timerMode !== 'up' && !sp.autoChain && sp.timerPreset < 60) { sp.timerPreset = sp.timerLeft = spec.speakSec; sp.timerOvertime = 0; }
+    sp._activeCardRef = card; sp._isExamContext = Boolean(o.isExam);
+    const v = getSpeakingPaceView(card, sp, { isExam: o.isExam }), qs = parseSpeakingQuestions(card);
+    const pTag = part === 'P2' ? 'Part 2' : `Part ${part.slice(1)}${qs.length > 1 ? ` Q${(Number(sp.qIdx) || 0) + 1}` : ''}`;
+    const hd = o.isExam ? `⏱️ 考场节奏 · ${pTag}` : (v.shMeta ? `🗣️ 跟读节奏 · ${pTag}` : `⏱️ ${pTag} ${part === 'P2' ? '考场节奏' : '作答节奏'}`);
+    const prs = getSpeakingTimerPresets(card, { examStrict: o.examStrict }).map(pr => `<button type="button" class="sp-pace-pill ${(pr.id === 'up' ? v.isUp : (pr.id === 'chain' ? (!v.isUp && sp.autoChain) : (!v.isUp && !sp.autoChain && sp.timerPreset === Number(pr.id)))) ? 'active' : ''}" ${pAttr}="${pr.id}" title="${escapeHtml(pr.title)}">${escapeHtml(pr.label)}</button>`).join('');
+    const p2 = (part === 'P2' && !v.isUp && (sp.autoChain || v.isPrep || !v.shMeta)) ? `<div class="sp-p2-steps" id="sp-p2-steps"><button type="button" class="sp-p2-step ${v.isPrep ? 'is-active' : (sp.autoChain ? 'is-done' : '')}" data-sp-phase="prep">${!v.isPrep && sp.autoChain ? '✓ ' : '① '}1:00 速记准备</button><span class="sp-p2-arr">→</span><button type="button" class="sp-p2-step ${!v.isPrep ? 'is-active' : ''}" data-sp-phase="speak">② ${formatTimer(Number(sp.speakSecTarget) || spec.speakSec)} 独白作答</button></div>` : '';
+    const zn = `<div class="sp-pace-zone" id="sp-pace-zone" style="left:${v.zoneLeft}%;width:${v.zoneWidth}%${v.zoneWidth > 0 ? '' : ';display:none'}"></div>`;
+    const tLbl = sp.isRecording ? '● 同步计时' : (sp.timerRunning ? '⏸ 暂停' : (v.elapsed > 0 ? '▶ 继续' : '▶ 仅计时')), dis = sp.isRecording ? ' disabled' : '';
+    return `<div class="timer-box sp-pace-box"><div class="sp-pace-head"><div class="sp-pace-title-wrap"><strong class="sp-pace-title">${hd}</strong><span class="sp-slot-tag" id="${o.badgeId || 'sp-phase-pill'}"${o.slotKey ? ' data-has-slot="1"' : ''}>${escapeHtml(o.slotKey || getSpeakingPhaseBadgeText(sp, card))}</span></div><div class="sp-pace-pills">${prs}</div></div>${p2}<div class="sp-pace-main"><div class="sp-pace-clock ${v.tone}" id="speak-timer-display">${v.displayText}</div><div class="sp-pace-mid"><div class="sp-pace-track">${zn}<div class="sp-pace-fill ${v.tone}" id="speak-timer-fill" style="width:${v.pct}%"></div></div><div class="sp-pace-status ${v.tone}" id="sp-timer-status">${escapeHtml(v.statusText)}</div></div><div class="sp-pace-ctrl"><button type="button" class="btn btn-sm sp-pace-btn ${sp.timerRunning || sp.isRecording ? 'is-running' : ''}" id="btn-timer-toggle"${v.isPrep ? ' style="display:none"' : ''}${dis}>${tLbl}</button><button type="button" class="btn btn-sm sp-pace-reset" id="btn-timer-reset" title="重置"${dis}>↺</button></div></div></div>`;
   }
 
   function bindSpeakingTimerControls(root, card, opts) {
-    const o = opts || {}, sp = trainerState.speaking, pAttr = o.presetAttr || 'data-timer-preset', badgeId = o.badgeId || 'sp-phase-pill';
-    root.querySelectorAll(`[${pAttr}]`).forEach(btn => {
-      btn.addEventListener('click', () => {
-        if (sp.timerHandle) { clearInterval(sp.timerHandle); sp.timerHandle = null; }
-        sp.timerRunning = false;
-        const val = btn.getAttribute(pAttr);
-        if (val === 'chain') {
-          sp.autoChain = true; sp.phase = 'prep'; sp.timerPreset = 60; sp.timerLeft = 60;
-          sp.speakSecTarget = Number(card.timeLimitSec) > 60 ? Number(card.timeLimitSec) : 120;
-        } else {
-          sp.autoChain = false; sp.phase = 'speak'; sp.timerPreset = Number(val) || 120; sp.timerLeft = sp.timerPreset;
-        }
-        if (o.onRefresh) o.onRefresh();
-      });
-    });
-    const tBtn = root.querySelector('#btn-timer-toggle');
-    if (tBtn) tBtn.addEventListener('click', () => {
-      if (sp.timerRunning) {
-        clearInterval(sp.timerHandle); sp.timerHandle = null; sp.timerRunning = false; sp._wasTimerRunningBeforeExit = false;
-        tBtn.textContent = '继续计时';
-      } else {
-        if (sp.timerLeft <= 0) sp.timerLeft = sp.timerPreset;
-        sp.timerRunning = true; tBtn.textContent = '暂停计时';
-        sp.timerHandle = setInterval(() => {
-          sp.timerLeft = Math.max(0, sp.timerLeft - 1);
-          updateSpeakingTimerDom();
-          if (sp.timerLeft <= 0) {
-            if (sp.autoChain && sp.phase === 'prep') {
-              const ss = Number(sp.speakSecTarget) || 120;
-              sp.phase = 'speak'; sp.timerPreset = ss; sp.timerLeft = ss; playExamChime('switch');
-              const pb = root.querySelector('#' + badgeId); if (pb) pb.textContent = getSpeakingPhaseBadgeText(sp, card);
-              updateSpeakingTimerDom(); showToast(`🔔 1 分钟准备完毕！自动进入 ${formatTimer(ss)} 独白`);
-            } else {
-              clearInterval(sp.timerHandle); sp.timerHandle = null; sp.timerRunning = false; playExamChime('done');
-              const tb = root.querySelector('#btn-timer-toggle'); if (tb) tb.textContent = '开始计时';
-              showToast(`⏱️ ${getSpeakingPhaseBadgeText(sp, card)} 倒计时结束！`);
-            }
-          }
-        }, 1000);
-      }
-    });
-    const rBtn = root.querySelector('#btn-timer-reset');
-    if (rBtn) rBtn.addEventListener('click', () => {
-      if (sp.timerHandle) { clearInterval(sp.timerHandle); sp.timerHandle = null; }
-      sp.timerRunning = false; sp._wasTimerRunningBeforeExit = false;
-      if (sp.autoChain) { sp.phase = 'prep'; sp.timerPreset = 60; sp.timerLeft = 60; } else sp.timerLeft = sp.timerPreset;
-      updateSpeakingTimerDom();
-      const pb = root.querySelector('#' + badgeId); if (pb) pb.textContent = getSpeakingPhaseBadgeText(sp, card);
-      const tb = root.querySelector('#btn-timer-toggle'); if (tb) tb.textContent = '开始计时';
+    const o = opts || {}, sp = trainerState.speaking, pAttr = o.presetAttr || 'data-timer-preset', bid = o.badgeId || 'sp-phase-pill', spec = getSpeakingTimerSpec(card);
+    sp._activeCardRef = card; sp._isExamContext = Boolean(o.isExam);
+    const busy = () => { if (!sp.isRecording) return false; showToast('录音中，请先停止'); return true; };
+    const setM = (c, ph, m, pr, lf) => { sp.autoChain = c; sp.phase = ph; sp.timerMode = m; sp.timerPreset = pr; sp.timerLeft = lf; sp.timerElapsed = 0; sp.timerOvertime = 0; if (c) sp.speakSecTarget = spec.speakSec; };
+    root.querySelectorAll(`[${pAttr}]`).forEach(b => b.addEventListener('click', () => {
+      if (busy()) return; stopSpeakingClock();
+      const v = b.getAttribute(pAttr);
+      if (v === 'up') setM(false, 'speak', 'up', sp.timerPreset, 0);
+      else if (v === 'chain') setM(true, 'prep', 'down', 60, 60);
+      else { const s = Number(v) || spec.speakSec; setM(false, 'speak', 'down', s, s); }
+      if (o.onRefresh) o.onRefresh();
+    }));
+    root.querySelectorAll('[data-sp-phase]').forEach(b => b.addEventListener('click', () => {
+      if (busy()) return; stopSpeakingClock();
+      if (b.getAttribute('data-sp-phase') === 'prep') setM(true, 'prep', 'down', 60, 60);
+      else { const ss = Number(sp.speakSecTarget) || spec.speakSec; setM(sp.autoChain, 'speak', 'down', ss, ss); }
+      if (o.onRefresh) o.onRefresh();
+    }));
+    const tog = fp => {
+      if (busy()) return;
+      if (sp.timerRunning) { stopSpeakingClock(); return; }
+      startSpeakingClock(card, { badgeId: bid, isExam: Boolean(o.isExam) });
+      if (fp && o.prepInputId) { const el = document.getElementById(o.prepInputId); if (el && typeof focusNoScroll === 'function') focusNoScroll(el); }
+    };
+    const on = (sel, fn) => { const el = root.querySelector(sel); if (el) el.addEventListener('click', fn); };
+    on('#btn-timer-toggle', () => tog(false));
+    on('#btn-sp-prep-start', () => tog(true));
+    on('#btn-timer-reset', () => {
+      if (busy()) return; stopSpeakingClock();
+      sp.timerOvertime = 0;
+      if (sp.timerMode === 'up') sp.timerElapsed = 0;
+      else if (sp.autoChain && detectSpeakingPart(card) === 'P2') setM(true, 'prep', 'down', 60, 60);
+      else sp.timerLeft = sp.timerPreset;
+      if (o.onRefresh) o.onRefresh(); else updateSpeakingTimerDom(card);
     });
   }
 
   function renderSpeakingRecorderBoxHtml(card, sp, slotKey, opts) {
-    const o = opts || {};
-    const trVal = (sp.transcripts && sp.transcripts[slotKey]) || '';
-    const hasSR = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-    const startBtn = supportsMic
-      ? (!sp.isRecording
-        ? `<button type="button" class="btn btn-primary btn-sm" id="${o.startId || 'btn-rec-start'}">🎙️ 开始录音</button>`
-        : `<button type="button" class="btn btn-sm" id="${o.stopId || 'btn-rec-stop'}" style="border-color:var(--clay);background:var(--clay-bg);color:var(--clay);"><span class="rec-live-dot"></span>停止 (${formatTimer(sp.recSeconds)})</button>`)
-      : '<span style="font-size:11.5px;color:var(--ink-faint);">无麦克风</span>';
-    const recBtns = sp.recAudioUrl ? `<button type="button" class="btn btn-sm" id="${o.wavId || 'btn-rec-wav'}">⬇ 导出 .wav</button><button type="button" class="btn btn-sm" id="${o.clearId || 'btn-rec-clear'}">重录</button>` : '';
-    const extraBtns = o.showTools !== false
-      ? `<button type="button" class="btn btn-sm" id="${o.copyId || 'btn-sp-copy-prompt'}">📋 复制评审包</button>${o.topicBtnHtml || ''}<button type="button" class="btn btn-accent-soft btn-sm" data-open-sf-modal="${escapeHtml(card.id)}">📥 导入评语</button>`
-      : '';
-    const trHtml = o.showTranscript !== false
-      ? `<div class="sp-transcript-wrap"><textarea class="prep-scratchpad sp-transcript-ta" id="${o.transcriptId || 'sp-transcript-input'}" placeholder="${hasSR ? '录音时自动尝试转写，或用 Win+H / 键盘补录英文回答，自动点亮词块并体检...' : '可用 Win+H 语音输入或输入英文回答，自动点亮词块并体检...'}">${escapeHtml(trVal)}</textarea><div class="sp-between" style="margin-top:4px;"><span class="sp-faint">${hasSR ? '🎤 自动转写 / Win+H' : '⌨️ Win+H 或手动输入'}</span><button type="button" class="btn btn-sm" id="${o.checkId || 'btn-sp-run-check'}">🩺 生成本地体检</button></div></div>`
-      : '';
-    return `<div class="recorder-box"><div class="recorder-head"><strong style="font-size:13px;">🎙️ ${o.title || '录音 &amp; 转写'}（${escapeHtml(slotKey)}）</strong><span class="rec-privacy-tag">🔒 本地 · 16kHz WAV</span></div><div class="sp-row">${startBtn}${recBtns}${extraBtns}</div>${sp.isRecording ? '<div class="sp-level-track"><div class="sp-level-bar" id="sp-live-level-bar" style="width:8%"></div></div>' : ''}${sp.recError ? `<div class="rec-fallback">${escapeHtml(sp.recError)}</div>` : ''}${sp.recAudioUrl ? `<audio id="speak-rec-audio" controls src="${escapeHtml(sp.recAudioUrl)}"></audio>` : (o.emptyHint ? `<div class="sp-faint">${o.emptyHint}</div>` : '')}${trHtml}</div>`;
+    const o = opts || {}, p2p = detectSpeakingPart(card) === 'P2' && sp.phase === 'prep' && sp.timerMode !== 'up';
+    const tr = (sp.transcripts && sp.transcripts[slotKey]) || '', hasSR = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    const pBtn = (!sp.isRecording && p2p) ? `<button type="button" class="btn btn-primary btn-sm" id="btn-sp-prep-start">${sp.timerRunning ? '⏸ 暂停速记' : (getSpeakingTimerElapsedSec(sp) > 0 ? '▶ 继续速记' : '⏱️ 开始 1m 速记')}</button>` : '';
+    const sBtn = supportsMic ? (!sp.isRecording ? `<button type="button" class="btn ${p2p ? '' : 'btn-primary'} btn-sm" id="${o.startId || 'btn-rec-start'}">${p2p ? '🎙️ 跳过准备 · 开录' : '🎙️ 录音并计时'}</button>` : `<button type="button" class="btn btn-sm sp-rec-stop-btn" id="${o.stopId || 'btn-rec-stop'}"><span class="rec-live-dot"></span>停止录音 (${formatTimer(sp.recSeconds)})</button>`) : '<span class="sp-faint">无麦克风</span>';
+    const rBtns = sp.recAudioUrl ? `<button type="button" class="btn btn-sm" id="${o.wavId || 'btn-rec-wav'}">⬇ .wav</button><button type="button" class="btn btn-sm" id="${o.clearId || 'btn-rec-clear'}">重录</button>` : '';
+    const xBtns = o.showTools !== false ? `<button type="button" class="btn btn-sm" id="${o.copyId || 'btn-sp-copy-prompt'}">📋 评审包</button>${o.topicBtnHtml || ''}<button type="button" class="btn btn-accent-soft btn-sm" data-open-sf-modal="${escapeHtml(card.id)}">📥 导入评语</button>` : '';
+    const trHtml = o.showTranscript !== false ? `<div class="sp-transcript-wrap"><textarea class="prep-scratchpad sp-transcript-ta" id="${o.transcriptId || 'sp-transcript-input'}" placeholder="${hasSR ? '录音时自动转写，或用 Win+H / 键盘补录英文回答，自动点亮词块并体检...' : '可用 Win+H 或输入英文回答，自动点亮词块并体检...'}">${escapeHtml(tr)}</textarea><div class="sp-between" style="margin-top:4px;"><span class="sp-faint">${hasSR ? '🎤 自动转写 / Win+H' : '⌨️ Win+H / 手动'} · 🔒 本地 16kHz WAV</span><div class="sp-row"><button type="button" class="btn btn-sm" id="${o.checkId || 'btn-sp-run-check'}">🩺 本地体检</button>${o.extraFootHtml || ''}</div></div></div>` : '';
+    const em = (!sp.recAudioUrl && o.emptyHint) ? `<div class="sp-faint">${o.emptyHint}${o.showTranscript === false ? ' · 🔒 本地 16kHz WAV' : ''}</div>` : '';
+    return `<div class="recorder-box is-unified"><div class="sp-row">${pBtn}${sBtn}${rBtns}${xBtns}</div>${sp.isRecording ? '<div class="sp-level-track"><div class="sp-level-bar" id="sp-live-level-bar" style="width:8%"></div></div>' : ''}${sp.recError ? `<div class="rec-fallback">${escapeHtml(sp.recError)}</div>` : ''}${sp.recAudioUrl ? `<audio id="speak-rec-audio" controls src="${escapeHtml(sp.recAudioUrl)}"></audio>` : em}${trHtml}</div>`;
   }
 
   function renderSpeakingSelfRatingBoxHtml(sp, opts) {
@@ -667,13 +902,13 @@
         if (sp.recTimerHandle) { clearInterval(sp.recTimerHandle); sp.recTimerHandle = null; }
         const acStats = finalizeSpeakingAcousticStats(sp, sp.recSeconds);
         stopSpeakingTelemetry(sp);
+        if (sp._timerLinkedToRec) stopSpeakingClock();
         if (sp.mediaStream) { try { sp.mediaStream.getTracks().forEach(t => t.stop()); } catch (e) {} sp.mediaStream = null; }
         sp.isRecording = false;
         const isCurrentSession = sp._recSessionSeq === myRecSeq;
         if (sp.recChunks.length) {
           const blob = new Blob(sp.recChunks, { type: mr.mimeType || 'audio/webm' });
           if (typeof saveTopicAudio === 'function') saveTopicAudio(slotKey, blob, sp.recSeconds);
-          else if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb) speakingAudioDb.saveLatest(slotKey, blob, sp.recSeconds);
           if (!sp.acousticBySlot) sp.acousticBySlot = {};
           if (!sp.recordedSlots) sp.recordedSlots = {};
           if (!sp.localDiagBySlot) sp.localDiagBySlot = {};
@@ -681,9 +916,11 @@
           sp.recordedSlots[slotKey] = { durationSec: sp.recSeconds, hasAudio: true };
           const trTxt = (sp.transcripts && sp.transcripts[slotKey]) || '';
           if (o.onTranscriptLive) o.onTranscriptLive(trTxt);
+          const refSc = o.referenceScript || (sp.practiceMode === 'shadow' ? getActiveShadowScript(card, sp) : null);
           sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({
             card, part, transcript: trTxt, durationSec: sp.recSeconds, acousticStats: acStats,
-            targetPhrases: o.targetPhrases || sp.activePhrases || card.idioms || []
+            targetPhrases: o.targetPhrases || sp.activePhrases || card.idioms || [],
+            referenceScript: refSc
           });
           if (isCurrentSession) {
             if (sp.recAudioUrl) URL.revokeObjectURL(sp.recAudioUrl);
@@ -702,10 +939,22 @@
         if (isCurrentSession && (!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
       };
       mr.start();
+      const wasRunningSpeak = Boolean(sp.timerRunning && !(part === 'P2' && sp.phase === 'prep'));
+      if (part === 'P2' && sp.phase === 'prep' && sp.timerMode !== 'up') {
+        sp.phase = 'speak';
+        sp.timerPreset = Number(sp.speakSecTarget) || getSpeakingTimerSpec(card).speakSec;
+        sp.timerLeft = sp.timerPreset;
+      }
+      startSpeakingClock(card, { badgeId: o.badgeId, isExam: Boolean(o.isExam), linkedToRec: true, resetFresh: !wasRunningSpeak });
+      const baseEl = getSpeakingTimerElapsedSec(sp);
       sp.recTimerHandle = setInterval(() => {
         sp.recSeconds += 1;
         const sb = o.stopBtnId ? document.getElementById(o.stopBtnId) : null;
-        if (sb) sb.innerHTML = `<span class="rec-live-dot"></span>停止 (${formatTimer(sp.recSeconds)})`;
+        if (sb) sb.innerHTML = `<span class="rec-live-dot"></span>停止录音 (${formatTimer(sp.recSeconds)})`;
+        if (sp.timerMode === 'down' && !sp.timerRunning && (Number(sp.timerLeft) || 0) <= 0) {
+          const ov = Math.max(0, baseEl + sp.recSeconds - (Number(sp.timerPreset) || 0));
+          if (ov !== sp.timerOvertime) { sp.timerOvertime = ov; updateSpeakingTimerDom(card); }
+        }
       }, 1000);
       if (o.onRefresh) o.onRefresh();
     } catch (err) {
@@ -731,13 +980,15 @@
     const effScope = scope === 'auto' ? (Object.keys(qaMap).length > 1 ? 'topic' : 'single') : (scope || 'single');
     const dur = (sp.recordedSlots && sp.recordedSlots[slotKey] && sp.recordedSlots[slotKey].durationSec)
       || sp.recSeconds
-      || Math.max(0, sp.timerPreset - sp.timerLeft);
+      || getSpeakingTimerElapsedSec(sp);
+    const refSc = sp.practiceMode === 'shadow' ? getActiveShadowScript(card, sp) : null;
     const promptStr = buildSpeakingGradingPrompt(card, sp.prepNotes[card.id] || '', Array.from(sp.usedPhrases), {
       part, activeQuestion: activeQ, allQuestions: questions, qIdx: sp.qIdx, scope: effScope,
       questionAttempts: qaMap, durationSec: dur,
       acousticStats: (sp.acousticBySlot && sp.acousticBySlot[slotKey]) || null,
       transcript: (sp.transcripts && sp.transcripts[slotKey]) || '',
-      localDiag: (sp.localDiagBySlot && sp.localDiagBySlot[slotKey]) || null
+      localDiag: (sp.localDiagBySlot && sp.localDiagBySlot[slotKey]) || null,
+      referenceScript: refSc
     });
     copyTextToClipboard(promptStr, effScope === 'topic' ? `已复制整题 ${questions.length} 问完整评审包！` : '已复制口语评审包！附带导出的 .wav 发给 Antigravity 即可直接听音批改');
   }
@@ -759,7 +1010,7 @@
     });
     const actualDur = (sp.recordedSlots && sp.recordedSlots[slotKey] && sp.recordedSlots[slotKey].durationSec)
       || sp.recSeconds
-      || Math.max(0, sp.timerPreset - sp.timerLeft);
+      || getSpeakingTimerElapsedSec(sp);
     const activeTr = (sp.transcripts && sp.transcripts[slotKey]) || '';
     let activeDiag = (sp.localDiagBySlot && sp.localDiagBySlot[slotKey]) || null;
     if (!activeDiag && (activeTr.trim() || actualDur > 0)) {
@@ -802,9 +1053,14 @@
     const o = opts || {}, part = o.part || detectSpeakingPart(card);
     const allQs = Array.isArray(o.allQuestions) && o.allQuestions.length ? o.allQuestions : parseSpeakingQuestions(card);
     const lines = [
-      '你是 IELTS Speaking Band 9.0 考官，请结合附带的 16kHz `.wav` 录音与下方记录，按官方四维（FC/LR/GRA/PR）精准打分、诊断并给出自然口语升格版。',
+      o.referenceScript
+        ? '你是 IELTS Speaking 发音与流利度考官（Band 9.0），请直接听取附带的 16kHz `.wav` 录音，逐词对照下方「跟读目标例句」，重点诊断发音准确性（元音/辅音/尾音）、连读弱读、重音与意群停顿、语调自然度，给出最关键的 2–3 条具体纠音动作与口语评级。'
+        : '你是 IELTS Speaking Band 9.0 考官，请结合附带的 16kHz `.wav` 录音与下方记录，按官方四维（FC/LR/GRA/PR）精准打分、诊断并给出自然口语升格版。',
       '', `【口语题号】：${card.id} (${card.part || part})`
     ];
+    if (o.referenceScript && o.referenceScript.text) {
+      lines.push(`【跟读目标例句（${o.referenceScript.label} · ${o.referenceScript.band || '7.0–7.5'}）】：\n${o.referenceScript.text}`);
+    }
     if (o.scope === 'topic' && allQs.length > 1) {
       lines.push(`【整题问答（${part} · ${allQs.length} 题）】：`);
       allQs.forEach((q, i) => {
@@ -825,6 +1081,10 @@
     if (part === 'P2' && prepText && prepText.trim()) lines.push('【1分钟关键词】：\n' + prepText.trim());
     if (usedPhrasesArr && usedPhrasesArr.length) lines.push('【调用词块】：' + usedPhrasesArr.join(', '));
     if (o.localDiag) {
+      if (o.localDiag.shadowAlign) {
+        const sa = o.localDiag.shadowAlign;
+        lines.push(`【本地识别对照】：清晰度 ${sa.accuracyPct}%（${sa.matched}/${sa.total}词）${sa.missedWords.length ? `；疑似漏/偏词：${sa.missedWords.slice(0, 8).join(', ')}` : ''}`);
+      }
       const fl = [...(o.localDiag.cliches || []).map(c => `书面腔:${c}`), ...(o.localDiag.chinglishFlags || []).map(f => `中式:${f.match}`)];
       if (fl.length) lines.push('【本地体检线索】：' + fl.join(' ; '));
     }
@@ -1256,7 +1516,7 @@
       examState.timerTotal = spec.presetSec;
       examState.timerSeconds = spec.presetSec;
       if (!(sp.sessionAwardedPhrases instanceof Set)) sp.sessionAwardedPhrases = new Set();
-      applySpeakingCardDefaults(firstCard);
+      applySpeakingCardDefaults(firstCard, { isExam: true });
       if (typeof drawSpeakingPhrases === 'function') drawSpeakingPhrases(data, firstCard);
       preloadSpeakingTopicAudio(getSpeakingAudioSlotKey(firstCard, 0));
     }
@@ -1351,6 +1611,7 @@
       if (!window.confirm(msg)) return false;
     }
     cleanupSpeakingResources();
+    if (examState.module === 'speaking') trainerState.speaking.activeCardId = null;
     if (typeof stopAllAudio === 'function') stopAllAudio();
     stopExamTimer();
     hideHighlightPopover();
@@ -2361,7 +2622,6 @@
       if (sp.qIdx >= questions.length) sp.qIdx = 0;
       const slotKey = getSpeakingAudioSlotKey(card, sp.qIdx);
       const isReview = examState.mode === 'review';
-      const transcriptVal = (sp.transcripts && sp.transcripts[slotKey]) || '';
       const localDiag = (sp.localDiagBySlot && sp.localDiagBySlot[slotKey]) || null;
       const refHintHtml = isReview ? renderSpeakingRefHintCard(card.id, data, false) : '';
       const stageBarHtml = examState.tasks.length > 1 ? `
@@ -2404,13 +2664,15 @@
               ${postExamReviewDrawerHtml}
             </div>
             <div class="sp-col-right">
-              ${renderSpeakingTimerBoxHtml(card, sp, { title: '考场计时（Web Audio 提示音）', badgeId: 'exam-sp-phase-badge', presetAttr: 'data-sp-preset' })}
-              ${renderSpeakingRecorderBoxHtml(card, sp, slotKey, {
-                title: '考场录音', startId: 'exam-rec-start', stopId: 'exam-rec-stop', wavId: 'exam-rec-wav',
-                clearId: 'exam-rec-clear', copyId: 'exam-sp-copy-prompt', transcriptId: 'exam-sp-transcript',
-                checkId: 'exam-sp-run-check', showTools: isReview, showTranscript: isReview,
-                emptyHint: isReview ? '' : '每题位独立保存最新录音，开录瞬间自动静音考官读题。'
-              })}
+              <div class="sp-console">
+                ${renderSpeakingTimerBoxHtml(card, sp, { badgeId: 'exam-sp-phase-badge', presetAttr: 'data-sp-preset', isExam: true, examStrict: true, slotKey })}
+                ${renderSpeakingRecorderBoxHtml(card, sp, slotKey, {
+                  startId: 'exam-rec-start', stopId: 'exam-rec-stop', wavId: 'exam-rec-wav',
+                  clearId: 'exam-rec-clear', copyId: 'exam-sp-copy-prompt', transcriptId: 'exam-sp-transcript',
+                  checkId: 'exam-sp-run-check', showTools: isReview, showTranscript: isReview,
+                  emptyHint: isReview ? '' : '每题位独立保存最新录音，开录自动静音读题并同步计时'
+                })}
+              </div>
               ${isReview ? renderLocalPrecheckCardHtml(localDiag, card.id) : ''}
               ${isReview ? renderSpeakingSelfRatingBoxHtml(sp, { overallId: 'exam-sp-overall-val', saveBtnId: 'exam-sp-save-run', rateAttr: 'data-sp-rate' }) : ''}
             </div>
@@ -2526,7 +2788,7 @@
       examState.taskIdx = nextIdx;
       if (examState.visitedTaskIndices instanceof Set) examState.visitedTaskIndices.add(nextIdx);
       const nextCard = examState.tasks[nextIdx];
-      applySpeakingCardDefaults(nextCard);
+      applySpeakingCardDefaults(nextCard, { isExam: true });
       preloadSpeakingTopicAudio(getSpeakingAudioSlotKey(nextCard, 0));
       renderExamShell(getMergedData());
     };
@@ -2945,8 +3207,7 @@
 
       const b = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('click', fn); };
       b('exam-sp-tts', () => (typeof speakText === 'function' ? speakText(activeQ, { rate: 1.0 }) : speakEnglish(activeQ, 1.0)));
-      root.querySelectorAll('[data-speak]').forEach(el => el.addEventListener('click', e => { e.stopPropagation(); const w = el.dataset.speak || ''; if (w) (typeof speakWord === 'function' ? speakWord(w, { rate: 1.0 }) : speakEnglish(w, 1.0)); }));
-      root.querySelectorAll('[data-speak-text]').forEach(el => el.addEventListener('click', () => { const t = el.dataset.speakText || ''; if (t) (typeof speakText === 'function' ? speakText(t, { rate: 1.0 }) : speakEnglish(t, 1.0)); }));
+      if (typeof bindTrainerSpeakBtns === 'function') bindTrainerSpeakBtns(root);
       b('exam-sp-peek', () => { sp.qTextRevealed = !sp.qTextRevealed; renderExamShell(getMergedData()); });
       root.querySelectorAll('[data-exam-sp-q]').forEach(btn => btn.addEventListener('click', () => {
         const qi = Number(btn.dataset.examSpQ) || 0;
@@ -2954,7 +3215,7 @@
         cleanupSpeakingResources({ keepUsedPhrases: true });
         if (typeof stopAllAudio === 'function') stopAllAudio();
         sp.qIdx = qi;
-        applySpeakingCardDefaults(card, { keepQuestion: true, keepBlind: true });
+        applySpeakingCardDefaults(card, { keepQuestion: true, keepBlind: true, isExam: true });
         preloadSpeakingTopicAudio(getSpeakingAudioSlotKey(card, qi));
         renderExamShell(getMergedData());
       }));
@@ -2963,14 +3224,14 @@
       const trEl = document.getElementById('exam-sp-transcript');
       if (trEl) trEl.addEventListener('input', () => { if (!sp.transcripts) sp.transcripts = {}; sp.transcripts[slotKey] = trEl.value; });
       b('exam-sp-run-check', () => {
-        const dur = (sp.recordedSlots && sp.recordedSlots[slotKey] && sp.recordedSlots[slotKey].durationSec) || sp.recSeconds || Math.max(0, sp.timerPreset - sp.timerLeft);
+        const dur = (sp.recordedSlots && sp.recordedSlots[slotKey] && sp.recordedSlots[slotKey].durationSec) || sp.recSeconds || getSpeakingTimerElapsedSec(sp);
         if (!sp.localDiagBySlot) sp.localDiagBySlot = {};
         sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({ card, part, transcript: (sp.transcripts && sp.transcripts[slotKey]) || '', durationSec: dur, acousticStats: (sp.acousticBySlot && sp.acousticBySlot[slotKey]) || null, targetPhrases: card.idioms || sp.activePhrases || [] });
         if (!sp.isRecording) renderExamShell(getMergedData());
         showToast(sp.isRecording ? '录音进行中，停止后将显示本地体检结果' : '🩺 本地初步体检已更新！');
       });
-      bindSpeakingTimerControls(root, card, { presetAttr: 'data-sp-preset', badgeId: 'exam-sp-phase-badge', onRefresh: () => renderExamShell(getMergedData()) });
-      b('exam-rec-start', () => startSpeakingRecordingSession(card, slotKey, { stopBtnId: 'exam-rec-stop', transcriptId: 'exam-sp-transcript', targetPhrases: card.idioms || sp.activePhrases || [], isStillActive: () => examState.active && examState.module === 'speaking', onRefresh: () => renderExamShell(getMergedData()) }));
+      bindSpeakingTimerControls(root, card, { presetAttr: 'data-sp-preset', badgeId: 'exam-sp-phase-badge', isExam: true, prepInputId: 'exam-sp-prep', onRefresh: () => renderExamShell(getMergedData()) });
+      b('exam-rec-start', () => startSpeakingRecordingSession(card, slotKey, { badgeId: 'exam-sp-phase-badge', isExam: true, stopBtnId: 'exam-rec-stop', transcriptId: 'exam-sp-transcript', targetPhrases: card.idioms || sp.activePhrases || [], isStillActive: () => examState.active && examState.module === 'speaking', onRefresh: () => renderExamShell(getMergedData()) }));
       b('exam-rec-stop', () => { if (sp.mediaRecorder && sp.mediaRecorder.state !== 'inactive') { try { sp.mediaRecorder.stop(); } catch (e) {} } });
       b('exam-rec-wav', () => triggerSpeakingAudioExport(slotKey));
       b('exam-rec-clear', () => clearSpeakingRecordingSlot(slotKey, () => renderExamShell(getMergedData())));
