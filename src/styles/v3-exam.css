@@ -3575,6 +3575,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   background: var(--accent);
   transition: width 0.1s linear, background-color 0.2s ease;
 }
+.dt-fill.is-blocked { background: var(--ochre); opacity: 0.72; }
 .dt-fill.is-warn { background: var(--ochre); }
 .dt-fill.is-urgent { background: var(--clay); }
 .dt-fill.is-over { background: var(--clay); width: 100% !important; opacity: 0.88; }
@@ -3600,6 +3601,20 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   background: var(--subtle);
   color: var(--ink-muted);
   border-color: var(--line);
+}
+.dt-pill.is-blocked {
+  background: var(--ochre-bg);
+  color: var(--ochre);
+  border-color: var(--ochre-border);
+}
+.kind-pill.is-fuzzy-retry {
+  background: var(--ochre-bg);
+  color: var(--ochre);
+  border: 1px solid var(--ochre-border);
+  font-weight: 700;
+}
+#btn-listen-play.is-needs-audio {
+  box-shadow: 0 0 0 3px var(--ochre-bg), 0 0 0 5px var(--ochre-border);
 }
 .dt-pill.is-warn {
   background: var(--ochre-bg);

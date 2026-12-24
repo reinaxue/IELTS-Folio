@@ -129,6 +129,52 @@ def test_sync_state_ui_memory_deep_merge() -> None:
     print("  [PASS] sync_state uiMemory srsTodayTrack & trainerTimerMode deep-merge")
 
 
+def test_sync_state_speaking_note_memory_roundtrip() -> None:
+    existing = {
+        "S-STARTER-P1": {
+            "updatedAt": "2026-12-24T01:00:00Z",
+            "bestScore": 7.0,
+            "lastAttempt": {
+                "ts": "2026-12-24T01:00:00Z",
+                "transcript": "I am a morning person.",
+                "localDiag": {"wpm": 135, "matchedChunks": ["a morning person"]},
+                "questionAttempts": {"Q1": {"durationSec": 31, "transcript": "I am a morning person."}},
+            },
+            "examinerFeedback": {
+                "updatedAt": "2026-12-24T01:00:00Z",
+                "overall": 7.0,
+                "summary": "Good fluency",
+                "upgradedAnswer": "I'm definitely more of a morning person.",
+            },
+        }
+    }
+    incoming = {
+        "S-STARTER-P1": {
+            "updatedAt": "2026-12-24T02:00:00Z",
+            "bestScore": 7.5,
+            "lastAttempt": {
+                "ts": "2026-12-24T02:00:00Z",
+                "transcript": "I enjoy my evening walk.",
+                "localDiag": {"wpm": 142, "matchedChunks": ["unwind after a long day"]},
+                "questionAttempts": {"Q2": {"durationSec": 34, "transcript": "I enjoy my evening walk."}},
+            },
+            "examinerFeedback": {
+                "updatedAt": "2026-12-24T02:00:00Z",
+                "overall": 7.5,
+                "summary": "Natural phrasing",
+            },
+        }
+    }
+    merged = sync_mod._merge_note_memory(existing, incoming, inc_is_newer=True)
+    entry = merged["S-STARTER-P1"]
+    assert entry["bestScore"] == 7.5
+    assert entry["lastAttempt"]["transcript"] == "I enjoy my evening walk."
+    assert entry["lastAttempt"]["localDiag"]["wpm"] == 142
+    assert set(entry["lastAttempt"]["questionAttempts"].keys()) == {"Q1", "Q2"}
+    assert entry["examinerFeedback"]["upgradedAnswer"] == "I'm definitely more of a morning person."
+    print("  [PASS] sync_state noteMemory speaking transcript/localDiag/questionAttempts & upgradedAnswer roundtrip")
+
+
 def test_hygiene_invariants() -> None:
     # 1. Zero 听写 in src/, prompts/, data/demo/
     for folder in (ROOT / "src", ROOT / "prompts", ROOT / "data" / "demo"):
@@ -161,6 +207,7 @@ def main() -> int:
     test_script_escape_and_sync_roundtrip()
     test_pack_v3_tuple_empty_f_roundtrip()
     test_sync_state_ui_memory_deep_merge()
+    test_sync_state_speaking_note_memory_roundtrip()
     test_hygiene_invariants()
     print("ALL PYTHON REGRESSION CHECKS PASSED.")
     return 0

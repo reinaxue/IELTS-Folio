@@ -1939,12 +1939,31 @@
 
   let activeUtterance = null;
   let speakSeq = 0;
+  let pendingSpeakTimer = null;
+  let speakWatchdogTimer = null;
+  let remoteTtsUnreachable = false;
+  let remoteTtsFallbackNotified = false;
+
+  function clearSpeakTimers() {
+    if (pendingSpeakTimer) { clearTimeout(pendingSpeakTimer); pendingSpeakTimer = null; }
+    if (speakWatchdogTimer) { clearTimeout(speakWatchdogTimer); speakWatchdogTimer = null; }
+  }
+
+  function isSpeechSynthBusy() {
+    if (!supportsTTS || !window.speechSynthesis) return false;
+    try {
+      return Boolean(window.speechSynthesis.speaking || window.speechSynthesis.pending || window.speechSynthesis.paused);
+    } catch (e) {
+      return false;
+    }
+  }
 
   function stopAllAudio() {
     speakSeq += 1;
+    clearSpeakTimers();
     activeUtterance = null;
     stopLocalClipAudio();
-    if (supportsTTS) {
+    if (supportsTTS && isSpeechSynthBusy()) {
       try { window.speechSynthesis.cancel(); } catch (e) {}
     }
   }
@@ -2064,31 +2083,40 @@
     }
   }
 
-  function pickBestVoiceForAccent(accentCode) {
+  function pickBestVoiceForAccent(accentCode, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
     const reqAccent = accentCode || currentTtsAccent;
     const accNorm = normalizeLangCode(reqAccent);
     const voices = getAvailableEnglishVoices();
     if (!voices.length) return null;
+    const preferLocal = Boolean(o.localOnly || remoteTtsUnreachable || (typeof navigator !== 'undefined' && navigator.onLine === false));
 
     // Respect explicitly user-pinned voice (including voices from "其他英语音色") when using current accent
     if (currentTtsVoiceURI && normalizeLangCode(reqAccent) === normalizeLangCode(currentTtsAccent)) {
       const pinned = voices.find(v => v.voiceURI === currentTtsVoiceURI);
-      if (pinned) return pinned;
+      if (pinned && (!o.localOnly || pinned.localService)) return pinned;
     }
 
     // 1. Local offline voice matching exact accent (e.g. en-GB / en-US / en-AU)
     const exactLocal = voices.find(v => v.localService && normalizeLangCode(v.lang).startsWith(accNorm));
     if (exactLocal) return exactLocal;
 
-    // 2. Online/remote voice matching exact accent (prefer requested accent over wrong-accent local)
+    // 2. When offline, remote TTS previously failed, or localOnly requested, prefer ANY local English voice before remote
+    if (preferLocal) {
+      const anyLocalFirst = voices.find(v => v.localService);
+      if (anyLocalFirst) return anyLocalFirst;
+      if (o.localOnly) return null;
+    }
+
+    // 3. Online/remote voice matching exact accent (prefer requested accent over wrong-accent local when online)
     const exactAny = voices.find(v => normalizeLangCode(v.lang).startsWith(accNorm));
     if (exactAny) return exactAny;
 
-    // 3. Any local offline English voice
+    // 4. Any local offline English voice
     const anyLocal = voices.find(v => v.localService);
     if (anyLocal) return anyLocal;
 
-    // 4. Fallback to first English voice
+    // 5. Fallback to first English voice
     return voices[0] || null;
   }
 
@@ -2129,8 +2157,23 @@
     const rate = Number(o.rate) > 0 ? Number(o.rate) : 1.0;
 
     if (!cleanText && !o.noteId && !o.word) return { ok: false, source: 'none' };
+    const synthWasBusy = isSpeechSynthBusy();
     stopAllAudio();
     const mySeq = ++speakSeq;
+
+    const notifyStart = (info) => {
+      if (mySeq !== speakSeq) return;
+      if (typeof o.onStart === 'function') o.onStart(info || {});
+    };
+    const notifyEnd = (info) => {
+      if (mySeq !== speakSeq) return;
+      if (typeof o.onEnd === 'function') o.onEnd(info || {});
+    };
+    const notifyError = (info) => {
+      if (mySeq !== speakSeq) return;
+      if (typeof o.onError === 'function') o.onError(info || {});
+      else if (typeof o.onEnd === 'function') o.onEnd(info || {});
+    };
 
     // Layer 1: Local Mounted Audio Folder (MP3/WAV/M4A) — highest priority, 100% offline
     if (!o.forceTts) {
@@ -2143,7 +2186,7 @@
           localAudioStore.activeAudioEl = audio;
           localAudioStore.activeObjectUrl = url;
           let cleaned = false;
-          const cleanup = () => {
+          const finish = (isErr, reason) => {
             if (cleaned) return;
             cleaned = true;
             if (localAudioStore.activeAudioEl === audio) {
@@ -2151,56 +2194,158 @@
               localAudioStore.activeObjectUrl = null;
             }
             try { URL.revokeObjectURL(url); } catch (e) {}
-            if (mySeq === speakSeq && typeof o.onEnd === 'function') o.onEnd();
+            if (isErr) notifyError({ source: 'local', reason: reason || 'error' });
+            else notifyEnd({ source: 'local', ok: true });
           };
-          audio.addEventListener('ended', cleanup, { once: true });
-          audio.addEventListener('error', cleanup, { once: true });
+          audio.addEventListener('playing', () => notifyStart({ source: 'local', fileName: localFile.name }), { once: true });
+          audio.addEventListener('ended', () => finish(false), { once: true });
+          audio.addEventListener('error', () => finish(true, 'audio-error'), { once: true });
           const p = audio.play();
-          if (p && typeof p.catch === 'function') p.catch(cleanup);
+          if (p && typeof p.catch === 'function') {
+            p.catch(err => finish(true, (err && err.name) || 'play-blocked'));
+          }
           return { ok: true, source: 'local', fileName: localFile.name };
         } catch (e) {}
       }
     }
 
-    // Layer 2: Browser Offline Web Speech TTS (prioritizing localService === true)
+    // Layer 2: Browser Offline Web Speech TTS (prioritizing localService === true + Chrome cancel-race & silent-remote recovery)
     if (!supportsTTS || !cleanText) {
       if (!supportsTTS) showToast('当前浏览器不支持语音合成，可点右上角「🇬🇧 英 ▾ → 🔊 语音体检」挂载本地音频');
       return { ok: false, source: 'none' };
     }
-    try {
-      const u = new SpeechSynthesisUtterance(cleanText);
-      u.lang = accent;
-      u.rate = rate;
-      const voice = pickBestVoiceForAccent(accent);
-      if (voice) {
-        const isPinned = Boolean(currentTtsVoiceURI && voice.voiceURI === currentTtsVoiceURI);
-        const matchesAccent = normalizeLangCode(voice.lang).startsWith(normalizeLangCode(accent));
-        if (isPinned || matchesAccent) {
-          u.voice = voice;
-          if (voice.lang) u.lang = voice.lang;
-        } else {
-          // Do not overwrite u.lang when fallback voice differs from requested accent
-          u.voice = voice;
+
+    let firstVoice = null;
+    const dispatchTts = (attempt, forceLocalOnly, delayMs) => {
+      if (mySeq !== speakSeq) return { ok: false, source: 'canceled' };
+      clearSpeakTimers();
+      try {
+        const u = new SpeechSynthesisUtterance(cleanText);
+        u.lang = accent;
+        u.rate = rate;
+        const voice = attempt >= 1 && forceLocalOnly
+          ? pickBestVoiceForAccent(accent, { localOnly: true })
+          : pickBestVoiceForAccent(accent, { localOnly: forceLocalOnly });
+        if (attempt === 0) firstVoice = voice;
+        const isRemote = Boolean(voice && !voice.localService);
+
+        if (voice && !(attempt >= 1 && !voice.localService)) {
+          const isPinned = Boolean(currentTtsVoiceURI && voice.voiceURI === currentTtsVoiceURI);
+          const matchesAccent = normalizeLangCode(voice.lang).startsWith(normalizeLangCode(accent));
+          if (isPinned || matchesAccent) {
+            u.voice = voice;
+            if (voice.lang) u.lang = voice.lang;
+          } else {
+            u.voice = voice;
+          }
         }
+
+        activeUtterance = u;
+        let started = false;
+        let settled = false;
+
+        const retryOrFail = (reason) => {
+          if (settled || mySeq !== speakSeq) return;
+          clearSpeakTimers();
+          // If browser explicitly blocked autoplay (no user gesture), do not spin retries — report immediately
+          if (reason === 'not-allowed') {
+            settled = true;
+            if (activeUtterance === u) activeUtterance = null;
+            notifyError({ source: 'tts', reason });
+            return;
+          }
+          if (attempt === 0) {
+            settled = true;
+            if (isRemote) {
+              remoteTtsUnreachable = true;
+              const localFallback = pickBestVoiceForAccent(accent, { localOnly: true });
+              if (localFallback) {
+                if (!remoteTtsFallbackNotified) {
+                  remoteTtsFallbackNotified = true;
+                  showToast(`在线语音无响应，已自动切至本机离线语音（${localFallback.name}）`);
+                }
+              } else {
+                if (!remoteTtsFallbackNotified) {
+                  remoteTtsFallbackNotified = true;
+                  showToast('在线英语语音无响应，且系统未装离线英语语音包：可点右上角「语音体检」配置，计时已暂停');
+                }
+                if (activeUtterance === u) activeUtterance = null;
+                try { if (isSpeechSynthBusy()) window.speechSynthesis.cancel(); } catch (e) {}
+                notifyError({ source: 'tts', reason: reason || 'remote-unreachable' });
+                return;
+              }
+            }
+            try { window.speechSynthesis.cancel(); } catch (e) {}
+            dispatchTts(1, true, 65);
+            return;
+          }
+          settled = true;
+          if (activeUtterance === u) activeUtterance = null;
+          try { if (isSpeechSynthBusy()) window.speechSynthesis.cancel(); } catch (e) {}
+          notifyError({ source: 'tts', reason: reason || 'error' });
+        };
+
+        u.onstart = () => {
+          if (mySeq !== speakSeq) return;
+          started = true;
+          clearSpeakTimers();
+          notifyStart({ source: 'tts', voiceName: voice ? voice.name : '', localService: Boolean(voice && voice.localService) });
+        };
+        u.onend = () => {
+          if (settled || mySeq !== speakSeq) return;
+          settled = true;
+          clearSpeakTimers();
+          if (activeUtterance === u) activeUtterance = null;
+          notifyEnd({ source: 'tts', ok: true, started });
+        };
+        u.onerror = (ev) => {
+          if (mySeq !== speakSeq) return;
+          const errCode = (ev && ev.error) ? String(ev.error) : 'error';
+          if (errCode === 'canceled' || errCode === 'interrupted') {
+            if (mySeq !== speakSeq) return;
+          }
+          retryOrFail(errCode);
+        };
+
+        const doSpeak = () => {
+          if (settled || mySeq !== speakSeq) return;
+          try {
+            if (window.speechSynthesis.paused) window.speechSynthesis.resume();
+            window.speechSynthesis.speak(u);
+          } catch (e) {
+            retryOrFail('speak-throw');
+            return;
+          }
+          // Watchdog: recover from Chrome cancel()+speak() drop or unreachable remote voice
+          const watchMs = isRemote ? 1800 : (attempt === 0 ? 1200 : 1400);
+          speakWatchdogTimer = setTimeout(() => {
+            speakWatchdogTimer = null;
+            if (started || settled || mySeq !== speakSeq) return;
+            try { if (window.speechSynthesis.paused) window.speechSynthesis.resume(); } catch (e) {}
+            retryOrFail(isRemote ? 'remote-silent-timeout' : 'silent-timeout');
+          }, watchMs);
+        };
+
+        if (delayMs > 0) {
+          pendingSpeakTimer = setTimeout(() => {
+            pendingSpeakTimer = null;
+            doSpeak();
+          }, delayMs);
+        } else {
+          doSpeak();
+        }
+        return { ok: true, source: 'tts', voiceName: voice ? voice.name : '', localService: Boolean(voice && voice.localService) };
+      } catch (e) {
+        activeUtterance = null;
+        notifyError({ source: 'tts', reason: 'exception' });
+        return { ok: false, source: 'error' };
       }
-      activeUtterance = u;
-      let ended = false;
-      const handleDone = () => {
-        if (ended) return;
-        ended = true;
-        if (activeUtterance === u) activeUtterance = null;
-        if (mySeq !== speakSeq) return;
-        if (typeof o.onEnd === 'function') o.onEnd();
-      };
-      u.onend = handleDone;
-      u.onerror = handleDone;
-      window.speechSynthesis.speak(u);
-      return { ok: true, source: 'tts', voiceName: voice ? voice.name : '', localService: Boolean(voice && voice.localService) };
-    } catch (e) {
-      activeUtterance = null;
-      if (mySeq === speakSeq && typeof o.onEnd === 'function') o.onEnd();
-      return { ok: false, source: 'error' };
-    }
+    };
+
+    const res = dispatchTts(0, false, synthWasBusy ? 40 : 0);
+    return res && res.ok
+      ? { ok: true, source: 'tts', voiceName: (firstVoice && firstVoice.name) || res.voiceName || '', localService: Boolean(firstVoice && firstVoice.localService) }
+      : res;
   }
 
   function speakWord(word, opts) {
@@ -2432,17 +2577,29 @@
     },
     speaking: {
       cardIdx: 0,
+      activeCardId: null,
+      qIdx: 0,
       includeStarters: false,
       packId: null,
+      phraseSource: 'topic',
       activePhrases: [],
       usedPhrases: new Set(),
       showPhraseCn: true,
-      blindListen: false,
+      blindListen: true,
+      qTextRevealed: false,
+      hintsOpen: false,
+      studyTab: 'models',
+      studyDrawerOpen: false,
       prepNotes: {},
-      autoChain: true,
-      phase: 'prep',
-      timerPreset: 60,
-      timerLeft: 60,
+      transcripts: {},
+      acousticBySlot: {},
+      localDiagBySlot: {},
+      recordedSlots: {},
+      autoChain: false,
+      phase: 'speak',
+      timerPreset: 30,
+      timerLeft: 30,
+      speakSecTarget: 120,
       timerRunning: false,
       timerHandle: null,
       isRecording: false,
@@ -2452,9 +2609,15 @@
       mediaStream: null,
       recChunks: [],
       recAudioUrl: null,
+      recAudioBlob: null,
       recAudioExt: 'webm',
       recAudioTopicId: null,
       recError: '',
+      asrEnabled: true,
+      _speechRec: null,
+      _audioCtx: null,
+      _analyserTimer: null,
+      _acousticLive: null,
       _recSessionSeq: 0,
       _preloadSeq: 0,
       _wasTimerRunningBeforeExit: false,
@@ -2464,6 +2627,7 @@
 
   function getAudioExtFromMime(mimeType) {
     const m = String(mimeType || '').toLowerCase();
+    if (/wav/.test(m)) return 'wav';
     if (/mp4|m4a|aac/.test(m)) return 'mp4';
     return 'webm';
   }
@@ -2494,10 +2658,36 @@
     lastSubmittedResult: null
   };
 
-  function cleanupSpeakingResources() {
+  function stopSpeakingTelemetry(sp) {
+    const s = sp || trainerState.speaking;
+    if (!s) return;
+    if (s._analyserTimer) {
+      clearInterval(s._analyserTimer);
+      s._analyserTimer = null;
+    }
+    if (s._audioCtx) {
+      try { s._audioCtx.close(); } catch (e) {}
+      s._audioCtx = null;
+    }
+    if (s._speechRec) {
+      try {
+        s._speechRec.onresult = null;
+        s._speechRec.onerror = null;
+        s._speechRec.onend = null;
+        s._speechRec.stop();
+      } catch (e) {}
+      s._speechRec = null;
+    }
+  }
+
+  function cleanupSpeakingResources(opts) {
     const sp = trainerState.speaking;
+    const keepUsed = Boolean(opts && opts.keepUsedPhrases);
     sp._recSessionSeq = (sp._recSessionSeq || 0) + 1;
+    sp._preloadSeq = (sp._preloadSeq || 0) + 1;
+    sp._preloadedSlotKey = null;
     sp._wasTimerRunningBeforeExit = false;
+    stopSpeakingTelemetry(sp);
     if (sp.timerHandle) {
       clearInterval(sp.timerHandle);
       sp.timerHandle = null;
@@ -2520,15 +2710,18 @@
     }
     sp.isRecording = false;
     sp.recSeconds = 0;
-    if (sp.usedPhrases && typeof sp.usedPhrases.clear === 'function') {
-      sp.usedPhrases.clear();
-    } else {
-      sp.usedPhrases = new Set();
+    if (!keepUsed) {
+      if (sp.usedPhrases && typeof sp.usedPhrases.clear === 'function') {
+        sp.usedPhrases.clear();
+      } else {
+        sp.usedPhrases = new Set();
+      }
     }
     if (sp.recAudioUrl) {
       try { URL.revokeObjectURL(sp.recAudioUrl); } catch (e) {}
       sp.recAudioUrl = null;
     }
+    sp.recAudioBlob = null;
     sp.recAudioTopicId = null;
     const recAudioEl = document.getElementById('speak-rec-audio');
     if (recAudioEl) {

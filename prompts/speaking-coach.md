@@ -14,7 +14,7 @@
 
 - **（a）必填核心字段**：`笔记:title,prompt,speakingCard.versions[].text；评语:summary+fc/lr/gra/pr`
 - **（b）自动补全机械字段**（可省略或占位，入库自动顺延）：`id(S-xxx)`、`module`、`date`、`tags`
-- **（c）可选与考场字段**：`speakingCard.{part,timeLimitSec,cuePoints[],idioms[],pronunciationTips[]}`、`examinerFeedback`、`attempt`、`diagnosis[]`、`knowledge[]`
+- **（c）可选与考场字段**：`speakingCard.{part,timeLimitSec,cueCardTitle,questions[],cuePoints[],idioms[],pronunciationTips[]}`、`examinerFeedback.{overall,fc,lr,gra,pr,summary,strengths[],improvements[],upgradedAnswer}`、`attempt`、`diagnosis[]`、`knowledge[]`
 - **（d）开放扩展字段**：支持 followUpQuestions 等安全扩展字段，展示于「AI 扩展字段」抽屉。
 - **（e）回答风格约束**：仅输出 1 个 UTF-8 JSON 代码块（```json ... ```），双引号，零寒暄/注释/尾逗号/外部网址。
 
@@ -39,8 +39,9 @@
 
 【口语规则】
 1. 100% 自然口语：禁用 Furthermore/Moreover/every coin has two sides 等书面腔；自然用缩略(I'm/I'd)与口语标记。
-2. versions[].text 与 idioms[] 纯文本；cuePoints[]/versions[].note/pronunciationTips[] 支持富文本。
-3. 第三方评语 Schema(examinerFeedback)：可内嵌 note，也可单独输出纯 JSON 对象直接粘贴至口语考场导入弹窗。
+2. Part 1/3 建议填 speakingCard.questions[] 结构化单题数组（支持全真盲听步进）；Part 2 填 cueCardTitle + 4 条 cuePoints。
+3. versions[].text、idioms[] 与 examinerFeedback.upgradedAnswer 纯文本；cuePoints[]/versions[].note/pronunciationTips[] 支持富文本。
+4. 第三方评语 Schema(examinerFeedback)：可内嵌 note，也可单独输出纯 JSON 对象直接粘贴至口语考场导入弹窗。
 
 ### 富文本与纯文本字段边界
 - 富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于:writingVersions[].note、diagnosis[].text、extensions[].val、speakingCard.{cuePoints[],versions[].note,pronunciationTips[]}、listeningCard.dictationItems[].{phoneticTip,trap}、readingAnatomy.{relations[].detail,logicSummary,steps[].text}、knowledge[].{body,rows[][],items[]}（note.body 额外支持 ### 小标题与 - 列表）、packs[].items[].tip。其余英文范文/题干/原文/blanks/idioms/packs.w,m,f,src 为纯文本。
@@ -59,6 +60,7 @@
       "speakingCard": {
         "part": "Part 2 · Cue Card",
         "timeLimitSec": 120,
+        "cueCardTitle": "Describe a ...",
         "cuePoints": [
           "What",
           "When",
@@ -84,7 +86,7 @@
         ]
       },
       "examinerFeedback": {
-        "source": "AI Examiner",
+        "source": "Antigravity Examiner",
         "overall": 7.0,
         "fc": 7.0,
         "lr": 7.5,
@@ -96,7 +98,8 @@
         ],
         "improvements": [
           "建议"
-        ]
+        ],
+        "upgradedAnswer": "Natural Band 8.0+ upgraded spoken answer."
       }
     }
   ],

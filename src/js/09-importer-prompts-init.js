@@ -583,6 +583,7 @@
     const lines = raw.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const strengths = [];
     const improvements = [];
+    const upgradedLines = [];
     let summary = '';
     let bucket = 'summary';
     lines.forEach(line => {
@@ -594,6 +595,12 @@
         bucket = 'improvements';
         const rest = line.replace(/^(?:建议|改进|不足|提分|问题|improvements?|suggestions?|advice)\s*[:：]?\s*/i, '').trim();
         if (rest) improvements.push(sanitizeTerms(rest));
+      } else if (/^(?:升格版|高分改写|参考改写|地道改写|范答改写|upgraded\s*answer|improved\s*version|model\s*answer)\s*[:：]?/i.test(line)) {
+        bucket = 'upgraded';
+        const rest = line.replace(/^(?:升格版|高分改写|参考改写|地道改写|范答改写|upgraded\s*answer|improved\s*version|model\s*answer)\s*[:：]?\s*/i, '').trim();
+        if (rest) upgradedLines.push(sanitizeTerms(rest));
+      } else if (bucket === 'upgraded') {
+        upgradedLines.push(sanitizeTerms(line.replace(/^["“”']+/, '').replace(/["“”']+$/, '').trim()));
       } else if (/^[-*•\d]+[.)、]?\s+/.test(line)) {
         const clean = sanitizeTerms(line.replace(/^[-*•\d]+[.)、]?\s+/, '').trim());
         if (bucket === 'strengths') strengths.push(clean);
@@ -619,6 +626,8 @@
       modHint: isWriting ? 'writing' : 'speaking',
       updatedAt: getNowIso()
     };
+    const upgradedText = upgradedLines.filter(Boolean).join(' ').trim();
+    if (upgradedText) out.upgradedAnswer = upgradedText.slice(0, 2000);
     return mirrorExaminerScoresOnObj(out, scores, isWriting);
   }
 
@@ -3407,8 +3416,13 @@
       }
       if (e.code === 'Space') {
         e.preventDefault();
-        if (typeof speakWord === 'function') speakWord(cur.w, { rate: st.speed });
-        else speakEnglish(cur.w, st.speed);
+        if (!isRev && typeof playListeningWordWithTimer === 'function') {
+          playListeningWordWithTimer(cur, typeof getListeningItemKey === 'function' ? getListeningItemKey(st, cur) : '', { rate: st.speed, isManual: true });
+        } else if (typeof speakWord === 'function') {
+          speakWord(cur.w, { rate: st.speed });
+        } else {
+          speakEnglish(cur.w, st.speed);
+        }
       } else if ((e.key === 'Enter' || e.key === 'ArrowRight') && (isRev || st.checked)) {
         if (!isRev && Date.now() - (st._checkedAt || 0) < 260) return;
         e.preventDefault();
@@ -3460,27 +3474,10 @@
           if (['1', '2', '3'].includes(e.key)) {
             e.preventDefault();
             const lv = Number(e.key);
-            if (!st.history || typeof st.history !== 'object') st.history = {};
-            const alreadyRecorded = Boolean(st.history[st.idx]);
-            if (st.subMode === 'flash') {
-              if (!alreadyRecorded) {
-                if (typeof recordReadingRoundItem === 'function') recordReadingRoundItem(cur, lv >= 2);
-                if (typeof recordRoundTimingStats === 'function') recordRoundTimingStats(st, st.lastTiming);
-              }
-              st.history[st.idx] = { subMode: 'flash', flipped: true, ok: lv >= 2, timing: st.lastTiming };
-              st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
-              setSrsRating('reading', cur.w, cur.m, lv, !alreadyRecorded);
-              if (!alreadyRecorded) advanceReadingVocab(getMergedData());
-              else { showToast(`已微调为「${lv === 3 ? '秒认' : (lv === 2 ? '模糊' : '生疏')}」`); renderAll(); }
+            if (typeof applyReadingSrsChoice === 'function') {
+              applyReadingSrsChoice(lv, getMergedData());
             } else {
-              if (lv === 1) {
-                if (!Array.isArray(st.roundWrongItems)) st.roundWrongItems = [];
-                if (!st.roundWrongItems.some(it => String(it.w || '').toLowerCase() === String(cur.w || '').toLowerCase())) {
-                  st.roundWrongItems.push({ ...cur });
-                }
-              }
               setSrsRating('reading', cur.w, cur.m, lv, false);
-              showToast(`已微调为「${lv === 3 ? '秒认' : (lv === 2 ? '模糊' : '生疏')}」`);
               renderAll();
             }
           } else if (e.key === 'Enter' || e.key === 'ArrowRight') {
@@ -3534,9 +3531,13 @@
         } else if (['1', '2', '3'].includes(e.key)) {
           e.preventDefault();
           const lv = Number(e.key);
-          setSrsRating('writing', st.items[st.idx].w, st.items[st.idx].m, lv, false);
-          showToast(`已调整为「${lv === 3 ? '牢记进阶' : (lv === 2 ? '模糊' : '生疏')}」`);
-          renderAll();
+          if (typeof applyWritingSrsChoice === 'function') {
+            applyWritingSrsChoice(lv);
+          } else {
+            setSrsRating('writing', st.items[st.idx].w, st.items[st.idx].m, lv, false);
+            showToast(`已调整为「${lv === 3 ? '牢记进阶' : (lv === 2 ? '模糊' : '生疏')}」`);
+            renderAll();
+          }
         }
       }
     } else if (currentModule === 'speaking') {

@@ -1212,22 +1212,37 @@
         winner.bestScore = Math.max(bScore, lScore);
       }
 
-      // Keep ONLY latest 1 lastAttempt by timestamp
+      // Keep ONLY latest 1 lastAttempt by timestamp, losslessly preserving transcript/localDiag/questionAttempts
       if (bv.lastAttempt || lv.lastAttempt) {
         const bAttTs = bv.lastAttempt ? String(bv.lastAttempt.ts || entryTs(bv, bakedTs)) : '';
         const lAttTs = lv.lastAttempt ? String(lv.lastAttempt.ts || entryTs(lv, localTs)) : '';
-        winner.lastAttempt = (!bv.lastAttempt || (lv.lastAttempt && lAttTs >= bAttTs))
-          ? { ...lv.lastAttempt }
-          : { ...bv.lastAttempt };
+        const pickLocalAtt = !bv.lastAttempt || (lv.lastAttempt && lAttTs >= bAttTs);
+        const attWin = pickLocalAtt ? { ...lv.lastAttempt } : { ...bv.lastAttempt };
+        const attLose = pickLocalAtt ? bv.lastAttempt : lv.lastAttempt;
+        if (attLose && typeof attLose === 'object') {
+          if (!attWin.transcript && attLose.transcript) attWin.transcript = attLose.transcript;
+          if (!attWin.localDiag && attLose.localDiag) attWin.localDiag = { ...attLose.localDiag };
+          if (attLose.questionAttempts && typeof attLose.questionAttempts === 'object') {
+            attWin.questionAttempts = {
+              ...attLose.questionAttempts,
+              ...(attWin.questionAttempts && typeof attWin.questionAttempts === 'object' ? attWin.questionAttempts : {})
+            };
+          }
+        }
+        winner.lastAttempt = attWin;
       }
 
-      // Keep latest examinerFeedback by timestamp
+      // Keep latest examinerFeedback by timestamp (preserving upgradedAnswer)
       if (bv.examinerFeedback || lv.examinerFeedback) {
         const bFbTs = bv.examinerFeedback ? String(bv.examinerFeedback.updatedAt || entryTs(bv, bakedTs)) : '';
         const lFbTs = lv.examinerFeedback ? String(lv.examinerFeedback.updatedAt || entryTs(lv, localTs)) : '';
-        winner.examinerFeedback = (!bv.examinerFeedback || (lv.examinerFeedback && lFbTs >= bFbTs))
-          ? { ...lv.examinerFeedback }
-          : { ...bv.examinerFeedback };
+        const pickLocalFb = !bv.examinerFeedback || (lv.examinerFeedback && lFbTs >= bFbTs);
+        const fbWin = pickLocalFb ? { ...lv.examinerFeedback } : { ...bv.examinerFeedback };
+        const fbLose = pickLocalFb ? bv.examinerFeedback : lv.examinerFeedback;
+        if (!fbWin.upgradedAnswer && fbLose && fbLose.upgradedAnswer) {
+          fbWin.upgradedAnswer = fbLose.upgradedAnswer;
+        }
+        winner.examinerFeedback = fbWin;
       }
 
       // Authoritative Reading passage highlights by highlightsUpdatedAt || updatedAt (supports delete & clear to [])

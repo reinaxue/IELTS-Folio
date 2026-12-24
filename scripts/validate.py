@@ -110,6 +110,7 @@ def _validate_examiner_feedback(fb: Any, ctx: str, errors: list[str]) -> None:
     for list_key in ("strengths", "improvements"):
         if list_key in fb and fb[list_key] is not None:
             _check_str_list(fb[list_key], f"{ctx}.{list_key}", errors)
+    _check_optional_str(fb, "upgradedAnswer", ctx, errors)
 
 
 def _check_str_list(value: Any, ctx: str, errors: list[str], non_empty_items: bool = False) -> bool:
@@ -147,7 +148,10 @@ def _validate_speaking_card(card: Any, ctx: str, errors: list[str]) -> None:
         errors.append(f"{ctx}: must be an object")
         return
     _check_optional_str(card, "part", ctx, errors)
+    _check_optional_str(card, "cueCardTitle", ctx, errors)
     _check_optional_nonneg_int(card, "timeLimitSec", ctx, errors)
+    if "questions" in card and card["questions"] is not None:
+        _check_str_list(card["questions"], f"{ctx}.questions", errors)
     if "examinerFeedback" in card:
         _validate_examiner_feedback(card["examinerFeedback"], f"{ctx}.examinerFeedback", errors)
     if "cuePoints" in card:

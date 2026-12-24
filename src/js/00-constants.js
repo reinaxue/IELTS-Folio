@@ -351,82 +351,89 @@
     }
   ];
 
-  // Built-in Starter Speaking Cue Cards (Part 1 / Part 2 / Part 3)
+  // Built-in Starter Speaking Cue Cards: 9 Structured Cards (3 Full-Mock Sets × P1/P2/P3)
   const SPEAKING_STARTER_CARDS = [
-    {
-      id: 'S-STARTER-P1',
-      part: '内置起步卡 · Part 1 日常高频',
-      title: 'Work, Study & Daily Routine（日常与时间管理）',
-      prompt: '1) Do you prefer studying or working in the morning or at night?  2) What part of your daily routine do you enjoy most?  3) Would you like to change anything about your schedule?',
-      cuePoints: [
-        '先直接亮明倾向（I am definitely more of a morning person / night owl...）',
-        '补 1 个具体生活细节（画面感 > 抽象道理）',
-        '用 1 个自然口语词块收尾，控制在 35–45 秒'
-      ],
-      versions: [
-        {
-          tag: 'Band 8.0 自然范答（Q1 示例）',
-          text: "I'm definitely more of a morning person. My mind feels much sharper right after a quick coffee, so I try to knock out my most demanding tasks before noon. By late evening, my energy usually dips and I'd rather just unwind.",
-          note: '`knock out`（搞定）、`demanding tasks`、`energy dips`、`unwind` 均为极自然的高分口语词块。'
-        }
-      ],
-      idioms: [
-        { phrase: 'a morning person', meaning: '早起高效型的人' },
-        { phrase: 'knock out demanding tasks', meaning: '搞定最耗脑力的任务' },
-        { phrase: 'unwind after a long day', meaning: '在忙碌一天后放松下来' }
-      ],
-      pronunciationTips: ['使用自然缩略 `I\'m / I\'d rather`，在转折词 `so / by late evening` 处略作停顿。']
-    },
-    {
-      id: 'S-STARTER-P2',
-      part: '内置起步卡 · Part 2 个人独白',
-      title: 'Describe a skill you learned that took a lot of patience',
-      prompt: 'Describe a practical skill you learned that required a great deal of patience.',
-      cuePoints: [
-        'What the skill is and why you decided to learn it',
-        'How you went about learning it and what difficulties you faced',
-        'How long it took before you felt confident',
-        'And explain how learning this skill has benefited you'
-      ],
-      versions: [
-        {
-          tag: 'Band 8.0 自然叙事范答',
-          text: "If I had to pick one skill, it would be cooking decent home-made meals from scratch. I picked it up a couple of years ago when I first lived on my own and got tired of pricey takeaways. At first it was a really steep learning curve—I constantly misjudged the heat and ended up with soggy vegetables. That said, sticking with it taught me to slow down, and now prepping dinner actually helps me recharge my batteries after a hectic day.",
-          note: '`from scratch`、`picked it up`、`steep learning curve`、`recharge my batteries` 完美兼顾流利度与地道表达。'
-        }
-      ],
-      idioms: [
-        { phrase: 'from scratch', meaning: '从零开始' },
-        { phrase: 'a steep learning curve', meaning: '陡峭的学习曲线（上手不易）' },
-        { phrase: 'recharge my batteries', meaning: '恢复精力、给自己充电' }
-      ],
-      pronunciationTips: ['叙事过去经历时注意动词过去式尾音清晰，重读情感关键词 `constantly / actually`。']
-    },
-    {
-      id: 'S-STARTER-P3',
-      part: '内置起步卡 · Part 3 抽象思辨',
-      title: 'Technology, Patience & Modern Pace of Life',
-      prompt: '1) Do you think modern technology has made people less patient than in the past?  2) What kinds of skills still require long-term practice today?',
-      cuePoints: [
-        '先给有分寸的立场判断（By and large / To a large extent...）',
-        '拆解因果：即时满足（instant gratification）如何改变预期',
-        '用 `That said / On the flip side` 补充另一面，体现 Band 8.0 辩证思维'
-      ],
-      versions: [
-        {
-          tag: 'Band 8.0 辩证范答',
-          text: "By and large, I'd say yes. We've grown so used to instant gratification—same-day delivery, short-form videos, immediate replies—that waiting for anything feels frustrating. That said, technology is a bit of a double-edged sword: while it erodes patience for minor delays, it also gives self-motivated learners unprecedented access to tutorials and feedback, which can make mastering complex skills much more achievable.",
-          note: '开篇 `By and large`，中间举例具象化，再用 `That said` + `double-edged sword` 转折升华。'
-        }
-      ],
-      idioms: [
-        { phrase: 'instant gratification', meaning: '即时满足' },
-        { phrase: 'a double-edged sword', meaning: '双刃剑' },
-        { phrase: 'strike a healthy balance', meaning: '找到良性平衡点' }
-      ],
-      pronunciationTips: ['列举三项（same-day delivery ↗, short-form videos ↗, immediate replies ↘）时运用升升落语调。']
-    }
-  ];
+    [
+      'S-STARTER-P1', 1, 'Part 1 · Daily Routine', 30, 'Work, Study & Daily Routine',
+      ['Do you prefer studying or working in the morning or at night?', 'What part of your daily routine do you enjoy most?', 'Would you like to change anything about your daily schedule?'],
+      ['直接亮明倾向（morning person / night owl）', '补 1 个具体生活细节', '自然口语词块收尾，控制在 25–40s'],
+      ['Band 8.0 (Q1)', "I'm definitely more of a morning person. My head feels clearer after coffee, so I knock out demanding tasks before noon. By evening my energy dips and I'd rather unwind.", '`knock out`、`energy dips`、`unwind` 地道自然。'],
+      'a morning person:早起高效型的人|knock out demanding tasks:搞定烧脑任务|energy dips:精力下滑|unwind after a long day:忙碌后放松',
+      ['自然缩略 `I\'m / I\'d rather`，在 `so / by evening` 处略停顿。']
+    ],
+    [
+      'S-STARTER-P2', 1, 'Part 2 · Cue Card', 120, 'Describe a skill you learned that took a lot of patience',
+      'Describe a practical skill you learned that took a lot of patience.',
+      ['What the skill is and why you decided to learn it', 'How you learned it and what difficulties you faced', 'How long it took before you felt confident', 'And explain how learning this skill has benefited you'],
+      ['Band 8.0 叙事范答', "If I had to pick one skill, it would be cooking proper meals from scratch. I picked it up two years ago when I first lived alone and got fed up with pricey takeaways. At first it was a steep learning curve—I kept misjudging the heat. Still, sticking with it taught me to slow down, and cooking now helps me recharge my batteries.", '`from scratch`、`steep learning curve`、`recharge my batteries` 兼顾流利与地道。'],
+      'from scratch:从零开始|a steep learning curve:陡峭的学习曲线|stick with it:坚持下去|recharge my batteries:给自己充电',
+      ['过去经历注意 `-ed` 尾音清晰（learned / picked / misjudged），重读 `steep / actually`。']
+    ],
+    [
+      'S-STARTER-P3', 1, 'Part 3 · Patience & Tech', 55, 'Technology, Patience & Skill Mastery',
+      ['Do you think modern technology has made people less patient than in the past?', 'What kinds of skills still require long-term practice today?', 'Should schools spend more time teaching practical life skills?'],
+      ['先给分寸判断（By and large...）', '拆解因果：即时满足如何改变预期', '用 `That said` 补另一面体现辩证'],
+      ['Band 8.0 (Q1)', "By and large, yes. We've grown so used to instant gratification—same-day delivery, short clips, immediate replies—that waiting feels frustrating. That said, tech is a double-edged sword: it erodes patience for minor delays yet gives self-motivated learners instant access to tutorials.", '`By and large` + 三连举例 + `That said / double-edged sword`。'],
+      'instant gratification:即时满足|a double-edged sword:双刃剑|by and large:总体而言|strike a healthy balance:找到良性平衡',
+      ['三项列举（same-day delivery ↗, short clips ↗, immediate replies ↘）用升升落语调。']
+    ],
+    [
+      'S-STARTER-P1B', 2, 'Part 1 · Hometown', 30, 'Hometown & Local Neighbourhood',
+      ['What do you like most about the area where you live?', 'Has your hometown changed much over the past few years?', 'Is it easy to get around your city by public transport?'],
+      ['用具体感官词（walkable / riverside path）替代 nice/good', '对比过去现在用 `used to` + 现在完成时', '轻松聊天语调，25–40s'],
+      ['Band 8.0 (Q1)', "Honestly, the biggest draw is how walkable it is. A decent grocery store, a quiet riverside path, and a couple of cosy cafés are right on my doorstep, so I rarely sit in rush-hour traffic.", '`the biggest draw`、`walkable`、`right on my doorstep` 极有画面感。'],
+      'right on my doorstep:就在家门口|the biggest draw:最大吸引力|get around easily:出行方便|change beyond recognition:变化翻天覆地',
+      ['`walkable` 重音在首音节，`right on my doorstep` 连读 `right_on`。']
+    ],
+    [
+      'S-STARTER-P2B', 2, 'Part 2 · Cue Card', 120, 'Describe a quiet or memorable place where you unwind',
+      'Describe a quiet or memorable place in your city where you like to unwind.',
+      ['Where this place is and how you first discovered it', 'What it looks like and what atmosphere it has', 'What you usually do when you go there', 'And explain why this place means so much to you'],
+      ['Band 8.0 场景范答', "A spot that comes to mind is a tiny botanical garden tucked away off the beaten track near the old university district. I stumbled across it one rainy Sunday while escaping the hustle and bustle downtown. Whenever work gets hectic, I grab a book, wander its shaded paths, and lose track of time—it's a breath of fresh air.", '`tucked away`、`off the beaten track`、`hustle and bustle`、`breath of fresh air`。'],
+      'off the beaten track:小众清静的|the hustle and bustle:城市喧嚣忙碌|lose track of time:沉浸忘时|a breath of fresh air:耳目一新',
+      ['`tucked away` 连读 `tuck-taway`，重读对比词 `hectic` 与 `shaded`。']
+    ],
+    [
+      'S-STARTER-P3B', 2, 'Part 3 · Urban Living', 55, 'Urban Development & Public Spaces',
+      ['Why do so many people prefer living in big cities despite the high cost?', 'How important are public parks for people\'s mental well-being?', 'Should cities prioritize historic buildings or modern housing?'],
+      ['分类展开（young graduates vs. families）', '用 `come at the expense of` 表达代价', '用 `tricky trade-off` 替代模板套话'],
+      ['Band 8.0 (Q3)', "There's a tricky trade-off here. Fast-growing cities need affordable housing, yet tearing down historic areas comes at the expense of local identity. Personally, adaptive reuse—keeping the historic exterior while modernising the inside—is the smartest compromise.", '`tricky trade-off`、`comes at the expense of`、`adaptive reuse` 无模板味。'],
+      'a tricky trade-off:棘手的权衡取舍|come at the expense of:以牺牲……为代价|a sense of belonging:归属感|urban sprawl:城市无序扩张',
+      ['`trade-off` 重音在前，`at the expense of` 弱读虚词。']
+    ],
+    [
+      'S-STARTER-P1C', 3, 'Part 1 · Apps & Tech', 30, 'Apps, Smartphones & Daily Tech',
+      ['Which app on your phone do you use most often?', 'Do you think you spend too much time looking at screens?', 'Have you ever tried taking a break from social media?'],
+      ['说具体 App 类型与真实场景', '用自嘲细节（mindlessly scrolling）提自然度', '控制在 25–40s'],
+      ['Band 8.0 (Q2)', "To be completely honest, probably yes. Since work already keeps me glued to a laptop all day, I put my phone on silent after nine; otherwise I end up mindlessly scrolling until midnight.", '`glued to a laptop`、`put my phone on silent`、`mindlessly scrolling`。'],
+      'glued to a screen:眼睛黏在屏幕上|mindlessly scrolling:漫无目的地刷手机|a digital detox:数字排毒|make a world of difference:带来天壤之别',
+      ['`To be completely honest` 稍快作引子，主句重读 `glued` 和 `mindlessly`。']
+    ],
+    [
+      'S-STARTER-P2C', 3, 'Part 2 · Cue Card', 120, 'Describe a useful app or piece of tech you rely on',
+      'Describe a useful tool, app, or piece of technology you rely on regularly.',
+      ['What the tool or app is and how you started using it', 'What main features it has and how you use it day to day', 'Whether it has any drawbacks or limitations', 'And explain why you would find it hard to live without it'],
+      ['Band 8.0 体验范答', "One tool I genuinely rely on is a spaced-repetition flashcard app I picked up last year for English study. Before that, I scribbled new phrases in notebooks and promptly forgot them. It's a real game-changer because ten minutes on the subway actually pays off, even though skipping two days leaves a daunting backlog.", '`game-changer`、`pays off`、`daunting backlog` 故事线与精度兼备。'],
+      'a real game-changer:彻底改变局面的利器|pay off in the long run:长期来看终有回报|a daunting backlog:令人望而生畏的积压|on the go:在路上、随时随地',
+      ['长句按意群停顿，`game-changer` 与 `backlog` 首音节清晰重读。']
+    ],
+    [
+      'S-STARTER-P3C', 3, 'Part 3 · Digital Society', 55, 'AI, Learning & Future Skills',
+      ['How is artificial intelligence changing the way people learn new skills?', 'Do you worry that people are becoming overly dependent on digital tools?', 'What human skills will remain irreplaceable in the future?'],
+      ['对比切入（sparring partner vs. crutch）', '区分提效与放弃独立思考', '45–65s 收束有力'],
+      ['Band 8.0 (Q2)', "There's a real risk if we treat smart tools as a crutch rather than a sparring partner. When an app writes everything automatically, our own mental muscles quietly weaken. On the flip side, using it to spot blind spots helps learners progress far faster.", '`crutch` vs `sparring partner`、`spot blind spots`、`On the flip side`。'],
+      'use it as a crutch:当成拐杖过度依赖|spot blind spots:发现思维盲区|on the flip side:反过来看|think on your feet:临场快速反应',
+      ['对比结构 `crutch` vs `sparring partner` 用对比重音突出核心观点。']
+    ]
+  ].map(([id, mockSet, part, timeLimitSec, title, qOrCue, cuePoints, ver, idiomsStr, pronunciationTips]) => ({
+    id, mockSet, part, timeLimitSec, title,
+    prompt: Array.isArray(qOrCue) ? qOrCue.map((q, i) => `${i + 1}) ${q}`).join(' ') : qOrCue,
+    ...(Array.isArray(qOrCue) ? { questions: qOrCue } : { cueCardTitle: qOrCue }),
+    cuePoints,
+    versions: [{ tag: ver[0], text: ver[1], note: ver[2] }],
+    idioms: idiomsStr.split('|').map(s => { const [phrase, meaning] = s.split(':'); return { phrase, meaning }; }),
+    pronunciationTips
+  }));
 
   const SPEAKING_STARTER_CHUNKS = [
     { w: 'off the beaten track', m: '人迹罕至的、小众清静的' },

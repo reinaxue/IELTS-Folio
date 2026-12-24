@@ -772,7 +772,7 @@
     container.querySelectorAll('[data-sp-audio-slot]').forEach(slot => {
       const tid = slot.dataset.spAudioSlot;
       if (!tid) return;
-      loader(tid).then(rec => {
+      loader(tid).then(rec => (rec && rec.blob) ? rec : loader(`${tid}#Q1`)).then(rec => {
         if (!rec || !rec.blob || !slot.isConnected) return;
         const url = URL.createObjectURL(rec.blob);
         const ext = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(rec.blob.type) : 'webm';
@@ -2138,6 +2138,15 @@
       btn.addEventListener('click', e => {
         e.stopPropagation();
         openSpeakingFeedbackModal(btn.dataset.openSfModal, btn.dataset.sfMod || 'speaking');
+      });
+    });
+    container.querySelectorAll('[data-speak-text]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const txt = btn.dataset.speakText || '';
+        if (!txt) return;
+        if (typeof speakText === 'function') speakText(txt, { rate: 1.0 });
+        else speakEnglish(txt, 1.0);
       });
     });
 

@@ -332,9 +332,12 @@ def _merge_examiner_feedback_obj(cur_fb: Any, inc_fb: Any, inc_is_newer: bool) -
         return copy.deepcopy(inc_fb)
     cur_ts = _ts_str(cur_fb, "updatedAt", "ts")
     inc_ts = _ts_str(inc_fb, "updatedAt", "ts")
-    if cur_ts or inc_ts:
-        return copy.deepcopy(inc_fb) if inc_ts >= cur_ts else copy.deepcopy(cur_fb)
-    return copy.deepcopy(inc_fb) if inc_is_newer else copy.deepcopy(cur_fb)
+    pick_inc = (inc_ts >= cur_ts) if (cur_ts or inc_ts) else inc_is_newer
+    winner = copy.deepcopy(inc_fb) if pick_inc else copy.deepcopy(cur_fb)
+    loser = cur_fb if pick_inc else inc_fb
+    if not winner.get("upgradedAnswer") and loser.get("upgradedAnswer"):
+        winner["upgradedAnswer"] = loser["upgradedAnswer"]
+    return winner
 
 
 def _merge_note_memory(
@@ -431,9 +434,30 @@ def _merge_note_memory(
                 cur.get("examinerFeedback"), inc.get("examinerFeedback"), use_inc
             )
 
-        # Keep latest 1 lastAttempt (if winner doesn't have one, fall back to loser)
-        if winner.get("lastAttempt") is None and loser.get("lastAttempt") is not None:
-            winner["lastAttempt"] = copy.deepcopy(loser["lastAttempt"])
+        # Keep latest 1 lastAttempt by timestamp, losslessly preserving transcript/localDiag/questionAttempts
+        cur_att = cur.get("lastAttempt") if isinstance(cur.get("lastAttempt"), dict) else None
+        inc_att = inc.get("lastAttempt") if isinstance(inc.get("lastAttempt"), dict) else None
+        if cur_att or inc_att:
+            if not cur_att:
+                winner["lastAttempt"] = copy.deepcopy(inc_att)
+            elif not inc_att:
+                winner["lastAttempt"] = copy.deepcopy(cur_att)
+            else:
+                cur_att_ts = _ts_str(cur_att, "ts", "date") or cur_ts
+                inc_att_ts = _ts_str(inc_att, "ts", "date") or inc_ts
+                att_pick_inc = (inc_att_ts >= cur_att_ts) if (cur_att_ts or inc_att_ts) else use_inc
+                att_win = copy.deepcopy(inc_att if att_pick_inc else cur_att)
+                att_lose = cur_att if att_pick_inc else inc_att
+                if not att_win.get("transcript") and att_lose.get("transcript"):
+                    att_win["transcript"] = att_lose["transcript"]
+                if not att_win.get("localDiag") and att_lose.get("localDiag"):
+                    att_win["localDiag"] = copy.deepcopy(att_lose["localDiag"])
+                if isinstance(att_lose.get("questionAttempts"), dict):
+                    merged_qa = copy.deepcopy(att_lose["questionAttempts"])
+                    if isinstance(att_win.get("questionAttempts"), dict):
+                        merged_qa.update(copy.deepcopy(att_win["questionAttempts"]))
+                    att_win["questionAttempts"] = merged_qa
+                winner["lastAttempt"] = att_win
 
         merged[key] = winner
     return merged

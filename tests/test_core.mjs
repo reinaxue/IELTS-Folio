@@ -703,7 +703,19 @@ function loadV10Harness(opts = {}) {
       getWfUkUsMap: typeof getWfUkUsMap === 'function' ? getWfUkUsMap : null,
       getWordFamilyIndex: typeof getWordFamilyIndex === 'function' ? getWordFamilyIndex : null,
       getWordInflections: typeof getWordInflections === 'function' ? getWordInflections : null,
-      WORD_FAMILY_CLUSTERS: typeof WORD_FAMILY_CLUSTERS !== 'undefined' ? WORD_FAMILY_CLUSTERS : null
+      WORD_FAMILY_CLUSTERS: typeof WORD_FAMILY_CLUSTERS !== 'undefined' ? WORD_FAMILY_CLUSTERS : null,
+      SPEAKING_STARTER_CARDS: typeof SPEAKING_STARTER_CARDS !== 'undefined' ? SPEAKING_STARTER_CARDS : null,
+      detectSpeakingPart: typeof detectSpeakingPart === 'function' ? detectSpeakingPart : null,
+      parseSpeakingQuestions: typeof parseSpeakingQuestions === 'function' ? parseSpeakingQuestions : null,
+      getSpeakingTimerSpec: typeof getSpeakingTimerSpec === 'function' ? getSpeakingTimerSpec : null,
+      getSpeakingAudioSlotKey: typeof getSpeakingAudioSlotKey === 'function' ? getSpeakingAudioSlotKey : null,
+      encodePcm16ToWavBuffer: typeof encodePcm16ToWavBuffer === 'function' ? encodePcm16ToWavBuffer : null,
+      analyzeSpeakingLocalCheck: typeof analyzeSpeakingLocalCheck === 'function' ? analyzeSpeakingLocalCheck : null,
+      buildSpeakingGradingPrompt: typeof buildSpeakingGradingPrompt === 'function' ? buildSpeakingGradingPrompt : null,
+      renderExaminerFeedbackCard: typeof renderExaminerFeedbackCard === 'function' ? renderExaminerFeedbackCard : null,
+      parseExaminerFeedbackText: typeof parseExaminerFeedbackText === 'function' ? parseExaminerFeedbackText : null,
+      mergeNoteMemoryMaps: typeof mergeNoteMemoryMaps === 'function' ? mergeNoteMemoryMaps : null,
+      stripReadingTitleSpoiler: typeof stripReadingTitleSpoiler === 'function' ? stripReadingTitleSpoiler : null
     };
   })();`;
   vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v10.js' });
@@ -1097,6 +1109,283 @@ function loadV10Harness(opts = {}) {
   assert.equal(hRaw.api.getWordInflections('species', 'n. 物种', 'word').find(x => x.tag === '复数')?.form, 'species (单复同形)');
 
   console.log('  [PASS] V10(d) WORD_FAMILY_CLUSTERS raw/LCP lossless decode (1,197/4,391) + UK_US_EQUIV & VOCAB_IRREG_PL');
+}
+
+// 13. Speaking Studio V11: Part detection, multi-question splitting, Part-adaptive timers,
+//     WAV 16kHz RIFF encoding, local pre-check rule engine, upgradedAnswer & noteMemory merge
+{
+  const h = loadV10Harness({
+    files: [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '05-exam-shell.js',
+      '09-importer-prompts-init.js'
+    ]
+  });
+  const v = h.api;
+
+  // 13a. 9 structured starter cards (3 full-mock sets × P1/P2/P3)
+  assert.equal(v.SPEAKING_STARTER_CARDS.length, 9, 'Expected 9 built-in SPEAKING_STARTER_CARDS');
+  const pCounts = { P1: 0, P2: 0, P3: 0 };
+  v.SPEAKING_STARTER_CARDS.forEach(c => {
+    const p = v.detectSpeakingPart(c);
+    pCounts[p]++;
+    assert.ok(Array.isArray(c.idioms) && c.idioms.length >= 3, `${c.id} missing idioms`);
+    assert.ok(Array.isArray(c.versions) && c.versions.length >= 1, `${c.id} missing versions`);
+    assert.ok(Array.isArray(c.pronunciationTips) && c.pronunciationTips.length >= 1, `${c.id} missing pronunciationTips`);
+    if (p === 'P2') {
+      assert.ok(c.cueCardTitle && c.cuePoints.length === 4, `${c.id} P2 must have cueCardTitle + 4 cuePoints`);
+    } else {
+      assert.ok(Array.isArray(c.questions) && c.questions.length === 3, `${c.id} ${p} must have 3 structured questions`);
+    }
+  });
+  assert.deepEqual(pCounts, { P1: 3, P2: 3, P3: 3 }, 'Starter cards must be balanced 3 P1 / 3 P2 / 3 P3');
+
+  // 13b. Multi-question splitting (explicit questions[] + legacy numbered prompt fallback)
+  const legacyP1 = { id: 'S-LEG-1', part: 'Part 1 · Hobbies', prompt: '1) Do you read often? 2) What genres do you like? 3) Did you read as a child?' };
+  assert.equal(v.detectSpeakingPart(legacyP1), 'P1');
+  assert.deepEqual(Array.from(v.parseSpeakingQuestions(legacyP1)), [
+    'Do you read often?',
+    'What genres do you like?',
+    'Did you read as a child?'
+  ]);
+  assert.equal(v.getSpeakingAudioSlotKey(legacyP1, 0), 'S-LEG-1#Q1');
+  assert.equal(v.getSpeakingAudioSlotKey(legacyP1, 2), 'S-LEG-1#Q3');
+  const p2Card = v.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P2');
+  assert.equal(v.getSpeakingAudioSlotKey(p2Card, 0), 'S-STARTER-P2');
+
+  // 13c. Part-adaptive timer defaults & explicit timeLimitSec override
+  assert.equal(v.getSpeakingTimerSpec({ part: 'Part 1' }).presetSec, 30);
+  assert.equal(v.getSpeakingTimerSpec({ part: 'Part 1', timeLimitSec: 40 }).presetSec, 40);
+  assert.equal(v.getSpeakingTimerSpec({ part: 'Part 3' }).presetSec, 55);
+  assert.equal(v.getSpeakingTimerSpec({ part: 'Part 3', timeLimitSec: 70 }).presetSec, 70);
+  const p2Spec = v.getSpeakingTimerSpec({ part: 'Part 2', timeLimitSec: 150 });
+  assert.equal(p2Spec.autoChain, true);
+  assert.equal(p2Spec.presetSec, 60);
+  assert.equal(p2Spec.speakSec, 150);
+
+  // 13d. Pure-JS 16 kHz mono 16-bit PCM WAV header & sample encoding
+  const samples = new Float32Array([-1.0, 0.0, 0.5, 1.0]);
+  const wavBuf = v.encodePcm16ToWavBuffer(samples, 16000);
+  assert.equal(wavBuf.byteLength, 44 + 8);
+  const dv = new DataView(wavBuf);
+  const ascii = (off, n) => String.fromCharCode(...new Uint8Array(wavBuf, off, n));
+  assert.equal(ascii(0, 4), 'RIFF');
+  assert.equal(dv.getUint32(4, true), 44);
+  assert.equal(ascii(8, 4), 'WAVE');
+  assert.equal(ascii(12, 4), 'fmt ');
+  assert.equal(dv.getUint16(20, true), 1); // PCM
+  assert.equal(dv.getUint16(22, true), 1); // mono
+  assert.equal(dv.getUint32(24, true), 16000);
+  assert.equal(dv.getUint32(28, true), 32000); // byteRate
+  assert.equal(dv.getUint16(34, true), 16); // bitsPerSample
+  assert.equal(ascii(36, 4), 'data');
+  assert.equal(dv.getUint32(40, true), 8);
+  assert.equal(dv.getInt16(44, true), -32768);
+  assert.equal(dv.getInt16(46, true), 0);
+  assert.equal(dv.getInt16(50, true), 32767);
+
+  // 13e. Local pre-check engine: chunks (incl. inflected), clichés, Chinglish, acoustic pauses & P2 past tense
+  const diagBad = v.analyzeSpeakingLocalCheck({
+    card: p2Card,
+    part: 'P2',
+    durationSec: 40,
+    acousticStats: { durationSec: 40, speechPct: 58, silencePct: 42, hesitationPauses: 4, maxSilenceSec: 3.4 },
+    transcript: 'Nowadays I very like cooking and furthermore we discuss about food because there have many recipes. Every coin has two sides so it depend in practice and recharged our batteries from scratch.',
+    targetPhrases: p2Card.idioms
+  });
+  assert.ok(diagBad.matchedChunks.includes('from scratch'), 'Must match exact chunk "from scratch"');
+  assert.ok(diagBad.matchedChunks.includes('recharge my batteries'), 'Must match inflected/possessive chunk "recharged our batteries"');
+  assert.ok(diagBad.cliches.includes('furthermore') && diagBad.cliches.includes('every coin has two sides'), 'Must detect essay clichés');
+  assert.ok(diagBad.chinglishFlags.length >= 4, `Expected >=4 Chinglish flags, got ${diagBad.chinglishFlags.length}`);
+  assert.equal(diagBad.pastTenseCheck.applicable, true);
+  assert.equal(diagBad.pastTenseCheck.ok, false, 'Must warn when P2 narrative lacks past tense verbs');
+  assert.ok(diagBad.checks.some(c => c.id === 'pause' && c.status === 'warn'), 'Must flag hesitation pauses');
+
+  const diagGood = v.analyzeSpeakingLocalCheck({
+    card: p2Card,
+    part: 'P2',
+    durationSec: 105,
+    acousticStats: { durationSec: 105, speechPct: 84, silencePct: 16, hesitationPauses: 1, maxSilenceSec: 1.8 },
+    transcript: 'Honestly, I learned cooking from scratch two years ago when I moved out. At first it felt like a steep learning curve, and I constantly burned dinner, yet sticking with it really paid off and helped me recharge my batteries.',
+    targetPhrases: p2Card.idioms
+  });
+  assert.equal(diagGood.pastTenseCheck.ok, true);
+  assert.equal(diagGood.cliches.length, 0);
+  assert.equal(diagGood.chinglishFlags.length, 0);
+  assert.ok(diagGood.checks.some(c => c.id === 'dur' && c.status === 'good'));
+
+  // 13e-2. Regression guards: silent mic (0%), empty attempt, "there have been" valid English, word boundaries, present-tense P2 & article/irregular phrase matching
+  const diagSilent = v.analyzeSpeakingLocalCheck({
+    card: p2Card, part: 'P2', durationSec: 12,
+    acousticStats: { durationSec: 12, speechPct: 0, silencePct: 100, hesitationPauses: 0, maxSilenceSec: 0 },
+    transcript: '', targetPhrases: p2Card.idioms
+  });
+  assert.ok(diagSilent.checks.some(c => c.id === 'pause' && c.status === 'warn' && c.label.includes('0%')), 'Silent 0% recording must warn, never praise as good');
+
+  const diagEmpty = v.analyzeSpeakingLocalCheck({ card: p2Card, part: 'P2', durationSec: 0, transcript: '', targetPhrases: [] });
+  assert.ok(diagEmpty.overallBandHint.includes('暂无'), `Empty attempt must not praise as good, got: ${diagEmpty.overallBandHint}`);
+
+  const p2bCard = v.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P2B');
+  const diagBand8Present = v.analyzeSpeakingLocalCheck({
+    card: p2bCard, part: 'P2', durationSec: 95,
+    transcript: 'Over the years, there have been huge changes in factories nearby, yet this quiet garden remains the steep learning curve of calm where I lost track of time and spotted blind spots while it paid off in the long run.',
+    targetPhrases: ['a steep learning curve', 'lose track of time', 'spot blind spots', 'pay off in the long run']
+  });
+  assert.equal(diagBand8Present.chinglishFlags.length, 0, '"there have been" must NOT be flagged as Chinglish');
+  assert.ok(!diagBand8Present.discourseMarkers.includes('in fact'), '"in factories" must NOT match "in fact"');
+  assert.equal(diagBand8Present.pastTenseCheck.applicable, false, 'Present-habit memorable place P2 must NOT require past tense');
+  assert.equal(diagBand8Present.matchedChunks.length, 4, `Must match article-variant & irregular/doubled chunks, got: ${JSON.stringify(diagBand8Present.matchedChunks)}`);
+
+  // 13f. upgradedAnswer parsing (JSON + plain-text fallback) & rendering + prompt schema + noteMemory merge
+  const parsedJson = v.parseExaminerFeedbackText(
+    JSON.stringify({ overall: 7.5, fc: 7.5, lr: 7.5, gra: 7.0, pr: 7.5, summary: '自然流畅', upgradedAnswer: 'Honestly, I love mornings.' }),
+    'speaking',
+    'Antigravity'
+  );
+  assert.equal(parsedJson.upgradedAnswer, 'Honestly, I love mornings.');
+
+  const parsedText = v.parseExaminerFeedbackText(
+    'Overall: 7.0\nFC: 7.0 LR: 7.5 GRA: 6.5 PR: 7.0\n总评：表达清晰，注意时态。\n优点：自然口语词块到位\n建议：加强过去式尾音\n升格版：I actually picked it up two years ago and never looked back.',
+    'speaking',
+    'Antigravity'
+  );
+  assert.equal(parsedText.upgradedAnswer, 'I actually picked it up two years ago and never looked back.');
+
+  const renderedFbHtml = v.renderExaminerFeedbackCard('S-STARTER-P1', {
+    notes: [],
+    noteMemory: { 'S-STARTER-P1': { examinerFeedback: parsedText } }
+  }, false, 'speaking');
+  assert.ok(renderedFbHtml.includes('I actually picked it up two years ago'), 'renderExaminerFeedbackCard must render upgradedAnswer');
+  assert.ok(renderedFbHtml.includes('data-speak-text='), 'renderExaminerFeedbackCard must include TTS replay button for upgradedAnswer');
+
+  const promptTopic = v.buildSpeakingGradingPrompt(v.SPEAKING_STARTER_CARDS[0], '', ['a morning person'], {
+    part: 'P1',
+    scope: 'topic',
+    questionAttempts: { Q1: { durationSec: 32, transcript: 'I am definitely a morning person.', acoustic: { speechPct: 82, hesitationPauses: 1 } } }
+  });
+  assert.ok(promptTopic.includes('"upgradedAnswer"'), 'Speaking grading prompt must include upgradedAnswer in JSON schema');
+  assert.ok(promptTopic.includes('scripts/add_note.py'), 'Speaking grading prompt must include S-NNN persistence hint');
+
+  const mergedNm = v.mergeNoteMemoryMaps(
+    {
+      'S-STARTER-P1': {
+        updatedAt: '2026-12-24T01:00:00Z',
+        lastAttempt: { ts: '2026-12-24T01:00:00Z', transcript: 'Q1 text', questionAttempts: { Q1: { durationSec: 30, transcript: 'Q1 text' } } },
+        examinerFeedback: { updatedAt: '2026-12-24T01:00:00Z', overall: 7.0, summary: 'old', upgradedAnswer: 'Keep upgraded answer' }
+      }
+    },
+    {
+      'S-STARTER-P1': {
+        updatedAt: '2026-12-24T02:00:00Z',
+        lastAttempt: { ts: '2026-12-24T02:00:00Z', transcript: 'Q2 text', localDiag: { wpm: 138 }, questionAttempts: { Q2: { durationSec: 34, transcript: 'Q2 text' } } },
+        examinerFeedback: { updatedAt: '2026-12-24T02:00:00Z', overall: 7.5, summary: 'new' }
+      }
+    },
+    null, null, '2026-12-24T01:00:00Z', '2026-12-24T02:00:00Z'
+  );
+  assert.equal(mergedNm['S-STARTER-P1'].lastAttempt.transcript, 'Q2 text');
+  assert.equal(mergedNm['S-STARTER-P1'].lastAttempt.localDiag.wpm, 138);
+  assert.ok(mergedNm['S-STARTER-P1'].lastAttempt.questionAttempts.Q1, 'Must preserve Q1 from baked questionAttempts');
+  assert.ok(mergedNm['S-STARTER-P1'].lastAttempt.questionAttempts.Q2, 'Must preserve Q2 from local questionAttempts');
+  assert.equal(mergedNm['S-STARTER-P1'].examinerFeedback.upgradedAnswer, 'Keep upgraded answer');
+
+  console.log('  [PASS] Speaking Studio V11: 9 cards, Part/Q split, timers, 16kHz WAV, local pre-check, upgradedAnswer & noteMemory merge');
+}
+
+// 14. Reading V12: stripReadingTitleSpoiler() anti-spoiler sanitization
+{
+  const h = loadV10Harness({
+    files: [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '05-exam-shell.js'
+    ]
+  });
+  const strip = h.api.stripReadingTitleSpoiler;
+  assert.equal(typeof strip, 'function', '05-exam-shell.js must export global stripReadingTitleSpoiler(title)');
+
+  // Spoiler parentheticals & tags must be stripped
+  assert.equal(
+    strip('FAA 成立原因长难句拆解（因果逻辑偷换 → FALSE）'),
+    'FAA 成立原因长难句拆解',
+    'Chinese spoiler parenthetical with → FALSE must be stripped'
+  );
+  assert.equal(
+    strip('Passage 1 (Inference -> NOT GIVEN)'),
+    'Passage 1',
+    'ASCII spoiler parenthetical with -> NOT GIVEN must be stripped'
+  );
+  assert.equal(
+    strip('极地探险细节定位（原文同义替换 → TRUE）'),
+    '极地探险细节定位',
+    'Chinese spoiler parenthetical with → TRUE must be stripped'
+  );
+  assert.equal(
+    strip('作者态度判断题（观点相反 → NO）'),
+    '作者态度判断题',
+    'Chinese spoiler parenthetical with → NO must be stripped'
+  );
+  assert.equal(
+    strip('[TRUE] 题目'),
+    '题目',
+    'Leading [TRUE] verdict tag must be stripped'
+  );
+  assert.equal(
+    strip('[NOT GIVEN] Urban Farming'),
+    'Urban Farming',
+    'Leading [NOT GIVEN] verdict tag must be stripped'
+  );
+  assert.equal(
+    strip('气候变化因果题 → FALSE'),
+    '气候变化因果题',
+    'Trailing → FALSE verdict suffix must be stripped'
+  );
+  assert.equal(
+    strip('Passage 2 Q5 -> NOT GIVEN'),
+    'Passage 2 Q5',
+    'Trailing -> NOT GIVEN verdict suffix must be stripped'
+  );
+
+  // Normal non-spoiler parentheticals must be preserved verbatim
+  assert.equal(
+    strip('FAA 成立原因长难句拆解（第 2 段）'),
+    'FAA 成立原因长难句拆解（第 2 段）',
+    'Non-spoiler Chinese parenthetical（第 2 段）must be preserved'
+  );
+  assert.equal(
+    strip('剑16 T2P1 (Section A)'),
+    '剑16 T2P1 (Section A)',
+    'Non-spoiler ASCII parenthetical (Section A) must be preserved'
+  );
+  assert.equal(
+    strip('长难句分析（Part 1）'),
+    '长难句分析（Part 1）',
+    'Non-spoiler（Part 1）must be preserved'
+  );
+  assert.equal(
+    strip('阅读真题（剑16 T2P1）'),
+    '阅读真题（剑16 T2P1）',
+    'Non-spoiler（剑16 T2P1）must be preserved'
+  );
+  assert.equal(
+    strip('剑16 T2P1（第 2 段）（因果逻辑偷换 → FALSE）'),
+    '剑16 T2P1（第 2 段）',
+    'Mixed title must preserve normal parenthetical while stripping spoiler parenthetical'
+  );
+
+  // Defensive empty/null handling
+  assert.equal(strip(''), '');
+  assert.equal(strip(null), '');
+  assert.equal(strip(undefined), '');
+
+  console.log('  [PASS] Reading V12: stripReadingTitleSpoiler() strips spoiler verdicts while preserving normal parentheticals');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');
