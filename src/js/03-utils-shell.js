@@ -903,21 +903,6 @@
     return low;
   }
 
-  function normalizeWritingExprForLookup(expr) {
-    const base = normEllipsisSpacing(expr)
-      .replace(/\.{3,}/g, ' ')
-      .replace(/\b(?:sth|sb)\.?\/?(?:sth|sb)?\.?/gi, ' ')
-      .replace(/\bone's\b/gi, ' ')
-      .replace(/\b(?:do|doing)\b$/gi, ' ')
-      .replace(/\b[ab]\b/gi, (m, off, s) => {
-        // Only strip uppercase template A/B placeholders from raw expr; normEllipsisSpacing lowercased already
-        return m;
-      })
-      .replace(/\s+/g, ' ')
-      .trim();
-    return base;
-  }
-
   function stripWritingPlaceholders(rawExpr) {
     const segs = extractWritingCoreSegments(rawExpr);
     if (!segs.length) return normEllipsisSpacing(rawExpr);
@@ -940,6 +925,7 @@
       if (plain) out.add(plain);
       if (stripped.startsWith('be ')) out.add(stripped.slice(3).trim());
       if (stripped.startsWith('a ') || stripped.startsWith('an ')) out.add(stripped.replace(/^an?\s+/, '').trim());
+      if (stripped.endsWith(' to') && stripped.split(' ').length >= 3) out.add(stripped.slice(0, -3).trim());
       // Lemmatized first word (e.g. "occurred" -> "occur", "took place" -> "take place", "mitigating" -> "mitigate")
       const toks = stripped.split(' ').filter(Boolean);
       if (toks.length) {
@@ -977,6 +963,114 @@
     });
     return map;
   })();
+
+  const WRITING_SINGLE_WORD_SYN_INDEX = (function buildSingleWordSynIndex() {
+    const clusters = [
+      ['crucial', 'vital', 'key', 'pivotal', 'critical', 'essential', 'central', 'major', 'important', 'significant', 'fundamental', 'indispensable', 'paramount'],
+      ['major', 'significant', 'profound', 'substantial', 'considerable', 'dramatic', 'huge', 'enormous', 'far-reaching', 'marked', 'notable', 'tremendous', 'great'],
+      ['measure', 'measures', 'step', 'steps', 'action', 'actions', 'initiative', 'initiatives', 'policy', 'policies', 'strategy', 'strategies', 'approach', 'approaches'],
+      ['impact', 'effect', 'influence', 'consequence', 'repercussion', 'implication'],
+      ['role', 'part'],
+      ['negative', 'adverse', 'detrimental', 'harmful', 'damaging', 'deleterious', 'unfavourable', 'unfavorable'],
+      ['positive', 'beneficial', 'favourable', 'favorable', 'constructive', 'advantageous'],
+      ['solve', 'address', 'tackle', 'resolve', 'handle', 'combat', 'overcome'],
+      ['problem', 'issue', 'challenge', 'dilemma', 'difficulty'],
+      ['increase', 'rise', 'grow', 'surge', 'escalate', 'boost', 'raise', 'enhance', 'elevate', 'promote', 'foster'],
+      ['decrease', 'decline', 'drop', 'fall', 'reduce', 'curb', 'curtail', 'lower', 'diminish', 'lessen', 'alleviate', 'mitigate', 'ease'],
+      ['serious', 'severe', 'grave', 'acute', 'pressing', 'urgent'],
+      ['rapid', 'fast', 'swift', 'steep', 'sharp', 'dramatic'],
+      ['wide', 'broad', 'vast', 'extensive', 'diverse'],
+      ['effective', 'efficient', 'viable', 'feasible', 'practical'],
+      ['long-term', 'lasting', 'enduring', 'permanent', 'sustained', 'sustainable'],
+      ['short-term', 'temporary', 'immediate', 'transient'],
+      ['traditional', 'conventional', 'orthodox'],
+      ['modern', 'contemporary', 'current'],
+      ['financial', 'economic', 'fiscal', 'monetary'],
+      ['strict', 'stringent', 'harsh', 'tough', 'rigorous'],
+      ['adequate', 'sufficient', 'ample'],
+      ['inadequate', 'insufficient', 'scarce', 'limited'],
+      ['encourage', 'promote', 'foster', 'stimulate', 'incentivize', 'incentivise', 'motivate'],
+      ['prevent', 'hinder', 'impede', 'deter', 'curb', 'inhibit', 'stop', 'avoid'],
+      ['show', 'demonstrate', 'indicate', 'reveal', 'illustrate', 'highlight', 'reflect'],
+      ['protect', 'preserve', 'safeguard', 'conserve'],
+      ['destroy', 'damage', 'harm', 'undermine', 'erode', 'impair', 'jeopardize', 'jeopardise']
+    ];
+    const map = new Map();
+    const addWord = (word, cid) => {
+      const w = String(word || '').trim().toLowerCase();
+      if (!w || w.includes(' ')) return;
+      if (!map.has(w)) map.set(w, new Set());
+      map.get(w).add(cid);
+      const lem = lemmatizeSingleWord(w);
+      if (lem && lem !== w) {
+        if (!map.has(lem)) map.set(lem, new Set());
+        map.get(lem).add(cid);
+      }
+    };
+    let cid = 0;
+    clusters.forEach(cl => {
+      cl.forEach(w => addWord(w, cid));
+      cid++;
+    });
+    if (typeof WRITING_SYNONYM_CLUSTERS !== 'undefined' && Array.isArray(WRITING_SYNONYM_CLUSTERS)) {
+      WRITING_SYNONYM_CLUSTERS.forEach(cl => {
+        if (!Array.isArray(cl)) return;
+        const singles = cl.filter(e => typeof e === 'string' && !e.trim().includes(' '));
+        if (singles.length >= 2) {
+          singles.forEach(w => addWord(w, cid));
+          cid++;
+        }
+      });
+    }
+    return map;
+  })();
+
+  function areWritingFrameWordsSynonyms(w1, w2) {
+    const a = String(w1 || '').trim().toLowerCase();
+    const b = String(w2 || '').trim().toLowerCase();
+    if (!a || !b || a === b) return false;
+    const formsA = new Set([a, lemmatizeSingleWord(a), UK_US_EQUIV[a] || ''].filter(Boolean));
+    const formsB = new Set([b, lemmatizeSingleWord(b), UK_US_EQUIV[b] || ''].filter(Boolean));
+    const cidsA = new Set();
+    formsA.forEach(f => {
+      const s = WRITING_SINGLE_WORD_SYN_INDEX.get(f);
+      if (s) s.forEach(id => cidsA.add(id));
+    });
+    if (!cidsA.size) return false;
+    for (const f of formsB) {
+      const s = WRITING_SINGLE_WORD_SYN_INDEX.get(f);
+      if (s) {
+        for (const id of s) {
+          if (cidsA.has(id)) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function matchSingleWordFrameSynonym(gotForms, targetForms) {
+    const isArt = t => t === 'a' || t === 'an';
+    for (let gi = 0; gi < gotForms.length; gi++) {
+      const gToks = String(gotForms[gi] || '').split(/\s+/).filter(Boolean);
+      if (gToks.length < 2) continue;
+      for (let ti = 0; ti < targetForms.length; ti++) {
+        const tToks = String(targetForms[ti] || '').split(/\s+/).filter(Boolean);
+        if (tToks.length !== gToks.length) continue;
+        let diffIdx = -1;
+        let tooMany = false;
+        for (let k = 0; k < gToks.length; k++) {
+          if (gToks[k] === tToks[k]) continue;
+          if (isArt(gToks[k]) && isArt(tToks[k])) continue;
+          if (diffIdx !== -1) { tooMany = true; break; }
+          diffIdx = k;
+        }
+        if (!tooMany && diffIdx !== -1 && areWritingFrameWordsSynonyms(gToks[diffIdx], tToks[diffIdx])) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   function checkWritingCollocationAnswer(gotRaw, item, clozeInfo, allWritingItems) {
     const gotTrim = String(gotRaw || '').trim();
@@ -1051,6 +1145,12 @@
           }
         }
       }
+    }
+
+    // 2A-2. Single content-word synonym substitution inside multi-word collocation frames
+    // (e.g. "play a crucial/vital/key/pivotal role in", "take measures/steps/action to", "have a major/significant/profound impact on")
+    if (matchSingleWordFrameSynonym(gotForms, targetForms)) {
+      return { status: 'synonym', synonymWord: gotTrim, note: '' };
     }
 
     // 2B. Dynamic pack-level synonym fallback (if user typed another writing pack expression sharing a specific Chinese sense)
@@ -1177,12 +1277,51 @@
     const isAuto = !rawUsage;
     const examples = Array.isArray(u.examples) ? u.examples.filter(ex => ex && ex.en && ex.cn) : [];
     const canSpeak = supportsTTS || typeof speakText === 'function' || typeof speakWord === 'function';
+    const isTabbed = Boolean(options.tabbedExamples && examples.length > 1);
+    const activeExIdx = Math.max(0, Math.min(Math.max(0, examples.length - 1), Number(options.activeExIdx) || 0));
+
+    const examplesBlockHtml = examples.length ? (isTabbed ? `
+      <div class="wu-examples is-tabbed">
+        <div class="wu-ex-tabbar" role="tablist">
+          <span class="wu-ex-kicker" style="margin-right:auto;">✍️ 高分例句</span>
+          ${examples.map((ex, i) => `
+            <button type="button" class="wu-ex-tab ${i === activeExIdx ? 'active' : ''}" data-wu-ex-tab="${i}" title="${escapeHtml(ex.tag || `例句 ${i + 1}`)}">例句 ${i + 1}</button>
+          `).join('')}
+        </div>
+        ${examples.map((ex, i) => `
+          <div class="wu-ex-item wu-ex-pane ${i === activeExIdx ? 'is-active' : ''}" data-wu-ex-pane="${i}">
+            <div class="wu-ex-head">
+              <span class="wu-ex-num">${i + 1}</span>
+              ${ex.tag ? `<span class="wu-ex-tag">${escapeHtml(ex.tag)}</span>` : ''}
+              ${canSpeak ? `<button type="button" class="tts-btn wu-ex-tts" data-speak-sentence="${escapeHtml(ex.en)}" title="朗读整句学术例句">🔊 朗读</button>` : ''}
+            </div>
+            <div class="wu-ex-en">${highlightWritingPhraseInExample(ex.en, item.w)}</div>
+            <div class="wu-ex-cn">${escapeHtml(ex.cn)}</div>
+          </div>
+        `).join('')}
+      </div>
+    ` : `
+      <div class="wu-examples">
+        <div class="wu-ex-kicker">✍️ 不同用法与句位高分例句（纯正式学术书面语）</div>
+        ${examples.map((ex, i) => `
+          <div class="wu-ex-item">
+            <div class="wu-ex-head">
+              <span class="wu-ex-num">${i + 1}</span>
+              ${ex.tag ? `<span class="wu-ex-tag">${escapeHtml(ex.tag)}</span>` : ''}
+              ${canSpeak ? `<button type="button" class="tts-btn wu-ex-tts" data-speak-sentence="${escapeHtml(ex.en)}" title="朗读整句学术例句">🔊 朗读例句</button>` : ''}
+            </div>
+            <div class="wu-ex-en">${highlightWritingPhraseInExample(ex.en, item.w)}</div>
+            <div class="wu-ex-cn">${escapeHtml(ex.cn)}</div>
+          </div>
+        `).join('')}
+      </div>
+    `) : '';
 
     return `
-      <div class="wu-panel ${options.compact ? 'is-compact' : ''}">
+      <div class="wu-panel ${options.compact ? 'is-compact' : ''} ${isTabbed ? 'is-tabbed' : ''}">
         <div class="wu-panel-head">
-          <span class="wu-panel-title">🧭 实战用法卡 · 位置 / 用法 / 避坑${examples.length ? ` · ${examples.length} 组高分例句` : ''}</span>
-          <span class="wu-badge ${isAuto ? 'is-auto' : 'is-curated'}">${isAuto ? '结构用法推导' : 'Band 8.0+ 精编'}</span>
+          <span class="wu-panel-title">🧭 实战用法卡 · 位置 / 用法 / 避坑${examples.length ? ` · ${examples.length} 例句` : ''}</span>
+          <span class="wu-badge ${isAuto ? 'is-auto' : 'is-curated'}">${isAuto ? '结构推导' : 'Band 8.0+ 精编'}</span>
         </div>
         <div class="wu-meta-grid">
           ${u.pos ? `
@@ -1204,22 +1343,7 @@
             </div>
           ` : ''}
         </div>
-        ${examples.length ? `
-          <div class="wu-examples">
-            <div class="wu-ex-kicker">✍️ 不同用法与句位高分例句（纯正式学术书面语）</div>
-            ${examples.map((ex, i) => `
-              <div class="wu-ex-item">
-                <div class="wu-ex-head">
-                  <span class="wu-ex-num">${i + 1}</span>
-                  ${ex.tag ? `<span class="wu-ex-tag">${escapeHtml(ex.tag)}</span>` : ''}
-                  ${canSpeak ? `<button type="button" class="tts-btn wu-ex-tts" data-speak-sentence="${escapeHtml(ex.en)}" title="朗读整句学术例句">🔊 朗读例句</button>` : ''}
-                </div>
-                <div class="wu-ex-en">${highlightWritingPhraseInExample(ex.en, item.w)}</div>
-                <div class="wu-ex-cn">${escapeHtml(ex.cn)}</div>
-              </div>
-            `).join('')}
-          </div>
-        ` : ''}
+        ${examplesBlockHtml}
       </div>
     `;
   }
@@ -1538,26 +1662,6 @@
     return out.join(' ');
   }
 
-  // Merge nested fb.scores and top-level flat schema/CLI criterion keys into one clean numeric map
-  function normalizeExaminerScores(fb) {
-    const out = {};
-    if (!fb || typeof fb !== 'object') return out;
-    const keys = ['overall', 'fc', 'lr', 'gra', 'pr', 'tr', 'cc', 'ta'];
-    const nested = (fb.scores && typeof fb.scores === 'object') ? fb.scores : {};
-    keys.forEach(k => {
-      const up = k.toUpperCase();
-      let raw = nested[k];
-      if (raw === undefined || raw === null || raw === '') raw = nested[up];
-      if (raw === undefined || raw === null || raw === '') raw = fb[k];
-      if (raw === undefined || raw === null || raw === '') raw = fb[up];
-      if (raw !== undefined && raw !== null && raw !== '') {
-        const num = Number(raw);
-        if (!isNaN(num) && isFinite(num)) out[k] = num;
-      }
-    });
-    return out;
-  }
-
   function normSpellBase(str) {
     return String(str || '')
       .replace(/\u2026/g, '...')
@@ -1833,7 +1937,12 @@
     }
   }
 
+  let activeUtterance = null;
+  let speakSeq = 0;
+
   function stopAllAudio() {
+    speakSeq += 1;
+    activeUtterance = null;
     stopLocalClipAudio();
     if (supportsTTS) {
       try { window.speechSynthesis.cancel(); } catch (e) {}
@@ -1956,26 +2065,28 @@
   }
 
   function pickBestVoiceForAccent(accentCode) {
-    const accNorm = normalizeLangCode(accentCode || currentTtsAccent);
+    const reqAccent = accentCode || currentTtsAccent;
+    const accNorm = normalizeLangCode(reqAccent);
     const voices = getAvailableEnglishVoices();
     if (!voices.length) return null;
 
-    if (currentTtsVoiceURI) {
+    // Respect explicitly user-pinned voice (including voices from "其他英语音色") when using current accent
+    if (currentTtsVoiceURI && normalizeLangCode(reqAccent) === normalizeLangCode(currentTtsAccent)) {
       const pinned = voices.find(v => v.voiceURI === currentTtsVoiceURI);
-      if (pinned && normalizeLangCode(pinned.lang).startsWith(accNorm)) return pinned;
+      if (pinned) return pinned;
     }
 
     // 1. Local offline voice matching exact accent (e.g. en-GB / en-US / en-AU)
     const exactLocal = voices.find(v => v.localService && normalizeLangCode(v.lang).startsWith(accNorm));
     if (exactLocal) return exactLocal;
 
-    // 2. Any local offline English voice
-    const anyLocal = voices.find(v => v.localService);
-    if (anyLocal) return anyLocal;
-
-    // 3. Online/remote voice matching exact accent
+    // 2. Online/remote voice matching exact accent (prefer requested accent over wrong-accent local)
     const exactAny = voices.find(v => normalizeLangCode(v.lang).startsWith(accNorm));
     if (exactAny) return exactAny;
+
+    // 3. Any local offline English voice
+    const anyLocal = voices.find(v => v.localService);
+    if (anyLocal) return anyLocal;
 
     // 4. Fallback to first English voice
     return voices[0] || null;
@@ -2019,6 +2130,7 @@
 
     if (!cleanText && !o.noteId && !o.word) return { ok: false, source: 'none' };
     stopAllAudio();
+    const mySeq = ++speakSeq;
 
     // Layer 1: Local Mounted Audio Folder (MP3/WAV/M4A) — highest priority, 100% offline
     if (!o.forceTts) {
@@ -2030,18 +2142,21 @@
           audio.playbackRate = rate;
           localAudioStore.activeAudioEl = audio;
           localAudioStore.activeObjectUrl = url;
+          let cleaned = false;
           const cleanup = () => {
+            if (cleaned) return;
+            cleaned = true;
             if (localAudioStore.activeAudioEl === audio) {
               localAudioStore.activeAudioEl = null;
               localAudioStore.activeObjectUrl = null;
             }
             try { URL.revokeObjectURL(url); } catch (e) {}
-            if (typeof o.onEnd === 'function') o.onEnd();
+            if (mySeq === speakSeq && typeof o.onEnd === 'function') o.onEnd();
           };
           audio.addEventListener('ended', cleanup, { once: true });
           audio.addEventListener('error', cleanup, { once: true });
           const p = audio.play();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
+          if (p && typeof p.catch === 'function') p.catch(cleanup);
           return { ok: true, source: 'local', fileName: localFile.name };
         } catch (e) {}
       }
@@ -2058,16 +2173,32 @@
       u.rate = rate;
       const voice = pickBestVoiceForAccent(accent);
       if (voice) {
-        u.voice = voice;
-        if (voice.lang) u.lang = voice.lang;
+        const isPinned = Boolean(currentTtsVoiceURI && voice.voiceURI === currentTtsVoiceURI);
+        const matchesAccent = normalizeLangCode(voice.lang).startsWith(normalizeLangCode(accent));
+        if (isPinned || matchesAccent) {
+          u.voice = voice;
+          if (voice.lang) u.lang = voice.lang;
+        } else {
+          // Do not overwrite u.lang when fallback voice differs from requested accent
+          u.voice = voice;
+        }
       }
-      if (typeof o.onEnd === 'function') {
-        u.onend = o.onEnd;
-        u.onerror = o.onEnd;
-      }
+      activeUtterance = u;
+      let ended = false;
+      const handleDone = () => {
+        if (ended) return;
+        ended = true;
+        if (activeUtterance === u) activeUtterance = null;
+        if (mySeq !== speakSeq) return;
+        if (typeof o.onEnd === 'function') o.onEnd();
+      };
+      u.onend = handleDone;
+      u.onerror = handleDone;
       window.speechSynthesis.speak(u);
       return { ok: true, source: 'tts', voiceName: voice ? voice.name : '', localService: Boolean(voice && voice.localService) };
     } catch (e) {
+      activeUtterance = null;
+      if (mySeq === speakSeq && typeof o.onEnd === 'function') o.onEnd();
       return { ok: false, source: 'error' };
     }
   }
@@ -2178,10 +2309,12 @@
   function openAudioDiagModal() {
     refreshAudioDiagUi();
     if (audioDiagModal) audioDiagModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
   }
 
   function closeAudioDiagModal() {
     if (audioDiagModal) audioDiagModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
 
   if (supportsTTS && typeof window.speechSynthesis.addEventListener === 'function') {
@@ -2319,11 +2452,21 @@
       mediaStream: null,
       recChunks: [],
       recAudioUrl: null,
+      recAudioExt: 'webm',
       recAudioTopicId: null,
       recError: '',
+      _recSessionSeq: 0,
+      _preloadSeq: 0,
+      _wasTimerRunningBeforeExit: false,
       selfRatings: { fc: 7.0, lr: 7.0, gra: 7.0, pr: 7.0 }
     }
   };
+
+  function getAudioExtFromMime(mimeType) {
+    const m = String(mimeType || '').toLowerCase();
+    if (/mp4|m4a|aac/.test(m)) return 'mp4';
+    return 'webm';
+  }
 
   // Official CD-IELTS Exam Mode State
   const examState = {
@@ -2353,6 +2496,8 @@
 
   function cleanupSpeakingResources() {
     const sp = trainerState.speaking;
+    sp._recSessionSeq = (sp._recSessionSeq || 0) + 1;
+    sp._wasTimerRunningBeforeExit = false;
     if (sp.timerHandle) {
       clearInterval(sp.timerHandle);
       sp.timerHandle = null;
@@ -2705,13 +2850,113 @@
       infoEl.textContent = `localStorage 缓存：当前本 ${curKb} KB（总计 ${totalKb} KB）· IndexedDB 口语录音：0 条`;
     }
   }
+  function renderSettingsSyncHealthCard() {
+    if (!settingsModal || typeof getDataSyncHealthReport !== 'function') return;
+    const modalBody = settingsModal.querySelector('.modal-body');
+    if (!modalBody) return;
+
+    const merged = typeof getMergedData === 'function' ? getMergedData() : null;
+    const rep = getDataSyncHealthReport(merged);
+
+    let card = document.getElementById('settings-sync-health-card');
+    if (!card) {
+      card = document.createElement('div');
+      card.id = 'settings-sync-health-card';
+      card.className = 'settings-section';
+      modalBody.insertBefore(card, modalBody.firstChild);
+    }
+
+    const isQuotaExceeded = Boolean(rep.storageQuotaExceeded);
+    const isAllBaked = !isQuotaExceeded && rep.pendingSyncCount === 0 && !rep.dirty;
+    const statusText = isQuotaExceeded
+      ? '⚠️ 存储空间已满 · 请立即导出'
+      : (isAllBaked
+        ? '✓ 离线本已同步最新'
+        : (rep.pendingSyncCount > 0
+          ? `💾 本地实时安全保存 · 待固化 ${rep.pendingSyncCount} 词`
+          : '💾 本地有未固化变更'));
+    const statusBg = isQuotaExceeded
+      ? 'var(--clay-bg)'
+      : (isAllBaked ? 'var(--accent-bg)' : 'var(--ochre-bg)');
+    const statusColor = isQuotaExceeded
+      ? 'var(--clay)'
+      : (isAllBaked ? 'var(--accent-deep)' : 'var(--ochre)');
+    const lastSavedDisplay = rep.lastSavedAt
+      ? rep.lastSavedAt.replace('T', ' ').replace(/Z$/, ' UTC')
+      : '尚未写入本地修改';
+    const quotaAlertHtml = isQuotaExceeded
+      ? `<div style="background:var(--clay-bg);border:1px solid var(--clay-border);border-left:3.5px solid var(--clay);border-radius:8px;padding:8px 11px;font-size:12px;color:var(--ink);line-height:1.55;">
+          <strong style="color:var(--clay);">⚠️ 浏览器 localStorage 配额已满</strong>：最新修改暂存在内存中，刷新页面可能会丢失。请立即点击下方「立即保存离线本」或「备份 JSON」固化数据！
+        </div>`
+      : '';
+
+    card.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div class="settings-section-title" style="margin:0;">🛡️ 本地历史数据与同步体检</div>
+        <span style="font-size:11.5px;font-weight:700;padding:2px 9px;border-radius:999px;background:${statusBg};color:${statusColor};">${escapeHtml(statusText)}</span>
+      </div>
+      ${quotaAlertHtml}
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;">
+        <div style="background:var(--subtle);border:1px solid var(--line-soft);border-radius:8px;padding:8px 10px;">
+          <div style="font-size:11px;color:var(--ink-faint);">浏览器实时库 · SRS 记忆</div>
+          <div style="font-size:14.5px;font-weight:700;color:var(--ink);margin-top:2px;">${rep.srsCount} 条</div>
+          <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">已巩固 ${rep.masteredCount} · 生疏 ${rep.weakCount}</div>
+        </div>
+        <div style="background:var(--subtle);border:1px solid var(--line-soft);border-radius:8px;padding:8px 10px;">
+          <div style="font-size:11px;color:var(--ink-faint);">打卡天数与累计完成</div>
+          <div style="font-size:14.5px;font-weight:700;color:var(--ink);margin-top:2px;">${rep.dailyLogDays} 天</div>
+          <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">累计完成 ${rep.totalDailyDone} 项练习</div>
+        </div>
+        <div style="background:var(--subtle);border:1px solid var(--line-soft);border-radius:8px;padding:8px 10px;">
+          <div style="font-size:11px;color:var(--ink-faint);">个人笔记与知识库</div>
+          <div style="font-size:14.5px;font-weight:700;color:var(--ink);margin-top:2px;">${rep.notesCount} 篇 · ${rep.kbCount} 卡</div>
+          <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">自录词条 ${rep.customWordsCount} 个</div>
+        </div>
+        <div style="background:var(--subtle);border:1px solid var(--line-soft);border-radius:8px;padding:8px 10px;">
+          <div style="font-size:11px;color:var(--ink-faint);">离线 HTML 文件固化状态</div>
+          <div style="font-size:14.5px;font-weight:700;color:var(--ink);margin-top:2px;">已固化 ${rep.bakedSrsCount} · 待固化 ${rep.pendingSyncCount}</div>
+          <div style="font-size:11px;color:var(--ink-muted);margin-top:2px;">${rep.bakedSrsCount === 0 && rep.srsCount > 0 ? '历史全在浏览器实时库，可随时一键固化' : (isAllBaked ? '文件与浏览器记录完全一致' : '有新增刷词待写入离线 HTML')}</div>
+        </div>
+      </div>
+      <div style="font-size:11.8px;color:var(--ink-muted);line-height:1.55;">
+        刷新新版 HTML 会按同一本标识（<code>${escapeHtml(rep.notebookId || 'default')}</code>）<strong>自动无损继承</strong>浏览器内全部历史记录；换设备或防止清缓存丢失，请点击下方按钮固化保存。
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-health-export-html">💾 立即保存离线本</button>
+          <button type="button" class="btn btn-sm" id="btn-health-export-json">📤 备份 JSON</button>
+        </div>
+        <span style="font-size:11px;color:var(--ink-faint);font-family:var(--font-mono);">最近同步：${escapeHtml(lastSavedDisplay)}</span>
+      </div>
+    `;
+
+    const btnHtml = document.getElementById('btn-health-export-html');
+    if (btnHtml) {
+      btnHtml.addEventListener('click', () => {
+        if (typeof exportCurrentHtml === 'function') {
+          exportCurrentHtml();
+          renderSettingsSyncHealthCard();
+          refreshSettingsStorageInfo();
+        }
+      });
+    }
+    const btnJson = document.getElementById('btn-health-export-json');
+    if (btnJson) {
+      btnJson.addEventListener('click', () => {
+        if (typeof exportBackupJson === 'function') exportBackupJson();
+      });
+    }
+  }
   function openSettingsModal() {
     syncThemeButtons();
+    renderSettingsSyncHealthCard();
     refreshSettingsStorageInfo();
     if (settingsModal) settingsModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
   }
   function closeSettingsModal() {
     if (settingsModal) settingsModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
   (function bindSettingsModalOnce() {
     const btnOpen = document.getElementById('btn-open-settings');
@@ -2740,6 +2985,7 @@
           } else {
             localStorage.removeItem(LEGACY_STORAGE_KEY);
           }
+          if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
         } catch (e) {}
         closeSettingsModal();
         window.location.reload();
@@ -2956,7 +3202,31 @@
     }
 
     const si = document.getElementById('search-input');
-    if (si) si.addEventListener('input', () => { if (typeof renderAll === 'function') renderAll(); });
+    if (si) {
+      let searchDebounceTimer = null;
+      const triggerSearchRenderNow = () => {
+        if (searchDebounceTimer !== null) {
+          clearTimeout(searchDebounceTimer);
+          searchDebounceTimer = null;
+        }
+        if (typeof renderAll === 'function') renderAll();
+      };
+      si.addEventListener('input', () => {
+        if (!si.value) {
+          triggerSearchRenderNow();
+          return;
+        }
+        if (searchDebounceTimer !== null) clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = setTimeout(() => {
+          searchDebounceTimer = null;
+          if (typeof renderAll === 'function') renderAll();
+        }, 180);
+      });
+      si.addEventListener('keydown', e => {
+        if (e.key === 'Enter') triggerSearchRenderNow();
+      });
+      si.addEventListener('search', triggerSearchRenderNow);
+    }
     const sf = document.getElementById('status-filter');
     if (sf) sf.addEventListener('change', () => { if (typeof renderAll === 'function') renderAll(); });
     const tf = document.getElementById('tag-filter');
@@ -3037,9 +3307,9 @@
     renderSidebarCountdown(data);
     const nav = document.getElementById('sidebar-nav');
     if (!nav) return;
-    const dueSrs = getDueSrsList(data);
+    const dueSrsCount = typeof countDueSrs === 'function' ? countDueSrs(data) : getDueSrsList(data).length;
     const pendingNotes = data.notes.filter(n => !data.masteredSet.has(n.id)).length;
-    const dueTotal = dueSrs.length + pendingNotes;
+    const dueTotal = dueSrsCount + pendingNotes;
 
     const focusBtnHtml = `
       <button type="button" class="nav-btn nav-btn-focus ${currentModule === 'focus' ? 'active' : ''}" data-mod="focus" title="今日待攻克 · 倒推节奏与 SRS 作战板（待处理 ${dueTotal}）">
@@ -3047,7 +3317,7 @@
           <span class="nav-svg-icon">${NAV_ICONS.focus}</span>
           <span class="nav-text-label">今日待攻克</span>
         </span>
-        <span class="nav-due-pill" title="到期词条 ${dueSrs.length} · 待复习笔记 ${pendingNotes}">${dueTotal}</span>
+        <span class="nav-due-pill" title="到期词条 ${dueSrsCount} · 待复习笔记 ${pendingNotes}">${dueTotal}</span>
       </button>
       <div class="nav-divider"></div>
     `;

@@ -228,70 +228,28 @@
     }
   ];
 
-  // Accepted UK/US IELTS spelling pairs for Listening & Writing checkers (bidirectional)
-  const UK_US_EQUIV = {
-    fertiliser: 'fertilizer', fertilizer: 'fertiliser',
-    aluminium: 'aluminum', aluminum: 'aluminium',
-    archaeology: 'archeology', archeology: 'archaeology',
-    cancellation: 'cancelation', cancelation: 'cancellation',
-    cancelled: 'canceled', canceled: 'cancelled',
-    organisation: 'organization', organization: 'organisation',
-    organise: 'organize', organize: 'organise',
-    programme: 'program', program: 'programme',
-    centre: 'center', center: 'centre',
-    behaviour: 'behavior', behavior: 'behaviour',
-    colour: 'color', color: 'colour',
-    labour: 'labor', labor: 'labour',
-    favour: 'favor', favor: 'favour',
-    flavour: 'flavor', flavor: 'flavour',
-    honour: 'honor', honor: 'honour',
-    humour: 'humor', humor: 'humour',
-    neighbour: 'neighbor', neighbor: 'neighbour',
-    theatre: 'theater', theater: 'theatre',
-    catalogue: 'catalog', catalog: 'catalogue',
-    dialogue: 'dialog', dialog: 'dialogue',
-    analyse: 'analyze', analyze: 'analyse',
-    practise: 'practice', practice: 'practise',
-    licence: 'license', license: 'licence',
-    enrol: 'enroll', enroll: 'enrol',
-    defence: 'defense', defense: 'defence',
-    offence: 'offense', offense: 'offence',
-    fibre: 'fiber', fiber: 'fibre',
-    metre: 'meter', meter: 'metre',
-    travelling: 'traveling', traveling: 'travelling',
-    traveller: 'traveler', traveler: 'traveller',
-    counselling: 'counseling', counseling: 'counselling',
-    modelling: 'modeling', modeling: 'modelling',
-    labelled: 'labeled', labeled: 'labelled',
-    fulfil: 'fulfill', fulfill: 'fulfil',
-    skilful: 'skillful', skillful: 'skilful',
-    ageing: 'aging', aging: 'ageing',
-    judgement: 'judgment', judgment: 'judgement',
-    acknowledgement: 'acknowledgment', acknowledgment: 'acknowledgement',
-    apologise: 'apologize', apologize: 'apologise',
-    criticise: 'criticize', criticize: 'criticise',
-    emphasise: 'emphasize', emphasize: 'emphasise',
-    realise: 'realize', realize: 'realise',
-    recognise: 'recognize', recognize: 'recognise',
-    specialise: 'specialize', specialize: 'specialise',
-    summarise: 'summarize', summarize: 'summarise',
-    utilise: 'utilize', utilize: 'utilise',
-    prioritise: 'prioritize', prioritize: 'prioritise',
-    minimise: 'minimize', minimize: 'minimise',
-    maximise: 'maximize', maximize: 'maximise',
-    optimise: 'optimize', optimize: 'optimise',
-    stabilise: 'stabilize', stabilize: 'stabilise',
-    characterise: 'characterize', characterize: 'characterise',
-    categorise: 'categorize', categorize: 'categorise',
-    urbanisation: 'urbanization', urbanization: 'urbanisation',
-    globalisation: 'globalization', globalization: 'globalisation',
-    industrialisation: 'industrialization', industrialization: 'industrialisation',
-    modernisation: 'modernization', modernization: 'modernisation',
-    civilisation: 'civilization', civilization: 'civilisation',
-    sceptical: 'skeptical', skeptical: 'sceptical',
-    jewellery: 'jewelry', jewelry: 'jewellery',
-    grey: 'gray', gray: 'grey'
-  };
+  // Accepted UK/US IELTS spelling pairs for Listening & Writing checkers (auto-expanded bidirectionally)
+  const UK_US_EQUIV = {};
+  (
+    'fertiliser:fertilizer|aluminium:aluminum|archaeology:archeology|cancellation:cancelation|' +
+    'cancelled:canceled|organisation:organization|organise:organize|programme:program|centre:center|' +
+    'behaviour:behavior|colour:color|labour:labor|favour:favor|flavour:flavor|honour:honor|' +
+    'humour:humor|neighbour:neighbor|theatre:theater|catalogue:catalog|dialogue:dialog|' +
+    'analyse:analyze|practise:practice|licence:license|enrol:enroll|defence:defense|offence:offense|' +
+    'fibre:fiber|metre:meter|travelling:traveling|traveller:traveler|counselling:counseling|' +
+    'modelling:modeling|labelled:labeled|fulfil:fulfill|skilful:skillful|ageing:aging|' +
+    'judgement:judgment|acknowledgement:acknowledgment|apologise:apologize|criticise:criticize|' +
+    'emphasise:emphasize|realise:realize|recognise:recognize|specialise:specialize|' +
+    'summarise:summarize|utilise:utilize|prioritise:prioritize|minimise:minimize|maximise:maximize|' +
+    'optimise:optimize|stabilise:stabilize|characterise:characterize|categorise:categorize|' +
+    'urbanisation:urbanization|globalisation:globalization|industrialisation:industrialization|' +
+    'modernisation:modernization|civilisation:civilization|sceptical:skeptical|jewellery:jewelry|' +
+    'grey:gray'
+  ).split('|').forEach(p => {
+    const [a, b] = p.split(':');
+    UK_US_EQUIV[a] = b;
+    UK_US_EQUIV[b] = a;
+  });
 
   // Fallback Reading Paraphrase Pairs (for brand-new or empty notebooks)
   const READING_PARAPHRASE_FALLBACK = [
@@ -678,23 +636,19 @@
     'ancestor descendant pioneer founder leader mentor coach tutor lecturer professor'
   );
 
-  const VOCAB_IRREG_PL = {
-    phenomenon: 'phenomena', criterion: 'criteria', analysis: 'analyses', basis: 'bases',
-    crisis: 'crises', hypothesis: 'hypotheses', thesis: 'theses', oasis: 'oases',
-    diagnosis: 'diagnoses', axis: 'axes', emphasis: 'emphases', synopsis: 'synopses',
-    parenthesis: 'parentheses', medium: 'media', curriculum: 'curricula', bacterium: 'bacteria',
-    datum: 'data', stratum: 'strata', symposium: 'symposia', stimulus: 'stimuli',
-    radius: 'radii', alumnus: 'alumni', fungus: 'fungi', nucleus: 'nuclei',
-    cactus: 'cacti', index: 'indices / indexes', appendix: 'appendices', matrix: 'matrices',
-    vertex: 'vertices', formula: 'formulae / formulas', larva: 'larvae', vertebra: 'vertebrae',
-    alga: 'algae', child: 'children', foot: 'feet', tooth: 'teeth', mouse: 'mice',
-    goose: 'geese', person: 'people', woman: 'women', man: 'men', ox: 'oxen',
-    leaf: 'leaves', life: 'lives', knife: 'knives', wife: 'wives', shelf: 'shelves',
-    half: 'halves', wolf: 'wolves', thief: 'thieves', self: 'selves', loaf: 'loaves',
-    calf: 'calves', echo: 'echoes', hero: 'heroes', potato: 'potatoes', tomato: 'tomatoes',
-    volcano: 'volcanoes', mosquito: 'mosquitoes', focus: 'foci / focuses',
-    syllabus: 'syllabi / syllabuses', stadium: 'stadiums / stadia'
-  };
+  const VOCAB_IRREG_PL = Object.fromEntries((
+    'phenomenon:phenomena|criterion:criteria|analysis:analyses|basis:bases|crisis:crises|' +
+    'hypothesis:hypotheses|thesis:theses|oasis:oases|diagnosis:diagnoses|axis:axes|emphasis:emphases|' +
+    'synopsis:synopses|parenthesis:parentheses|medium:media|curriculum:curricula|bacterium:bacteria|' +
+    'datum:data|stratum:strata|symposium:symposia|stimulus:stimuli|radius:radii|alumnus:alumni|' +
+    'fungus:fungi|nucleus:nuclei|cactus:cacti|index:indices / indexes|appendix:appendices|' +
+    'matrix:matrices|vertex:vertices|formula:formulae / formulas|larva:larvae|vertebra:vertebrae|' +
+    'alga:algae|child:children|foot:feet|tooth:teeth|mouse:mice|goose:geese|person:people|woman:women|' +
+    'man:men|ox:oxen|leaf:leaves|life:lives|knife:knives|wife:wives|shelf:shelves|half:halves|' +
+    'wolf:wolves|thief:thieves|self:selves|loaf:loaves|calf:calves|echo:echoes|hero:heroes|' +
+    'potato:potatoes|tomato:tomatoes|volcano:volcanoes|mosquito:mosquitoes|focus:foci / focuses|' +
+    'syllabus:syllabi / syllabuses|stadium:stadiums / stadia'
+  ).split('|').map(s => s.split(':')));
 
   // Explicit IELTS Usage & Complement Map (normalized lowercase phrase or single word)
   const VOCAB_USAGE_MAP = {

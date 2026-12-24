@@ -740,13 +740,196 @@ def minify_js_safe(js: str) -> str:
     return "".join(out).strip()
 
 
+_WF_POS_TABLE = ("n", "adj", "v", "adv", "prep", "conj", "num")
+_WF_POS_TO_CODE = {pos: str(idx) for idx, pos in enumerate(_WF_POS_TABLE)}
+_WF_LCP_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_WF_CLUSTERS_RE = re.compile(
+    r"(const\s+WORD_FAMILY_CLUSTERS\s*=\s*`)([\s\S]*?)(`\.trim\(\)\.split\('\\n'\);)"
+)
+_WF_LCP_ENTRY_RE = re.compile(r"^([0-9A-Z])([a-z-]*)([0-6])([\s\S]+)$")
+
+
+def _lcp_len(a: str, b: str) -> int:
+    limit = min(len(a), len(b))
+    i = 0
+    while i < limit and a[i] == b[i]:
+        i += 1
+    return i
+
+
+def decode_word_family_clusters_lcp(encoded_block: str) -> list[list[tuple[str, str, str]]]:
+    """Decode LCP prefix-diff + 1-char digit POS encoded WORD_FAMILY_CLUSTERS back to (w, pos, cn) rows."""
+    clusters: list[list[tuple[str, str, str]]] = []
+    prev_first = ""
+    for line in encoded_block.split("\n"):
+        if not line:
+            continue
+        entries: list[tuple[str, str, str]] = []
+        prev_w = ""
+        for idx, part in enumerate(line.split("|")):
+            m = _WF_LCP_ENTRY_RE.match(part)
+            if not m:
+                raise ValueError(f"Malformed LCP word-family entry: {part!r}")
+            prefix_len = int(m.group(1), 36)
+            ref = prev_first if idx == 0 else prev_w
+            if prefix_len > len(ref):
+                raise ValueError(f"LCP prefix length {prefix_len} exceeds reference {ref!r}")
+            w = ref[:prefix_len] + m.group(2)
+            pos = _WF_POS_TABLE[int(m.group(3))]
+            cn = m.group(4)
+            if idx == 0:
+                prev_first = w
+            prev_w = w
+            entries.append((w, pos, cn))
+        clusters.append(entries)
+    return clusters
+
+
+def encode_word_family_clusters_js(js_text: str) -> str:
+    """Losslessly encode WORD_FAMILY_CLUSTERS in JS source using LCP prefix-diff + 1-char digit POS.
+
+    Performs a mandatory Python reverse-decode equivalence check against the original clusters;
+    raises ValueError on any mismatch so lossy encoding can never ship.
+    """
+    m = _WF_CLUSTERS_RE.search(js_text)
+    if not m:
+        return js_text
+
+    raw_block = m.group(2).strip()
+    orig_clusters: list[list[tuple[str, str, str]]] = []
+    enc_lines: list[str] = []
+    prev_first = ""
+
+    for line in raw_block.split("\n"):
+        line = line.strip()
+        if not line:
+            continue
+        entries: list[tuple[str, str, str]] = []
+        enc_parts: list[str] = []
+        prev_w = ""
+        for idx, part in enumerate(line.split("|")):
+            seg = part.split(":")
+            if len(seg) < 3:
+                raise ValueError(f"Invalid WORD_FAMILY_CLUSTERS entry: {part!r}")
+            w = seg[0].strip().lower()
+            pos = seg[1].strip()
+            cn = ":".join(seg[2:]).strip()
+            if not re.fullmatch(r"[a-z-]+", w):
+                raise ValueError(f"Unsupported word characters for LCP codec: {w!r}")
+            if pos not in _WF_POS_TO_CODE:
+                raise ValueError(f"Unknown POS {pos!r} in WORD_FAMILY_CLUSTERS for {w!r}")
+            if any(bad in cn for bad in ("`", "${", "|", "\n", "\r")):
+                raise ValueError(f"Unsupported template char in cn for {w!r}: {cn!r}")
+            ref = prev_first if idx == 0 else prev_w
+            lcp = _lcp_len(ref, w)
+            if lcp >= len(_WF_LCP_ALPHABET):
+                raise ValueError(f"LCP length {lcp} exceeds base-36 single-char limit for {w!r}")
+            enc_parts.append(f"{_WF_LCP_ALPHABET[lcp]}{w[lcp:]}{_WF_POS_TO_CODE[pos]}{cn}")
+            if idx == 0:
+                prev_first = w
+            prev_w = w
+            entries.append((w, pos, cn))
+        orig_clusters.append(entries)
+        enc_lines.append("|".join(enc_parts))
+
+    encoded_block = "\n".join(enc_lines)
+    decoded_clusters = decode_word_family_clusters_lcp(encoded_block)
+    if decoded_clusters != orig_clusters:
+        raise ValueError(
+            f"WORD_FAMILY_CLUSTERS LCP roundtrip verification failed "
+            f"(orig={len(orig_clusters)} groups, decoded={len(decoded_clusters)} groups)"
+        )
+    orig_item_count = sum(len(c) for c in orig_clusters)
+    dec_item_count = sum(len(c) for c in decoded_clusters)
+    if orig_item_count != dec_item_count:
+        raise ValueError(
+            f"WORD_FAMILY_CLUSTERS item count mismatch: orig={orig_item_count}, decoded={dec_item_count}"
+        )
+
+    return js_text[: m.start()] + m.group(1) + encoded_block + "`.split('\\n');" + js_text[m.end() :]
+
+
+_HTML_INLINE_TEXT_TAGS = frozenset(
+    {
+        "span",
+        "a",
+        "strong",
+        "em",
+        "b",
+        "i",
+        "code",
+        "kbd",
+        "small",
+        "sub",
+        "sup",
+        "label",
+        "button",
+        "input",
+        "select",
+        "textarea",
+        "svg",
+        "img",
+        "abbr",
+        "mark",
+    }
+)
+_HTML_BLOCK_TAGS = (
+    "html|head|meta|title|style|body|div|aside|main|header|footer|section|nav|article|"
+    "h[1-6]|p|ul|ol|li|table|thead|tbody|tr|td|th|form|fieldset|legend|option|optgroup|"
+    "details|summary|script|hr|br"
+)
+_HTML_PROTECTED_RE = re.compile(
+    r"(<(?:pre|textarea|script|style)\b[^>]*>[\s\S]*?</(?:pre|textarea|script|style)>)",
+    re.IGNORECASE,
+)
+_HTML_TAG_NL_RE = re.compile(r"(<[^>]+>)\n(?=<(/?[a-zA-Z0-9!-]+))")
+_HTML_OPEN_BLOCK_NL_RE = re.compile(rf"(<(?:{_HTML_BLOCK_TAGS})\b[^>]*>)\n", re.IGNORECASE)
+_HTML_CLOSE_BLOCK_NL_RE = re.compile(rf"\n(</(?:{_HTML_BLOCK_TAGS})>)", re.IGNORECASE)
+
+
 def minify_html_shell(template_html: str) -> str:
-    """Safely strip HTML comments and indentation from static template shell (before injecting payloads)."""
-    # Strip <!-- ... --> comments
-    cleaned = re.sub(r"<!--[\s\S]*?-->", "", template_html)
-    # Trim leading/trailing whitespace per line while preserving placeholders & non-empty lines
-    lines = [line.strip() for line in cleaned.splitlines()]
-    return "\n".join(line for line in lines if line)
+    """Safely strip HTML comments, indentation, and inter-block newlines from static template shell.
+
+    Preserves `<pre>`, `<textarea>`, `<script>`, `<style>` verbatim and retains whitespace between
+    adjacent inline elements (`</inline>\\n<inline>`) so rendered text spacing never changes.
+    """
+    parts = _HTML_PROTECTED_RE.split(template_html)
+    out: list[str] = []
+
+    def _collapse_tag_nl(match: re.Match[str]) -> str:
+        left = match.group(1)
+        right_raw = match.group(2)
+        is_right_close = right_raw.startswith("/")
+        right_name = right_raw[1:].lower() if is_right_close else right_raw.lower()
+        ml = re.match(r"<(/?)([a-zA-Z0-9!-]+)", left)
+        if not ml:
+            return match.group(0)
+        is_left_close = ml.group(1) == "/"
+        left_name = ml.group(2).lower()
+        if (
+            left_name in _HTML_INLINE_TEXT_TAGS
+            and right_name in _HTML_INLINE_TEXT_TAGS
+            and not is_right_close
+            and (is_left_close or left_name in ("input", "img"))
+        ):
+            return left + "\n"
+        return left
+
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            out.append(part)
+            continue
+        cleaned = re.sub(r"<!--[\s\S]*?-->", "", part)
+        cleaned = "\n".join(line.strip() for line in cleaned.splitlines() if line.strip())
+        cleaned = _HTML_TAG_NL_RE.sub(_collapse_tag_nl, cleaned)
+        cleaned = _HTML_OPEN_BLOCK_NL_RE.sub(r"\1", cleaned)
+        cleaned = _HTML_CLOSE_BLOCK_NL_RE.sub(r"\1", cleaned)
+        out.append(cleaned)
+
+    result = "".join(out)
+    result = re.sub(r">\n+(<(?:script|style)\b)", r">\1", result, flags=re.IGNORECASE)
+    result = re.sub(r"(</(?:script|style)>)\n+<", r"\1<", result, flags=re.IGNORECASE)
+    return result.strip()
 
 
 # =============================================================================
@@ -1102,7 +1285,10 @@ def bundle_js(src_dir: Path, minify: bool = True) -> str:
                 f"No ordered src/js/NN-*.js modules (or legacy app.js) found in {js_dir}"
             )
         combined = _read_source_text(legacy_app).rstrip()
-    return minify_js_safe(combined) if minify else combined
+    if minify:
+        combined = encode_word_family_clusters_js(combined)
+        return minify_js_safe(combined)
+    return combined
 
 
 def render_html(

@@ -212,7 +212,8 @@
     let out = '';
     let inStr = false;
     let esc = false;
-    for (let i = 0; i < text.length; i++) {
+    const len = text.length;
+    for (let i = 0; i < len; i++) {
       const ch = text[i];
       const next = text[i + 1];
       if (inStr) {
@@ -224,19 +225,42 @@
       }
       if (ch === '"') { inStr = true; out += ch; continue; }
       if (ch === '/' && next === '/') {
-        while (i < text.length && text[i] !== '\n') i++;
-        out += '\n';
+        while (i < len && text[i] !== '\n') i++;
+        if (i < len) out += '\n';
         continue;
       }
       if (ch === '/' && next === '*') {
         i += 2;
-        while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++;
+        while (i < len && !(text[i] === '*' && text[i + 1] === '/')) i++;
         i++;
         continue;
       }
+      if (ch === ',') {
+        // String-aware trailing comma check: look ahead past whitespace & comments
+        let j = i + 1;
+        while (j < len) {
+          const c = text[j];
+          if (c === ' ' || c === '\t' || c === '\r' || c === '\n') { j++; continue; }
+          if (c === '/' && text[j + 1] === '/') {
+            j += 2;
+            while (j < len && text[j] !== '\n') j++;
+            continue;
+          }
+          if (c === '/' && text[j + 1] === '*') {
+            j += 2;
+            while (j < len && !(text[j] === '*' && text[j + 1] === '/')) j++;
+            j += 2;
+            continue;
+          }
+          break;
+        }
+        if (j < len && (text[j] === '}' || text[j] === ']')) {
+          continue;
+        }
+      }
       out += ch;
     }
-    return out.replace(/,\s*([}\]])/g, '$1');
+    return out;
   }
 
   function tryParseTolerantJson(rawInput) {
@@ -438,25 +462,6 @@
     return 'vocab';
   }
 
-  function readNormalizedExaminerScores(fb) {
-    if (!fb || typeof fb !== 'object') return {};
-    if (typeof normalizeExaminerScores === 'function') {
-      const res = normalizeExaminerScores(fb);
-      if (res && typeof res === 'object') return res;
-    }
-    const nested = (fb.scores && typeof fb.scores === 'object') ? fb.scores : {};
-    const out = {};
-    ['overall', 'fc', 'lr', 'gra', 'pr', 'tr', 'ta', 'cc'].forEach(k => {
-      const val = (nested[k] !== undefined && nested[k] !== null && nested[k] !== '') ? nested[k] : fb[k];
-      if (val !== undefined && val !== null && val !== '') {
-        const n = Number(val);
-        if (!isNaN(n) && n >= 0 && n <= 9) out[k] = n;
-      }
-    });
-    if (out.tr === undefined && out.ta !== undefined) out.tr = out.ta;
-    return out;
-  }
-
   function mirrorExaminerScoresOnObj(fbObj, scores, isWriting) {
     const cleanScores = {};
     const keys = isWriting ? ['tr', 'cc', 'lr', 'gra', 'overall'] : ['fc', 'lr', 'gra', 'pr', 'overall'];
@@ -485,7 +490,7 @@
 
   function normalizeExaminerFeedbackObj(rawObj, fallbackMod, sourceFallback) {
     const src = (rawObj && rawObj.examinerFeedback && typeof rawObj.examinerFeedback === 'object') ? rawObj.examinerFeedback : rawObj;
-    const rawScores = readNormalizedExaminerScores(src);
+    const rawScores = typeof normalizeExaminerScores === 'function' ? normalizeExaminerScores(src) : {};
     const numOrUndef = v => {
       if (v === undefined || v === null || v === '') return undefined;
       const n = Number(v);
@@ -1055,11 +1060,13 @@
       pasteInput.value = prefillText;
     }
     if (pasteModal) pasteModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
     setTimeout(() => { try { if (pasteInput) pasteInput.focus(); } catch (e) {} }, 25);
   }
 
   function closePasteModal() {
     if (pasteModal) pasteModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
 
   function getFeedbackTargetOptions(data, modHint) {
@@ -1889,112 +1896,11 @@
   // =========================================================================
   // 9D. Built-in 「🤖 AI 提示词工坊」 Modal (Single Source: #ielts-prompt-spec)
   // =========================================================================
-  const FALLBACK_PROMPT_SPEC = {
-    version: '3.0',
-    base: {
-      preamble: '你是 IELTS Folio V3 专属雅思 Band 9.0 考官助手。\n【通用铁律】\n1. 仅输出 1 个纯 UTF-8 JSON 代码块（```json ... ```），零寒暄、零尾逗号、零网址。\n2. 听力模块统一用「听力 / 听力精听 / 听力填空」。\n3. id/date/module/tags/rawPassage 可由导入器自动补全顺延；核心字段务必饱满准确。\n4. 富文本（==高光== / ~~弱化~~ / `代码` / **加粗**）仅用于中文解释或提示，英文原句/范文/选项/词条保持纯文本。\n5. 若需补充额外考官维度，可放在 extra 对象或安全扩展字段，导入器将无损保留。'
-    },
-    templates: [
-      {
-        id: 'writing', module: 'writing', icon: '✍️', name: '写作精批',
-        summary: '单句升级 + Task 1 / Task 2 全篇四维（TR/CC/LR/GRA）批改。',
-        scenarios: [
-          { id: 'sentence', label: '单句翻译 / 精修', extraRules: '输出 2 个 Band 8.0/8.5 学术书面改写（writingVersions）+ 保底修正 baseline + 逐项 diagnosis。' },
-          { id: 'task2', label: 'Task 2 大作文', extraRules: '含 taskType:"Task 2"、minWords:250、timeLimitSec:2400，附 examinerFeedback(tr/cc/lr/gra/overall/summary/strengths/improvements)。' },
-          { id: 'task1', label: 'Task 1 图表作文', extraRules: '含 taskType:"Task 1"、minWords:150、timeLimitSec:1200，重点核查 Overview 与数据对比。' }
-        ],
-        fields: { required: ['title', 'prompt', 'writingVersions[].text'], autoFilled: ['id(W-xxx)', 'module', 'date', 'tags'], optional: ['attempt', 'verdict', 'diagnosis[]', 'baseline', 'examinerFeedback'], extensible: '支持 extra 扩展对象（如段落结构诊断）' },
-        rules: '请按雅思官方写作评分标准精批并输出 Band 8.0+ 学术书面范式。',
-        skeleton: '{\n  "module": "writing",\n  "title": "主题标题",\n  "prompt": "题目要求",\n  "attempt": "我的原始作答",\n  "verdict": "一句总评",\n  "diagnosis": [{ "type": "vocab", "label": "词汇升级", "text": "说明..." }],\n  "baseline": "Band 6.5-7.0 保底修正句",\n  "writingVersions": [{ "tag": "Band 8.0 学术范式", "text": "Model English sentence...", "note": "亮点解析" }],\n  "extensions": [{ "key": "高分搭配", "val": "`collocation`" }],\n  "tags": ["Task 2"]\n}',
-        inputLabel: '写作题目 / 中文原句（可选）', inputPlaceholder: '粘贴写作题目...', attemptLabel: '我的原始英文作答（可选）',
-        userBlock: '【题目】：\n{{INPUT}}\n\n【我的原始作答】：\n{{ATTEMPT}}'
-      },
-      {
-        id: 'reading', module: 'reading', icon: '📖', name: '阅读解剖',
-        summary: '单句彩色句法拆解 + 整段多题定位 + 长难句补讲（kind:"drill"）。',
-        scenarios: [
-          { id: 'single', label: '单句长难句解剖', extraRules: '输出 passageSegments、relations、logicSummary、answer、steps。' },
-          { id: 'paragraph', label: '整段多题钻研', extraRules: '输出 paragraphSentences[] + subQuestions[]，长难句补讲设 kind:"drill"。' }
-        ],
-        fields: { required: ['title', 'prompt', 'readingAnatomy'], autoFilled: ['id(R-xxx)', 'module', 'date', 'rawPassage', 'tags'], optional: ['paragraphSentences[]', 'subQuestions[]', 'wordLimit'], extensible: '支持 extra 扩展同义替换表' },
-        rules: '请输出含角色标注（subject/verb/object/modifier/adverbial/key/plain）与修饰指代 relations 的 readingAnatomy JSON。',
-        skeleton: '{\n  "module": "reading",\n  "title": "阅读考点标题",\n  "prompt": "题干",\n  "readingAnatomy": {\n    "questionType": "T/F/NG",\n    "rawPassage": "Original English sentence.",\n    "passageSegments": [{ "text": "Original", "role": "subject" }],\n    "relations": [],\n    "logicSummary": "逻辑比对...",\n    "answer": "TRUE",\n    "steps": [{ "text": "步骤 1..." }]\n  }\n}',
-        inputLabel: '原文段落 + 题目（可选）', inputPlaceholder: '粘贴剑雅阅读原文与题干...', attemptLabel: '',
-        userBlock: '【阅读原文与题目】：\n{{INPUT}}'
-      },
-      {
-        id: 'listening', module: 'listening', icon: '🎧', name: '听力精听',
-        summary: '表格/笔记填空（___ + blanks[]）+ 可选 mcqItems + 连读陷阱。',
-        scenarios: [
-          { id: 'blanks', label: 'Part 1/4 填空精听', extraRules: '用 ___ 标出空格，blanks[] 按序填标准答案，附 wordLimit、phoneticTip、trap。' },
-          { id: 'mixed', label: '填空 + 单选混合', extraRules: '额外附 mcqItems[] 含干扰项排雷 why。' }
-        ],
-        fields: { required: ['title', 'listeningCard.dictationItems[]'], autoFilled: ['id(L-xxx)', 'module', 'date', 'tags'], optional: ['wordLimit', 'mcqItems[]', 'extensions[]'], extensible: '支持 extra 扩展同音干扰词' },
-        rules: '请整理为听力填空精听卡 JSON，严禁泄露答案于题干。',
-        skeleton: '{\n  "module": "listening",\n  "title": "Part 1 · 场景标题",\n  "prompt": "Complete the notes below.",\n  "listeningCard": {\n    "section": "Part 1",\n    "wordLimit": "WRITE ONE WORD AND/OR A NUMBER",\n    "dictationItems": [{ "sentence": "The fee includes ___ access.", "blanks": ["swimming"], "phoneticTip": "...", "trap": "..." }]\n  }\n}',
-        inputLabel: '听力原文 / 错题句子（可选）', inputPlaceholder: '粘贴听力文本或错题...', attemptLabel: '',
-        userBlock: '【听力原文 / 错题】：\n{{INPUT}}'
-      },
-      {
-        id: 'speaking', module: 'speaking', icon: '🗣️', name: '口语教练',
-        summary: 'Part 1/2/3 地道范答 + 词块 + 第三方音频/文本四维批改 JSON。',
-        scenarios: [
-          { id: 'part2', label: 'Part 2 话题卡', extraRules: '输出 speakingCard（part, cuePoints[], versions[], idioms[], pronunciationTips[]）。' },
-          { id: 'feedback', label: '第三方四维批改卡', extraRules: '直接输出纯 examinerFeedback JSON（fc, lr, gra, pr, overall, summary, strengths[], improvements[]）。' }
-        ],
-        fields: { required: ['title', 'prompt', 'speakingCard / examinerFeedback'], autoFilled: ['id(S-xxx)', 'module', 'date', 'tags'], optional: ['cuePoints[]', 'idioms[]', 'pronunciationTips[]'], extensible: '支持 extra 扩展追问 Part 3' },
-        rules: '输出自然口语语域的 Band 8.0+ 示范与地道词块，避免书面腔。',
-        skeleton: '{\n  "module": "speaking",\n  "title": "话题标题",\n  "prompt": "Describe ...",\n  "speakingCard": {\n    "part": "Part 2",\n    "cuePoints": ["要点 1", "要点 2"],\n    "versions": [{ "tag": "Band 8.0 自然范答", "text": "...", "note": "..." }],\n    "idioms": [{ "phrase": "idiom", "meaning": "中文释义" }]\n  }\n}',
-        inputLabel: '口语话题 / 录音转写（可选）', inputPlaceholder: '粘贴口语题卡或你的回答...', attemptLabel: '',
-        userBlock: '【口语话题 / 作答】：\n{{INPUT}}'
-      },
-      {
-        id: 'vocab-pack', module: 'all', icon: '📦', name: '分级词库 / 归纳表',
-        summary: '按 T1–T4 生成词包 items 或 KB 对比表格。',
-        scenarios: [
-          { id: 'packs', label: '分级词包 JSON', extraRules: '输出 { "packs": [{ "module": "...", "tier": "T2", "items": [{ "w": "...", "m": "...", "tip": "..." }] }] }。' },
-          { id: 'kb-table', label: '知识库表格 KB', extraRules: '输出 { "knowledge": [{ "module": "...", "type": "table", "title": "...", "headers": [...], "rows": [...] }] }。' },
-          { id: 'md-table', label: '极简 Markdown 表格（免 JSON）', outputFormat: 'markdown-table', extraRules: '输出 5 列 Markdown 表格（| 英文 | 词性/类型 | 中文 | 分级 | 提示 |），网页导入器自动解析入库。' }
-        ],
-        fields: { required: ['items[].w', 'items[].m 或 headers+rows'], autoFilled: ['id', 'k(word/phrase)', 'tier'], optional: ['tip', 'f', 'src'], extensible: '也支持直接粘贴 Markdown 表格' },
-        rules: '词条 w 必须为纯净英文单词或搭配，中文释义 m 简洁精准，tip 用富文本标注考点。',
-        skeleton: '{\n  "packs": [{\n    "module": "writing",\n    "tier": "T2",\n    "items": [{ "w": "curb carbon emissions", "m": "抑制碳排放", "tip": "替代 `decrease`" }]\n  }]\n}',
-        inputLabel: '生词列表 / 专题主题（可选）', inputPlaceholder: '输入想整理的主题或生词...', attemptLabel: '',
-        userBlock: '【素材 / 主题】：\n{{INPUT}}'
-      },
-      {
-        id: 'tips-notes-extractor', module: 'all', icon: '💡', name: '网课 / 错题提炼技巧卡与随手便签',
-        summary: '将网课讲义、做题复盘或零散技巧提炼为四科随手技巧流（KB-[WSLR]-TIPS）与专题笔记卡（type: "note"）。',
-        scenarios: [
-          { id: 'tips-stream', label: '提炼随手技巧流（KB-X-TIPS）', extraRules: '输出 { "knowledge": [{ "id": "KB-L-TIPS", "module": "listening", "type": "tips", "title": "💡 随手技巧流", "items": [{ "id": "tip_01", "text": "...", "tone": "good", "tag": "审题预判", "pinned": true }] }] }。' },
-          { id: 'topic-note', label: '整理专题笔记卡（type: "note"）', extraRules: '输出 { "knowledge": [{ "module": "reading", "type": "note", "title": "...", "subtitle": "...", "tags": ["..."], "pinned": true, "body": "### 核心步骤\\n- 要点 1..." }] }。' }
-        ],
-        fields: { required: ['knowledge[].module', 'type(tips|note)', 'items[](tips) 或 body(note)'], autoFilled: ['id(KB-X-TIPS / KB-X-NN)', 'updatedAt'], optional: ['tags[]', 'pinned', 'source', 'subtitle'], extensible: '支持 ==高光== / ~~避坑~~ / `词块` / **加粗** 与 ### / - 列表' },
-        rules: '提炼高密度、可考前 10 秒速览的实操技巧与避坑点；高频核心点设 pinned: true，避免空泛鸡汤。',
-        skeleton: '{\n  "knowledge": [\n    {\n      "id": "KB-L-TIPS",\n      "module": "listening",\n      "type": "tips",\n      "title": "💡 随手技巧流",\n      "items": [\n        { "id": "tip_01", "text": "听到 `actually / however` 立刻警惕 ==转折修正==", "tone": "good", "tag": "干扰项/转折", "pinned": true }\n      ]\n    }\n  ]\n}',
-        inputLabel: '网课笔记 / 错题心得 / 备考素材（必填）', inputPlaceholder: '粘贴你的课堂笔记、错题复盘或想提炼的方法论...', attemptLabel: '',
-        userBlock: '【待提炼笔记 / 素材】：\n{{INPUT}}'
-      },
-      {
-        id: 'doc-convert', module: 'all', icon: '🔄', name: '任意文档转 JSON',
-        summary: '将课堂笔记、PDF 复制文本、复盘文档一键转为标准 IELTS Folio 组合 JSON。',
-        scenarios: [
-          { id: 'mixed', label: '混合资料拆包入库', extraRules: '自动拆分为 { "notes": [...], "knowledge": [...], "packs": [...] }，零遗漏保留要点。' }
-        ],
-        fields: { required: ['notes[] / knowledge[] / packs[]'], autoFilled: ['id', 'date', 'module', 'tags', 'rawPassage'], optional: ['extra 保留原文附加信息'], extensible: '保留所有有价值补充字段于 extra' },
-        rules: '请将下方任意格式备考文档无损转换为 IELTS Folio V3 标准组合 JSON。',
-        skeleton: '{\n  "notes": [],\n  "knowledge": [],\n  "packs": []\n}',
-        inputLabel: '粘贴任意原始文档 / 笔记（必填）', inputPlaceholder: '粘贴课堂笔记、错题文档或讲义正文...', attemptLabel: '',
-        userBlock: '【待转换原始文档】：\n{{INPUT}}'
-      }
-    ]
-  };
-
   function getActivePromptSpec() {
     if (typeof PROMPT_SPEC !== 'undefined' && PROMPT_SPEC && Array.isArray(PROMPT_SPEC.templates) && PROMPT_SPEC.templates.length) {
       return PROMPT_SPEC;
     }
-    return FALLBACK_PROMPT_SPEC;
+    return { version: 'fallback', modules: {}, base: { preamble: '' }, templates: [] };
   }
 
   function detectPromptScenarioMode(tpl, sc) {
@@ -2017,7 +1923,8 @@
 
   function assemblePromptFromSpec(tplId, scenarioId, userInput, userAttempt) {
     const spec = getActivePromptSpec();
-    const tpl = spec.templates.find(t => t.id === tplId) || spec.templates[0];
+    const templates = Array.isArray(spec.templates) ? spec.templates : [];
+    const tpl = templates.find(t => t.id === tplId) || templates[0];
     if (!tpl) return '';
     const scenarios = Array.isArray(tpl.scenarios) ? tpl.scenarios : [];
     const sc = scenarios.find(s => s.id === scenarioId) || scenarios[0] || null;
@@ -2177,7 +2084,8 @@
     const attArea = document.getElementById('ps-user-attempt');
     const previewArea = document.getElementById('ps-preview');
 
-    const tpl = spec.templates.find(t => t.id === psState.tplId) || spec.templates[0];
+    const templates = Array.isArray(spec.templates) ? spec.templates : [];
+    const tpl = templates.find(t => t.id === psState.tplId) || templates[0];
     if (!tpl) return;
     psState.tplId = tpl.id;
     const scenarios = Array.isArray(tpl.scenarios) ? tpl.scenarios : [];
@@ -2186,7 +2094,7 @@
     }
 
     if (tabsEl) {
-      tabsEl.innerHTML = spec.templates.map(t => `
+      tabsEl.innerHTML = templates.map(t => `
         <button type="button" class="tier-pill ${t.id === tpl.id ? 'active' : ''}" data-ps-tpl="${escapeHtml(t.id)}">
           <span>${escapeHtml(t.icon || '')} ${escapeHtml(t.name)}</span>
         </button>
@@ -2247,16 +2155,19 @@
 
   function openPromptStudioModal(preferredMod) {
     const spec = getActivePromptSpec();
+    const templates = Array.isArray(spec.templates) ? spec.templates : [];
     const targetMod = preferredMod || currentModule;
-    const match = spec.templates.find(t => t.id === targetMod || t.module === targetMod);
-    psState.tplId = match ? match.id : (spec.templates[0] ? spec.templates[0].id : 'writing');
+    const match = templates.find(t => t.id === targetMod || t.module === targetMod);
+    psState.tplId = match ? match.id : (templates[0] ? templates[0].id : 'writing');
     psState.scenarioId = '';
     renderPromptStudio();
     if (promptStudioModal) promptStudioModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
   }
 
   function closePromptStudioModal() {
     if (promptStudioModal) promptStudioModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
 
   (function bindPromptStudioOnce() {
@@ -2298,31 +2209,14 @@
   const sfModal = document.getElementById('speaking-feedback-modal');
   let activeSfMod = 'speaking';
 
-  function resolveModalExaminerFeedback(data, topicId, noteObj) {
-    if (!topicId) return null;
-    const d = data || getMergedData();
-    const note = noteObj || ((d && Array.isArray(d.notes)) ? d.notes.find(n => n && n.id === topicId) : null) || null;
-    if (typeof getExaminerFeedback === 'function') {
-      const fb1 = getExaminerFeedback(d, topicId, note);
-      if (fb1) return fb1;
-      const fb2 = getExaminerFeedback(topicId, note);
-      if (fb2) return fb2;
-    }
-    const nm = (d && d.noteMemory && d.noteMemory[topicId]) || null;
-    if (nm && nm.examinerFeedback && typeof nm.examinerFeedback === 'object') return nm.examinerFeedback;
-    if (note && note.examinerFeedback && typeof note.examinerFeedback === 'object') return note.examinerFeedback;
-    if (note && note.speakingCard && note.speakingCard.examinerFeedback && typeof note.speakingCard.examinerFeedback === 'object') {
-      return note.speakingCard.examinerFeedback;
-    }
-    return null;
-  }
-
   function openSpeakingFeedbackModal(topicId, modHint) {
     if (!sfModal) return;
     const data = getMergedData();
     const noteObj = (data.notes || []).find(n => n && n.id === topicId) || null;
-    const existing = resolveModalExaminerFeedback(data, topicId, noteObj);
-    const sc = readNormalizedExaminerScores(existing);
+    const existing = (topicId && typeof getExaminerFeedback === 'function')
+      ? getExaminerFeedback(data, topicId, noteObj)
+      : null;
+    const sc = typeof normalizeExaminerScores === 'function' ? normalizeExaminerScores(existing) : {};
 
     const inferredIsWriting = modHint === 'writing' ||
       (!modHint && noteObj && noteObj.module === 'writing') ||
@@ -2394,10 +2288,12 @@
       }
     }
     sfModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
   }
 
   function closeSpeakingFeedbackModal() {
     if (sfModal) sfModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
 
   (function bindSpeakingFeedbackModalOnce() {
@@ -2586,6 +2482,7 @@
     if (btnSaveNote) btnSaveNote.textContent = '保存笔记';
     appendDiagEditorRow({ type: 'vocab', label: '词汇升级', text: '' });
     if (addModal) addModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
   }
 
   function openEditNoteModal(note) {
@@ -2614,10 +2511,12 @@
       : (note.writingVersions || []);
     setV('f-writing', serializeModelVersionsForEditor(modelArr));
     if (addModal) addModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
   }
 
   function closeAddModal() {
     if (addModal) addModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
 
   (function bindAddEditModalOnce() {
@@ -2758,10 +2657,12 @@
       if (el) el.value = '';
     });
     if (quickWordModal) quickWordModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
     setTimeout(() => { try { const el = document.getElementById('qw-word'); if (el) el.focus(); } catch (e) {} }, 25);
   }
   function closeQuickWordModal() {
     if (quickWordModal) quickWordModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
 
   function saveQuickWord() {
@@ -3045,7 +2946,7 @@
 
   function openQuickNoteModal(opts) {
     if (!quickNoteModal) return;
-    const o = opts || {};
+    const o = typeof opts === 'string' ? { mode: 'tip', mod: opts } : (opts || {});
     const data = getMergedData();
     const defaultMod = MODULE_ORDER.includes(o.mod)
       ? o.mod
@@ -3146,6 +3047,7 @@
     updateQnCardTypeHint();
     renderQnPresetTags((modSel && modSel.value) || defaultMod);
     quickNoteModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
     setTimeout(() => {
       try {
         const el = document.getElementById(focusTargetId);
@@ -3157,6 +3059,7 @@
   function closeQuickNoteModal() {
     qnState.promoteFrom = null;
     if (quickNoteModal) quickNoteModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
 
   function saveQuickNoteFromModal() {
@@ -3363,21 +3266,17 @@
   })();
 
   // =========================================================================
-  // 9H. Global Keyboard Shortcuts (Esc, Ctrl+K, /, Alt+N, Trainer Hotkeys) & Boot Init
+  // 9H. Global Keyboard Shortcuts (Esc, Ctrl+K, /, Alt+N, Alt+0~4, Trainer Hotkeys) & Boot Init
   // =========================================================================
-  function anyModalIsOpen() {
-    const ids = ['paste-modal', 'prompt-studio-modal', 'add-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'audio-diag-modal'];
-    return ids.some(id => {
-      const el = document.getElementById(id);
-      return Boolean(el && el.classList.contains('open'));
-    });
-  }
-
   document.addEventListener('keydown', e => {
     const tag = (document.activeElement && document.activeElement.tagName) ? document.activeElement.tagName.toUpperCase() : '';
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
 
     if (e.key === 'Escape') {
+      const hadModal = typeof isAnyModalOpen === 'function' ? isAnyModalOpen() : false;
+      const popOpen = Boolean(document.getElementById('accent-popover-menu') && document.getElementById('accent-popover-menu').classList.contains('open'));
+      const hlOpen = Boolean(document.getElementById('hl-popover') && document.getElementById('hl-popover').style.display !== 'none');
+      if (typeof closeCommandPalette === 'function') closeCommandPalette();
       closePasteModal();
       closePromptStudioModal();
       closeAddModal();
@@ -3389,13 +3288,39 @@
       if (typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
       if (typeof closeAudioDiagModal === 'function') closeAudioDiagModal();
       hideHighlightPopover();
+      if (!hadModal && !popOpen && !hlOpen && !examState.active && currentView === 'train' && MODULE_ORDER.includes(currentModule)) {
+        const st = trainerState && trainerState[currentModule];
+        if (st && st.exitConfirmOpen) {
+          e.preventDefault();
+          if (typeof resumeTrainerFromExit === 'function') resumeTrainerFromExit(currentModule);
+          else { st.exitConfirmOpen = false; renderAll(); }
+        } else if (st && st.previewOpen) {
+          e.preventDefault();
+          if (st._isReadyLobby && typeof performTrainerExit === 'function') performTrainerExit(currentModule);
+          else {
+            const shouldResumeSp = currentModule === 'speaking' && Boolean(st._wasTimerRunningBeforeExit);
+            st.previewOpen = false;
+            st._isReadyLobby = false;
+            if (currentModule === 'speaking') st._wasTimerRunningBeforeExit = false;
+            renderAll();
+            if (shouldResumeSp && typeof startSpeakingTrainerTimer === 'function') startSpeakingTrainerTimer(st);
+          }
+        } else if (typeof requestTrainerExit === 'function') {
+          e.preventDefault();
+          requestTrainerExit(currentModule);
+        }
+      }
       return;
     }
 
-    // Ctrl+K / Cmd+K focuses search cleanly via navigateTo (ZERO mic leak!)
+    // Ctrl+K / Cmd+K opens Global Command Palette (with fallback to search focus)
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
       if (examState.active) return;
+      if (typeof openCommandPalette === 'function') {
+        openCommandPalette();
+        return;
+      }
       if (currentModule !== 'focus' && currentView === 'packs') {
         const ps = document.getElementById('pack-search-input');
         if (ps) { ps.focus(); ps.select(); }
@@ -3408,13 +3333,35 @@
       return;
     }
 
-    if (e.isComposing || isTyping || anyModalIsOpen() || examState.active) return;
+    if (e.isComposing || isTyping || (typeof isAnyModalOpen === 'function' && isAnyModalOpen()) || examState.active) return;
 
     // Alt+N opens Quick Note / Tips modal anywhere (outside inputs & exam)
-    if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'n') {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === 'n' || e.code === 'KeyN')) {
       e.preventDefault();
       openQuickNoteModal();
       return;
+    }
+
+    // Alt+0~4 quick module switch (safe via navigateTo, zero mic leak)
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const altModMap = {
+        '0': 'focus', Digit0: 'focus',
+        '1': 'writing', Digit1: 'writing',
+        '2': 'speaking', Digit2: 'speaking',
+        '3': 'listening', Digit3: 'listening',
+        '4': 'reading', Digit4: 'reading'
+      };
+      const targetMod = altModMap[e.key] || altModMap[e.code];
+      if (targetMod) {
+        e.preventDefault();
+        if (targetMod === 'focus') {
+          navigateTo('focus');
+        } else {
+          const nextView = currentModule === 'focus' ? (currentView || 'notes') : currentView;
+          navigateTo(targetMod, nextView);
+        }
+        return;
+      }
     }
 
     // '/' focuses search when not typing
@@ -3429,12 +3376,15 @@
 
     // Trainer shortcuts (only active outside inputs)
     if (currentView !== 'train') return;
-    const data = getMergedData();
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const isTrainerHotkey = e.key === 'Enter' || e.code === 'Space' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4';
+    if (!isTrainerHotkey) return;
+    if (trainerState && trainerState[currentModule] && trainerState[currentModule].exitConfirmOpen) return;
 
     if (currentModule === 'listening') {
       const st = trainerState.listening;
       if (st.previewOpen) {
-        if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); st.previewOpen = false; renderAll(); }
+        if (e.key === 'Enter') { e.preventDefault(); st.previewOpen = false; st._isReadyLobby = false; renderAll(); }
         return;
       }
       const isRev = typeof st.reviewPos === 'number' && st.reviewPos >= 0 && st.history && st.history[st.reviewPos];
@@ -3447,6 +3397,7 @@
       if (!cur) {
         if (e.key === 'Enter' && st.sessionTotal > 0) {
           e.preventDefault();
+          const data = getMergedData();
           const np = (st.source === 'pack' && st.packId && typeof getNextPackForModule === 'function')
             ? getNextPackForModule(data, 'listening', st.packId) : null;
           if (np && typeof advanceTrainerToPack === 'function') advanceTrainerToPack(data, 'listening', np);
@@ -3476,18 +3427,18 @@
     } else if (currentModule === 'reading') {
       const st = trainerState.reading;
       if (st.previewOpen) {
-        if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); st.previewOpen = false; renderAll(); }
+        if (e.key === 'Enter') { e.preventDefault(); st.previewOpen = false; st._isReadyLobby = false; renderAll(); }
         return;
       }
       if (st.mode === 'vocab' && e.key === 'ArrowLeft' && typeof goPrevReadingVocab === 'function') {
         e.preventDefault();
-        goPrevReadingVocab(data);
+        goPrevReadingVocab(getMergedData());
         return;
       }
       if (st.mode === 'vocab' && st.roundDone) {
         if (e.key === 'Enter' && typeof startReadingNextOrRestart === 'function') {
           e.preventDefault();
-          startReadingNextOrRestart(data);
+          startReadingNextOrRestart(getMergedData());
         }
         return;
       }
@@ -3495,12 +3446,16 @@
         const cur = st.items[st.idx];
         if (e.code === 'Space') {
           e.preventDefault();
-          if (st.subMode === 'flash' && !st.flipped) { st.flipped = true; renderAll(); }
+          if (st.subMode === 'flash' && !st.flipped) {
+            if (typeof captureDrillTimingResult === 'function') st.lastTiming = captureDrillTimingResult('reading');
+            st.flipped = true;
+            renderAll();
+          }
           else if (typeof speakWord === 'function') speakWord(cur.w, { rate: 1.0 });
           else if (supportsTTS) speakEnglish(cur.w, 1.0);
         } else if (st.subMode === 'mcq' && st.mcqPicked === null && ['1', '2', '3', '4'].includes(e.key)) {
           e.preventDefault();
-          pickReadingMcq(Number(e.key) - 1, data);
+          pickReadingMcq(Number(e.key) - 1, getMergedData());
         } else if ((st.subMode === 'mcq' && st.mcqPicked !== null) || (st.subMode === 'flash' && st.flipped)) {
           if (['1', '2', '3'].includes(e.key)) {
             e.preventDefault();
@@ -3508,11 +3463,14 @@
             if (!st.history || typeof st.history !== 'object') st.history = {};
             const alreadyRecorded = Boolean(st.history[st.idx]);
             if (st.subMode === 'flash') {
-              if (!alreadyRecorded && typeof recordReadingRoundItem === 'function') recordReadingRoundItem(cur, lv >= 2);
-              st.history[st.idx] = { subMode: 'flash', flipped: true, ok: lv >= 2 };
+              if (!alreadyRecorded) {
+                if (typeof recordReadingRoundItem === 'function') recordReadingRoundItem(cur, lv >= 2);
+                if (typeof recordRoundTimingStats === 'function') recordRoundTimingStats(st, st.lastTiming);
+              }
+              st.history[st.idx] = { subMode: 'flash', flipped: true, ok: lv >= 2, timing: st.lastTiming };
               st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
               setSrsRating('reading', cur.w, cur.m, lv, !alreadyRecorded);
-              if (!alreadyRecorded) advanceReadingVocab(data);
+              if (!alreadyRecorded) advanceReadingVocab(getMergedData());
               else { showToast(`已微调为「${lv === 3 ? '秒认' : (lv === 2 ? '模糊' : '生疏')}」`); renderAll(); }
             } else {
               if (lv === 1) {
@@ -3528,11 +3486,12 @@
           } else if (e.key === 'Enter' || e.key === 'ArrowRight') {
             if (Date.now() - (st._checkedAt || 0) < 260) return;
             e.preventDefault();
-            advanceReadingVocab(data);
+            advanceReadingVocab(getMergedData());
           }
         }
       } else if (st.mode === 'blind' && e.code === 'Space' && !st.blindRevealed) {
         e.preventDefault();
+        if (typeof captureDrillTimingResult === 'function') st.blindTiming = captureDrillTimingResult('reading');
         st.blindRevealed = true;
         recordTodayActivity(true, 'reading', 1, { noteDone: true });
         renderAll();
@@ -3540,7 +3499,7 @@
     } else if (currentModule === 'writing') {
       const st = trainerState.writing;
       if (st.previewOpen) {
-        if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); st.previewOpen = false; renderAll(); }
+        if (e.key === 'Enter') { e.preventDefault(); st.previewOpen = false; st._isReadyLobby = false; renderAll(); }
         return;
       }
       if (st.mode === 'collocation' && e.key === 'ArrowLeft' && typeof goPrevWritingColloc === 'function') {
@@ -3549,10 +3508,22 @@
         return;
       }
       if (st.mode === 'collocation' && st.roundDone) {
-        if (e.key === 'Enter' && typeof startWritingNextOrRestart === 'function') {
+        if (e.key === 'Enter') {
+          if (Date.now() - (st._roundDoneAt || 0) < 260) return;
           e.preventDefault();
-          startWritingNextOrRestart(data);
+          const data = getMergedData();
+          if (Array.isArray(st.chunks) && st.chunks.length > 1 && st.chunkIdx + 1 < st.chunks.length && typeof advanceWritingToNextChunk === 'function') {
+            advanceWritingToNextChunk(data);
+          } else if (typeof startWritingNextOrRestart === 'function') {
+            startWritingNextOrRestart(data);
+          }
         }
+        return;
+      }
+      if (st.mode === 'collocation' && st.items[st.idx] && st.synonymHit && !st.checked && e.key === 'Enter') {
+        if (Date.now() - (st._checkedAt || 0) < 260) return;
+        e.preventDefault();
+        if (typeof acceptWritingSynonymAndPass === 'function') acceptWritingSynonymAndPass();
         return;
       }
       if (st.mode === 'collocation' && st.items[st.idx] && st.checked) {
@@ -3567,6 +3538,14 @@
           showToast(`已调整为「${lv === 3 ? '牢记进阶' : (lv === 2 ? '模糊' : '生疏')}」`);
           renderAll();
         }
+      }
+    } else if (currentModule === 'speaking') {
+      const st = trainerState.speaking;
+      if (st && st.previewOpen && e.key === 'Enter') {
+        e.preventDefault();
+        st.previewOpen = false;
+        st._isReadyLobby = false;
+        renderAll();
       }
     }
   });

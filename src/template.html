@@ -35,6 +35,14 @@
     <div class="sidebar-collapsible" id="sidebar-collapsible">
       <div class="sidebar-countdown" id="sidebar-countdown" title="点击编辑考试日期与倒推备考节奏"></div>
 
+      <button type="button" class="sidebar-cmdp-btn" id="btn-open-cmdp" data-open-cmdp="1" title="全局快查词库 / 派生词 / 笔记 / 快捷命令（Ctrl+K）" aria-label="全局快查（Ctrl+K）">
+        <span class="sidebar-cmdp-left">
+          <span class="sidebar-cmdp-icon" aria-hidden="true">🔍</span>
+          <span class="tool-label sidebar-cmdp-label">全局快查</span>
+        </span>
+        <kbd class="tool-label cmdp-kbd">Ctrl K</kbd>
+      </button>
+
       <div>
         <div class="nav-section-label">学习导航</div>
         <div class="nav-list" id="sidebar-nav"></div>
@@ -747,6 +755,28 @@
     <div class="modal-foot">
       <button type="button" class="btn" id="btn-cancel-quick-note">取消</button>
       <button type="button" class="btn btn-primary" id="btn-save-quick-note">保存（Ctrl+Enter）</button>
+    </div>
+  </div>
+</div>
+
+<!-- Global Command Palette & Instant Lookup Modal (Ctrl+K) -->
+<div class="modal-backdrop cmdp-modal" id="cmdp-modal" role="dialog" aria-modal="true" aria-label="全局快查与快捷命令">
+  <div class="cmdp-box">
+    <div class="cmdp-head">
+      <span class="cmdp-search-icon" aria-hidden="true">🔍</span>
+      <input type="text" class="cmdp-input" id="cmdp-input" autocomplete="off" spellcheck="false" placeholder="查全站词库 / 派生词 / 笔记 / 技巧，或输入快捷命令...">
+      <button type="button" class="btn btn-sm cmdp-close-btn" id="btn-close-cmdp" title="关闭（Esc）">Esc</button>
+    </div>
+    <div class="cmdp-tabs" id="cmdp-tabs" role="tablist" aria-label="快查作用域">
+      <button type="button" class="cmdp-tab active" data-cmdp-scope="all" role="tab" aria-selected="true">全部</button>
+      <button type="button" class="cmdp-tab" data-cmdp-scope="vocab" role="tab" aria-selected="false">词库</button>
+      <button type="button" class="cmdp-tab" data-cmdp-scope="notes" role="tab" aria-selected="false">笔记/知识</button>
+      <button type="button" class="cmdp-tab" data-cmdp-scope="commands" role="tab" aria-selected="false">快捷操作</button>
+    </div>
+    <div class="cmdp-results" id="cmdp-results" role="listbox" aria-label="快查结果"></div>
+    <div class="cmdp-foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Esc</kbd> 关闭</span>
+      <span id="cmdp-stat">Ctrl+K 随时呼出 · 不中断当前训练</span>
     </div>
   </div>
 </div>

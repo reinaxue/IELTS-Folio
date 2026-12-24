@@ -24,19 +24,22 @@ ielts-folio/
 ├── src/
 │   ├── template.html                # HTML shell with {{TITLE}}, {{STYLES}}, {{DATA_JSON}}, {{PROMPT_SPEC_JSON}}, {{SCRIPT}}
 │   ├── styles/
-│   │   ├── themes.css               # 3 calm paper themes (botanical | oxford | minimal) + dark mode (preserve untouched unless theme work is requested)
-│   │   ├── app.css                  # Core layout, 3-state sidebar, 4 lean tabs & print styles
-│   │   └── v3-exam.css              # CD-IELTS 4-skill Exam Mode split-screen, highlighter & navigator styles
+│   │   ├── themes.css               # 3 calm paper themes (botanical | oxford | minimal) + dark mode (with AA solid/faint tokens)
+│   │   ├── app.css                  # Core layout, 3-state sidebar, 4 lean tabs & light-forced print styles
+│   │   ├── v3-exam.css              # CD-IELTS 4-skill Exam Mode split-screen, highlighter & navigator styles
+│   │   └── v4-ergonomics.css        # Command Palette (Ctrl+K), Word Family strips, Focus Ribbon, Ready Lobby & Writing micro-chunking
 │   └── js/                          # Modular vanilla JS concatenated in sorted order into ONE IIFE by scripts/build.py (NO legacy src/js/app.js!)
 │       ├── 00-constants.js          # Constants, 6-tier SRS schedule, starter packs/exams & #ielts-prompt-spec loader
+│       ├── 00-word-families.js      # Offline English word-family clusters, precision inflection engine & morphology strip renderer
 │       ├── 01-state-memory.js       # v3-tuple codec, compact tuple SRS, minimal history, timestamp merge & IndexedDB Speaking audio
 │       ├── 02-pacing-engine.js      # Exam-date reverse pacing, workload waves & selective pre-exam clamping
 │       ├── 03-utils-shell.js        # 3-state sidebar, 4-tab navigateTo cleanup, UK/US/AU offline audio & local folder mount
 │       ├── 04-focus-pacing-ui.js    # 🎯 今日待攻克 dashboard, 28/90-day heatmap & 7-day forecast
 │       ├── 05-exam-shell.js         # CD-IELTS 4-skill Exam Mode (split-screen, highlighter, strike, timers, latest-only recording)
 │       ├── 06-packs.js              # Lazy T1–T4 Packs Explorer, resume-Part CTA & deletedCustomWords tombstone
-│       ├── 07-trainers.js           # 4-skill micro trainers sharing unified SRS/audio/dailyLog kernel
+│       ├── 07-trainers.js           # 4-skill micro trainers sharing unified SRS/audio/dailyLog kernel & drill timer
 │       ├── 08-notes-kb-history.js   # Inline note cards, best-score/last-attempt/feedback cards, KB & edit modal
+│       ├── 09-command-palette.js    # Ctrl+K global instant search (vocab + morphology/inflections, notes, KB & workflow commands)
 │       └── 09-importer-prompts-init.js # Tolerant multi-format importer, similarity dedup preview + 2nd confirm, Prompt Studio & init
 ├── schema/
 │   └── ielts-folio.schema.json      # Authoritative JSON Schema (Draft 2020-12, V3 exam, packs & state)

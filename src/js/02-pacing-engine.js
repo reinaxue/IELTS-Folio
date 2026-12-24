@@ -265,30 +265,6 @@
     return { hasRealScores, plans, priorityOrder };
   }
 
-  // Backward-compatible wrapper (direct callers without full data snapshot)
-  function computeModuleIntensityPlans(targets, currentScores, dailyMinutesBudget, phaseId, dailyNewQuota, unseenByMod) {
-    const base = computeScoreGapWeights(targets, currentScores);
-    const plans = base.plans;
-    const budget = Math.max(20, Number(dailyMinutesBudget) || 90);
-    const totalNew = Math.max(0, Number(dailyNewQuota) || 0);
-    const weights = PACING_MOD_ORDER.map(m => plans[m].weight);
-    const minsAlloc = allocateExactInts(budget, weights);
-    const pctAlloc = allocateExactInts(100, weights);
-    const unseenWeights = PACING_MOD_ORDER.map(m => ((unseenByMod && unseenByMod[m]) ? unseenByMod[m] : 0) * plans[m].weight);
-    const newAlloc = totalNew > 0 && unseenWeights.some(w => w > 0)
-      ? allocateExactInts(totalNew, unseenWeights)
-      : [0, 0, 0, 0];
-
-    PACING_MOD_ORDER.forEach((m, idx) => {
-      plans[m].sharePct = pctAlloc[idx];
-      plans[m].dailyMinutes = minsAlloc[idx];
-      plans[m].dailyNewWords = newAlloc[idx];
-      plans[m].drillPlan = buildModuleDrillAction(m, plans[m].tierId, phaseId || 'foundation');
-    });
-
-    return { hasRealScores: base.hasRealScores, plans, priorityOrder: base.priorityOrder };
-  }
-
   // Context-aware default vocabScope recommendation from goals, real scores, examDate & time budget
   function recommendVocabScope(planDraft, data) {
     const p = planDraft || {};
@@ -650,6 +626,7 @@
       targets: { ...DEFAULT_STUDY_PLAN.targets, ...(planObj.targets || {}) },
       currentScores: { ...DEFAULT_STUDY_PLAN.currentScores, ...(planObj.currentScores || {}) }
     };
+    if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
 
     // Refresh today's cached startTargets when plan parameters change (handles both localState and baked HTML dailyLog!)
     const today = getTodayIso();
@@ -668,6 +645,7 @@
         const updatedToday = { ...baseTodayLog };
         delete updatedToday.startTargets;
         localState.dailyLog[today] = updatedToday;
+        if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
       }
       if (hadBakedTodaySt) {
         // Compute fresh targets under the new plan so localWinsScalar overrides baked startTargets even across reloads
@@ -680,6 +658,7 @@
           refreshed[m] = snapFresh.checkpoints[m] ? (Number(snapFresh.checkpoints[m].mandatoryNew) || 0) : 0;
         });
         localState.dailyLog[today] = { ...(localState.dailyLog[today] || {}), startTargets: refreshed };
+        if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
       }
     }
 
@@ -1117,12 +1096,27 @@
   // =========================================================================
   // Unified Single-Source-of-Truth Adaptive Pacing Coordinator
   // =========================================================================
+  let _pacingSnapshotCache = null;
+  let _pacingSnapshotCacheRev = -1;
+  let _pacingSnapshotCacheToday = '';
+  let _pacingSnapshotCacheDataRef = null;
+
   function computeAdaptivePacingSnapshot(data, planOpt) {
     const d = data || (typeof getMergedData === 'function'
       ? getMergedData()
       : { packs: [], srs: {}, dailyLog: {}, notes: [], masteredSet: new Set() });
-    const plan = planOpt ? normalizeStudyPlanObj(planOpt) : getStudyPlan(d);
     const today = getTodayIso();
+    const curRev = typeof _stateRev !== 'undefined' ? _stateRev : -1;
+    if (
+      !planOpt &&
+      _pacingSnapshotCache !== null &&
+      _pacingSnapshotCacheRev === curRev &&
+      _pacingSnapshotCacheToday === today &&
+      _pacingSnapshotCacheDataRef === d
+    ) {
+      return _pacingSnapshotCache;
+    }
+    const plan = planOpt ? normalizeStudyPlanObj(planOpt) : getStudyPlan(d);
     const daysLeft = plan.examDate ? daysBetweenIso(today, plan.examDate) : null;
     const roadmap = computeSequentialRoadmap(d, plan);
     const srsMap = d.srs || {};
@@ -1156,10 +1150,11 @@
       : null;
     const creditedNewSet = new Set(Array.isArray(srsTrackToday && srsTrackToday.creditedNew) ? srsTrackToday.creditedNew : []);
     const creditedRevSet = new Set(Array.isArray(srsTrackToday && srsTrackToday.creditedReview) ? srsTrackToday.creditedReview : []);
+    const untrackedSet = new Set(Array.isArray(srsTrackToday && srsTrackToday.untracked) ? srsTrackToday.untracked : []);
 
     const isStillDueReviewedToday = (k, rec) => {
       if (!rec || rec.level !== 1) return false;
-      const upd = String(rec.updated || (rec.updatedAt ? String(rec.updatedAt).slice(0, 10) : ''));
+      const upd = String(rec.updated || (rec.updatedAt ? isoTimestampToLocalDate(String(rec.updatedAt)) : ''));
       if (upd !== today) return false;
       if (srsTrackToday) return creditedRevSet.has(k);
       return !creditedNewSet.has(k);
@@ -1201,8 +1196,11 @@
     const dueReviewCount = dueInScopeCount + dueOutOfScopeCount;
     const srsUpdatedTodayByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
     Object.keys(srsMap).forEach(k => {
+      if (untrackedSet.has(k)) return;
       const rec = srsMap[k];
-      if (rec && rec.updated === today && srsUpdatedTodayByMod[rec.mod] !== undefined) {
+      if (!rec || srsUpdatedTodayByMod[rec.mod] === undefined) return;
+      const upd = String(rec.updated || (rec.updatedAt ? isoTimestampToLocalDate(String(rec.updatedAt)) : ''));
+      if (upd === today) {
         srsUpdatedTodayByMod[rec.mod]++;
       }
     });
@@ -1380,11 +1378,13 @@
       );
       const modGranularSum = newTouchedToday + reviewedToday + examDoneToday + noteDoneToday;
       const srsUpdToday = srsUpdatedTodayByMod[m] || 0;
-      const recoveredLegacyModNew = (hasGranularSchema && modGranularSum === 0 && legacyModDone > 0 && srsUpdToday > 0)
-        ? Math.min(legacyModDone, srsUpdToday)
+      const unaccountedLegacyMod = Math.max(0, legacyModDone - modGranularSum);
+      const unaccountedSrsToday = Math.max(0, srsUpdToday - (newTouchedToday + reviewedToday));
+      const recoveredLegacyModNew = (hasGranularSchema && unaccountedLegacyMod > 0 && unaccountedSrsToday > 0)
+        ? Math.min(unaccountedLegacyMod, unaccountedSrsToday)
         : 0;
       const effectiveNewToday = hasGranularSchema
-        ? (modGranularSum > 0 ? newTouchedToday : recoveredLegacyModNew)
+        ? (newTouchedToday + recoveredLegacyModNew)
         : legacyModDone;
       const effectiveReviewToday = hasGranularSchema ? reviewedToday : 0;
       const effectiveVocabToday = hasGranularSchema ? (effectiveNewToday + reviewedToday) : legacyModDone;
@@ -1601,12 +1601,24 @@
         (activeStageConquered && dueMet && todayPracticed) ||
         (totalStageItems === 0 && dueMet && todayPracticed) ||
         (roadmap.inSprint && dueMet && (examDoneToday > 0 || noteDoneToday > 0 || effectiveReviewToday > 0)) ||
-        (isAheadCovered && todayPracticed)
+        (isAheadCovered && todayPracticed) ||
+        (!roadmap.inSprint && mandatoryNew === 0 && dueMet && todayPracticed)
       );
 
-      const deltaWords = expectedItems > effBaseline
+      const rawDeltaWords = expectedItems > effBaseline
         ? (actualTouched - expectedItems)
         : (actualTouched - effBaseline);
+      const remainingTodayNew = Math.max(0, mandatoryNew - effectiveNewToday);
+      const useQuotaRemainingForDelta = Boolean(
+        paceStatus === 'ontrack' &&
+        !todayCompleted &&
+        !isAheadCovered &&
+        !activeStageConquered &&
+        !isPass2Consolidation &&
+        !roadmap.inSprint &&
+        remainingTodayNew > 0
+      );
+      const deltaWords = useQuotaRemainingForDelta ? -remainingTodayNew : rawDeltaWords;
       const deltaParts = (totalStageParts > 0 && expectedPartIdx > 0) ? (activePartIdx - expectedPartIdx) : 0;
 
       const nextExpandObj = scopeConqueredEarly ? getNextExpandScopeForMod(plan, m, d) : null;
@@ -1657,6 +1669,7 @@
         touchedPct: tierStat.touchedPct,
         nonWeakPct: tierStat.nonWeakPct,
         deltaWords,
+        rawDeltaWords,
         deltaParts,
         baseDaily,
         catchUpCap,
@@ -1904,6 +1917,7 @@
         touchedPct: md.touchedPct,
         nonWeakPct: md.nonWeakPct,
         deltaWords: md.deltaWords,
+        scheduleDeltaWords: md.rawDeltaWords,
         deltaParts: md.deltaParts,
         baseDaily: md.baseDaily,
         catchUpCap: md.catchUpCap,
@@ -2121,7 +2135,7 @@
       examDrillQuotaText = top2.map(m => `${modCn[m]}（约 ${modulePlans[m].dailyMinutes}m）：${modulePlans[m].drillPlan}`).join('；');
     }
 
-    return {
+    const snapshot = {
       plan,
       today,
       daysLeft,
@@ -2176,6 +2190,13 @@
       roadmap,
       checkpoints
     };
+    if (!planOpt) {
+      _pacingSnapshotCache = snapshot;
+      _pacingSnapshotCacheRev = curRev;
+      _pacingSnapshotCacheToday = today;
+      _pacingSnapshotCacheDataRef = d;
+    }
+    return snapshot;
   }
 
   function computeStartTargetsSnapshot(data) {
@@ -2233,15 +2254,24 @@
     }
   }
 
-  function jumpToModuleCheckpoint(mod, preferredView) {
+  function jumpToModuleCheckpoint(mod, preferredView, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
     const targetMod = MODULE_ORDER.includes(mod) ? mod : 'listening';
     const validViewList = ['notes', 'kb', 'packs', 'train'];
     let targetView = (preferredView && validViewList.includes(preferredView)) ? preferredView : 'train';
+    if (o.returnTo && typeof setTrainerReturnTarget === 'function') {
+      setTrainerReturnTarget(o.returnTo);
+    } else if (targetView === 'train' && typeof captureCurrentReturnTarget === 'function') {
+      captureCurrentReturnTarget();
+    }
     if (typeof syncModuleToCheckpoint === 'function') {
       const resolved = syncModuleToCheckpoint(targetMod, preferredView || targetView);
       if (resolved && validViewList.includes(resolved)) {
         targetView = resolved;
       }
+    }
+    if (targetView === 'train' && o.openLobby && typeof openTrainerReadyLobby === 'function') {
+      openTrainerReadyLobby(targetMod);
     }
     if (typeof navigateTo === 'function') {
       navigateTo(targetMod, targetView);

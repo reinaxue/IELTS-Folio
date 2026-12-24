@@ -13,6 +13,20 @@
     return new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
   }
 
+  function isoTimestampToLocalDate(isoStr) {
+    if (!isoStr || typeof isoStr !== 'string') return '';
+    const s = isoStr.trim();
+    if (!s) return '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+    const ms = Date.parse(s);
+    if (!isFinite(ms)) return s.slice(0, 10);
+    const d = new Date(ms);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
   function isoToDayEpoch(isoStr) {
     const parts = String(isoStr || getTodayIso()).slice(0, 10).split('-').map(Number);
     if (parts.length < 3 || parts.some(isNaN)) {
@@ -154,22 +168,22 @@
     const packTier = String(exp.tier || 'T1');
     const items = exp.items || [];
 
-    // Find uniform/dominant f and src (or shared '#' srcPrefix)
-    const fCounts = new Map();
+    // Only factor out defaultF when 100% of items share the exact same non-empty f
+    // (matches scripts/build.py so empty f:"" is never overwritten on reload).
+    const fSet = new Set();
     const srcSet = new Set();
     const nonEmptySrcs = [];
     items.forEach(it => {
-      if (it.f) fCounts.set(it.f, (fCounts.get(it.f) || 0) + 1);
+      fSet.add(String(it.f || ''));
       srcSet.add(it.src || '');
       if (it.src) nonEmptySrcs.push(it.src);
     });
 
     let defaultF = '';
-    let bestFCount = 0;
-    fCounts.forEach((cnt, val) => {
-      if (cnt > bestFCount) { bestFCount = cnt; defaultF = val; }
-    });
-    if (bestFCount < 2 || bestFCount < items.length * 0.5) defaultF = '';
+    if (items.length > 0 && fSet.size === 1) {
+      const onlyF = Array.from(fSet)[0];
+      if (onlyF) defaultF = onlyF;
+    }
 
     let defaultSrc = '';
     let srcPrefix = '';
@@ -252,6 +266,92 @@
   const THEME_KEY = 'ielts_folio_theme_v1';
   const STYLE_KEY = 'ielts_folio_style_v1';
 
+  // =========================================================================
+  // V10 Revision Counters, Safe Merge/Baked-SRS/Compact-SRS Caches & Draft Debounce
+  // =========================================================================
+  let _stateRev = 0;
+  let _packsRev = 0;
+  let _mergedCache = null;
+  let _mergedCacheRev = -1;
+  let _mergedCacheToday = '';
+  let _mergedCacheBaseRef = null;
+  let _mergedCacheBaseMetaRef = null;
+  let _mergedCacheLocalRef = null;
+
+  let _bakedSrsCacheRef = null;
+  let _bakedSrsCacheTs = '';
+  let _bakedSrsCacheExpanded = null;
+
+  const _compactedSrsCache = new Map();
+  let _compactedSrsSourceRef = null;
+
+  let _draftSaveTimer = null;
+  let _draftSavePending = false;
+
+  let _lastCustomWordsRef = null;
+  let _lastCustomWordsLen = 0;
+  let _lastDeletedCustomRef = null;
+  let _lastDeletedCustomLen = 0;
+  let _lastImportedPacksRef = null;
+  let _lastClearedPacksRef = null;
+  let _lastClearedPacksLen = 0;
+
+  function invalidateMergedCache() {
+    _stateRev++;
+    _mergedCache = null;
+    _mergedCacheRev = -1;
+  }
+
+  function invalidateBakedSrsCache() {
+    _bakedSrsCacheRef = null;
+    _bakedSrsCacheTs = '';
+    _bakedSrsCacheExpanded = null;
+  }
+
+  function resetCompactedSrsCache() {
+    _compactedSrsCache.clear();
+    _compactedSrsSourceRef = null;
+  }
+
+  function bumpPacksRev() {
+    _packsRev++;
+    invalidateMergedCache();
+  }
+
+  function syncPacksRevSnapshot(loc) {
+    const s = loc || localState;
+    if (!s || typeof s !== 'object') return;
+    _lastCustomWordsRef = s.customWords;
+    _lastCustomWordsLen = Array.isArray(s.customWords) ? s.customWords.length : 0;
+    _lastDeletedCustomRef = s.deletedCustomWords;
+    _lastDeletedCustomLen = Array.isArray(s.deletedCustomWords) ? s.deletedCustomWords.length : 0;
+    _lastImportedPacksRef = s.importedPacks;
+    _lastClearedPacksRef = s.clearedCustomPackIds;
+    _lastClearedPacksLen = Array.isArray(s.clearedCustomPackIds) ? s.clearedCustomPackIds.length : 0;
+  }
+
+  function checkAndBumpPacksRevFromLocalState(loc) {
+    const s = loc || localState;
+    if (!s || typeof s !== 'object') return false;
+    const cwLen = Array.isArray(s.customWords) ? s.customWords.length : 0;
+    const delLen = Array.isArray(s.deletedCustomWords) ? s.deletedCustomWords.length : 0;
+    const clrLen = Array.isArray(s.clearedCustomPackIds) ? s.clearedCustomPackIds.length : 0;
+    const changed = (
+      s.customWords !== _lastCustomWordsRef ||
+      cwLen !== _lastCustomWordsLen ||
+      s.deletedCustomWords !== _lastDeletedCustomRef ||
+      delLen !== _lastDeletedCustomLen ||
+      s.importedPacks !== _lastImportedPacksRef ||
+      s.clearedCustomPackIds !== _lastClearedPacksRef ||
+      clrLen !== _lastClearedPacksLen
+    );
+    if (changed) {
+      syncPacksRevSnapshot(s);
+      _packsRev++;
+    }
+    return changed;
+  }
+
   const packMeaningIndex = new Map();
   const packWordCaseIndex = new Map();
 
@@ -274,6 +374,8 @@
     LISTENING_STARTER_60.forEach(it => registerWordMeta('listening', it.w, it.m));
     WRITING_STARTER_COLLOCATIONS.forEach(it => registerWordMeta('writing', it.w, it.m));
     SPEAKING_STARTER_CHUNKS.forEach(it => registerWordMeta('speaking', it.w, it.m));
+    invalidateBakedSrsCache();
+    resetCompactedSrsCache();
   }
   rebuildPackMeaningIndex(baseData.packs);
 
@@ -319,7 +421,7 @@
         wrong,
         mod: keyParts.mod,
         w: keyParts.w,
-        updated: updatedAt ? updatedAt.slice(0, 10) : '',
+        updated: updatedAt ? isoTimestampToLocalDate(updatedAt) : '',
         updatedAt
       };
       if (typos.length) rec.recentTypos = typos;
@@ -341,7 +443,7 @@
         wrong,
         mod: rawVal.mod || keyParts.mod,
         w: rawVal.w || keyParts.w,
-        updated: rawVal.updated || (updatedAt ? updatedAt.slice(0, 10) : ''),
+        updated: rawVal.updated ? isoTimestampToLocalDate(String(rawVal.updated)) : (updatedAt ? isoTimestampToLocalDate(updatedAt) : ''),
         updatedAt
       };
       if (Array.isArray(rawVal.recentTypos) && rawVal.recentTypos.length) {
@@ -388,6 +490,27 @@
     return [lv, dueDay, streak, wrong];
   }
 
+  function getExpandedBakedSrs(bakedRaw, bakedTs) {
+    if (!bakedRaw || typeof bakedRaw !== 'object') return {};
+    const ts = String(bakedTs || '');
+    const isCurrentBaked = Boolean(baseData && baseData.meta && bakedRaw === baseData.meta.srs);
+    if (
+      isCurrentBaked &&
+      _bakedSrsCacheRef === bakedRaw &&
+      _bakedSrsCacheTs === ts &&
+      _bakedSrsCacheExpanded !== null
+    ) {
+      return _bakedSrsCacheExpanded;
+    }
+    const exp = expandSrsMap(bakedRaw, ts);
+    if (isCurrentBaked) {
+      _bakedSrsCacheRef = bakedRaw;
+      _bakedSrsCacheTs = ts;
+      _bakedSrsCacheExpanded = exp;
+    }
+    return exp;
+  }
+
   function compactSrsMap(srsMap) {
     const out = {};
     if (!srsMap || typeof srsMap !== 'object') return out;
@@ -395,6 +518,74 @@
       const t = compactSrsEntry(k, srsMap[k]);
       if (t) out[k] = t;
     });
+    return out;
+  }
+
+  function compactLocalSrsMapIncremental(srsMap) {
+    if (!srsMap || typeof srsMap !== 'object') {
+      resetCompactedSrsCache();
+      return null;
+    }
+    if (_compactedSrsSourceRef !== srsMap) {
+      _compactedSrsCache.clear();
+      _compactedSrsSourceRef = srsMap;
+    }
+    const out = {};
+    const keys = Object.keys(srsMap);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = srsMap[k];
+      if (!v || typeof v !== 'object') continue;
+      const isArr = Array.isArray(v);
+      const c = !isArr ? _compactedSrsCache.get(k) : null;
+      const typos = !isArr && Array.isArray(v.recentTypos) ? v.recentTypos : null;
+      const tLen = typos ? typos.length : 0;
+      const t0 = tLen > 0 ? typos[0] : '';
+      if (
+        c &&
+        c.ref === v &&
+        c.lv === v.level &&
+        c.due === v.due &&
+        c.streak === v.streak &&
+        c.wrong === v.wrong &&
+        c.updatedAt === v.updatedAt &&
+        c.updated === v.updated &&
+        c.m === v.m &&
+        c.typosRef === typos &&
+        c.typosLen === tLen &&
+        c.typos0 === t0
+      ) {
+        out[k] = c.tuple;
+      } else {
+        const tuple = compactSrsEntry(k, v);
+        if (tuple) {
+          out[k] = tuple;
+          if (!isArr) {
+            _compactedSrsCache.set(k, {
+              ref: v,
+              lv: v.level,
+              due: v.due,
+              streak: v.streak,
+              wrong: v.wrong,
+              updatedAt: v.updatedAt,
+              updated: v.updated,
+              m: v.m,
+              typosRef: typos,
+              typosLen: tLen,
+              typos0: t0,
+              tuple
+            });
+          }
+        }
+      }
+    }
+    if (_compactedSrsCache.size > keys.length) {
+      for (const ck of _compactedSrsCache.keys()) {
+        if (!Object.prototype.hasOwnProperty.call(srsMap, ck)) {
+          _compactedSrsCache.delete(ck);
+        }
+      }
+    }
     return out;
   }
 
@@ -639,12 +830,70 @@
     };
   }
 
+  function pruneRedundantLocalSrs() {
+    if (!localState || !localState.srs || typeof localState.srs !== 'object') return false;
+    const bakedMeta = (baseData && baseData.meta && typeof baseData.meta === 'object') ? baseData.meta : null;
+    if (!bakedMeta || !bakedMeta.srs || typeof bakedMeta.srs !== 'object') return false;
+    const bakedTs = String(bakedMeta.stateUpdatedAt || bakedMeta.lastUpdated || '');
+    const localTs = String(localState.stateUpdatedAt || '');
+    const bakedExpanded = getExpandedBakedSrs(bakedMeta.srs, bakedTs);
+    const localKeys = Object.keys(localState.srs);
+    if (!localKeys.length) return false;
+
+    let pruned = false;
+    for (let i = 0; i < localKeys.length; i++) {
+      const k = localKeys[i];
+      const lv = localState.srs[k];
+      const bv = bakedExpanded[k];
+      if (!bv) continue;
+      if (!lv) {
+        delete localState.srs[k];
+        pruned = true;
+        continue;
+      }
+      const bTs = entryTs(bv, bakedTs);
+      const lTs = entryTs(lv, localTs);
+      if (bTs < lTs) continue;
+      const bWrong = Number(bv.wrong) || 0;
+      const lWrong = Number(lv.wrong) || 0;
+      if (bWrong < lWrong) continue;
+      if (Array.isArray(lv.recentTypos) && lv.recentTypos.length) {
+        const bTypos = Array.isArray(bv.recentTypos) ? bv.recentTypos : [];
+        if (lv.recentTypos.some(t => t && !bTypos.includes(t))) continue;
+      }
+      const isStrictlyNewerBaked = bTs > lTs;
+      const coreSame = (
+        (Number(bv.level) || 1) === (Number(lv.level) || 1) &&
+        String(bv.due || '') === String(lv.due || '') &&
+        (Number(bv.streak) || 0) === (Number(lv.streak) || 0) &&
+        bWrong === lWrong
+      );
+      const customMSafe = !lv.m || packMeaningIndex.has(k) || bv.m === lv.m;
+      if (isStrictlyNewerBaked || (coreSame && customMSafe)) {
+        delete localState.srs[k];
+        pruned = true;
+      }
+    }
+    if (pruned) {
+      if (Object.keys(localState.srs).length === 0) {
+        localState.srs = null;
+      }
+      resetCompactedSrsCache();
+      invalidateMergedCache();
+    }
+    return pruned;
+  }
+
   (function loadPersistedLocalState() {
     try {
       const curRaw = localStorage.getItem(STORAGE_KEY);
       if (!bakedNotebookId) {
         const parsed = parseLocalStateRaw(curRaw || localStorage.getItem(LEGACY_STORAGE_KEY));
-        if (parsed) localState = parsed;
+        if (parsed) {
+          localState = parsed;
+          invalidateMergedCache();
+          if (pruneRedundantLocalSrs()) saveLocalState();
+        }
         return;
       }
 
@@ -664,6 +913,8 @@
           if (legacyLoc) {
             localState = curLoc ? mergeTwoLocalStates(legacyLoc, curLoc) : legacyLoc;
             localState.dirty = true;
+            invalidateMergedCache();
+            pruneRedundantLocalSrs();
             saveLocalState();
             try { localStorage.setItem(MIGRATION_FLAG_KEY, '1'); } catch (e) {}
             const srsCnt = localState.srs ? Object.keys(localState.srs).length : 0;
@@ -682,9 +933,19 @@
       }
 
       const parsed = parseLocalStateRaw(curRaw);
-      if (parsed) localState = parsed;
+      if (parsed) {
+        localState = parsed;
+        invalidateMergedCache();
+        if (pruneRedundantLocalSrs()) saveLocalState();
+      }
     } catch (e) {}
   })();
+
+  // Pre-expand immutable baked baseData.meta.srs once at startup & sync initial pack fingerprint
+  if (baseData && baseData.meta && baseData.meta.srs && typeof baseData.meta.srs === 'object') {
+    getExpandedBakedSrs(baseData.meta.srs, String(baseData.meta.stateUpdatedAt || baseData.meta.lastUpdated || ''));
+  }
+  syncPacksRevSnapshot(localState);
 
   function showQuotaBanner(errMsg) {
     storageQuotaExceeded = true;
@@ -703,10 +964,17 @@
   }
 
   function saveLocalState() {
+    if (_draftSaveTimer !== null) {
+      clearTimeout(_draftSaveTimer);
+      _draftSaveTimer = null;
+    }
+    _draftSavePending = false;
+    checkAndBumpPacksRevFromLocalState(localState);
+    invalidateMergedCache();
     try {
       const toStore = {
         ...localState,
-        srs: localState.srs ? compactSrsMap(localState.srs) : null,
+        srs: localState.srs ? compactLocalSrsMapIncremental(localState.srs) : null,
         importedPacks: Array.isArray(localState.importedPacks) ? compressPacksForExport(localState.importedPacks) : null
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
@@ -746,14 +1014,18 @@
 
   function mergeSrsMaps(bakedRaw, localRaw, bakedTs, localTs) {
     const out = {};
-    const b = expandSrsMap(bakedRaw, bakedTs);
+    const b = getExpandedBakedSrs(bakedRaw, bakedTs);
     const l = expandSrsMap(localRaw, localTs);
-    const keys = new Set([...Object.keys(b), ...Object.keys(l)]);
-    keys.forEach(k => {
+    const bKeys = Object.keys(b);
+    const lKeys = Object.keys(l);
+    for (let i = 0; i < bKeys.length; i++) {
+      const k = bKeys[i];
       const bv = b[k];
       const lv = l[k];
-      if (!bv) { out[k] = { ...lv }; return; }
-      if (!lv) { out[k] = { ...bv }; return; }
+      if (!lv) {
+        out[k] = { ...bv };
+        continue;
+      }
       const useLocal = entryTs(lv, localTs) >= entryTs(bv, bakedTs);
       const winner = useLocal ? { ...lv } : { ...bv };
       const loser = useLocal ? bv : lv;
@@ -764,7 +1036,13 @@
       if (typos.length) winner.recentTypos = typos.slice(0, 3);
       winner.wrong = Math.max(Number(bv.wrong) || 0, Number(lv.wrong) || 0);
       out[k] = winner;
-    });
+    }
+    for (let i = 0; i < lKeys.length; i++) {
+      const k = lKeys[i];
+      if (!Object.prototype.hasOwnProperty.call(b, k)) {
+        out[k] = { ...l[k] };
+      }
+    }
     return out;
   }
 
@@ -1051,6 +1329,26 @@
     const bmUi = (bm.uiMemory && typeof bm.uiMemory === 'object') ? bm.uiMemory : {};
     const locUi = (loc.uiMemory && typeof loc.uiMemory === 'object') ? loc.uiMemory : {};
     const mergedDrafts = mergeActiveDraftsMap(bmUi.activeDrafts, locUi.activeDrafts, bakedTs, localTs);
+    const mergeSrsTodayTrack = (a, b) => {
+      const ta = (a && typeof a === 'object' && a.date) ? a : null;
+      const tb = (b && typeof b === 'object' && b.date) ? b : null;
+      if (!ta) return tb ? { ...tb } : undefined;
+      if (!tb) return { ...ta };
+      if (ta.date !== tb.date) return ta.date > tb.date ? { ...ta } : { ...tb };
+      const uniq = (x, y) => Array.from(new Set([...(Array.isArray(x) ? x : []), ...(Array.isArray(y) ? y : [])].filter(Boolean)));
+      const creditedNew = uniq(ta.creditedNew, tb.creditedNew);
+      const creditedNewSet = new Set(creditedNew);
+      const creditedReview = uniq(ta.creditedReview, tb.creditedReview).filter(k => !creditedNewSet.has(k));
+      const creditedAll = new Set([...creditedNew, ...creditedReview]);
+      const untracked = uniq(ta.untracked, tb.untracked).filter(k => !creditedAll.has(k));
+      return { date: ta.date, creditedNew, creditedReview, untracked };
+    };
+    const mergedSrsTrack = mergeSrsTodayTrack(bmUi.srsTodayTrack, locUi.srsTodayTrack);
+    const mergedTimerMode = (bmUi.trainerTimerMode || locUi.trainerTimerMode)
+      ? (localWinsScalar
+        ? { ...(bmUi.trainerTimerMode || {}), ...(locUi.trainerTimerMode || {}) }
+        : { ...(locUi.trainerTimerMode || {}), ...(bmUi.trainerTimerMode || {}) })
+      : undefined;
     const uiMemory = localWinsScalar
       ? {
           ...bmUi,
@@ -1064,6 +1362,8 @@
           partLastStudied: { ...(locUi.partLastStudied || {}), ...(bmUi.partLastStudied || {}) },
           activeDrafts: mergedDrafts
         };
+    if (mergedSrsTrack) uiMemory.srsTodayTrack = mergedSrsTrack;
+    if (mergedTimerMode) uiMemory.trainerTimerMode = mergedTimerMode;
 
     // Deleted Notes tombstones (merge baked + local; active local add/edit overrides baked tombstone)
     const deletedNoteSet = new Set();
@@ -1152,10 +1452,25 @@
   // =========================================================================
   // Daily Activity Log, UI Memory & Merged Data Snapshot
   // =========================================================================
-  function getTodayStatsObj() {
+  function getTodayStatsObj(mergedStateOpt) {
     const today = getTodayIso();
-    const mergedMeta = mergeBakedAndLocalState(baseData.meta, localState);
-    const logToday = mergedMeta.dailyLog[today];
+    let mergedMeta = (mergedStateOpt && typeof mergedStateOpt === 'object') ? mergedStateOpt : null;
+    if (!mergedMeta) {
+      const baseMetaRef = (baseData && baseData.meta) || null;
+      if (
+        _mergedCache !== null &&
+        _mergedCacheRev === _stateRev &&
+        _mergedCacheToday === today &&
+        _mergedCacheBaseRef === baseData &&
+        _mergedCacheBaseMetaRef === baseMetaRef &&
+        _mergedCacheLocalRef === localState
+      ) {
+        mergedMeta = _mergedCache;
+      } else {
+        mergedMeta = mergeBakedAndLocalState(baseData.meta, localState);
+      }
+    }
+    const logToday = (mergedMeta.dailyLog && mergedMeta.dailyLog[today]) || null;
     const baseStats = (baseData.meta && baseData.meta.todayStats) ? baseData.meta.todayStats : null;
     const src = localState.todayStats || baseStats;
     const goal = (src && Number(src.goal) > 0) ? Number(src.goal) : 25;
@@ -1179,46 +1494,61 @@
       return;
     }
     const today = getTodayIso();
-    const mergedBefore = getMergedData();
+    const mergedBefore = (flags._mergedSnapshot && typeof flags._mergedSnapshot === 'object')
+      ? flags._mergedSnapshot
+      : getMergedData();
     const curLogPre = (mergedBefore.dailyLog && mergedBefore.dailyLog[today]) || null;
     let frozenTargets = flags.startTargets ? normalizeStartTargetsMap(flags.startTargets) : null;
     if (!frozenTargets && !(curLogPre && curLogPre.startTargets) && typeof computeStartTargetsSnapshot === 'function') {
       frozenTargets = normalizeStartTargetsMap(computeStartTargetsSnapshot(mergedBefore));
     }
 
-    const st = getTodayStatsObj();
+    const st = getTodayStatsObj(mergedBefore);
     st.done += 1;
     if (isCorrect) st.correct += 1;
     localState.todayStats = st;
+    invalidateMergedCache();
 
-    const mergedMeta = mergeBakedAndLocalState(baseData.meta, localState);
-    if (!localState.dailyLog) localState.dailyLog = { ...mergedMeta.dailyLog };
-    const rawPreToday = mergedMeta.dailyLog[today] || localState.dailyLog[today] || null;
-    const hadGranularBefore = Boolean(
-      rawPreToday && (
-        rawPreToday.byModNew !== undefined ||
-        rawPreToday.byModReview !== undefined ||
-        rawPreToday.byModExam !== undefined ||
-        rawPreToday.byModNote !== undefined
-      )
-    );
+    const preDailyLog = (mergedBefore && mergedBefore.dailyLog && typeof mergedBefore.dailyLog === 'object')
+      ? mergedBefore.dailyLog
+      : {};
+    if (!localState.dailyLog) localState.dailyLog = { ...preDailyLog };
+    const rawPreToday = preDailyLog[today] || localState.dailyLog[today] || null;
     const curLog = normalizeDailyLogEntry(rawPreToday);
     if (!curLog.byModNew) curLog.byModNew = normalizeModCountMap(curLog.byModNew);
     if (!curLog.byModReview) curLog.byModReview = normalizeModCountMap(curLog.byModReview);
     if (!curLog.byModExam) curLog.byModExam = normalizeModCountMap(curLog.byModExam);
     if (!curLog.byModNote) curLog.byModNote = normalizeModCountMap(curLog.byModNote);
-    if (!hadGranularBefore && curLog.byMod) {
-      // Lossless mid-day upgrade migration: preserve legacy same-day vocab progress across all modules
+    if (curLog.byMod) {
+      // Per-module lossless backfill: preserve pre-existing same-day legacy vocab counts in byMod
+      // not yet accounted for in granular counters (covers both V6->V7/V8 mid-day upgrade and
+      // modules whose legacy counts were skipped when another module initialized byModNew first).
       const srsTodayCounts = { writing: 0, speaking: 0, listening: 0, reading: 0 };
       const allSrs = (mergedBefore && mergedBefore.srs) || {};
+      const uiMemPre = (mergedBefore && mergedBefore.uiMemory) || {};
+      const trackPre = (uiMemPre.srsTodayTrack && uiMemPre.srsTodayTrack.date === today)
+        ? uiMemPre.srsTodayTrack
+        : null;
+      const untrackedPre = new Set(Array.isArray(trackPre && trackPre.untracked) ? trackPre.untracked : []);
+      const skipCurrentKey = (typeof flags.srsKey === 'string' && flags.srsKey) ? flags.srsKey : '';
       Object.keys(allSrs).forEach(k => {
+        if (k === skipCurrentKey || untrackedPre.has(k)) return;
         const rec = allSrs[k];
-        if (rec && rec.updated === today && srsTodayCounts[rec.mod] !== undefined) srsTodayCounts[rec.mod]++;
+        if (!rec || srsTodayCounts[rec.mod] === undefined) return;
+        const upd = String(rec.updated || (rec.updatedAt ? isoTimestampToLocalDate(String(rec.updatedAt)) : ''));
+        if (upd === today) srsTodayCounts[rec.mod]++;
       });
       MODULE_ORDER.forEach(mm => {
         const leg = Number(curLog.byMod[mm]) || 0;
-        if (leg > 0 && (Number(curLog.byModNew[mm]) || 0) === 0 && srsTodayCounts[mm] > 0) {
-          curLog.byModNew[mm] = Math.min(leg, srsTodayCounts[mm]);
+        const curNew = Number(curLog.byModNew[mm]) || 0;
+        const curRev = Number(curLog.byModReview[mm]) || 0;
+        const curExam = Number(curLog.byModExam[mm]) || 0;
+        const curNote = Number(curLog.byModNote[mm]) || 0;
+        const granSum = curNew + curRev + curExam + curNote;
+        const unaccountedLegacy = Math.max(0, leg - granSum);
+        const unaccountedSrs = Math.max(0, srsTodayCounts[mm] - (curNew + curRev));
+        if (unaccountedLegacy > 0 && unaccountedSrs > 0) {
+          curLog.byModNew[mm] = curNew + Math.min(unaccountedLegacy, unaccountedSrs);
         }
       });
     }
@@ -1257,6 +1587,7 @@
     const st = getTodayStatsObj();
     st.goal = goal;
     localState.todayStats = st;
+    invalidateMergedCache();
     markDirty();
     if (typeof renderAll === 'function') renderAll();
   }
@@ -1265,60 +1596,80 @@
     if (!localState.uiMemory || typeof localState.uiMemory !== 'object') localState.uiMemory = {};
     Object.assign(localState.uiMemory, patch);
     localState.stateUpdatedAt = getNowIso();
+    invalidateMergedCache();
     saveLocalState();
+  }
+
+  function flushActiveDrafts() {
+    if (_draftSaveTimer !== null) {
+      clearTimeout(_draftSaveTimer);
+      _draftSaveTimer = null;
+    }
+    if (_draftSavePending) {
+      _draftSavePending = false;
+      saveLocalState();
+    }
   }
 
   function setActiveDraft(noteId, text) {
     if (!noteId) return;
-    if (!localState.uiMemory) localState.uiMemory = {};
-    if (!localState.uiMemory.activeDrafts) localState.uiMemory.activeDrafts = {};
-    localState.uiMemory.activeDrafts[noteId] = { text: String(text || ''), updatedAt: getNowIso() };
-    localState.stateUpdatedAt = getNowIso();
-    saveLocalState();
+    if (!localState.uiMemory || typeof localState.uiMemory !== 'object') localState.uiMemory = {};
+    if (!localState.uiMemory.activeDrafts || typeof localState.uiMemory.activeDrafts !== 'object') {
+      localState.uiMemory.activeDrafts = {};
+    }
+    const nowIso = getNowIso();
+    localState.uiMemory.activeDrafts[noteId] = { text: String(text || ''), updatedAt: nowIso };
+    localState.stateUpdatedAt = nowIso;
+    invalidateMergedCache();
+    _draftSavePending = true;
+    if (_draftSaveTimer !== null) clearTimeout(_draftSaveTimer);
+    _draftSaveTimer = setTimeout(() => {
+      _draftSaveTimer = null;
+      if (_draftSavePending) {
+        _draftSavePending = false;
+        saveLocalState();
+      }
+    }, 500);
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', flushActiveDrafts);
+    window.addEventListener('beforeunload', flushActiveDrafts);
   }
 
   function getActiveDraft(noteId) {
-    const mergedMeta = mergeBakedAndLocalState(baseData.meta, localState);
-    const drafts = (mergedMeta.uiMemory && mergedMeta.uiMemory.activeDrafts) || {};
-    const entry = drafts[noteId];
-    if (!entry) return '';
-    return typeof entry === 'string' ? entry : String(entry.text || '');
-  }
-
-  function addCustomWord(cwObj) {
-    if (!cwObj || !cwObj.mod || !cwObj.w) return null;
-    const mod = String(cwObj.mod).trim();
-    const w = String(cwObj.w).trim();
-    if (!mod || !w) return null;
-    const low = w.toLowerCase();
-    const entry = {
-      mod,
-      tier: cwObj.tier || 'T1',
-      w,
-      m: String(cwObj.m || '').trim(),
-      k: cwObj.k || (w.includes(' ') ? 'phrase' : 'word'),
-      f: cwObj.f || '',
-      src: cwObj.src || '极速录词',
-      tip: cwObj.tip || '',
-      createdAt: cwObj.createdAt || getTodayIso()
+    if (!noteId) return '';
+    const bm = (baseData && baseData.meta && typeof baseData.meta === 'object') ? baseData.meta : {};
+    const bakedTs = String(bm.stateUpdatedAt || bm.lastUpdated || '');
+    const localTs = String((localState && localState.stateUpdatedAt) || '');
+    const rawB = (bm.uiMemory && bm.uiMemory.activeDrafts) ? bm.uiMemory.activeDrafts[noteId] : null;
+    const rawL = (localState && localState.uiMemory && localState.uiMemory.activeDrafts) ? localState.uiMemory.activeDrafts[noteId] : null;
+    const norm = (v, fbTs) => {
+      if (typeof v === 'string') return { text: v, updatedAt: fbTs || '' };
+      if (v && typeof v === 'object') return { text: String(v.text || ''), updatedAt: String(v.updatedAt || fbTs || '') };
+      return null;
     };
-    localState.customWords = (localState.customWords || []).filter(cw => !(cw && cw.mod === mod && String(cw.w).trim().toLowerCase() === low));
-    localState.customWords.push(entry);
-    localState.deletedCustomWords = (localState.deletedCustomWords || []).filter(raw => {
-      const p = parseDeletedCustomEntry(raw);
-      return !(p && p.mod === mod && p.w.toLowerCase() === low);
-    });
-    const customPackId = `PK-${MODULE_PREFIX[mod] || 'W'}-CUSTOM`;
-    if (Array.isArray(localState.clearedCustomPackIds)) {
-      localState.clearedCustomPackIds = localState.clearedCustomPackIds.filter(pid => pid !== customPackId);
-    }
-    registerWordMeta(mod, entry.w, entry.m);
-    baseData.meta.lastUpdated = getTodayIso();
-    markDirty();
-    return entry;
+    const bv = norm(rawB, bakedTs);
+    const lv = norm(rawL, localTs);
+    if (!bv && !lv) return '';
+    if (!bv) return lv.text;
+    if (!lv) return bv.text;
+    return lv.updatedAt >= bv.updatedAt ? lv.text : bv.text;
   }
 
   function getMergedData() {
+    const today = getTodayIso();
+    const baseMetaRef = (baseData && baseData.meta) || null;
+    if (
+      _mergedCache !== null &&
+      _mergedCacheRev === _stateRev &&
+      _mergedCacheToday === today &&
+      _mergedCacheBaseRef === baseData &&
+      _mergedCacheBaseMetaRef === baseMetaRef &&
+      _mergedCacheLocalRef === localState
+    ) {
+      return _mergedCache;
+    }
     const mergedState = mergeBakedAndLocalState(baseData.meta, localState);
     const deletedSet = new Set(mergedState.deletedNoteIds || []);
     const editedMap = localState.editedNotes || {};
@@ -1484,9 +1835,9 @@
     const finalDeletedTipIds = (mergedState.deletedTipIds || []).filter(id => !activeTipIds.has(id));
 
     const masteredSet = new Set(mergedState.masteredIds || []);
-    const todayStats = getTodayStatsObj();
+    const todayStats = getTodayStatsObj(mergedState);
 
-    return {
+    const result = {
       meta: {
         ...(baseData.meta || {}),
         version: '3.0',
@@ -1519,6 +1870,13 @@
       studyPlan: mergedState.studyPlan,
       uiMemory: mergedState.uiMemory
     };
+    _mergedCache = result;
+    _mergedCacheRev = _stateRev;
+    _mergedCacheToday = today;
+    _mergedCacheBaseRef = baseData;
+    _mergedCacheBaseMetaRef = baseMetaRef;
+    _mergedCacheLocalRef = localState;
+    return result;
   }
 
   // =========================================================================
@@ -1538,12 +1896,12 @@
 
   function setSrsRating(mod, word, meaning, ratingChoice, trackProgress, explicitCorrect, typoStr) {
     const merged = getMergedData();
-    if (localState.srs === null) localState.srs = { ...merged.srs };
+    if (localState.srs === null) localState.srs = {};
     const key = srsKey(mod, word);
-    const prev = localState.srs[key] || {};
+    const prev = (merged.srs && merged.srs[key]) || {};
     const prevLv = Number(prev.level) || 0;
     const today = getTodayIso();
-    const prevUpdated = String(prev.updated || (prev.updatedAt ? String(prev.updatedAt).slice(0, 10) : ''));
+    const prevUpdated = String(prev.updated || (prev.updatedAt ? isoTimestampToLocalDate(String(prev.updatedAt)) : ''));
 
     // Track per-day credited vs untracked (e.g. exam/manual trackProgress=false) touches so:
     // (a) duplicate trainer clicks never inflate daily counters, and
@@ -1570,9 +1928,17 @@
     let nextLevel = 1;
     if (ratingChoice === 1) nextLevel = 1;
     else if (ratingChoice === 2) nextLevel = 2;
-    else if (ratingChoice >= 3) nextLevel = prevLv >= 3 ? Math.min(6, prevLv + 1) : 3;
+    else if (ratingChoice >= 3) {
+      // Anti-cheese: already-L3+ word re-rated on the same calendar day stays at prevLv
+      nextLevel = prevLv >= 3
+        ? (prevUpdated === today ? prevLv : Math.min(6, prevLv + 1))
+        : 3;
+    }
 
-    const nextStreak = nextLevel >= 3 ? (Number(prev.streak) || 0) + 1 : 0;
+    const sameDayL3ReRate = (ratingChoice >= 3 && prevLv >= 3 && prevUpdated === today);
+    const nextStreak = nextLevel >= 3
+      ? (sameDayL3ReRate ? Math.max(1, Number(prev.streak) || 1) : (Number(prev.streak) || 0) + 1)
+      : 0;
     const nextWrong = nextLevel === 1 ? (Number(prev.wrong) || 0) + 1 : (Number(prev.wrong) || 0);
     const baseInterval = SRS_INTERVALS[nextLevel] !== undefined ? SRS_INTERVALS[nextLevel] : 4;
     let dueDate = addDaysIso(today, baseInterval);
@@ -1607,6 +1973,7 @@
     if (!localState.uiMemory || typeof localState.uiMemory !== 'object') {
       localState.uiMemory = merged.uiMemory ? { ...merged.uiMemory } : {};
     }
+    invalidateMergedCache();
 
     if (trackProgress) {
       if (alreadyCreditedToday) {
@@ -1624,9 +1991,10 @@
           creditedReview: Array.from(creditedRevSet),
           untracked: Array.from(untrackedSet)
         };
+        invalidateMergedCache();
         const flags = isNewCredit
-          ? { vocabDone: true, vocabNew: true, startTargets: preStartTargets }
-          : { vocabDone: true, vocabReview: true, startTargets: preStartTargets };
+          ? { vocabDone: true, vocabNew: true, startTargets: preStartTargets, srsKey: key, _mergedSnapshot: merged }
+          : { vocabDone: true, vocabReview: true, startTargets: preStartTargets, srsKey: key, _mergedSnapshot: merged };
         recordTodayActivity(isOk, mod, 0.5, flags);
       }
     } else {
@@ -1638,10 +2006,27 @@
           creditedReview: Array.from(creditedRevSet),
           untracked: Array.from(untrackedSet)
         };
+        invalidateMergedCache();
       }
       markDirty();
     }
     return rec;
+  }
+
+  function countDueSrs(data, modFilter) {
+    const srsMap = (data && data.srs) || {};
+    const today = getTodayIso();
+    let count = 0;
+    for (const key in srsMap) {
+      if (!Object.prototype.hasOwnProperty.call(srsMap, key)) continue;
+      const entry = srsMap[key];
+      if (!entry || !entry.w) continue;
+      if (modFilter && entry.mod !== modFilter) continue;
+      if (entry.level === 1 || !entry.due || entry.due <= today) {
+        count++;
+      }
+    }
+    return count;
   }
 
   function getDueSrsList(data, modFilter) {
@@ -1739,11 +2124,6 @@
     });
   }
 
-  // Backward-compatible alias
-  function saveSpeakingFeedback(topicId, feedbackObj) {
-    return saveExaminerFeedback(topicId, feedbackObj);
-  }
-
   // Supports both getExaminerFeedback(topicKey, noteObj?) and legacy getExaminerFeedback(data, topicKey, noteObj?)
   function getExaminerFeedback(arg1, arg2, arg3) {
     let data = null;
@@ -1787,6 +2167,26 @@
       }
     }
     return null;
+  }
+
+  // Merge nested fb.scores and top-level flat schema/CLI criterion keys into one clean numeric map
+  function normalizeExaminerScores(fb) {
+    const out = {};
+    if (!fb || typeof fb !== 'object') return out;
+    const keys = ['overall', 'fc', 'lr', 'gra', 'pr', 'tr', 'cc', 'ta'];
+    const nested = (fb.scores && typeof fb.scores === 'object') ? fb.scores : {};
+    keys.forEach(k => {
+      const up = k.toUpperCase();
+      let raw = nested[k];
+      if (raw === undefined || raw === null || raw === '') raw = nested[up];
+      if (raw === undefined || raw === null || raw === '') raw = fb[k];
+      if (raw === undefined || raw === null || raw === '') raw = fb[up];
+      if (raw !== undefined && raw !== null && raw !== '') {
+        const num = Number(raw);
+        if (!isNaN(num) && isFinite(num)) out[k] = num;
+      }
+    });
+    return out;
   }
 
   function updateKbMemory(kbId, patch) {
@@ -2403,20 +2803,114 @@
   }
 
   // =========================================================================
+  // Local Data & History Sync Health Report (Browser Local vs Baked HTML)
+  // =========================================================================
+  function getDataSyncHealthReport(data) {
+    const d = data || getMergedData();
+    const srsMap = (d && d.srs && typeof d.srs === 'object') ? d.srs : {};
+    const srsKeys = Object.keys(srsMap).filter(k => srsMap[k] && srsMap[k].w);
+    let masteredCount = 0;
+    let weakCount = 0;
+    srsKeys.forEach(k => {
+      const lv = Number(srsMap[k].level) || 1;
+      if (lv >= 3) masteredCount++;
+      if (lv === 1) weakCount++;
+    });
+
+    const dailyLog = (d && d.dailyLog && typeof d.dailyLog === 'object') ? d.dailyLog : {};
+    let dailyLogDays = 0;
+    let totalDailyDone = 0;
+    Object.keys(dailyLog).forEach(iso => {
+      const rec = dailyLog[iso];
+      if (!rec || typeof rec !== 'object') return;
+      const done = Math.max(0, Math.round(Number(rec.done) || 0));
+      if (done > 0) {
+        dailyLogDays++;
+        totalDailyDone += done;
+      }
+    });
+
+    const notesCount = Array.isArray(d && d.notes) ? d.notes.length : 0;
+    const kbCount = Array.isArray(d && d.knowledge) ? d.knowledge.length : 0;
+    const customWordsCount = (Array.isArray(d && d.packs) ? d.packs : []).reduce((acc, pk) => {
+      if (pk && String(pk.id || '').endsWith('-CUSTOM') && Array.isArray(pk.items)) {
+        return acc + pk.items.length;
+      }
+      return acc;
+    }, 0);
+
+    const bakedMeta = (baseData && baseData.meta && typeof baseData.meta === 'object') ? baseData.meta : {};
+    const bakedSrsRaw = (bakedMeta.srs && typeof bakedMeta.srs === 'object') ? bakedMeta.srs : {};
+    const bakedTs = String(bakedMeta.stateUpdatedAt || bakedMeta.lastUpdated || '');
+    const bakedExpanded = getExpandedBakedSrs(bakedSrsRaw, bakedTs);
+    const bakedSrsCount = Object.keys(bakedExpanded).length;
+
+    let pendingSyncCount = 0;
+    srsKeys.forEach(k => {
+      const cur = srsMap[k];
+      const bk = bakedExpanded[k];
+      if (!bk) {
+        pendingSyncCount++;
+      } else if (
+        (Number(cur.level) || 1) !== (Number(bk.level) || 1) ||
+        String(cur.due || '') !== String(bk.due || '') ||
+        (Number(cur.streak) || 0) !== (Number(bk.streak) || 0) ||
+        (Number(cur.wrong) || 0) !== (Number(bk.wrong) || 0)
+      ) {
+        pendingSyncCount++;
+      }
+    });
+
+    const lastSavedAt = String(
+      (localState && localState.stateUpdatedAt) ||
+      (d && d.meta && (d.meta.stateUpdatedAt || d.meta.lastUpdated)) ||
+      bakedTs ||
+      ''
+    );
+
+    return {
+      storageKey: STORAGE_KEY,
+      notebookId: bakedNotebookId || (d && d.meta && d.meta.notebookId) || '',
+      srsCount: srsKeys.length,
+      masteredCount,
+      weakCount,
+      dailyLogDays,
+      totalDailyDone,
+      notesCount,
+      kbCount,
+      customWordsCount,
+      bakedSrsCount,
+      pendingSyncCount,
+      dirty: Boolean(localState && localState.dirty),
+      storageQuotaExceeded: Boolean(storageQuotaExceeded),
+      lastSavedAt
+    };
+  }
+  if (typeof window !== 'undefined') window.getDataSyncHealthReport = getDataSyncHealthReport;
+
+  // =========================================================================
   // Standalone Offline HTML Export (v3-tuple Packs + Compact SRS) & JSON Backup
   // =========================================================================
   function exportStandaloneHtml(payload, filename, toastMsg) {
     const clone = document.documentElement.cloneNode(true);
-    ['sidebar-nav', 'sidebar-countdown', 'stats-box', 'content-area', 'exam-stage-root', 'module-title', 'module-desc', 'paste-preview-box'].forEach(cid => {
+    ['sidebar-nav', 'sidebar-countdown', 'stats-box', 'content-area', 'exam-stage-root', 'module-title', 'module-desc', 'paste-preview-box', 'cmdp-results', 'audio-voices-diag-list', 'f-diagnosis-list'].forEach(cid => {
       const el = clone.querySelector('#' + cid);
       if (el) el.innerHTML = '';
     });
+    const cmdpInputClone = clone.querySelector('#cmdp-input');
+    if (cmdpInputClone) { cmdpInputClone.value = ''; cmdpInputClone.setAttribute('value', ''); }
+    const psPreviewClone = clone.querySelector('#ps-preview');
+    if (psPreviewClone) { psPreviewClone.value = ''; psPreviewClone.textContent = ''; }
+    const syncHealthClone = clone.querySelector('#settings-sync-health-card');
+    if (syncHealthClone && syncHealthClone.parentNode) {
+      syncHealthClone.parentNode.removeChild(syncHealthClone);
+    }
     const examRoot = clone.querySelector('#exam-stage-root');
     if (examRoot) examRoot.style.display = 'none';
     const contentArea = clone.querySelector('#content-area');
     if (contentArea) contentArea.style.display = 'block';
 
-    ['add-modal', 'paste-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal'].forEach(mid => {
+    ['add-modal', 'paste-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal', 'cmdp-modal'].forEach(mid => {
       const m = clone.querySelector('#' + mid);
       if (m) m.classList.remove('open');
     });
@@ -2428,7 +2922,7 @@
       shell.setAttribute('data-sidebar', 'expanded');
     }
     const cloneBody = clone.querySelector('body');
-    if (cloneBody) cloneBody.classList.remove('sidebar-is-hidden');
+    if (cloneBody) cloneBody.classList.remove('sidebar-is-hidden', 'is-trainer-focus');
     const sb = clone.querySelector('#app-sidebar');
     if (sb) sb.classList.remove('mobile-open');
 
@@ -2509,7 +3003,7 @@
 
     const dataScript = clone.querySelector('#ielts-data-store');
     if (dataScript) {
-      dataScript.textContent = '\n' + jsonStr.replace(/<\/script>/gi, '<\\/script>') + '\n';
+      dataScript.textContent = '\n' + jsonStr.replace(/<\/(script)/gi, '<\\/$1') + '\n';
     }
 
     const blob = new Blob(['<!DOCTYPE html>\n' + clone.outerHTML], { type: 'text/html;charset=utf-8' });
@@ -2556,6 +3050,7 @@
     exportStandaloneHtml(cleanPayload, `ielts-folio-${today}.html`, '已导出最新精简版单文件离线 HTML（含压缩词库、SRS 与学习记忆）');
     localState.stateUpdatedAt = exportTs;
     localState.dirty = false;
+    invalidateMergedCache();
     saveLocalState();
     updateDirtyBadge();
   }
@@ -2771,6 +3266,8 @@
         }
 
         localState.stateUpdatedAt = restoreTs;
+        resetCompactedSrsCache();
+        bumpPacksRev();
         markDirty();
         if (typeof renderAll === 'function') renderAll();
         if (typeof showToast === 'function') showToast('JSON 导入成功（完整保留分级词库、笔记、压缩 SRS 与记忆）');

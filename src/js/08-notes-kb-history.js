@@ -10,24 +10,6 @@
     'defaultMinutes', 'kind', 'extra'
   ]);
 
-  function resolveNoteExaminerFeedback(data, note) {
-    if (!note || !note.id) return null;
-    const d = data || getMergedData();
-    if (typeof getExaminerFeedback === 'function') {
-      const fb1 = getExaminerFeedback(d, note.id, note);
-      if (fb1) return fb1;
-      const fb2 = getExaminerFeedback(note.id, note);
-      if (fb2) return fb2;
-    }
-    const nMem = (d && d.noteMemory && d.noteMemory[note.id]) || null;
-    if (nMem && nMem.examinerFeedback && typeof nMem.examinerFeedback === 'object') return nMem.examinerFeedback;
-    if (note.examinerFeedback && typeof note.examinerFeedback === 'object') return note.examinerFeedback;
-    if (note.speakingCard && note.speakingCard.examinerFeedback && typeof note.speakingCard.examinerFeedback === 'object') {
-      return note.speakingCard.examinerFeedback;
-    }
-    return null;
-  }
-
   const inlineAudioObjectUrls = [];
   function revokeInlineAudioUrls() {
     while (inlineAudioObjectUrls.length) {
@@ -111,11 +93,10 @@
     );
   }
 
-  function buildReadingAnatomyHtml(n) {
-    const ra = n.readingAnatomy || null;
-    if (!ra) return '';
+  const _lazyReadingAnatomyNotes = new Map();
 
-    const renderSegs = segs => (segs || []).map(seg => {
+  function renderReadingAnatomySegs(segs) {
+    return (segs || []).map(seg => {
       if (seg.role === 'plain') return escapeHtml(seg.text);
       const aAttr = (seg.anchors && seg.anchors.length) ? ` data-anchors="${escapeHtml(seg.anchors.join(','))}"` : '';
       const rAttr = (seg.refs && seg.refs.length) ? ` data-refs="${escapeHtml(seg.refs.join(','))}"` : '';
@@ -123,105 +104,144 @@
       const numAfter = seg.anchorNum ? `<span class="ra-num" title="被修饰/被指代目标 ${escapeHtml(seg.anchorNum)}">${escapeHtml(seg.anchorNum)}</span>` : '';
       return `<span class="ra-tok ra-${escapeHtml(seg.role)}"${aAttr}${rAttr}>${badgeBefore}${escapeHtml(seg.text)}${numAfter}</span>`;
     }).join('');
+  }
 
-    const qTypeText = ra.questionType || '';
-    const qContext = `${qTypeText} ${n.source || ''} ${n.prompt || ''}`;
-    const hasOptions = Array.isArray(ra.options) && ra.options.length;
+  function getReadingAnatomyStmtLabel(n, ra) {
+    const qTypeText = (ra && ra.questionType) || '';
+    const qContext = `${qTypeText} ${(n && n.source) || ''} ${(n && n.prompt) || ''}`;
+    const hasOptions = Boolean(ra && Array.isArray(ra.options) && ra.options.length);
     const isGapFill = /填空|summary|gap|completion|简答|short/i.test(qContext);
-    const hasParagraphDrill = Array.isArray(ra.paragraphSentences) && ra.paragraphSentences.length && Array.isArray(ra.subQuestions) && ra.subQuestions.length;
-    const stmtLabel = isGapFill ? '题干填空与词性定位' : (hasOptions ? '题干定位与选项考点' : '题干定位与考点对照');
+    return isGapFill ? '题干填空与词性定位' : (hasOptions ? '题干定位与选项考点' : '题干定位与考点对照');
+  }
 
-    function renderAnatomyCore(item, boxKey, itemQType, itemStmtLabel) {
-      const iAnsUpper = item.answer ? String(item.answer).trim().toUpperCase() : '';
-      const iAnsCls = (iAnsUpper === 'FALSE' || iAnsUpper === 'NO')
-        ? 'ans-false'
-        : (iAnsUpper === 'NOT GIVEN' ? 'ans-ng' : '');
-      const iHasOptions = Array.isArray(item.options) && item.options.length;
+  function renderReadingAnatomyCore(item, boxKey, itemQType, itemStmtLabel) {
+    const iAnsUpper = item.answer ? String(item.answer).trim().toUpperCase() : '';
+    const iAnsCls = (iAnsUpper === 'FALSE' || iAnsUpper === 'NO')
+      ? 'ans-false'
+      : (iAnsUpper === 'NOT GIVEN' ? 'ans-ng' : '');
+    const iHasOptions = Array.isArray(item.options) && item.options.length;
 
-      const iRelationsHtml = (item.relations && item.relations.length) ? `
-        <div class="ra-rel-box">
-          <div class="ra-rel-header">
-            <div class="mini-label" style="margin-bottom:0;">谁修饰谁 · 谁指代谁（悬停或点击任意一条，上方核心句同步高亮对应对象）</div>
-            <span class="ra-rel-hint">绿色框 = 被修饰/指代目标 · 赭色框 = 修饰语/指代词</span>
-          </div>
-          <ul class="ra-rel-list">
-            ${item.relations.map(rel => `
-              <li class="ra-rel-item" data-rel-trigger="${escapeHtml(rel.id)}">
-                <span class="ra-rel-badge">${escapeHtml(rel.num)} ${escapeHtml(rel.kind)}</span>
+    const iRelationsHtml = (item.relations && item.relations.length) ? `
+      <div class="ra-rel-box">
+        <div class="ra-rel-header">
+          <div class="mini-label" style="margin-bottom:0;">谁修饰谁 · 谁指代谁（悬停或点击任意一条，上方核心句同步高亮对应对象）</div>
+          <span class="ra-rel-hint">绿色框 = 被修饰/指代目标 · 赭色框 = 修饰语/指代词</span>
+        </div>
+        <ul class="ra-rel-list">
+          ${item.relations.map(rel => `
+            <li class="ra-rel-item" data-rel-trigger="${escapeHtml(rel.id)}">
+              <span class="ra-rel-badge">${escapeHtml(rel.num)} ${escapeHtml(rel.kind)}</span>
+              <div>
+                <span style="font-family:var(--font-en);font-weight:600;color:var(--ochre);">${escapeHtml(rel.source)}</span>
+                <span class="ra-rel-arrow">→</span>
+                <span class="good-chip">${escapeHtml(rel.target)}</span>
+                <div style="margin-top:3px;font-size:12.5px;">${formatRich(rel.detail)}</div>
+              </div>
+            </li>
+          `).join('')}
+        </ul>
+      </div>
+    ` : '';
+
+    const iOptionsHtml = iHasOptions ? `
+      <div class="ra-options-box">
+        <div class="mini-label">选项对照与干扰项排除（绿色为正确答案，弱化项为干扰排雷）</div>
+        <ul class="ra-opt-list">
+          ${item.options.map(opt => {
+            const cls = opt.correct === true ? 'is-correct' : (opt.correct === false ? 'is-distractor' : '');
+            return `
+              <li class="ra-opt-item ${cls}">
+                <span class="ra-opt-key">${opt.correct === true ? '✓ ' : ''}${escapeHtml(opt.key)}</span>
                 <div>
-                  <span style="font-family:var(--font-en);font-weight:600;color:var(--ochre);">${escapeHtml(rel.source)}</span>
-                  <span class="ra-rel-arrow">→</span>
-                  <span class="good-chip">${escapeHtml(rel.target)}</span>
-                  <div style="margin-top:3px;font-size:12.5px;">${formatRich(rel.detail)}</div>
+                  <div class="ra-opt-text">${escapeHtml(opt.text)}</div>
+                  ${opt.why ? `<div class="ra-opt-why">${formatRich(opt.why)}</div>` : ''}
                 </div>
               </li>
-            `).join('')}
-          </ul>
-        </div>
-      ` : '';
+            `;
+          }).join('')}
+        </ul>
+      </div>
+    ` : '';
 
-      const iOptionsHtml = iHasOptions ? `
-        <div class="ra-options-box">
-          <div class="mini-label">选项对照与干扰项排除（绿色为正确答案，弱化项为干扰排雷）</div>
-          <ul class="ra-opt-list">
-            ${item.options.map(opt => {
-              const cls = opt.correct === true ? 'is-correct' : (opt.correct === false ? 'is-distractor' : '');
-              return `
-                <li class="ra-opt-item ${cls}">
-                  <span class="ra-opt-key">${opt.correct === true ? '✓ ' : ''}${escapeHtml(opt.key)}</span>
-                  <div>
-                    <div class="ra-opt-text">${escapeHtml(opt.text)}</div>
-                    ${opt.why ? `<div class="ra-opt-why">${formatRich(opt.why)}</div>` : ''}
-                  </div>
-                </li>
-              `;
-            }).join('')}
-          </ul>
-        </div>
-      ` : '';
-
-      return `
-        <div class="reading-anatomy" data-ra-box="${escapeHtml(boxKey)}">
-          <div class="ra-bar">
-            <div class="ra-legend">
-              ${itemQType ? `<span class="ra-qtype-badge">${escapeHtml(itemQType)}</span>` : ''}
-              <span><span class="ra-dot" style="background:#3d6b52"></span>主语/核心</span>
-              <span><span class="ra-dot" style="background:#3d6073"></span>谓语/动作</span>
-              <span><span class="ra-dot" style="background:#745686"></span>宾语/表语</span>
-              <span><span class="ra-dot" style="background:#b08a52"></span>定语/插入(先跳)</span>
-              <span><span class="ra-dot" style="background:#8f9b92"></span>状语补充(先跳)</span>
-              <span><span class="ra-dot" style="background:#9b4d45"></span>考点/干扰</span>
-            </div>
-            <button type="button" class="btn btn-sm" data-skeleton-btn="${escapeHtml(boxKey)}">一键隐去修饰，只看主干</button>
+    return `
+      <div class="reading-anatomy" data-ra-box="${escapeHtml(boxKey)}">
+        <div class="ra-bar">
+          <div class="ra-legend">
+            ${itemQType ? `<span class="ra-qtype-badge">${escapeHtml(itemQType)}</span>` : ''}
+            <span><span class="ra-dot" style="background:#3d6b52"></span>主语/核心</span>
+            <span><span class="ra-dot" style="background:#3d6073"></span>谓语/动作</span>
+            <span><span class="ra-dot" style="background:#745686"></span>宾语/表语</span>
+            <span><span class="ra-dot" style="background:#b08a52"></span>定语/插入(先跳)</span>
+            <span><span class="ra-dot" style="background:#8f9b92"></span>状语补充(先跳)</span>
+            <span><span class="ra-dot" style="background:#9b4d45"></span>考点/干扰</span>
           </div>
-          ${(item.passageSegments && item.passageSegments.length) ? `
-            <div>
-              <div class="mini-label">核心句彩色句法拆解（带 ①②③④ 修饰与指代标注）</div>
-              <div class="ra-sentence">${renderSegs(item.passageSegments)}</div>
-            </div>
-          ` : ''}
-          ${iRelationsHtml}
-          ${(item.statementSegments && item.statementSegments.length) ? `
-            <div style="padding-top:10px;border-top:1px solid var(--line);">
-              <div class="mini-label">${itemStmtLabel}</div>
-              <div class="ra-sentence">${renderSegs(item.statementSegments)}</div>
-            </div>
-          ` : ''}
-          ${iOptionsHtml}
-          ${(item.logicSummary || item.answer) ? `
-            <div class="ra-logic-bar">
-              <div>${formatRich(item.logicSummary || '')}</div>
-              ${item.answer ? `<span class="ra-answer-badge ${iAnsCls}">答案：${escapeHtml(item.answer)}</span>` : ''}
-            </div>
-          ` : ''}
+          <button type="button" class="btn btn-sm" data-skeleton-btn="${escapeHtml(boxKey)}">一键隐去修饰，只看主干</button>
         </div>
-        ${(item.steps && item.steps.length) ? `
-          <ul class="ra-steps">
-            ${item.steps.map(st => `<li class="ra-step-item ${st.kind === 'warn' ? 'ra-step-warn' : ''}">${formatRich(st.text)}</li>`).join('')}
-          </ul>
+        ${(item.passageSegments && item.passageSegments.length) ? `
+          <div>
+            <div class="mini-label">核心句彩色句法拆解（带 ①②③④ 修饰与指代标注）</div>
+            <div class="ra-sentence">${renderReadingAnatomySegs(item.passageSegments)}</div>
+          </div>
         ` : ''}
-      `;
-    }
+        ${iRelationsHtml}
+        ${(item.statementSegments && item.statementSegments.length) ? `
+          <div style="padding-top:10px;border-top:1px solid var(--line);">
+            <div class="mini-label">${itemStmtLabel}</div>
+            <div class="ra-sentence">${renderReadingAnatomySegs(item.statementSegments)}</div>
+          </div>
+        ` : ''}
+        ${iOptionsHtml}
+        ${(item.logicSummary || item.answer) ? `
+          <div class="ra-logic-bar">
+            <div>${formatRich(item.logicSummary || '')}</div>
+            ${item.answer ? `<span class="ra-answer-badge ${iAnsCls}">答案：${escapeHtml(item.answer)}</span>` : ''}
+          </div>
+        ` : ''}
+      </div>
+      ${(item.steps && item.steps.length) ? `
+        <ul class="ra-steps">
+          ${item.steps.map(st => `<li class="ra-step-item ${st.kind === 'warn' ? 'ra-step-warn' : ''}">${formatRich(st.text)}</li>`).join('')}
+        </ul>
+      ` : ''}
+    `;
+  }
+
+  function buildReadingSubQuestionPanelInnerHtml(n, sq, stmtLabel) {
+    return `
+      <div class="ra-step-block">
+        <div class="ra-step-kicker">第 1 步 · 读题干，圈定定位词</div>
+        <div style="font-family:var(--font-hero);font-size:14.5px;font-weight:600;color:var(--ink);">${escapeHtml(sq.question)}</div>
+        ${(sq.keywords && sq.keywords.length) ? `
+          <div class="ra-kw-grid">
+            ${sq.keywords.map(kw => `
+              <div class="ra-kw-card">
+                <div><span class="good-chip">${escapeHtml(kw.word)}</span> <span style="color:var(--ink-faint);">→</span> <span style="font-family:var(--font-en);font-weight:600;color:var(--ochre);">${escapeHtml(kw.match)}</span></div>
+                ${kw.role ? `<span class="ra-kw-role">${escapeHtml(kw.role)}</span>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+      ${(sq.locateTrace && sq.locateTrace.length) ? `
+        <div class="ra-step-block">
+          <div class="ra-step-kicker">第 2 步 · 回整段扫读，判断并锁定核心考察句</div>
+          <ul class="ra-trace-list">${sq.locateTrace.map(line => `<li>${formatRich(line)}</li>`).join('')}</ul>
+        </div>
+      ` : ''}
+      <div class="ra-step-block" style="padding:0;border:none;background:transparent;">
+        <div class="ra-step-kicker" style="margin-bottom:4px;">第 3 步 · 核心句彩色深度分析与最终锁定答案</div>
+        ${renderReadingAnatomyCore(sq, `${n.id}-${sq.id}`, '', stmtLabel)}
+      </div>
+    `;
+  }
+
+  function buildReadingAnatomyHtml(n) {
+    const ra = n.readingAnatomy || null;
+    if (!ra) return '';
+
+    const qTypeText = ra.questionType || '';
+    const hasParagraphDrill = Array.isArray(ra.paragraphSentences) && ra.paragraphSentences.length && Array.isArray(ra.subQuestions) && ra.subQuestions.length;
+    const stmtLabel = getReadingAnatomyStmtLabel(n, ra);
 
     function highlightParagraphText(text, terms) {
       let html = escapeHtml(text);
@@ -235,6 +255,7 @@
     }
 
     if (hasParagraphDrill) {
+      if (n && n.id) _lazyReadingAnatomyNotes.set(String(n.id), n);
       const firstQ = ra.subQuestions[0];
       const firstTargets = new Set(firstQ.targetSentenceIds || []);
       const firstTerms = firstQ.highlightTerms || [];
@@ -274,38 +295,14 @@
             <button type="button" class="btn btn-sm" data-qtab-all="1" style="margin-left:auto;">恢复整段无高亮</button>
           </div>
 
-          ${ra.subQuestions.map((sq, idx) => `
-            <div class="ra-qpanel ${idx === 0 ? '' : 'is-hidden'}" data-qpanel="${escapeHtml(sq.id)}">
-              <div class="ra-step-block">
-                <div class="ra-step-kicker">第 1 步 · 读题干，圈定定位词</div>
-                <div style="font-family:var(--font-hero);font-size:14.5px;font-weight:600;color:var(--ink);">${escapeHtml(sq.question)}</div>
-                ${(sq.keywords && sq.keywords.length) ? `
-                  <div class="ra-kw-grid">
-                    ${sq.keywords.map(kw => `
-                      <div class="ra-kw-card">
-                        <div><span class="good-chip">${escapeHtml(kw.word)}</span> <span style="color:var(--ink-faint);">→</span> <span style="font-family:var(--font-en);font-weight:600;color:var(--ochre);">${escapeHtml(kw.match)}</span></div>
-                        ${kw.role ? `<span class="ra-kw-role">${escapeHtml(kw.role)}</span>` : ''}
-                      </div>
-                    `).join('')}
-                  </div>
-                ` : ''}
-              </div>
-              ${(sq.locateTrace && sq.locateTrace.length) ? `
-                <div class="ra-step-block">
-                  <div class="ra-step-kicker">第 2 步 · 回整段扫读，判断并锁定核心考察句</div>
-                  <ul class="ra-trace-list">${sq.locateTrace.map(line => `<li>${formatRich(line)}</li>`).join('')}</ul>
-                </div>
-              ` : ''}
-              <div class="ra-step-block" style="padding:0;border:none;background:transparent;">
-                <div class="ra-step-kicker" style="margin-bottom:4px;">第 3 步 · 核心句彩色深度分析与最终锁定答案</div>
-                ${renderAnatomyCore(sq, `${n.id}-${sq.id}`, '', stmtLabel)}
-              </div>
-            </div>
-          `).join('')}
+          ${ra.subQuestions.map((sq, idx) => (idx === 0
+            ? `<div class="ra-qpanel" data-qpanel="${escapeHtml(sq.id)}" data-lazy-rendered="1">${buildReadingSubQuestionPanelInnerHtml(n, sq, stmtLabel)}</div>`
+            : `<div class="ra-qpanel is-hidden" data-qpanel="${escapeHtml(sq.id)}" data-lazy-sq-note="${escapeHtml(n.id)}" data-lazy-sq-idx="${idx}"></div>`
+          )).join('')}
         </div>
       `;
     }
-    return renderAnatomyCore(ra, n.id, qTypeText, stmtLabel);
+    return renderReadingAnatomyCore(ra, n.id, qTypeText, stmtLabel);
   }
 
   function buildInlineLastAttemptHtml(n, nMem) {
@@ -409,28 +406,17 @@
     ` : '';
 
     const sc = n.speakingCard || null;
-    const resolvedNoteFb = resolveNoteExaminerFeedback(data, n);
+    const resolvedNoteFb = (n && n.id && typeof getExaminerFeedback === 'function')
+      ? getExaminerFeedback(data, n.id, n)
+      : null;
     let examinerRefHtml = '';
-    if ((n.module === 'speaking' || n.module === 'writing' || resolvedNoteFb) && typeof renderExaminerFeedbackCard === 'function') {
-      const hasMemFb = Boolean(data && data.noteMemory && data.noteMemory[n.id] && data.noteMemory[n.id].examinerFeedback);
-      const fbDataForCard = (!hasMemFb && resolvedNoteFb)
-        ? {
-            ...data,
-            noteMemory: {
-              ...(data.noteMemory || {}),
-              [n.id]: {
-                ...((data.noteMemory && data.noteMemory[n.id]) || {}),
-                examinerFeedback: resolvedNoteFb
-              }
-            }
-          }
-        : data;
+    if (resolvedNoteFb && typeof renderExaminerFeedbackCard === 'function') {
       const inferredFbMod = (n.module === 'writing' || n.module === 'speaking')
         ? n.module
-        : ((resolvedNoteFb && (resolvedNoteFb.tr !== undefined || resolvedNoteFb.ta !== undefined || resolvedNoteFb.cc !== undefined || (resolvedNoteFb.scores && (resolvedNoteFb.scores.tr !== undefined || resolvedNoteFb.scores.ta !== undefined || resolvedNoteFb.scores.cc !== undefined))))
+        : ((resolvedNoteFb.tr !== undefined || resolvedNoteFb.ta !== undefined || resolvedNoteFb.cc !== undefined || (resolvedNoteFb.scores && (resolvedNoteFb.scores.tr !== undefined || resolvedNoteFb.scores.ta !== undefined || resolvedNoteFb.scores.cc !== undefined)))
           ? 'writing'
           : 'speaking');
-      examinerRefHtml = renderExaminerFeedbackCard(n.id, fbDataForCard, false, inferredFbMod);
+      examinerRefHtml = renderExaminerFeedbackCard(n.id, data, false, inferredFbMod, n);
     }
     const speakingCuePreview = (sc && sc.cuePoints && sc.cuePoints.length) ? `
       <div class="cue-card-box">
@@ -789,12 +775,13 @@
       loader(tid).then(rec => {
         if (!rec || !rec.blob || !slot.isConnected) return;
         const url = URL.createObjectURL(rec.blob);
+        const ext = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(rec.blob.type) : 'webm';
         inlineAudioObjectUrls.push(url);
         slot.innerHTML = `
           <div style="padding:8px 12px;border-radius:8px;background:var(--subtle);border:1px solid var(--line-soft);display:flex;flex-direction:column;gap:6px;">
             <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px;">
               <strong>🎙️ 本题最新录音回放${rec.duration ? `（${formatTimer(rec.duration)}）` : ''}</strong>
-              <a class="btn btn-sm" href="${escapeHtml(url)}" download="ielts-speaking-${escapeHtml(tid)}.webm" style="text-decoration:none;">⬇ 导出 .webm</a>
+              <a class="btn btn-sm" href="${escapeHtml(url)}" download="ielts-speaking-${escapeHtml(tid)}.${escapeHtml(ext)}" style="text-decoration:none;">⬇ 导出 .${escapeHtml(ext)}</a>
             </div>
             <audio controls src="${escapeHtml(url)}" style="width:100%;height:34px;"></audio>
           </div>
@@ -997,6 +984,10 @@
       row.addEventListener('click', () => {
         const targetMod = row.dataset.pinnedJumpMod || mod;
         const targetKbId = row.dataset.pinnedJumpCard;
+        const f = getKbFilter(targetMod);
+        if (f) { f.tag = 'all'; f.pinnedOnly = false; }
+        const si = document.getElementById('search-input');
+        if (si) si.value = '';
         navigateTo(targetMod, 'kb');
         setTimeout(() => {
           const el = document.querySelector(`.kb-card[data-kb-id="${targetKbId}"]`);
@@ -1448,60 +1439,11 @@
     if (epsBtn) epsBtn.addEventListener('click', () => { if (typeof openPromptStudioModal === 'function') openPromptStudioModal(mod); });
   }
 
-  function bindReadingAnatomyInteractions(container) {
-    container.querySelectorAll('[data-drill-card]').forEach(wrap => {
-      const pBox = wrap.querySelector('[data-passage-box]');
-      const qTabs = wrap.querySelectorAll('[data-qtab]');
-      const allBtn = wrap.querySelector('[data-qtab-all]');
-      const qPanels = wrap.querySelectorAll('[data-qpanel]');
-
-      function markTerms(rawText, terms) {
-        let html = escapeHtml(rawText);
-        if (!terms || !terms.length) return html;
-        const sorted = [...terms].filter(Boolean).sort((a, b) => b.length - a.length);
-        sorted.forEach(term => {
-          const esc = escapeHtml(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          html = html.replace(new RegExp(`(${esc})`, 'gi'), '<mark class="ra-kw-mark">$1</mark>');
-        });
-        return html;
-      }
-
-      qTabs.forEach(tab => {
-        tab.addEventListener('click', () => {
-          const qid = tab.dataset.qtab;
-          const targetSet = new Set((tab.dataset.targets || '').split(',').filter(Boolean));
-          let terms = [];
-          try { terms = JSON.parse(tab.dataset.terms || '[]'); } catch (e) {}
-
-          qTabs.forEach(t => t.classList.toggle('active', t === tab));
-          qPanels.forEach(p => p.classList.toggle('is-hidden', p.dataset.qpanel !== qid));
-
-          if (pBox) {
-            pBox.classList.add('has-focus');
-            pBox.querySelectorAll('.ra-psent').forEach(sp => {
-              const isT = targetSet.has(sp.dataset.psentId);
-              sp.classList.toggle('is-target', isT);
-              sp.classList.toggle('is-dim', !isT);
-              const txtEl = sp.querySelector('.ra-psent-text');
-              if (txtEl) txtEl.innerHTML = isT ? markTerms(sp.dataset.rawText || '', terms) : escapeHtml(sp.dataset.rawText || '');
-            });
-          }
-        });
-      });
-
-      if (allBtn && pBox) {
-        allBtn.addEventListener('click', () => {
-          pBox.classList.remove('has-focus');
-          pBox.querySelectorAll('.ra-psent').forEach(sp => {
-            sp.classList.remove('is-target', 'is-dim');
-            const txtEl = sp.querySelector('.ra-psent-text');
-            if (txtEl) txtEl.textContent = sp.dataset.rawText || '';
-          });
-        });
-      }
-    });
-
-    container.querySelectorAll('[data-ra-box]').forEach(box => {
+  function bindReadingAnatomyBoxes(scopeEl) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll('[data-ra-box]').forEach(box => {
+      if (box.dataset.raBound === '1') return;
+      box.dataset.raBound = '1';
       let pinnedRelId = null;
       const boxId = box.dataset.raBox;
       const skelBtn = box.querySelector(`[data-skeleton-btn="${boxId}"]`);
@@ -1553,6 +1495,99 @@
         tok.addEventListener('click', () => { pinnedRelId = (pinnedRelId === primaryId) ? null : primaryId; applyRel(pinnedRelId); });
       });
     });
+  }
+
+  function hydrateReadingSubQuestionPanel(panelEl) {
+    if (!panelEl || panelEl.dataset.lazyRendered === '1' || !panelEl.dataset.lazySqNote) return false;
+    const noteId = panelEl.dataset.lazySqNote;
+    const sqIdx = Number(panelEl.dataset.lazySqIdx);
+    let n = _lazyReadingAnatomyNotes.get(noteId) || null;
+    if (!n && typeof getMergedData === 'function') {
+      const d = getMergedData();
+      n = (d && Array.isArray(d.notes)) ? d.notes.find(x => x && String(x.id) === noteId) : null;
+      if (n) _lazyReadingAnatomyNotes.set(noteId, n);
+    }
+    const ra = n && n.readingAnatomy;
+    const sq = (ra && Array.isArray(ra.subQuestions) && !isNaN(sqIdx)) ? ra.subQuestions[sqIdx] : null;
+    if (!sq) return false;
+    const stmtLabel = getReadingAnatomyStmtLabel(n, ra);
+    panelEl.innerHTML = buildReadingSubQuestionPanelInnerHtml(n, sq, stmtLabel);
+    panelEl.dataset.lazyRendered = '1';
+    bindReadingAnatomyBoxes(panelEl);
+    return true;
+  }
+
+  function hydrateAllLazyReadingSubPanels(rootEl) {
+    const scope = rootEl || (typeof document !== 'undefined' ? document : null);
+    if (!scope) return;
+    scope.querySelectorAll('.ra-qpanel[data-lazy-sq-note]:not([data-lazy-rendered="1"])').forEach(p => {
+      hydrateReadingSubQuestionPanel(p);
+    });
+  }
+
+  if (typeof window !== 'undefined' && !window.__ieltsLazyRaPrintBound) {
+    window.__ieltsLazyRaPrintBound = true;
+    window.addEventListener('beforeprint', () => hydrateAllLazyReadingSubPanels(document));
+  }
+
+  function bindReadingAnatomyInteractions(container) {
+    container.querySelectorAll('[data-drill-card]').forEach(wrap => {
+      const pBox = wrap.querySelector('[data-passage-box]');
+      const qTabs = wrap.querySelectorAll('[data-qtab]');
+      const allBtn = wrap.querySelector('[data-qtab-all]');
+      const qPanels = wrap.querySelectorAll('[data-qpanel]');
+
+      function markTerms(rawText, terms) {
+        let html = escapeHtml(rawText);
+        if (!terms || !terms.length) return html;
+        const sorted = [...terms].filter(Boolean).sort((a, b) => b.length - a.length);
+        sorted.forEach(term => {
+          const esc = escapeHtml(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          html = html.replace(new RegExp(`(${esc})`, 'gi'), '<mark class="ra-kw-mark">$1</mark>');
+        });
+        return html;
+      }
+
+      qTabs.forEach(tab => {
+        tab.addEventListener('click', () => {
+          const qid = tab.dataset.qtab;
+          const targetSet = new Set((tab.dataset.targets || '').split(',').filter(Boolean));
+          let terms = [];
+          try { terms = JSON.parse(tab.dataset.terms || '[]'); } catch (e) {}
+
+          qTabs.forEach(t => t.classList.toggle('active', t === tab));
+          qPanels.forEach(p => {
+            const isActivePanel = p.dataset.qpanel === qid;
+            if (isActivePanel) hydrateReadingSubQuestionPanel(p);
+            p.classList.toggle('is-hidden', !isActivePanel);
+          });
+
+          if (pBox) {
+            pBox.classList.add('has-focus');
+            pBox.querySelectorAll('.ra-psent').forEach(sp => {
+              const isT = targetSet.has(sp.dataset.psentId);
+              sp.classList.toggle('is-target', isT);
+              sp.classList.toggle('is-dim', !isT);
+              const txtEl = sp.querySelector('.ra-psent-text');
+              if (txtEl) txtEl.innerHTML = isT ? markTerms(sp.dataset.rawText || '', terms) : escapeHtml(sp.dataset.rawText || '');
+            });
+          }
+        });
+      });
+
+      if (allBtn && pBox) {
+        allBtn.addEventListener('click', () => {
+          pBox.classList.remove('has-focus');
+          pBox.querySelectorAll('.ra-psent').forEach(sp => {
+            sp.classList.remove('is-target', 'is-dim');
+            const txtEl = sp.querySelector('.ra-psent-text');
+            if (txtEl) txtEl.textContent = sp.dataset.rawText || '';
+          });
+        });
+      }
+    });
+
+    bindReadingAnatomyBoxes(container);
   }
 
   function renderTagFilter(data) {
@@ -1615,13 +1650,76 @@
   }
 
   // =========================================================================
+  // Global Offline Accent Quick-Cycle & UI Sync ([data-cycle-accent] <-> #accent-popover-label)
+  // =========================================================================
+  function syncAccentCycleButtons(accentOpt) {
+    const acc = accentOpt || (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB');
+    const meta = (typeof ACCENT_META !== 'undefined' && ACCENT_META[acc]) || { short: '🇬🇧 英', label: '英式英语 (UK)' };
+    const popLabel = document.getElementById('accent-popover-label');
+    if (popLabel) popLabel.textContent = meta.short;
+    document.querySelectorAll('[data-set-accent]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.setAccent === acc);
+    });
+    document.querySelectorAll('[data-cycle-accent]').forEach(btn => {
+      btn.textContent = meta.short;
+      btn.title = `切换离线发音口音（当前：${meta.label}，点击循环英/美/澳）`;
+    });
+  }
+
+  function cycleTtsAccent(opts) {
+    const order = (typeof VALID_ACCENTS !== 'undefined' && Array.isArray(VALID_ACCENTS) && VALID_ACCENTS.length)
+      ? VALID_ACCENTS
+      : ['en-GB', 'en-US', 'en-AU'];
+    const cur = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
+    const idx = order.indexOf(cur);
+    const next = order[(idx >= 0 ? idx + 1 : 0) % order.length];
+    if (typeof setTtsAccent === 'function') setTtsAccent(next, true);
+    syncAccentCycleButtons(next);
+    const meta = (typeof ACCENT_META !== 'undefined' && ACCENT_META[next]) || { label: next };
+    if (!(opts && opts.silent) && typeof showToast === 'function') {
+      showToast(`已切换离线发音口音为 ${meta.label}`);
+    }
+    return next;
+  }
+
+  if (typeof document !== 'undefined' && !window.__folioAccentCycleBound) {
+    window.__folioAccentCycleBound = true;
+    document.addEventListener('click', e => {
+      const cycleBtn = e.target && e.target.closest ? e.target.closest('[data-cycle-accent]') : null;
+      if (cycleBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        cycleTtsAccent();
+        return;
+      }
+      const setBtn = e.target && e.target.closest ? e.target.closest('[data-set-accent]') : null;
+      if (setBtn) {
+        setTimeout(() => syncAccentCycleButtons(setBtn.dataset.setAccent), 0);
+      }
+    });
+    const accentLabelNode = document.getElementById('accent-popover-label');
+    if (accentLabelNode && typeof MutationObserver !== 'undefined') {
+      const accentObs = new MutationObserver(() => {
+        const acc = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
+        const meta = (typeof ACCENT_META !== 'undefined' && ACCENT_META[acc]) || { short: accentLabelNode.textContent || '🇬🇧 英', label: '英式英语 (UK)' };
+        document.querySelectorAll('[data-cycle-accent]').forEach(btn => {
+          if (btn.textContent !== meta.short) btn.textContent = meta.short;
+          btn.title = `切换离线发音口音（当前：${meta.label}，点击循环英/美/澳）`;
+        });
+      });
+      accentObs.observe(accentLabelNode, { childList: true, characterData: true, subtree: true });
+    }
+  }
+
+  // =========================================================================
   // Compact Module Checkpoint Strip (🧭 本科节奏点条)
   // =========================================================================
   let lastRenderedModule = null;
+  let lastRenderedView = null;
 
-  function buildModuleCheckpointStripInner(data, mod) {
+  function buildModuleCheckpointStripInner(data, mod, precomputedCp) {
     if (typeof getModuleCheckpoint !== 'function' || !MODULE_ORDER.includes(mod)) return '';
-    const cp = getModuleCheckpoint(data, mod);
+    const cp = precomputedCp !== undefined ? precomputedCp : getModuleCheckpoint(data, mod);
     if (!cp || !cp.activeTier) return '';
 
     const stageMain = cp.stageLabel || (cp.stageIdx > 0 ? `阶段 ${cp.stageIdx} · 攻克 ${cp.activeTier}` : `攻克 ${cp.activeTier}`);
@@ -1697,7 +1795,10 @@
         const hasTrainerPack = Boolean(cp && cp.activePart) || mod === 'listening' || mod === 'speaking' || mod === 'writing';
         const targetView = hasTrainerPack ? 'train' : 'packs';
         if (typeof jumpToModuleCheckpoint === 'function') {
-          jumpToModuleCheckpoint(mod, targetView);
+          jumpToModuleCheckpoint(mod, targetView, {
+            openLobby: targetView === 'train',
+            returnTo: { mod, view: currentView !== 'train' ? (currentView || 'packs') : 'packs' }
+          });
         } else if (typeof syncModuleToCheckpoint === 'function') {
           const resolved = syncModuleToCheckpoint(mod, targetView);
           navigateTo(mod, resolved || targetView);
@@ -1730,11 +1831,11 @@
     }
   }
 
-  function refreshModuleCheckpointStrip(mod) {
+  function refreshModuleCheckpointStrip(mod, existingData, precomputedCp) {
     const slot = document.getElementById('mod-checkpoint-strip-slot');
     if (!slot || !MODULE_ORDER.includes(mod)) return;
-    const data = getMergedData();
-    slot.innerHTML = buildModuleCheckpointStripInner(data, mod);
+    const data = existingData || getMergedData();
+    slot.innerHTML = buildModuleCheckpointStripInner(data, mod, precomputedCp);
     bindModuleCheckpointStrip(mod);
   }
 
@@ -1748,9 +1849,18 @@
     }
 
     const data = getMergedData();
-    renderSidebar(data);
+    const isTrainerFocusView = Boolean(!examState.active && currentView === 'train' && MODULE_ORDER.includes(currentModule));
+    const sidebarNavEl = document.getElementById('sidebar-nav');
+    const sidebarNeedsInit = Boolean(
+      sidebarNavEl &&
+      ((sidebarNavEl.children && sidebarNavEl.children.length === 0) || (!sidebarNavEl.children && !sidebarNavEl.innerHTML))
+    );
+    if ((!examState.active && !isTrainerFocusView) || sidebarNeedsInit) {
+      renderSidebar(data);
+    }
     syncSubTabButtons();
     syncPersistentAudioDock();
+    syncAccentCycleButtons();
 
     const modHeader = document.getElementById('module-header');
     const subTabsBar = document.getElementById('sub-tabs-bar');
@@ -1759,6 +1869,7 @@
     const container = document.getElementById('content-area');
 
     if (examState.active) {
+      document.body.classList.remove('is-trainer-focus');
       if (modHeader) modHeader.style.display = 'none';
       if (subTabsBar) subTabsBar.style.display = 'none';
       if (notesToolbar) notesToolbar.style.display = 'none';
@@ -1767,8 +1878,10 @@
       return;
     }
 
+    document.body.classList.toggle('is-trainer-focus', isTrainerFocusView);
+
     renderExamShell(data); // hides #exam-stage-root
-    if (modHeader) modHeader.style.display = 'flex';
+    if (modHeader) modHeader.style.display = isTrainerFocusView ? 'none' : 'flex';
     if (container) container.style.display = 'block';
 
     const updEl = document.getElementById('last-updated-label');
@@ -1776,6 +1889,7 @@
 
     if (currentModule === 'focus') {
       lastRenderedModule = 'focus';
+      lastRenderedView = currentView;
       const fPlan = getStudyPlan(data);
       const fTarget = calcIeltsOverall(fPlan.targets) || fPlan.targetOverall || 8.0;
       document.getElementById('module-title').textContent = `🎯 今日待攻克 · 倒推节奏与 Band ${fTarget.toFixed(1)} 作战板`;
@@ -1787,8 +1901,25 @@
       return;
     }
 
+    const prevRenderedMod = lastRenderedModule;
     const moduleChanged = lastRenderedModule !== currentModule;
     lastRenderedModule = currentModule;
+    lastRenderedView = currentView;
+
+    if (moduleChanged && prevRenderedMod !== null) {
+      const siReset = document.getElementById('search-input');
+      if (siReset && document.activeElement !== siReset && siReset.value) {
+        siReset.value = '';
+      }
+      const stReset = document.getElementById('status-filter');
+      if (stReset && stReset.value !== 'all') {
+        stReset.value = 'all';
+      }
+      if (kbFilterState && kbFilterState[currentModule]) {
+        kbFilterState[currentModule].tag = 'all';
+        kbFilterState[currentModule].pinnedOnly = false;
+      }
+    }
     const hasPendingCustomJump = Boolean(
       typeof window !== 'undefined' &&
       window._pendingCustomPackJump &&
@@ -1804,12 +1935,9 @@
     }
 
     const mod = data.modules[currentModule];
-    renderTagFilter(data);
     document.getElementById('module-title').textContent = mod.name;
     document.getElementById('module-desc').textContent = mod.desc;
     if (subTabsBar) subTabsBar.style.display = 'flex';
-
-    const cpStripHtml = renderModuleCheckpointStrip(data, currentModule);
 
     const isNotesOnly = currentView === 'notes';
     const isKbOnly = currentView === 'kb';
@@ -1824,6 +1952,33 @@
     if (statusSel) statusSel.style.display = isNotesOnly ? '' : 'none';
     if (tagSel) tagSel.style.display = isNotesOnly ? '' : 'none';
 
+    if (currentView === 'train') {
+      const pinnedStripHtml = buildPinnedTipsStripHtml(data, currentModule);
+      if (currentModule === 'listening') {
+        container.innerHTML = pinnedStripHtml + renderListeningTrainer(data);
+        bindPinnedTipsStrip(container, currentModule);
+        bindListeningTrainer(container, data);
+      } else if (currentModule === 'reading') {
+        container.innerHTML = pinnedStripHtml + renderReadingTrainer(data);
+        bindPinnedTipsStrip(container, currentModule);
+        bindReadingTrainer(container, data);
+        bindReadingAnatomyInteractions(container);
+        bindCommonMasteryButtons(container, data);
+      } else if (currentModule === 'writing') {
+        container.innerHTML = pinnedStripHtml + renderWritingTrainer(data);
+        bindPinnedTipsStrip(container, currentModule);
+        bindWritingTrainer(container, data);
+        bindCommonMasteryButtons(container, data);
+      } else if (currentModule === 'speaking') {
+        container.innerHTML = pinnedStripHtml + renderSpeakingTrainer(data);
+        bindPinnedTipsStrip(container, currentModule);
+        bindSpeakingTrainer(container, data);
+      }
+      return;
+    }
+
+    const cpStripHtml = renderModuleCheckpointStrip(data, currentModule);
+
     if (currentView === 'packs') {
       container.innerHTML = cpStripHtml + renderPacksView(data, currentModule);
       bindModuleCheckpointStrip(currentModule);
@@ -1831,34 +1986,7 @@
       return;
     }
 
-    if (currentView === 'train') {
-      const pinnedStripHtml = buildPinnedTipsStripHtml(data, currentModule);
-      if (currentModule === 'listening') {
-        container.innerHTML = cpStripHtml + pinnedStripHtml + renderListeningTrainer(data);
-        bindModuleCheckpointStrip(currentModule);
-        bindPinnedTipsStrip(container, currentModule);
-        bindListeningTrainer(container, data);
-      } else if (currentModule === 'reading') {
-        container.innerHTML = cpStripHtml + pinnedStripHtml + renderReadingTrainer(data);
-        bindModuleCheckpointStrip(currentModule);
-        bindPinnedTipsStrip(container, currentModule);
-        bindReadingTrainer(container, data);
-        bindReadingAnatomyInteractions(container);
-        bindCommonMasteryButtons(container, data);
-      } else if (currentModule === 'writing') {
-        container.innerHTML = cpStripHtml + pinnedStripHtml + renderWritingTrainer(data);
-        bindModuleCheckpointStrip(currentModule);
-        bindPinnedTipsStrip(container, currentModule);
-        bindWritingTrainer(container, data);
-        bindCommonMasteryButtons(container, data);
-      } else if (currentModule === 'speaking') {
-        container.innerHTML = cpStripHtml + pinnedStripHtml + renderSpeakingTrainer(data);
-        bindModuleCheckpointStrip(currentModule);
-        bindPinnedTipsStrip(container, currentModule);
-        bindSpeakingTrainer(container, data);
-      }
-      return;
-    }
+    if (isNotesOnly) renderTagFilter(data);
 
     const searchEl = document.getElementById('search-input');
     const q = searchEl ? searchEl.value.trim().toLowerCase() : '';

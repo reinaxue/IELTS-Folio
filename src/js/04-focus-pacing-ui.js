@@ -501,65 +501,92 @@
     const scopeScopes = ['T1', 'T1+T2', 'T1-T3', 'ALL'];
     const scopeLabels = { T1: '仅 T1', 'T1+T2': '先 T1 → 再 T2', 'T1-T3': '先 T1 → T2 → T3', ALL: '全库 T1–T4' };
     const scopePct = p.totalScopeItems ? Math.min(100, Math.round(((p.totalScopeItems - p.unseenCount) / p.totalScopeItems) * 100)) : 0;
+    const touchedTotal = Math.max(0, p.totalScopeItems - p.unseenCount);
     const roadmapHtml = renderSequentialRoadmapHtml(p);
     const checklistHtml = renderDailyChecklistHtml(p);
-    const aheadNote = (p.aheadWaivedMods && p.aheadWaivedMods.length)
-      ? `（已豁免 ${p.aheadWaivedMods.length} 科超前新词）`
-      : '（互斥计数，与清单完全对齐）';
+
+    // Compact action buttons (merged cleanly into the slim top hero — zero duplicate ribbon!)
+    const resume = resolveFocusQuickResumeTarget(data, p);
+    const l1ByMod = { listening: 0, reading: 0, writing: 0, speaking: 0 };
+    let totalL1 = 0;
+    Object.values(data.srs || {}).forEach(e => {
+      if (e && e.level === 1) {
+        totalL1++;
+        if (l1ByMod[e.mod] !== undefined) l1ByMod[e.mod]++;
+      }
+    });
+    const modShortCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+    let topL1Mod = 'listening';
+    let topL1Cnt = -1;
+    ['listening', 'reading', 'writing', 'speaking'].forEach(m => {
+      if (l1ByMod[m] > topL1Cnt) { topL1Cnt = l1ByMod[m]; topL1Mod = m; }
+    });
+    const weakActionHtml = totalL1 > 0
+      ? `<button type="button" class="fqr-pill is-warn" data-fqr-weak-mod="${escapeHtml(topL1Mod)}" title="全站共 ${totalL1} 个 L1 生疏词，点击直达${modShortCn[topL1Mod]}错词队列">🔥 生疏 ${totalL1} 词（攻${modShortCn[topL1Mod]} ${topL1Cnt}）</button>`
+      : '';
+
+    const roadmapOpen = Boolean(focusRoadmapDrawerOpen || !plan.examDate);
+    const rmSummaryBits = [];
+    if (p.roadmap && p.roadmap.pathLabel) rmSummaryBits.push(p.roadmap.pathLabel);
+    if (p.roadmap && Array.isArray(p.roadmap.nodes)) {
+      const actNode = p.roadmap.nodes.find(n => n.status === 'active');
+      if (actNode) rmSummaryBits.push(`${actNode.label} (${actNode.dateRangeLabel})`);
+    }
+    rmSummaryBits.push(`已触达 ${scopePct}%`);
+    if (p.hasRealScores && p.weakestMod) rmSummaryBits.push(`主攻 ${modLabels[p.weakestMod]}`);
 
     return `
-      <section class="pacing-card">
-        <div class="pacing-head">
-          <div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <strong style="font-size:16px;">🗓️ 考试倒推自适应节奏引擎</strong>
+      <section class="pacing-card focus-workspace-card">
+        <div class="focus-hero-compact focus-quick-ribbon" id="focus-quick-ribbon">
+          <div class="fhc-top">
+            <div class="fhc-title-group">
+              <strong class="fhc-countdown">${escapeHtml(countdownLabel)}</strong>
               <span class="sc-phase-pill ${phaseCls}">${escapeHtml(p.phaseLabel)}</span>
-              <span style="font-size:12.5px;font-weight:700;color:var(--accent-deep);">${escapeHtml(countdownLabel)}</span>
+              <span class="fhc-streak" title="${escapeHtml(p.forecastLabel)}">🔥 ${p.streakDays} 天连击</span>
             </div>
-            <div style="font-size:12.5px;color:var(--ink-muted);margin-top:4px;">${escapeHtml(p.phaseDesc)}</div>
+            <div class="fhc-actions">
+              <button type="button" class="fqr-pill is-primary" id="btn-fqr-resume" data-fqr-mod="${escapeHtml(resume.mod)}" data-fqr-pack="${escapeHtml(resume.packId || '')}" title="点击先进入练前缓冲页，确认后再开始计时">⚡ ${resume.isLastStudied ? '续练' : '开始'}：${escapeHtml(resume.label)}</button>
+              ${weakActionHtml}
+              <button type="button" class="btn btn-sm" id="btn-open-study-plan" title="调整考试日期、目标分数与每日预算">⚙️ 调计划</button>
+            </div>
           </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-open-study-plan">⚙️ 设置考期与目标</button>
+          <div class="fhc-metrics-bar">
+            <span class="fhc-metric" title="未学剩余 ${p.unseenCount} 词">今日新词 <strong>${p.dailyNewQuota}</strong></span>
+            <span class="fhc-sep" aria-hidden="true">·</span>
+            <span class="fhc-metric" title="今日到期约 ${p.dueReviewMinutes}m · 稳态波峰预估 ${p.steadyReviewWave} 词">待复习 <strong>${p.dueReviewCount}</strong></span>
+            <span class="fhc-sep" aria-hidden="true">·</span>
+            <span class="fhc-metric ${p.isOverloaded ? 'is-warn' : ''}" title="L1 复习 ${p.dueReviewMinutes}m + L2 新词 ${p.vocabNewMinutes}m + L3 实战 ${p.examDrillMinutes}m">预算 <strong>${p.estimatedMinutes}/${plan.dailyMinutesBudget}m</strong></span>
+            <span class="fhc-sep" aria-hidden="true">·</span>
+            <span class="fhc-metric" title="当前范围 ${scopeLabels[plan.vocabScope] || plan.vocabScope}：未学 ${p.unseenCount} · 巩固中 ${p.consolidatingCount} · 稳固 ${p.solidCount}">词库进度 <strong>${touchedTotal}/${p.totalScopeItems}</strong> (${scopePct}%)</span>
+            <span class="fhc-sync-note" title="所有练习记录实时保存在浏览器本地，升级新版刷新即自动继承">🛡️ 自动同步</span>
           </div>
+          <div class="progress-track fhc-progress"><div class="progress-fill" style="width:${scopePct}%"></div></div>
         </div>
 
-        <div class="pacing-kpi-grid">
-          <div class="pacing-kpi">
-            <div class="pacing-kpi-val accent">${p.dailyNewQuota} <span style="font-size:12px;font-weight:600;">今日必学新词</span></div>
-            <div class="pacing-kpi-label">未学剩余 ${p.unseenCount} 词${escapeHtml(aheadNote)}</div>
-          </div>
-          <div class="pacing-kpi">
-            <div class="pacing-kpi-val">${p.dueReviewCount} <span style="font-size:12px;font-weight:600;">今日待复习</span></div>
-            <div class="pacing-kpi-label">今日到期约 ${p.dueReviewMinutes}m · 稳态波峰预估 ${p.steadyReviewWave} 词 (${p.srsWaveMinutes}m)</div>
-          </div>
-          <div class="pacing-kpi">
-            <div class="pacing-kpi-val ${p.isOverloaded ? 'warn' : 'accent'}">${p.estimatedMinutes} / ${plan.dailyMinutesBudget}<span style="font-size:12px;font-weight:600;">m</span></div>
-            <div class="pacing-kpi-label">L1 复习 ${p.dueReviewMinutes}m + L2 新词 ${p.vocabNewMinutes}m + L3 实战 ${p.examDrillMinutes}m</div>
-          </div>
-          <div class="pacing-kpi">
-            <div class="pacing-kpi-val">${p.streakDays} <span style="font-size:12px;font-weight:600;">天连击</span></div>
-            <div class="pacing-kpi-label">${escapeHtml(p.forecastLabel)}</div>
-          </div>
-        </div>
-
-        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-muted);">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <span>序贯攻克路径：</span>
-            ${scopeScopes.map(sc => `<button type="button" class="goal-chip ${plan.vocabScope === sc ? 'active' : ''}" data-quick-scope="${sc}">${scopeLabels[sc]}</button>`).join('')}
-          </div>
-          <span>范围内共 ${p.totalScopeItems} 词 · 未学 ${p.unseenCount} · 待复习 ${p.dueInScopeCount} · 巩固中 ${p.consolidatingCount} · 稳固 ${p.solidCount}（已触达 ${scopePct}%）${p.dueOutOfScopeCount > 0 ? ` · 另含范围外待复习 ${p.dueOutOfScopeCount}` : ''}</span>
-        </div>
-        <div class="progress-track"><div class="progress-fill" style="width:${scopePct}%"></div></div>
-
-        ${roadmapHtml}
         ${sprintT1ChoiceHtml}
         ${overloadHtml}
+        ${sprintGuardHtml}
         ${checklistHtml}
 
-        <div style="font-size:12.5px;color:var(--ink-muted);">📌 <strong>今日四科实战建议：</strong>${escapeHtml(p.examDrillQuotaText)}（当前待复习精析 ${p.pendingNotes} 篇）</div>
-
-        ${sprintGuardHtml}
-        ${gapHtml}
+        <details class="focus-drawer" id="focus-drawer-roadmap"${roadmapOpen ? ' open' : ''}>
+          <summary class="focus-drawer-summary">
+            <span class="fds-title">🗺️ 备考路线图、词库路径与四科配比</span>
+            <span class="fds-meta">${escapeHtml(rmSummaryBits.join(' · '))}</span>
+            <span class="fds-caret" aria-hidden="true">▾</span>
+          </summary>
+          <div class="focus-drawer-body">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink-muted);">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span>序贯攻克路径：</span>
+                ${scopeScopes.map(sc => `<button type="button" class="goal-chip ${plan.vocabScope === sc ? 'active' : ''}" data-quick-scope="${sc}">${scopeLabels[sc]}</button>`).join('')}
+              </div>
+              <span>范围内共 ${p.totalScopeItems} 词 · 未学 ${p.unseenCount} · 待复习 ${p.dueInScopeCount} · 巩固中 ${p.consolidatingCount} · 稳固 ${p.solidCount}${p.dueOutOfScopeCount > 0 ? ` · 范围外待复习 ${p.dueOutOfScopeCount}` : ''}</span>
+            </div>
+            ${roadmapHtml}
+            <div style="font-size:12.5px;color:var(--ink-muted);">📌 <strong>今日四科实战建议：</strong>${escapeHtml(p.examDrillQuotaText)}（当前待复习精析 ${p.pendingNotes} 篇）</div>
+            ${gapHtml}
+          </div>
+        </details>
       </section>
     `;
   }
@@ -625,6 +652,8 @@
 
   let focusPinnedModFilter = 'all';
   let focusPinnedOpen = false;
+  let focusRoadmapDrawerOpen = false;
+  let focusAnalyticsDrawerOpen = false;
 
   function renderFocusPinnedDigest(data) {
     if (typeof getPinnedDigest !== 'function') return '';
@@ -706,6 +735,126 @@
     `;
   }
 
+  function resolveFocusQuickResumeTarget(data, pacing) {
+    const modOrder = ['listening', 'reading', 'writing', 'speaking'];
+    const modMeta = {
+      listening: { icon: '🎧', name: '听力' },
+      reading: { icon: '📖', name: '阅读' },
+      writing: { icon: '✍️', name: '写作' },
+      speaking: { icon: '🗣️', name: '口语' }
+    };
+    const packs = Array.isArray(data && data.packs) ? data.packs : [];
+    const findPack = (mod, pid) => {
+      if (!pid) return null;
+      return packs.find(p => p && p.module === mod && p.id === pid && Array.isArray(p.items) && p.items.length > 0) || null;
+    };
+
+    const uiMem = (data && data.uiMemory && typeof data.uiMemory === 'object') ? data.uiMemory : {};
+    const savedParts = (uiMem.partLastStudied && typeof uiMem.partLastStudied === 'object') ? uiMem.partLastStudied : {};
+    const lastMod = modOrder.includes(uiMem.lastModule) ? uiMem.lastModule : '';
+
+    // 1. Prefer last active module's last studied Part
+    if (lastMod && savedParts[lastMod] && savedParts[lastMod].partId) {
+      const pk = findPack(lastMod, savedParts[lastMod].partId);
+      if (pk) {
+        const mm = modMeta[lastMod];
+        return {
+          mod: lastMod,
+          packId: pk.id,
+          label: `${mm.icon} ${mm.name} · ${pk.tier || 'T1'} ${pk.part || pk.id}`,
+          isLastStudied: true
+        };
+      }
+    }
+
+    // 2. Otherwise any module with a saved last studied Part (ordered by checklist priority)
+    const prioOrder = (pacing && Array.isArray(pacing.checklistOrder) && pacing.checklistOrder.length)
+      ? pacing.checklistOrder
+      : modOrder;
+    for (let i = 0; i < prioOrder.length; i++) {
+      const m = prioOrder[i];
+      if (!savedParts[m] || !savedParts[m].partId) continue;
+      const pk = findPack(m, savedParts[m].partId);
+      if (pk) {
+        const mm = modMeta[m];
+        return {
+          mod: m,
+          packId: pk.id,
+          label: `${mm.icon} ${mm.name} · ${pk.tier || 'T1'} ${pk.part || pk.id}`,
+          isLastStudied: true
+        };
+      }
+    }
+
+    // 3. Fallback to highest-priority active checkpoint or last active module
+    const cps = (pacing && pacing.checkpoints) || {};
+    const fallbackMod = lastMod || prioOrder.find(m => cps[m] && !cps[m].todayCompleted) || prioOrder[0] || 'listening';
+    const cp = cps[fallbackMod] || null;
+    const mm = modMeta[fallbackMod] || modMeta.listening;
+    const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || '';
+    const cpPartLabel = (cp && cp.activePartLabel) || (cp && cp.activePart && cp.activePart.part) || '';
+    const cpTier = (cp && cp.activeTier) || '';
+    const sub = [cpTier, cpPartLabel].filter(Boolean).join(' ');
+    return {
+      mod: fallbackMod,
+      packId: cpPartId,
+      label: sub ? `${mm.icon} ${mm.name} · ${sub}` : `${mm.icon} ${mm.name}专项`,
+      isLastStudied: false
+    };
+  }
+
+  function launchWeakReviewForModule(mod) {
+    const targetMod = MODULE_ORDER.includes(mod) ? mod : 'listening';
+    const freshData = getMergedData();
+    const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' }[targetMod] || targetMod;
+    if (typeof setTrainerReturnTarget === 'function') {
+      setTrainerReturnTarget({ mod: 'focus', view: 'notes', label: '今日待攻克' });
+    }
+    if (targetMod === 'listening' && typeof trainerState !== 'undefined' && trainerState.listening) {
+      trainerState.listening.source = 'due';
+      trainerState.listening.manualSourceLock = true;
+      if (typeof initListeningQueue === 'function') initListeningQueue(freshData);
+      if (typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('listening');
+      navigateTo('listening', 'train');
+      showToast(`已载入${modCn} L1 生疏/待复习错词队列（可先速览再开练）`);
+      return;
+    }
+    if (targetMod === 'reading' && typeof trainerState !== 'undefined' && trainerState.reading) {
+      trainerState.reading.mode = 'vocab';
+      trainerState.reading.source = 'due';
+      trainerState.reading.manualSourceLock = true;
+      if (typeof initReadingVocab === 'function') initReadingVocab(freshData);
+      if (typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('reading');
+      navigateTo('reading', 'train');
+      showToast(`已载入${modCn} L1 生疏/待复习错词队列（可先速览再开练）`);
+      return;
+    }
+    if (targetMod === 'writing' && typeof trainerState !== 'undefined' && trainerState.writing) {
+      trainerState.writing.mode = 'collocation';
+      trainerState.writing.source = 'due';
+      trainerState.writing.manualSourceLock = true;
+      if (typeof initWritingCollocations === 'function') initWritingCollocations(freshData);
+      if (typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('writing');
+      navigateTo('writing', 'train');
+      showToast(`已载入${modCn} L1 生疏/待复习错词队列（可先速览再开练）`);
+      return;
+    }
+    // Speaking fallback: jump to the pack containing the first L1 speaking item, or speaking trainer
+    const spWeak = Object.values(freshData.srs || {}).find(e => e && e.mod === 'speaking' && e.level === 1);
+    if (spWeak && spWeak.w) {
+      const low = String(spWeak.w).trim().toLowerCase();
+      const hitPack = (freshData.packs || []).find(pk => pk && pk.module === 'speaking' && Array.isArray(pk.items) && pk.items.some(it => it && String(it.w || '').trim().toLowerCase() === low));
+      if (hitPack && typeof launchTrainerForPack === 'function') {
+        launchTrainerForPack('speaking', hitPack.id);
+        return;
+      }
+    }
+    jumpToModuleCheckpoint(targetMod, 'train', {
+      openLobby: true,
+      returnTo: { mod: 'focus', view: 'notes', label: '今日待攻克' }
+    });
+  }
+
   function renderFocusDashboard(data) {
     const dueAll = getDueSrsList(data);
     const srsVals = Object.values(data.srs || {});
@@ -716,69 +865,6 @@
     const pendingNotes = data.notes.filter(n => !data.masteredSet.has(n.id));
 
     const pacing = computePacingMetrics(data);
-    const modCardsMap = {
-      listening: {
-        mod: 'listening',
-        title: '🎧 听力 · CD-IELTS 仿真 & 盲拼死磕',
-        desc: '持久音频条不中断 + [1][2] 表格/笔记填空 + 句级插值朗读 + 逐字红绿纠错回炉。',
-        cta: '进入听力模考'
-      },
-      reading: {
-        mod: 'reading',
-        title: '📖 阅读 · 左右分屏考场 & 语境识词',
-        desc: '官网可拖拽双栏 + 荧光高亮批注 + 右键划除干扰项 + 实时词数红线 + 精析回溯。',
-        cta: '进入阅读模考'
-      },
-      writing: {
-        mod: 'writing',
-        title: '✍️ 写作 · 机考分屏实战 & 搭配手敲',
-        desc: 'Task 1/2 内置题 & 单句翻译 + 实时词数与拼写检查开关 + 最近作答回放 + 一键复制考官批改 Prompt。',
-        cta: '进入写作模考'
-      },
-      speaking: {
-        mod: 'speaking',
-        title: '🗣️ 口语 · 1:00→2:00 仿真 & 第三方批改闭环',
-        desc: '考官朗读/盲听 + Part 2 草稿纸 + 提示音自动连计时 + 本题最新录音缓存 + 外部批改参考提示卡。',
-        cta: '进入口语模考'
-      }
-    };
-    const orderedModSpecs = (pacing.hasRealScores ? pacing.priorityOrder : ['listening', 'reading', 'writing', 'speaking']).map(m => modCardsMap[m]);
-
-    const gridHtml = `
-      <div class="focus-grid">
-        ${orderedModSpecs.map(spec => {
-          const mp = pacing.modulePlans[spec.mod];
-          const modDue = dueAll.filter(e => e.mod === spec.mod).length;
-          const modNotesTodo = pendingNotes.filter(n => n.module === spec.mod).length;
-          const modPackItems = data.packs.filter(p => p.module === spec.mod).reduce((a, p) => a + (p.items ? p.items.length : 0), 0);
-          return `
-            <div class="focus-mod-card">
-              <div class="focus-mod-head">
-                <div class="focus-mod-name">${spec.title}</div>
-                <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
-                  <span class="intensity-pill is-${mp.tierId}">${mp.tierBadge} · ${mp.dailyMinutes}m</span>
-                  <span class="focus-band-pill">冲 ${mp.target.toFixed(1)}</span>
-                </div>
-              </div>
-              <div class="focus-mod-plan-line">
-                <strong>今日计划：</strong>${escapeHtml(mp.drillPlan)}
-              </div>
-              <div class="focus-mod-desc">${spec.desc}</div>
-              <div class="focus-mod-stats">
-                <span class="focus-stat-pill ${modDue > 0 ? 'is-warn' : ''}">待攻克词条 ${modDue}</span>
-                <span class="focus-stat-pill">待复习精析 ${modNotesTodo}</span>
-                <span class="focus-stat-pill">词库 ${modPackItems} 词</span>
-              </div>
-              <div class="focus-mod-foot">
-                <button type="button" class="btn btn-primary btn-sm" data-jump-exam="${spec.mod}">🎓 ${spec.cta}</button>
-                <button type="button" class="btn btn-sm" data-jump-train="${spec.mod}">🎯 专项训练</button>
-                <button type="button" class="btn btn-sm" data-jump-packs="${spec.mod}">📦 分级词库</button>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
 
     const dueSlice = dueAll.slice(0, 30);
     const modShortName = m => (data.modules[m] && data.modules[m].shortName) || m;
@@ -865,17 +951,67 @@
     `;
 
     const kbdTips = `
+      <span><span class="kbd-key">Ctrl+K</span>全局快查</span>
       <span><span class="kbd-key">Alt+N</span>随手记笔记</span>
-      <span><span class="kbd-key">[</span>或<span class="kbd-key">Ctrl+\\</span>收起/展开侧栏</span>
-      <span><span class="kbd-key">Ctrl+K</span>或<span class="kbd-key">/</span>快捷搜索</span>
-      <span><span class="kbd-key">Space</span>训练区朗读/翻卡</span>
-      <span><span class="kbd-key">1</span><span class="kbd-key">2</span><span class="kbd-key">3</span>艾宾浩斯评级</span>
+      <span><span class="kbd-key">Alt+0~4</span>快速切科</span>
+      <span><span class="kbd-key">[</span>收起/展开侧栏</span>
+      <span><span class="kbd-key">Esc</span>训练中暂停/退出</span>
     `;
 
-    return renderFocusPinnedDigest(data) + renderPacingSection(data, pacing) + renderTodayProgressBar(data, true, kbdTips) + gridHtml + renderHeatmapAndBalance(data) + srsQueueHtml + pendingNotesHtml;
+    const stToday = data.todayStats || { done: 0, goal: 25 };
+    const analyticsSummary = `今日已练 ${stToday.done}/${stToday.goal} · SRS 待攻克 ${dueAll.length} 词 · 待复习精析 ${pendingNotes.length} 篇`;
+    const analyticsDrawerHtml = `
+      <details class="focus-drawer" id="focus-drawer-analytics"${focusAnalyticsDrawerOpen ? ' open' : ''}>
+        <summary class="focus-drawer-summary">
+          <span class="fds-title">📊 今日明细、学习热力图与待复习清单</span>
+          <span class="fds-meta">${escapeHtml(analyticsSummary)}</span>
+          <span class="fds-caret" aria-hidden="true">▾</span>
+        </summary>
+        <div class="focus-drawer-body">
+          ${renderTodayProgressBar(data, true, kbdTips)}
+          ${renderHeatmapAndBalance(data)}
+          ${srsQueueHtml}
+          ${pendingNotesHtml}
+        </div>
+      </details>
+    `;
+
+    return renderPacingSection(data, pacing) + renderFocusPinnedDigest(data) + analyticsDrawerHtml;
   }
 
   function bindFocusDashboard(container) {
+    const roadmapDrawer = document.getElementById('focus-drawer-roadmap');
+    if (roadmapDrawer) {
+      roadmapDrawer.addEventListener('toggle', () => {
+        focusRoadmapDrawerOpen = roadmapDrawer.open;
+      });
+    }
+    const analyticsDrawer = document.getElementById('focus-drawer-analytics');
+    if (analyticsDrawer) {
+      analyticsDrawer.addEventListener('toggle', () => {
+        focusAnalyticsDrawerOpen = analyticsDrawer.open;
+      });
+    }
+
+    const focusReturnTo = { mod: 'focus', view: 'notes', label: '今日待攻克' };
+    const fqrResumeBtn = document.getElementById('btn-fqr-resume');
+    if (fqrResumeBtn) {
+      fqrResumeBtn.addEventListener('click', () => {
+        const mod = fqrResumeBtn.dataset.fqrMod || 'listening';
+        const packId = fqrResumeBtn.dataset.fqrPack || '';
+        if (packId && typeof launchTrainerForPack === 'function') {
+          launchTrainerForPack(mod, packId, { openLobby: true, returnTo: focusReturnTo });
+        } else {
+          jumpToModuleCheckpoint(mod, 'train', { openLobby: true, returnTo: focusReturnTo });
+        }
+      });
+    }
+    container.querySelectorAll('[data-fqr-weak-mod]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        launchWeakReviewForModule(btn.dataset.fqrWeakMod);
+      });
+    });
+
     const focusPinDetails = document.getElementById('focus-pinned-digest');
     if (focusPinDetails) {
       focusPinDetails.addEventListener('toggle', () => {
@@ -1023,7 +1159,10 @@
 
     container.querySelectorAll('[data-cp-jump-train]').forEach(btn => {
       btn.addEventListener('click', () => {
-        jumpToModuleCheckpoint(btn.dataset.cpJumpTrain, 'train');
+        jumpToModuleCheckpoint(btn.dataset.cpJumpTrain, 'train', {
+          openLobby: true,
+          returnTo: { mod: 'focus', view: 'notes', label: '今日待攻克' }
+        });
       });
     });
     container.querySelectorAll('[data-cp-jump-exam]').forEach(btn => {
@@ -1038,7 +1177,10 @@
         if (btn.dataset.pacingAct === 'exam') {
           openExamSession(mod, 'bundle');
         } else {
-          jumpToModuleCheckpoint(mod, 'train');
+          jumpToModuleCheckpoint(mod, 'train', {
+            openLobby: true,
+            returnTo: { mod: 'focus', view: 'notes', label: '今日待攻克' }
+          });
         }
       });
     });
@@ -1253,9 +1395,11 @@
     spScopeManualOverride = Boolean(hasSavedPlan && plan.vocabScope && initialRec && plan.vocabScope !== initialRec.scope);
     updateStudyPlanModalPreview(false);
     if (studyPlanModal) studyPlanModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
   }
   function closeStudyPlanModal() {
     if (studyPlanModal) studyPlanModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
 
   (function bindStudyPlanModalOnce() {

@@ -167,53 +167,15 @@
     return lines.join('\n');
   }
 
-  function normalizeExaminerScoresSafe(fb) {
-    if (!fb || typeof fb !== 'object') return {};
-    if (typeof normalizeExaminerScores === 'function') {
-      try {
-        const res = normalizeExaminerScores(fb);
-        if (res && typeof res === 'object') return res;
-      } catch (e) {}
-    }
-    const nested = (fb.scores && typeof fb.scores === 'object') ? fb.scores : {};
-    const out = {};
-    ['overall', 'fc', 'lr', 'gra', 'pr', 'tr', 'cc', 'ta'].forEach(k => {
-      const raw = (nested[k] !== undefined && nested[k] !== null && nested[k] !== '') ? nested[k] : fb[k];
-      if (raw !== undefined && raw !== null && raw !== '') {
-        const n = Number(raw);
-        if (!isNaN(n) && n > 0 && n <= 9) out[k] = n;
-      }
-    });
-    return out;
-  }
-
-  function resolveExaminerFeedbackSafe(topicId, data, noteObj) {
-    if (!topicId) return null;
-    const d = data || (typeof getMergedData === 'function' ? getMergedData() : null);
-    const matchedNote = noteObj || (d && Array.isArray(d.notes) ? d.notes.find(n => n && n.id === topicId) : null);
-    let fb = null;
-    if (typeof getExaminerFeedback === 'function') {
-      try { fb = getExaminerFeedback(topicId, matchedNote); } catch (e) {}
-      if (!fb) {
-        try { fb = getExaminerFeedback(d, topicId); } catch (e) {}
-      }
-    }
-    if (!fb && d && d.noteMemory && d.noteMemory[topicId] && d.noteMemory[topicId].examinerFeedback) {
-      fb = d.noteMemory[topicId].examinerFeedback;
-    }
-    if (!fb && matchedNote) {
-      fb = matchedNote.examinerFeedback || (matchedNote.speakingCard && matchedNote.speakingCard.examinerFeedback) || null;
-    }
-    return fb || null;
-  }
-
   // Unified Third-Party Examiner Feedback Reference Hint Card (Speaking FC/LR/GRA/PR & Writing TR/CC/LR/GRA)
   function renderExaminerFeedbackCard(topicId, data, compact, modHint, noteObj) {
     const d = data || (typeof getMergedData === 'function' ? getMergedData() : null);
     const matchedNote = noteObj || (d && Array.isArray(d.notes) ? d.notes.find(n => n && n.id === topicId) : null);
-    const fb = resolveExaminerFeedbackSafe(topicId, d, matchedNote);
+    const fb = (topicId && typeof getExaminerFeedback === 'function')
+      ? getExaminerFeedback(d, topicId, matchedNote)
+      : null;
     if (!fb) return '';
-    const sc = normalizeExaminerScoresSafe(fb);
+    const sc = typeof normalizeExaminerScores === 'function' ? normalizeExaminerScores(fb) : {};
     const hasWritingKeys = sc.tr !== undefined || sc.cc !== undefined || sc.ta !== undefined;
     const hasSpeakingKeys = sc.fc !== undefined || sc.pr !== undefined;
     const effMod = modHint || fb.modHint || (matchedNote && matchedNote.module) || '';
@@ -450,6 +412,7 @@
     const data = getMergedData();
     cleanupSpeakingResources();
     stopExamTimer();
+    if (typeof stopDrillTimer === 'function') stopDrillTimer();
 
     if (!examState.active) {
       preExamSidebarMode = sidebarMode === 'hidden' ? (preExamSidebarMode || 'expanded') : sidebarMode;
@@ -599,6 +562,7 @@
   }
 
   function switchWritingExamTask(targetIdx) {
+    if (typeof flushActiveDrafts === 'function') flushActiveDrafts();
     const nextIdx = Math.max(0, Math.min(examState.tasks.length - 1, Number(targetIdx) || 0));
     if (!examState.taskTimers) examState.taskTimers = {};
     if (!examState.taskStartedAt) examState.taskStartedAt = {};
@@ -658,6 +622,7 @@
   }
 
   function closeExamSession(opts) {
+    if (typeof flushActiveDrafts === 'function') flushActiveDrafts();
     const force = Boolean(opts && opts.force);
     if (!force && hasUnsubmittedExamAnswers()) {
       const msg = examState.module === 'speaking'
@@ -680,10 +645,6 @@
     return true;
   }
 
-  function exitExamMode(opts) {
-    return closeExamSession(opts);
-  }
-
   function preloadSpeakingTopicAudio(topicId) {
     if (!topicId) return;
     const sp = trainerState.speaking;
@@ -691,27 +652,38 @@
       ? loadTopicAudio
       : (typeof speakingAudioDb !== 'undefined' && speakingAudioDb ? speakingAudioDb.loadLatest : null);
     if (!loader) return;
+    const mySeq = (sp._preloadSeq = (sp._preloadSeq || 0) + 1);
     loader(topicId).then(rec => {
+      if (sp._preloadSeq !== mySeq) return;
       if (rec && rec.blob) {
-        if (sp.recAudioUrl && sp.recAudioTopicId !== topicId) {
+        if (sp.recAudioUrl) {
           try { URL.revokeObjectURL(sp.recAudioUrl); } catch (e) {}
         }
         sp.recAudioUrl = URL.createObjectURL(rec.blob);
+        sp.recAudioExt = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(rec.blob.type) : 'webm';
         sp.recAudioTopicId = topicId;
         const audioEl = document.getElementById('speak-rec-audio');
         if (audioEl) {
           audioEl.src = sp.recAudioUrl;
+          const dlLink = audioEl.closest('.recorder-box')?.querySelector('a[download]');
+          if (dlLink) {
+            dlLink.href = sp.recAudioUrl;
+            dlLink.setAttribute('download', `ielts-speaking-${topicId}.${sp.recAudioExt}`);
+            dlLink.textContent = dlLink.textContent.replace(/\.(webm|mp4)/i, `.${sp.recAudioExt}`);
+          }
         } else if (examState.active && examState.module === 'speaking') {
           renderExamShell(getMergedData());
         } else if (currentModule === 'speaking' && currentView === 'train') {
           renderAll();
         }
       } else if (sp.recAudioTopicId && sp.recAudioTopicId !== topicId) {
-        try { URL.revokeObjectURL(sp.recAudioUrl); } catch (e) {}
+        if (sp.recAudioUrl) {
+          try { URL.revokeObjectURL(sp.recAudioUrl); } catch (e) {}
+        }
         sp.recAudioUrl = null;
         sp.recAudioTopicId = null;
       }
-    });
+    }).catch(() => {});
   }
 
   // Highlight Popover helpers (Reading Exam Mode)
@@ -722,31 +694,69 @@
     if (pop) pop.style.display = 'none';
   }
 
+  function resolveRangePointOffset(rootEl, targetContainer, targetOffset) {
+    let total = 0;
+    let found = false;
+    function walk(node) {
+      if (found) return;
+      if (node.nodeType === Node.ELEMENT_NODE && node.classList && node.classList.contains('hl-note-dot')) {
+        if (node === targetContainer || node.contains(targetContainer)) {
+          found = true;
+        }
+        return;
+      }
+      if (node === targetContainer) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          total += Math.min(node.nodeValue.length, Math.max(0, targetOffset));
+          found = true;
+          return;
+        }
+        const kids = node.childNodes;
+        const lim = Math.min(kids.length, Math.max(0, targetOffset));
+        for (let i = 0; i < lim; i++) walk(kids[i]);
+        found = true;
+        return;
+      }
+      if (node.nodeType === Node.TEXT_NODE) {
+        total += node.nodeValue.length;
+        return;
+      }
+      const kids = node.childNodes;
+      for (let i = 0; i < kids.length; i++) {
+        walk(kids[i]);
+        if (found) return;
+      }
+    }
+    walk(rootEl);
+    return found ? total : -1;
+  }
+
+  function getCleanPassageText(rootEl) {
+    let out = '';
+    function walk(node) {
+      if (node.nodeType === Node.ELEMENT_NODE && node.classList && node.classList.contains('hl-note-dot')) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        out += node.nodeValue || '';
+        return;
+      }
+      const kids = node.childNodes;
+      for (let i = 0; i < kids.length; i++) walk(kids[i]);
+    }
+    walk(rootEl);
+    return out;
+  }
+
   function getSelectionCharOffsets(rootEl) {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
     const range = sel.getRangeAt(0);
     if (!rootEl.contains(range.startContainer) || !rootEl.contains(range.endContainer)) return null;
-    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        if (node.parentElement && node.parentElement.classList.contains('hl-note-dot')) {
-          return NodeFilter.FILTER_REJECT;
-        }
-        return NodeFilter.FILTER_ACCEPT;
-      }
-    });
-    let offset = 0;
-    let start = -1;
-    let end = -1;
-    while (walker.nextNode()) {
-      const node = walker.currentNode;
-      const len = node.nodeValue.length;
-      if (node === range.startContainer) start = offset + range.startOffset;
-      if (node === range.endContainer) { end = offset + range.endOffset; break; }
-      offset += len;
-    }
+    const start = resolveRangePointOffset(rootEl, range.startContainer, range.startOffset);
+    const end = resolveRangePointOffset(rootEl, range.endContainer, range.endOffset);
     if (start < 0 || end <= start) return null;
-    return { start, end, text: sel.toString(), rect: range.getBoundingClientRect() };
+    const cleanFull = getCleanPassageText(rootEl);
+    const cleanText = cleanFull.slice(start, end) || sel.toString();
+    return { start, end, text: cleanText, rect: range.getBoundingClientRect() };
   }
 
   (function bindHighlightPopoverOnce() {
@@ -881,6 +891,7 @@
   }
 
   function submitWritingExam(data) {
+    if (typeof flushActiveDrafts === 'function') flushActiveDrafts();
     stopExamTimer();
     const task = examState.tasks[examState.taskIdx];
     const draftText = String(examState.answers[task.id] || '').trim();
@@ -1703,7 +1714,7 @@
                     ? `<button type="button" class="btn btn-primary btn-sm" id="exam-rec-start">🎙️ 开始录音（重录自动覆盖旧音频）</button>`
                     : `<button type="button" class="btn btn-sm" id="exam-rec-stop" style="border-color:var(--clay);background:var(--clay-bg);color:var(--clay);"><span class="rec-live-dot"></span>停止录音 (${formatTimer(sp.recSeconds)})</button>`}
                   ${sp.recAudioUrl ? `
-                    <a class="btn btn-sm" href="${escapeHtml(sp.recAudioUrl)}" download="ielts-speaking-${escapeHtml(card.id)}.webm" style="text-decoration:none;">⬇ 导出 .webm 音频</a>
+                    <a class="btn btn-sm" href="${escapeHtml(sp.recAudioUrl)}" download="ielts-speaking-${escapeHtml(card.id)}.${escapeHtml(sp.recAudioExt || 'webm')}" style="text-decoration:none;">⬇ 导出 .${escapeHtml(sp.recAudioExt || 'webm')} 音频</a>
                     <button type="button" class="btn btn-sm" id="exam-rec-clear">删除录音</button>
                   ` : ''}
                 </div>
@@ -2132,6 +2143,9 @@
             wcEl.classList.toggle('is-met', Boolean(targetWc && wc >= targetWc));
           }
         });
+        editor.addEventListener('blur', () => {
+          if (typeof flushActiveDrafts === 'function') flushActiveDrafts();
+        });
       }
       const customInp = document.getElementById('exam-custom-w-prompt');
       if (customInp) {
@@ -2275,7 +2289,7 @@
               setSrsRating('speaking', w, m, 3, true, true);
               const fresh = getMergedData();
               if (typeof renderSidebar === 'function') renderSidebar(fresh);
-              if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking');
+              if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking', fresh);
             }
           }
           const cntEl = document.getElementById('exam-sp-used-cnt');
@@ -2368,8 +2382,19 @@
       if (recStart) {
         recStart.addEventListener('click', async () => {
           sp.recError = '';
+          const myRecSeq = (sp._recSessionSeq = (sp._recSessionSeq || 0) + 1);
+          if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+            sp.isRecording = false;
+            sp.recError = '当前浏览器暂不支持 MediaRecorder 麦克风录音。计时器、草稿纸与词块打卡仍可正常使用！';
+            renderExamShell(getMergedData());
+            return;
+          }
           try {
             const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            if (sp._recSessionSeq !== myRecSeq || !examState.active || examState.module !== 'speaking') {
+              try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+              return;
+            }
             const mr = new MediaRecorder(stream);
             sp.mediaStream = stream;
             sp.mediaRecorder = mr;
@@ -2382,22 +2407,26 @@
               if (sp.recTimerHandle) { clearInterval(sp.recTimerHandle); sp.recTimerHandle = null; }
               if (sp.mediaStream) { try { sp.mediaStream.getTracks().forEach(t => t.stop()); } catch (e) {} sp.mediaStream = null; }
               sp.isRecording = false;
+              const isCurrentSession = sp._recSessionSeq === myRecSeq;
               if (sp.recChunks.length) {
-                if (sp.recAudioUrl) URL.revokeObjectURL(sp.recAudioUrl);
                 const blob = new Blob(sp.recChunks, { type: mr.mimeType || 'audio/webm' });
-                sp.recAudioUrl = URL.createObjectURL(blob);
-                sp.recAudioTopicId = card.id;
                 // Strict latest-only overwrite in IndexedDB for this topic (20-topic LRU cap)
                 if (typeof saveTopicAudio === 'function') saveTopicAudio(card.id, blob, sp.recSeconds);
                 else if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb) speakingAudioDb.saveLatest(card.id, blob, sp.recSeconds);
+                if (isCurrentSession) {
+                  if (sp.recAudioUrl) URL.revokeObjectURL(sp.recAudioUrl);
+                  sp.recAudioUrl = URL.createObjectURL(blob);
+                  sp.recAudioExt = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(blob.type) : 'webm';
+                  sp.recAudioTopicId = card.id;
+                }
                 if (sp.recSeconds >= 10) {
-                  sp._recExamLoggedKey = `${card.id}|${sp.recAudioUrl}`;
+                  sp._recExamLoggedKey = `${card.id}|${sp.recAudioUrl || myRecSeq}`;
                   recordTodayActivity(true, 'speaking', Math.max(1, Math.round(sp.recSeconds / 60)), { examDone: true });
                 } else {
-                  recordTodayActivity(true, 'speaking', 1, { practicalDone: true });
+                  recordTodayActivity(true, 'speaking', 1);
                 }
               }
-              if (examState.active && examState.module === 'speaking') renderExamShell(getMergedData());
+              if (isCurrentSession && examState.active && examState.module === 'speaking') renderExamShell(getMergedData());
             };
             mr.start();
             sp.recTimerHandle = setInterval(() => {
@@ -2407,6 +2436,7 @@
             }, 1000);
             renderExamShell(getMergedData());
           } catch (err) {
+            if (sp._recSessionSeq !== myRecSeq || !examState.active || examState.module !== 'speaking') return;
             sp.isRecording = false;
             sp.recError = '无法访问麦克风（未授权或当前环境不支持）。计时器、草稿纸与词块打卡仍可正常使用！';
             renderExamShell(getMergedData());

@@ -106,7 +106,7 @@ def _load_backup_payload(path: Path) -> tuple[dict[str, Any] | None, str | None]
         match = DATA_STORE_RE.search(raw)
         if not match:
             return None, f"Could not find <script id='ielts-data-store'> inside {path}"
-        json_text = match.group(1).strip().replace(r"<\/script", "</script")
+        json_text = match.group(1).strip()
     else:
         json_text = raw.strip()
 
@@ -570,6 +570,48 @@ def _merge_ui_memory(
         c_pls = cur.get("partLastStudied") if isinstance(cur.get("partLastStudied"), dict) else {}
         i_pls = inc.get("partLastStudied") if isinstance(inc.get("partLastStudied"), dict) else {}
         base["partLastStudied"] = {**c_pls, **i_pls} if inc_is_newer else {**i_pls, **c_pls}
+    # Deep-merge per-module trainerTimerMode
+    if isinstance(cur.get("trainerTimerMode"), dict) or isinstance(inc.get("trainerTimerMode"), dict):
+        c_ttm = cur.get("trainerTimerMode") if isinstance(cur.get("trainerTimerMode"), dict) else {}
+        i_ttm = inc.get("trainerTimerMode") if isinstance(inc.get("trainerTimerMode"), dict) else {}
+        base["trainerTimerMode"] = {**c_ttm, **i_ttm} if inc_is_newer else {**i_ttm, **c_ttm}
+    # Deep-merge same-day srsTodayTrack (union credited arrays, clear credited keys from untracked)
+    c_tr = cur.get("srsTodayTrack") if isinstance(cur.get("srsTodayTrack"), dict) and cur.get("srsTodayTrack").get("date") else None
+    i_tr = inc.get("srsTodayTrack") if isinstance(inc.get("srsTodayTrack"), dict) and inc.get("srsTodayTrack").get("date") else None
+    if c_tr and i_tr:
+        c_date = str(c_tr.get("date") or "")
+        i_date = str(i_tr.get("date") or "")
+        if c_date == i_date:
+            def _uniq_str(a: Any, b: Any) -> list[str]:
+                seen: set[str] = set()
+                res: list[str] = []
+                for src_list in (a, b):
+                    if not isinstance(src_list, list):
+                        continue
+                    for item in src_list:
+                        s = str(item).strip() if isinstance(item, str) else ""
+                        if s and s not in seen:
+                            seen.add(s)
+                            res.append(s)
+                return res
+
+            c_new = _uniq_str(c_tr.get("creditedNew"), i_tr.get("creditedNew"))
+            c_new_set = set(c_new)
+            c_rev = [k for k in _uniq_str(c_tr.get("creditedReview"), i_tr.get("creditedReview")) if k not in c_new_set]
+            c_all = c_new_set | set(c_rev)
+            c_untracked = [k for k in _uniq_str(c_tr.get("untracked"), i_tr.get("untracked")) if k not in c_all]
+            base["srsTodayTrack"] = {
+                "date": c_date,
+                "creditedNew": c_new,
+                "creditedReview": c_rev,
+                "untracked": c_untracked,
+            }
+        else:
+            base["srsTodayTrack"] = copy.deepcopy(i_tr if i_date >= c_date else c_tr)
+    elif i_tr:
+        base["srsTodayTrack"] = copy.deepcopy(i_tr)
+    elif c_tr:
+        base["srsTodayTrack"] = copy.deepcopy(c_tr)
     return base
 
 

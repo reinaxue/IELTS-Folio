@@ -26,11 +26,74 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Python syntax & JS syntax checks
+        run: |
+          python -m py_compile scripts/*.py
+          for f in src/js/*.js; do node --check "$f"; done
+
+      - name: Verify prompts markdown sync
+        run: |
+          python scripts/build.py --sync-prompts
+          git diff --exit-code -- prompts/
+
       - name: Validate demo data schema
         run: python scripts/validate.py --profile demo
 
       - name: Build single-file offline demo HTML
         run: python scripts/build.py --profile demo --out dist/demo/index.html
+
+      - name: Verify built HTML script syntax & single-file size budget
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+          import tempfile
+
+          out = Path("dist/demo/index.html")
+          size_bytes = out.stat().st_size
+          size_kib = size_bytes / 1024
+          budget_kib = 1450.0
+          print(f"dist/demo/index.html size: {size_bytes:,} bytes ({size_kib:.2f} KiB) / budget <= {budget_kib:.0f} KiB")
+          if size_bytes > int(budget_kib * 1024):
+              sys.exit(f"FAIL: dist/demo/index.html exceeds single-file size budget ({size_kib:.2f} KiB > {budget_kib:.0f} KiB)")
+
+          html_text = out.read_text(encoding="utf-8")
+          scripts = [
+              m.group(1)
+              for m in re.finditer(
+                  r"<script(?![^>]*\btype\s*=\s*['\"]application/json['\"])[^>]*>([\s\S]*?)</script>",
+                  html_text,
+                  re.IGNORECASE,
+              )
+              if m.group(1).strip()
+          ]
+          if not scripts:
+              sys.exit("FAIL: no executable <script> block found in dist/demo/index.html")
+
+          for idx, code in enumerate(scripts, 1):
+              with tempfile.NamedTemporaryFile("w", suffix=".js", encoding="utf-8", delete=False) as tf:
+                  tf.write(code)
+                  tmp_path = Path(tf.name)
+              try:
+                  res = subprocess.run(["node", "--check", str(tmp_path)], capture_output=True, text=True)
+                  if res.returncode != 0:
+                      sys.exit(f"FAIL: built <script> #{idx} failed node --check:\n{res.stderr}")
+                  print(f"[OK] built <script> #{idx} ({len(code.encode('utf-8')):,} bytes) passed node --check")
+              finally:
+                  tmp_path.unlink(missing_ok=True)
+          PY
+
+      - name: Run core regression test suite
+        run: |
+          python tests/run_checks.py
+          node tests/test_core.mjs
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

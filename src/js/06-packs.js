@@ -114,6 +114,7 @@
       partId: ui.partId,
       partPage: ui.partPage
     };
+    if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
     saveLocalState();
   }
 
@@ -141,6 +142,75 @@
     return null;
   }
 
+  const PACK_MASTERY_FILTERS = ['all', 'unlearned', 'weak', 'fuzzy', 'solid'];
+  const PACK_MASTERY_LABELS = {
+    all: '全部',
+    unlearned: '未学',
+    weak: '生疏 L1',
+    fuzzy: '模糊 L2',
+    solid: '已巩固'
+  };
+
+  function getPackMasteryFilter(ui) {
+    const val = ui && ui.masteryFilter;
+    return PACK_MASTERY_FILTERS.includes(val) ? val : 'all';
+  }
+
+  function getPackItemSrsLevel(entry, mod, srsMap) {
+    const it = entry && entry.item ? entry.item : entry;
+    if (!it || !it.w) return 0;
+    const rec = srsMap && srsMap[srsKey(mod, it.w)];
+    return rec ? (Number(rec.level) || 0) : 0;
+  }
+
+  function filterPackItemsByMastery(entries, mod, srsMap, masteryFilter) {
+    const list = Array.isArray(entries) ? entries : [];
+    const counts = { all: list.length, unlearned: 0, weak: 0, fuzzy: 0, solid: 0 };
+    const filtered = [];
+    for (let i = 0; i < list.length; i++) {
+      const entry = list[i];
+      const lv = getPackItemSrsLevel(entry, mod, srsMap);
+      if (lv === 0) counts.unlearned++;
+      else if (lv === 1) counts.weak++;
+      else if (lv === 2) counts.fuzzy++;
+      else counts.solid++;
+
+      if (
+        masteryFilter === 'all' ||
+        (masteryFilter === 'unlearned' && lv === 0) ||
+        (masteryFilter === 'weak' && lv === 1) ||
+        (masteryFilter === 'fuzzy' && lv === 2) ||
+        (masteryFilter === 'solid' && lv >= 3)
+      ) {
+        filtered.push(entry);
+      }
+    }
+    return { filtered, counts };
+  }
+
+  function renderPackMasteryPillsHtml(counts, activeFilter) {
+    return `
+      <div class="pack-mastery-pills" role="group" aria-label="按掌握度快筛词条">
+        <button type="button" class="pack-mastery-pill ${activeFilter === 'all' ? 'active' : ''}" data-mastery-filter="all">全部 (${counts.all})</button>
+        <button type="button" class="pack-mastery-pill ${activeFilter === 'unlearned' ? 'active' : ''}" data-mastery-filter="unlearned">未学 (${counts.unlearned})</button>
+        <button type="button" class="pack-mastery-pill ${activeFilter === 'weak' ? 'active' : ''}" data-mastery-filter="weak">生疏 L1 (${counts.weak})</button>
+        <button type="button" class="pack-mastery-pill ${activeFilter === 'fuzzy' ? 'active' : ''}" data-mastery-filter="fuzzy">模糊 L2 (${counts.fuzzy})</button>
+        <button type="button" class="pack-mastery-pill ${activeFilter === 'solid' ? 'active' : ''}" data-mastery-filter="solid">已巩固 (${counts.solid})</button>
+      </div>
+    `;
+  }
+
+  function renderPackMasteryEmptyHtml(activeFilter, totalCount) {
+    const lbl = PACK_MASTERY_LABELS[activeFilter] || '当前条件';
+    return `
+      <div class="empty-state" style="padding:26px 18px;">
+        <h3>当前掌握度筛选下暂无词条</h3>
+        <p>本组目前没有处于「${escapeHtml(lbl)}」状态的词条。</p>
+        <button type="button" class="btn btn-primary btn-sm" data-reset-pack-mastery="1">显示全部 (${totalCount})</button>
+      </div>
+    `;
+  }
+
   function renderPackItemsRows(items, mod, srsMap, hideMeaning, showPackTag, isCustomPack) {
     return items.map((entry, idx) => {
       const it = entry.item || entry;
@@ -153,6 +223,9 @@
       if (lv > 0) metaParts.push(SRS_TIER_LABELS[lv] || `L${lv}`);
       if (it.f) metaParts.push(it.f);
       if (it.src) metaParts.push(it.src);
+      const morphHtml = typeof renderWordMorphologyStrip === 'function'
+        ? renderWordMorphologyStrip(it.w, it.m, it.k, { compact: true, maxDerivs: 4 })
+        : '';
 
       return `
         <div class="pack-item-row">
@@ -169,6 +242,7 @@
           <div class="pack-meaning-cell">
             <span class="pack-meaning-text ${hideMeaning ? 'is-masked' : ''}" data-peek-meaning="1">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(it.m, 'full', { w: it.w, tip: it.tip, k: it.k, showCountability: true }) : escapeHtml(it.m)}</span>
             ${typeof renderVocabUsageStrip === 'function' ? `<div class="pack-usage-wrap ${hideMeaning ? 'is-masked-sub' : ''}">${renderVocabUsageStrip(it.w, it.m, it.tip, it.k, true)}</div>` : ''}
+            ${morphHtml ? `<div class="pack-morph-wrap ${hideMeaning ? 'is-masked-sub' : ''}">${morphHtml}</div>` : ''}
             ${it.tip ? `<div class="pack-tip-inline">💡 ${formatRich(it.tip)}</div>` : ''}
             ${(mod === 'writing' && it.usage && typeof renderWritingUsagePanel === 'function') ? `
               <details class="pack-usage-drawer ${hideMeaning ? 'is-masked-sub' : ''}">
@@ -187,7 +261,9 @@
     }).join('');
   }
 
-  function buildPackDynamicRegion(data, mod) {
+  let _packSearchDebounceTimer = null;
+
+  function buildPackDynamicRegion(data, mod, precomputedCp) {
     const ui = packUiState[mod];
     const filteredPacks = getModulePacksFiltered(data, mod, ui.tier);
     const q = (ui.query || '').trim().toLowerCase();
@@ -196,7 +272,7 @@
       return `
         <div class="empty-state">
           <h3>当前筛选下暂无词包</h3>
-          <p>可以切换到「全部」分段，或点击左下角「⚡ 极速录词」3 秒录入个人词汇，也可使用 <code>python scripts/import_vocab.py</code> 批量导入词表。</p>
+          <p>可以切换到「全部」分段，或点击右上角顶栏「⚡ 极速录词」3 秒录入个人词汇，也可使用 <code>python scripts/import_vocab.py</code> 批量导入词表。</p>
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary btn-sm" id="btn-pack-empty-quick">⚡ 极速录词</button>
             <button type="button" class="btn btn-sm" id="btn-pack-empty-train">🎯 直接进入专项训练</button>
@@ -205,6 +281,7 @@
       `;
     }
 
+    const masteryFilter = getPackMasteryFilter(ui);
     if (q) {
       const matches = [];
       for (let pi = 0; pi < filteredPacks.length; pi++) {
@@ -221,19 +298,21 @@
       if (!matches.length) {
         return `<div class="empty-state"><h3>未找到匹配「${escapeHtml(ui.query)}」的词条</h3><p>换一个关键词或切换「全部」分段试试。</p></div>`;
       }
-      const shown = matches.slice(0, 60);
+      const searchRes = filterPackItemsByMastery(matches, mod, data.srs, masteryFilter);
+      const shown = searchRes.filtered.slice(0, 60);
       return `
         <div class="pack-header-card">
           <div class="pack-header-top">
             <div>
               <strong style="font-size:15px;">跨词包检索结果</strong>
-              <div style="font-size:12.5px;color:var(--ink-faint);margin-top:2px;">共命中 ${matches.length} 条${matches.length > 60 ? '（为保证流畅性能，仅展示前 60 条，可输入更精确关键词缩小范围）' : ''}</div>
+              <div style="font-size:12.5px;color:var(--ink-faint);margin-top:2px;">共命中 ${matches.length} 条${masteryFilter !== 'all' ? ` · 当前筛选 ${searchRes.filtered.length} 条` : ''}${searchRes.filtered.length > 60 ? '（为保证流畅性能，仅展示前 60 条，可输入更精确关键词缩小范围）' : ''}</div>
             </div>
             <button type="button" class="btn btn-sm" data-clear-pack-search="1">清除搜索</button>
           </div>
+          ${renderPackMasteryPillsHtml(searchRes.counts, masteryFilter)}
         </div>
         <div class="pack-items-card">
-          ${renderPackItemsRows(shown, mod, data.srs, ui.hideMeaning, true, false)}
+          ${shown.length ? renderPackItemsRows(shown, mod, data.srs, ui.hideMeaning, true, false) : renderPackMasteryEmptyHtml(masteryFilter, matches.length)}
         </div>
       `;
     }
@@ -267,8 +346,11 @@
       return r && r.level === 2;
     }).length;
     const activePct = activeItems.length ? Math.round((activeSolid / activeItems.length) * 100) : 0;
+    const activeMasteryRes = filterPackItemsByMastery(activeItems, mod, data.srs, masteryFilter);
 
-    const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+    const cp = precomputedCp !== undefined
+      ? precomputedCp
+      : (typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null);
     const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
 
     const partChipsHtml = pagePacks.map(pk => {
@@ -343,20 +425,24 @@
           </div>
           <div class="progress-track"><div class="progress-fill" style="width:${activePct}%"></div></div>
         </div>
+        ${renderPackMasteryPillsHtml(activeMasteryRes.counts, masteryFilter)}
       </div>
 
       ${t4BannerHtml}
 
       <div class="pack-items-card">
-        ${renderPackItemsRows(activeItems, mod, data.srs, ui.hideMeaning, false, isCustomPack)}
+        ${activeMasteryRes.filtered.length
+          ? renderPackItemsRows(activeMasteryRes.filtered, mod, data.srs, ui.hideMeaning, false, isCustomPack)
+          : renderPackMasteryEmptyHtml(masteryFilter, activeItems.length)}
       </div>
     `;
   }
 
   function renderPacksView(data, mod) {
     const ui = packUiState[mod];
-    consumePendingCustomPackJump(data, mod, typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null);
-    const cp = alignPackUiToCheckpoint(data, mod);
+    const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+    consumePendingCustomPackJump(data, mod, cp);
+    alignPackUiToCheckpoint(data, mod, { checkpoint: cp });
     const modPacks = data.packs.filter(p => p.module === mod);
     const countTier = t => {
       if (t === 'all') return modPacks.reduce((a, p) => a + (p.items ? p.items.length : 0), 0);
@@ -402,7 +488,7 @@
         </div>
       </div>
       <div id="pack-results-region">
-        ${buildPackDynamicRegion(data, mod)}
+        ${buildPackDynamicRegion(data, mod, cp)}
       </div>
     `;
   }
@@ -461,9 +547,28 @@
 
     regionEl.querySelectorAll('[data-clear-pack-search]').forEach(btn => {
       btn.addEventListener('click', () => {
+        if (_packSearchDebounceTimer) {
+          clearTimeout(_packSearchDebounceTimer);
+          _packSearchDebounceTimer = null;
+        }
         ui.query = '';
         const inp = document.getElementById('pack-search-input');
         if (inp) inp.value = '';
+        refreshPackDynamicRegion(mod);
+      });
+    });
+
+    regionEl.querySelectorAll('[data-mastery-filter]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextVal = btn.dataset.masteryFilter || 'all';
+        ui.masteryFilter = PACK_MASTERY_FILTERS.includes(nextVal) ? nextVal : 'all';
+        refreshPackDynamicRegion(mod);
+      });
+    });
+
+    regionEl.querySelectorAll('[data-reset-pack-mastery]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        ui.masteryFilter = 'all';
         refreshPackDynamicRegion(mod);
       });
     });
@@ -547,24 +652,22 @@
         setSrsRating(mod, btn.dataset.w, btn.dataset.m, lv, true);
         persistPartLastStudied(mod);
         const data = getMergedData();
+        const nextCp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
         renderSidebar(data);
-        refreshPackDynamicRegion(mod);
-        if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip(mod);
-        if (prevTier && typeof getModuleCheckpoint === 'function') {
-          const nextCp = getModuleCheckpoint(data, mod);
-          if (nextCp && nextCp.activeTier && nextCp.activeTier !== prevTier && !nextCp.isManualOverride) {
-            showToast(`🎉 恭喜攻克 ${prevTier}！本模块已自动解锁下一阶段 ${nextCp.activeTier}`);
-          }
+        refreshPackDynamicRegion(mod, data, nextCp);
+        if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip(mod, data, nextCp);
+        if (prevTier && nextCp && nextCp.activeTier && nextCp.activeTier !== prevTier && !nextCp.isManualOverride) {
+          showToast(`🎉 恭喜攻克 ${prevTier}！本模块已自动解锁下一阶段 ${nextCp.activeTier}`);
         }
       });
     });
   }
 
-  function refreshPackDynamicRegion(mod) {
+  function refreshPackDynamicRegion(mod, existingData, precomputedCp) {
     const regionEl = document.getElementById('pack-results-region');
     if (!regionEl) return;
-    const data = getMergedData();
-    regionEl.innerHTML = buildPackDynamicRegion(data, mod);
+    const data = existingData || getMergedData();
+    regionEl.innerHTML = buildPackDynamicRegion(data, mod, precomputedCp);
     bindPackDynamicRegion(regionEl, mod);
   }
 
@@ -615,7 +718,28 @@
     if (searchInp) {
       searchInp.addEventListener('input', () => {
         ui.query = searchInp.value;
-        refreshPackDynamicRegion(mod);
+        if (_packSearchDebounceTimer) {
+          clearTimeout(_packSearchDebounceTimer);
+          _packSearchDebounceTimer = null;
+        }
+        if (!ui.query.trim()) {
+          refreshPackDynamicRegion(mod);
+          return;
+        }
+        _packSearchDebounceTimer = setTimeout(() => {
+          _packSearchDebounceTimer = null;
+          refreshPackDynamicRegion(mod);
+        }, 180);
+      });
+      searchInp.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.isComposing) {
+          if (_packSearchDebounceTimer) {
+            clearTimeout(_packSearchDebounceTimer);
+            _packSearchDebounceTimer = null;
+          }
+          ui.query = searchInp.value;
+          refreshPackDynamicRegion(mod);
+        }
       });
     }
 
@@ -636,8 +760,14 @@
     if (regionEl) bindPackDynamicRegion(regionEl, mod);
   }
 
-  function launchTrainerForPack(mod, packId) {
+  function launchTrainerForPack(mod, packId, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
     const data = getMergedData();
+    if (o.returnTo && typeof setTrainerReturnTarget === 'function') {
+      setTrainerReturnTarget(o.returnTo);
+    } else if (typeof captureCurrentReturnTarget === 'function') {
+      captureCurrentReturnTarget();
+    }
     const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
     const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
     const isDiverged = Boolean(cpPartId && packId !== cpPartId);
@@ -665,6 +795,14 @@
       trainerState.speaking.packId = packId;
       drawSpeakingPhrases(data);
     }
+    const wantLobby = o.openLobby !== false;
+    if (wantLobby && typeof openTrainerReadyLobby === 'function') {
+      openTrainerReadyLobby(mod);
+    }
     navigateTo(mod, 'train');
-    showToast('已将该词包载入专项训练！');
+    if (typeof shouldOpenReadyLobby === 'function' && wantLobby && shouldOpenReadyLobby()) {
+      showToast('已载入本组词表（倒计时暂未开始，可先速览再开练）');
+    } else {
+      showToast('已将该词包载入专项训练！');
+    }
   }
