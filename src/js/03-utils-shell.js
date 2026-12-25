@@ -1840,7 +1840,7 @@
   const bootMerged = getMergedData();
   const savedUi = bootMerged.uiMemory || {};
   const urlParams = new URLSearchParams(window.location.search);
-  const validTabs = ['focus', 'writing', 'speaking', 'listening', 'reading'];
+  const validTabs = ['focus', 'mock', 'writing', 'speaking', 'listening', 'reading'];
   const validViews = ['notes', 'kb', 'packs', 'train'];
 
   function normalizeView(v) {
@@ -2490,7 +2490,7 @@
       packId: null,
       customErrorItems: [],
       speed: 1.0,
-      showHintCn: true,
+      showHintCn: false,
       queue: [],
       checked: false,
       lastInput: '',
@@ -2584,6 +2584,7 @@
       phraseSource: 'topic',
       activePhrases: [],
       usedPhrases: new Set(),
+      wrongRetryMap: {},
       showPhraseCn: true,
       practiceMode: 'shadow',
       shadowStanceIdx: 0,
@@ -3300,6 +3301,7 @@
   // =========================================================================
   function navigateTo(nextMod, nextView, opts) {
     const prevMod = currentModule;
+    const prevView = currentView;
     const targetMod = validTabs.includes(nextMod) ? nextMod : currentModule;
     const targetView = nextView ? normalizeView(nextView) : currentView;
 
@@ -3327,6 +3329,20 @@
 
     currentModule = targetMod;
     currentView = targetView;
+
+    if (
+      targetView === 'train' &&
+      ['listening', 'reading', 'writing'].includes(targetMod) &&
+      (targetMod !== prevMod || targetView !== prevView) &&
+      !(opts && opts.skipLobby) &&
+      typeof getTrainerSessionAnsweredCount === 'function' &&
+      getTrainerSessionAnsweredCount(targetMod) === 0 &&
+      typeof shouldOpenReadyLobby === 'function' &&
+      shouldOpenReadyLobby() &&
+      typeof openTrainerReadyLobby === 'function'
+    ) {
+      openTrainerReadyLobby(targetMod);
+    }
 
     const tagSel = document.getElementById('tag-filter');
     if (tagSel && currentModule !== prevMod) tagSel.value = 'all';
@@ -3357,6 +3373,60 @@
     if (qTxt) qTxt.textContent = quizMode ? '👁 藏答案速刷：开' : '👁 藏答案速刷：关';
   }
 
+  function openCdIeltsExamHall(opts) {
+    if (typeof window !== 'undefined') {
+      window._pendingMockHallOpts = (opts && typeof opts === 'object') ? { ...opts } : null;
+    }
+    navigateTo('mock', 'notes');
+  }
+
+  function mountCdIeltsExamHallView(data) {
+    const d = data || getMergedData();
+    renderSidebar(d);
+    syncSubTabButtons();
+    syncPersistentAudioDock();
+    syncAccentCycleButtons();
+    if (typeof renderExamShell === 'function') renderExamShell(d);
+    if (document.body && document.body.classList) {
+      document.body.classList.remove('is-trainer-focus');
+    }
+    const modHeader = document.getElementById('module-header');
+    const subTabsBar = document.getElementById('sub-tabs-bar');
+    const notesToolbar = document.getElementById('notes-toolbar');
+    const container = document.getElementById('content-area');
+    if (modHeader) modHeader.style.display = 'flex';
+    if (subTabsBar) subTabsBar.style.display = 'none';
+    if (notesToolbar) notesToolbar.style.display = 'none';
+    if (container) container.style.display = 'block';
+    const titleEl = document.getElementById('module-title');
+    const descEl = document.getElementById('module-desc');
+    if (titleEl) titleEl.textContent = '🖥️ 考场真卷 · 1:1 剑桥机考大厅';
+    if (descEl) descEl.textContent = '全真剑桥真题分屏机考（全真严考 / 精练复盘双模式），考后自动回写成绩并联动调节四科学习节奏。';
+    const updEl = document.getElementById('last-updated-label');
+    if (updEl) updEl.textContent = '更新于 ' + ((d.meta && d.meta.lastUpdated) || getTodayIso());
+    if (typeof lastRenderedModule !== 'undefined') lastRenderedModule = 'mock';
+    if (!container) return;
+
+    const pendingOpts = (typeof window !== 'undefined' && window._pendingMockHallOpts)
+      ? window._pendingMockHallOpts
+      : null;
+    if (typeof window !== 'undefined' && typeof window.renderCdIeltsExamHall === 'function') {
+      window._pendingMockHallOpts = null;
+      window.renderCdIeltsExamHall(container, pendingOpts || undefined);
+    } else {
+      container.innerHTML = '<div class="empty-state" style="padding:36px 20px;"><h3>🖥️ 正在加载 1:1 剑桥真卷考场引擎…</h3><p>如长时间未显示，请刷新页面或确认离线本包含 10-cdielts-exam 模块。</p></div>';
+      if (typeof Promise !== 'undefined') {
+        Promise.resolve().then(() => {
+          if (currentModule === 'mock' && typeof window !== 'undefined' && typeof window.renderCdIeltsExamHall === 'function') {
+            const deferredOpts = window._pendingMockHallOpts || null;
+            window._pendingMockHallOpts = null;
+            window.renderCdIeltsExamHall(container, deferredOpts || undefined);
+          }
+        });
+      }
+    }
+  }
+
   // Bind 4-Tab Nav, Quick-Glance Eye Toggle, Toolbar Filters & Export/Import Buttons
   (function bindShellControlsOnce() {
     document.querySelectorAll('#sub-tab-pills .sub-tab-btn').forEach(btn => {
@@ -3370,6 +3440,19 @@
       examLaunchBtn.addEventListener('click', () => {
         if (typeof openExamSession === 'function') openExamSession(currentModule, 'bundle');
       });
+      if (!document.getElementById('btn-open-cdielts-hall') && examLaunchBtn.parentNode) {
+        const hallBtn = document.createElement('button');
+        hallBtn.type = 'button';
+        hallBtn.id = 'btn-open-cdielts-hall';
+        hallBtn.className = 'btn btn-accent-soft btn-sm';
+        hallBtn.title = '直达 1:1 剑桥真卷仿真机考大厅（自动定位当前科目）';
+        hallBtn.textContent = '🖥️ 进入 1:1 剑桥真卷考场 →';
+        hallBtn.addEventListener('click', () => {
+          const targetMod = MODULE_ORDER.includes(currentModule) ? currentModule : 'listening';
+          openCdIeltsExamHall({ module: targetMod });
+        });
+        examLaunchBtn.parentNode.insertBefore(hallBtn, examLaunchBtn.nextSibling);
+      }
     }
 
     const compBtn = document.getElementById('compact-toggle');
@@ -3514,6 +3597,9 @@
     const pendingNotes = data.notes.filter(n => !data.masteredSet.has(n.id)).length;
     const dueTotal = dueSrsCount + pendingNotes;
 
+    const mockHistCount = Array.isArray(data.mockHistory) ? data.mockHistory.length : 0;
+    const mockIconSvg = (typeof NAV_ICONS !== 'undefined' && NAV_ICONS.mock)
+      || '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.4"/><line x1="5.5" y1="13.5" x2="10.5" y2="13.5"/><line x1="8" y1="11" x2="8" y2="13.5"/></svg>';
     const focusBtnHtml = `
       <button type="button" class="nav-btn nav-btn-focus ${currentModule === 'focus' ? 'active' : ''}" data-mod="focus" title="今日待攻克 · 倒推节奏与 SRS 作战板（待处理 ${dueTotal}）">
         <span class="nav-btn-left">
@@ -3521,6 +3607,13 @@
           <span class="nav-text-label">今日待攻克</span>
         </span>
         <span class="nav-due-pill" title="到期词条 ${dueSrsCount} · 待复习笔记 ${pendingNotes}">${dueTotal}</span>
+      </button>
+      <button type="button" class="nav-btn nav-btn-mock ${currentModule === 'mock' ? 'active' : ''}" data-mod="mock" title="🖥️ 考场真卷 · 1:1 剑桥机考大厅（已实测 ${mockHistCount} 次）">
+        <span class="nav-btn-left">
+          <span class="nav-svg-icon">${mockIconSvg}</span>
+          <span class="nav-text-label">🖥️ 考场真卷</span>
+        </span>
+        <span class="nav-count" title="已完成真机模考 ${mockHistCount} 次">${mockHistCount > 0 ? `${mockHistCount} 次` : '1:1'}</span>
       </button>
       <div class="nav-divider"></div>
     `;

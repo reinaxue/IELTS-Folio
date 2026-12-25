@@ -589,6 +589,83 @@
     return out;
   }
 
+  const MOCK_HISTORY_MAX = 120;
+  const VALID_MOCK_MODULES_SET = new Set(['listening', 'reading', 'writing', 'speaking', 'full']);
+  const VALID_CAP_STAGES_SET = new Set(['auto', 'foundation', 'consolidation', 'sprint']);
+
+  function normalizeMockAttemptRecord(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const rawMod = String(raw.module || '').trim().toLowerCase();
+    const mod = VALID_MOCK_MODULES_SET.has(rawMod) ? rawMod : 'listening';
+    const rawDate = String(raw.date || '').trim();
+    const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : getTodayIso();
+    const id = String(raw.id || '').trim() || `mk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const rawStage = String(raw.stage || '').trim().toLowerCase();
+    const stage = (rawStage === 'foundation' || rawStage === 'consolidation' || rawStage === 'sprint') ? rawStage : 'consolidation';
+    const numOrNull = v => (v !== undefined && v !== null && v !== '' && !isNaN(Number(v))) ? Number(v) : null;
+    const bandRaw = numOrNull(raw.band);
+    const band = bandRaw !== null ? Math.min(9, Math.max(0, Math.round(bandRaw * 2) / 2)) : null;
+    const rawScoreVal = numOrNull(raw.rawScore);
+    const totalQVal = numOrNull(raw.totalQuestions);
+    const yearVal = numOrNull(raw.year);
+    const essayWcVal = numOrNull(raw.essayWordCount);
+    const rec = {
+      id,
+      testId: String(raw.testId || '').trim(),
+      bookId: String(raw.bookId || '').trim(),
+      year: yearVal !== null ? Math.round(yearVal) : null,
+      module: mod,
+      mode: raw.mode === 'practice' ? 'practice' : 'exam',
+      stage,
+      date: dateStr,
+      rawScore: rawScoreVal !== null ? Math.max(0, rawScoreVal) : null,
+      totalQuestions: totalQVal !== null ? Math.max(0, Math.round(totalQVal)) : null,
+      band,
+      durationSec: Math.max(0, Math.round(Number(raw.durationSec) || 0)),
+      missedWords: Array.isArray(raw.missedWords)
+        ? Array.from(new Set(raw.missedWords.map(w => String(w || '').trim()).filter(Boolean))).slice(0, 40)
+        : [],
+      essayWordCount: essayWcVal !== null ? Math.max(0, Math.round(essayWcVal)) : null,
+      notes: typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 500) : ''
+    };
+    if (raw.updatedAt || raw.ts) rec.updatedAt = String(raw.updatedAt || raw.ts);
+    return rec;
+  }
+
+  function mergeMockHistoryArrays(bakedArr, localArr) {
+    const map = new Map();
+    let seq = 0;
+    const absorb = (arr, isLocal) => {
+      if (!Array.isArray(arr)) return;
+      for (let i = 0; i < arr.length; i++) {
+        const rec = normalizeMockAttemptRecord(arr[i]);
+        if (!rec) continue;
+        const prev = map.get(rec.id);
+        if (!prev) {
+          map.set(rec.id, { rec, seq: seq++, isLocal });
+        } else {
+          const prevTs = String(prev.rec.updatedAt || prev.rec.date || '');
+          const nextTs = String(rec.updatedAt || rec.date || '');
+          if (nextTs > prevTs || (nextTs === prevTs && isLocal)) {
+            map.set(rec.id, { rec, seq: prev.seq, isLocal });
+          }
+        }
+      }
+    };
+    absorb(bakedArr, false);
+    absorb(localArr, true);
+    const list = Array.from(map.values()).sort((a, b) => {
+      const da = String(a.rec.date || '');
+      const db = String(b.rec.date || '');
+      if (da !== db) return da.localeCompare(db);
+      const ta = String(a.rec.updatedAt || '');
+      const tb = String(b.rec.updatedAt || '');
+      if (ta !== tb) return ta.localeCompare(tb);
+      return a.seq - b.seq;
+    });
+    return list.slice(-MOCK_HISTORY_MAX).map(x => x.rec);
+  }
+
   // =========================================================================
   // Minimal Bounded Local State (No bulky multi-version or global history lists)
   // =========================================================================
@@ -612,6 +689,7 @@
       noteMemory: null,
       kbMemory: null,
       studyPlan: null,
+      mockHistory: [],
       uiMemory: {},
       stateUpdatedAt: '',
       dirty: false
@@ -680,6 +758,9 @@
         noteMemory: migratedNm,
         kbMemory: (parsed.kbMemory && typeof parsed.kbMemory === 'object') ? parsed.kbMemory : null,
         studyPlan: (parsed.studyPlan && typeof parsed.studyPlan === 'object') ? parsed.studyPlan : null,
+        mockHistory: Array.isArray(parsed.mockHistory)
+          ? parsed.mockHistory.map(normalizeMockAttemptRecord).filter(Boolean).slice(-MOCK_HISTORY_MAX)
+          : [],
         uiMemory: (parsed.uiMemory && typeof parsed.uiMemory === 'object') ? parsed.uiMemory : {},
         stateUpdatedAt: savedTs,
         dirty: Boolean(parsed.dirty)
@@ -824,6 +905,7 @@
       noteMemory: mergedNoteMemory,
       kbMemory: mergedKbMemory,
       studyPlan: mergeStudyPlanObjects(baseLoc.studyPlan, newerLoc.studyPlan),
+      mockHistory: mergeMockHistoryArrays(baseLoc.mockHistory, newerLoc.mockHistory),
       uiMemory: mergedUi,
       stateUpdatedAt: newerTs >= olderTs ? (newerTs || getNowIso()) : olderTs,
       dirty: Boolean(baseLoc.dirty || newerLoc.dirty)
@@ -1061,6 +1143,18 @@
     if (olderPlan.stageOverrides || newerPlan.stageOverrides) {
       out.stageOverrides = { ...(olderPlan.stageOverrides || {}), ...(newerPlan.stageOverrides || {}) };
     }
+    if (olderPlan.moduleStages || newerPlan.moduleStages) {
+      const mergedMs = {};
+      MODULE_ORDER.forEach(m => {
+        const nv = newerPlan.moduleStages && newerPlan.moduleStages[m];
+        const ov = olderPlan.moduleStages && olderPlan.moduleStages[m];
+        const chosen = (typeof nv === 'string' && VALID_CAP_STAGES_SET.has(nv))
+          ? nv
+          : ((typeof ov === 'string' && VALID_CAP_STAGES_SET.has(ov)) ? ov : 'auto');
+        mergedMs[m] = chosen;
+      });
+      out.moduleStages = mergedMs;
+    }
     const sameScope = String(newerPlan.vocabScope || '') === String(olderPlan.vocabScope || '');
     if (newerPlan.scopeOverrides && typeof newerPlan.scopeOverrides === 'object') {
       out.scopeOverrides = { ...newerPlan.scopeOverrides };
@@ -1100,12 +1194,14 @@
 
   function normalizeDailyLogEntry(v) {
     const src = (v && typeof v === 'object') ? v : {};
+    const examCnt = Math.max(0, Math.round(Math.max(Number(src.examDone) || 0, Number(src.examsCompleted) || 0)));
     const entry = {
       done: Math.max(0, Math.round(Number(src.done) || 0)),
       correct: Math.max(0, Math.round(Number(src.correct) || 0)),
       minutes: Math.max(0, Math.round((Number(src.minutes) || 0) * 10) / 10),
       byMod: normalizeModCountMap(src.byMod),
-      examDone: Math.max(0, Math.round(Math.max(Number(src.examDone) || 0, Number(src.examsCompleted) || 0))),
+      examDone: examCnt,
+      examsCompleted: examCnt,
       vocabDone: Math.max(0, Math.round(Number(src.vocabDone) || 0)),
       notesReviewed: Math.max(0, Math.round(Number(src.notesReviewed) || 0))
     };
@@ -1138,12 +1234,14 @@
         });
         return res;
       };
+      const examCnt = Math.max(bv.examDone, lv.examDone);
       const merged = {
         done: Math.max(bv.done, lv.done),
         correct: Math.max(bv.correct, lv.correct),
         minutes: Math.max(bv.minutes, lv.minutes),
         byMod: mergeMapMax(bv.byMod, lv.byMod),
-        examDone: Math.max(bv.examDone, lv.examDone),
+        examDone: examCnt,
+        examsCompleted: examCnt,
         vocabDone: Math.max(bv.vocabDone, lv.vocabDone),
         notesReviewed: Math.max(bv.notesReviewed || 0, lv.notesReviewed || 0)
       };
@@ -1340,6 +1438,7 @@
     const studyPlan = (loc.studyPlan && (localWinsScalar || !bm.studyPlan))
       ? mergeStudyPlanObjects(bm.studyPlan, loc.studyPlan)
       : mergeStudyPlanObjects(loc.studyPlan, bm.studyPlan);
+    const mockHistory = mergeMockHistoryArrays(bm.mockHistory, loc.mockHistory);
 
     const bmUi = (bm.uiMemory && typeof bm.uiMemory === 'object') ? bm.uiMemory : {};
     const locUi = (loc.uiMemory && typeof loc.uiMemory === 'object') ? loc.uiMemory : {};
@@ -1454,6 +1553,7 @@
       noteMemory,
       kbMemory,
       studyPlan,
+      mockHistory,
       uiMemory,
       deletedNoteIds: Array.from(deletedNoteSet),
       deletedTipIds: Array.from(deletedTipSet),
@@ -1865,6 +1965,7 @@
         noteMemory: mergedState.noteMemory,
         kbMemory: mergedState.kbMemory,
         studyPlan: mergedState.studyPlan,
+        mockHistory: mergedState.mockHistory,
         uiMemory: mergedState.uiMemory,
         deletedNoteIds: finalDeletedNoteIds,
         deletedTipIds: finalDeletedTipIds,
@@ -1883,6 +1984,7 @@
       noteMemory: mergedState.noteMemory,
       kbMemory: mergedState.kbMemory,
       studyPlan: mergedState.studyPlan,
+      mockHistory: mergedState.mockHistory,
       uiMemory: mergedState.uiMemory
     };
     _mergedCache = result;
@@ -2920,6 +3022,10 @@
     if (syncHealthClone && syncHealthClone.parentNode) {
       syncHealthClone.parentNode.removeChild(syncHealthClone);
     }
+    const cdHallBtnClone = clone.querySelector('#btn-open-cdielts-hall');
+    if (cdHallBtnClone && cdHallBtnClone.parentNode) {
+      cdHallBtnClone.parentNode.removeChild(cdHallBtnClone);
+    }
     const examRoot = clone.querySelector('#exam-stage-root');
     if (examRoot) examRoot.style.display = 'none';
     const contentArea = clone.querySelector('#content-area');
@@ -3050,6 +3156,7 @@
         noteMemory: merged.noteMemory,
         kbMemory: merged.kbMemory,
         studyPlan: merged.studyPlan,
+        mockHistory: merged.mockHistory || [],
         uiMemory: merged.uiMemory,
         deletedNoteIds: merged.meta.deletedNoteIds || [],
         deletedTipIds: merged.meta.deletedTipIds || [],
@@ -3088,6 +3195,7 @@
         noteMemory: {},
         kbMemory: {},
         studyPlan: null,
+        mockHistory: [],
         uiMemory: {},
         deletedNoteIds: [],
         deletedTipIds: [],
@@ -3255,6 +3363,9 @@
           localState.kbMemory = restoredKb;
         }
         if (im.studyPlan && typeof im.studyPlan === 'object') localState.studyPlan = im.studyPlan;
+        if (Array.isArray(im.mockHistory)) {
+          localState.mockHistory = im.mockHistory.map(normalizeMockAttemptRecord).filter(Boolean).slice(-MOCK_HISTORY_MAX);
+        }
         if (im.uiMemory && typeof im.uiMemory === 'object') {
           const nextUi = { ...(localState.uiMemory || {}), ...im.uiMemory };
           if (im.uiMemory.activeDrafts && typeof im.uiMemory.activeDrafts === 'object') {

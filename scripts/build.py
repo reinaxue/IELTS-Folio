@@ -1314,6 +1314,8 @@ _JS_BUILTIN_ALIAS_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("Array", "isArray", "_ia", "_ia=Array.isArray"),
     ("Object", "keys", "_ok", "_ok=Object.keys"),
     ("Object", "values", "_ov", "_ov=Object.values"),
+    ("Object", "entries", "_oe", "_oe=Object.entries"),
+    ("Array", "from", "_af", "_af=Array.from"),
     ("JSON", "stringify", "_js", "_js=JSON.stringify"),
     ("JSON", "parse", "_jp", "_jp=JSON.parse"),
     ("Math", "max", "_mx", "_mx=Math.max"),
@@ -1321,12 +1323,17 @@ _JS_BUILTIN_ALIAS_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("Math", "round", "_mr", "_mr=Math.round"),
     ("Math", "floor", "_mf", "_mf=Math.floor"),
     ("Math", "ceil", "_mc", "_mc=Math.ceil"),
+    ("Math", "abs", "_ma", "_ma=Math.abs"),
 )
 
 _JS_GLOBAL_FN_ALIAS_SPECS: tuple[tuple[str, str, str], ...] = (
     ("String", "_S", "_S=String"),
     ("Number", "_N", "_N=Number"),
     ("Boolean", "_B", "_B=Boolean"),
+    ("parseInt", "_pi", "_pi=parseInt"),
+    ("parseFloat", "_pf", "_pf=parseFloat"),
+    ("isNaN", "_in", "_in=isNaN"),
+    ("encodeURIComponent", "_eu", "_eu=encodeURIComponent"),
 )
 
 
@@ -1342,7 +1349,7 @@ def alias_js_builtins_in_iife(js: str) -> str:
         return js
 
     # Quick safety guard against local shadowing or alias identifier collision
-    for global_name in ("document", "Array", "Object", "JSON", "Math", "String", "Number", "Boolean"):
+    for global_name in ("document", "Array", "Object", "JSON", "Math", "String", "Number", "Boolean", "parseInt", "parseFloat", "isNaN", "encodeURIComponent"):
         if re.search(rf"\b(?:const|let|var|function|class)\s+{global_name}\b", js):
             return js
 
@@ -1531,13 +1538,46 @@ def alias_js_builtins_in_iife(js: str) -> str:
     # Count eligible call-site occurrences for each candidate alias
     counts: dict[tuple[str, str], int] = {}
     fn_counts: dict[str, int] = {}
+    # Also discover safe top-level hoisted IIFE `function name(` declarations
+    all_idents: set[str] = set()
+    ident_total: dict[str, int] = {}
+    top_fn_decls: dict[str, int] = {}
+    bare_call_counts: dict[str, int] = {}
+    typeof_counts: dict[str, int] = {}
     _fn_disallowed_prev = frozenset({".", "?.", "new", "function", "class", "const", "let", "var", "get", "set"})
     tlen = len(tokens)
     prev_non_ws_tok = ""
+    brace_depth = 0
     for idx in range(tlen):
         tk, tv = tokens[idx]
         if tk == "ws":
             continue
+        if tk == "punct":
+            if tv == "{":
+                brace_depth += 1
+            elif tv == "}":
+                brace_depth = max(0, brace_depth - 1)
+        if tk == "ident":
+            all_idents.add(tv)
+            ident_total[tv] = ident_total.get(tv, 0) + 1
+            nxt_non_ws = ""
+            j = idx + 1
+            while j < tlen and tokens[j][0] == "ws":
+                j += 1
+            if j < tlen:
+                nxt_non_ws = tokens[j][1]
+            if (
+                brace_depth == 0
+                and prev_non_ws_tok == "function"
+                and nxt_non_ws == "("
+                and len(tv) >= 8
+                and tv[0].islower()
+            ):
+                top_fn_decls[tv] = top_fn_decls.get(tv, 0) + 1
+            elif prev_non_ws_tok == "typeof":
+                typeof_counts[tv] = typeof_counts.get(tv, 0) + 1
+            elif prev_non_ws_tok not in _fn_disallowed_prev and idx + 1 < tlen and tokens[idx + 1] == ("punct", "("):
+                bare_call_counts[tv] = bare_call_counts.get(tv, 0) + 1
         if (
             tk == "ident"
             and prev_non_ws_tok not in (".", "?.")
@@ -1581,6 +1621,35 @@ def alias_js_builtins_in_iife(js: str) -> str:
         if saved > 16:
             active_fn[fn_name] = alias
             decls.append(decl)
+
+    # Airtight hoisted top-level IIFE function aliases:
+    # Only alias functions whose ENTIRE identifier count equals 1 (decl) + bare_calls + typeof checks,
+    # proving zero shadowing, zero reassignment, zero property/parameter collisions anywhere in the IIFE.
+    hoisted_candidates: list[tuple[int, str]] = []
+    for fname, dcnt in top_fn_decls.items():
+        if dcnt != 1 or fname in active_fn or fname in fn_alias_lookup:
+            continue
+        calls = bare_call_counts.get(fname, 0)
+        tcnt = typeof_counts.get(fname, 0)
+        if calls >= 5 and ident_total.get(fname, 0) == 1 + calls + tcnt:
+            est = (len(fname) - 3) * calls - (len(fname) + 5)
+            if est > 48:
+                hoisted_candidates.append((est, fname))
+    hoisted_candidates.sort(reverse=True)
+    used_aliases = set(all_idents) | set(active.values()) | set(active_fn.values())
+    al_idx = 0
+    for _est, fname in hoisted_candidates:
+        while True:
+            cand_alias = f"_f{al_idx}"
+            al_idx += 1
+            if cand_alias not in used_aliases:
+                break
+        decl_str = f"{cand_alias}={fname}"
+        saved = (len(fname) - len(cand_alias)) * bare_call_counts[fname] - (len(decl_str) + 1)
+        if saved > 32:
+            used_aliases.add(cand_alias)
+            active_fn[fname] = cand_alias
+            decls.append(decl_str)
 
     if not active and not active_fn:
         return js
@@ -2181,6 +2250,108 @@ def bundle_js(src_dir: Path, minify: bool = True) -> str:
     return combined
 
 
+_CSS_LZ_ALPH = "".join(chr(c) for c in range(32, 126) if chr(c) not in ('"', "<", "\\", "~"))
+_CSS_LZ_BASE = len(_CSS_LZ_ALPH)
+_CSS_LZ_IDX = {ch: i for i, ch in enumerate(_CSS_LZ_ALPH)}
+_CSS_LZ_MAX_D = _CSS_LZ_BASE * _CSS_LZ_BASE
+_CSS_LZ_MAX_L = _CSS_LZ_BASE + 4
+
+
+def _css_lz77_encode(css: str) -> str:
+    n = len(css)
+    out: list[str] = []
+    buckets: dict[str, list[int]] = {}
+    i = 0
+    while i < n:
+        best_l = 0
+        best_d = 0
+        if i + 5 <= n:
+            cands = buckets.get(css[i : i + 5])
+            if cands:
+                min_pos = i - _CSS_LZ_MAX_D
+                limit = min(_CSS_LZ_MAX_L, n - i)
+                for pos in reversed(cands[-48:]):
+                    if pos < min_pos:
+                        break
+                    l = 5
+                    while l < limit and css[pos + l] == css[i + l]:
+                        l += 1
+                    if l > best_l:
+                        best_l = l
+                        best_d = i - pos
+                        if best_l == limit:
+                            break
+        if best_l >= 5:
+            d0 = best_d - 1
+            out.append(
+                "~"
+                + _CSS_LZ_ALPH[d0 // _CSS_LZ_BASE]
+                + _CSS_LZ_ALPH[d0 % _CSS_LZ_BASE]
+                + _CSS_LZ_ALPH[best_l - 5]
+            )
+            for k in range(i, min(i + best_l, n - 4)):
+                buckets.setdefault(css[k : k + 5], []).append(k)
+            i += best_l
+        else:
+            ch = css[i]
+            out.append("~~" if ch == "~" else ch)
+            if i + 5 <= n:
+                buckets.setdefault(css[i : i + 5], []).append(i)
+            i += 1
+    return "".join(out)
+
+
+def _css_lz77_decode(enc: str) -> str:
+    out: list[str] = []
+    i = 0
+    n = len(enc)
+    while i < n:
+        ch = enc[i]
+        i += 1
+        if ch == "~":
+            if enc[i] == "~":
+                out.append("~")
+                i += 1
+            else:
+                d = _CSS_LZ_IDX[enc[i]] * _CSS_LZ_BASE + _CSS_LZ_IDX[enc[i + 1]] + 1
+                l = _CSS_LZ_IDX[enc[i + 2]] + 5
+                i += 3
+                p = len(out) - d
+                for _ in range(l):
+                    out.append(out[p])
+                    p += 1
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def encode_css_lz77_tag(css: str) -> str:
+    """Losslessly pack minified CSS into a synchronous, zero-FOUC inline <head> unpacker.
+
+    Verifies bit-for-bit Python roundtrip equality before emitting; removes its own
+    <script> tag after populating <style id="app-styles"> so exported offline HTML stays clean.
+    """
+    enc = _css_lz77_encode(css)
+    if _css_lz77_decode(enc) != css:
+        raise ValueError("CSS LZ77 roundtrip verification failed")
+    js_str = _escape_script_close(json.dumps(enc, ensure_ascii=False))
+    alph_js = json.dumps(_CSS_LZ_ALPH, ensure_ascii=False)
+    tag = (
+        '<style id="app-styles"></style><script>'
+        f'(function(){{var A={alph_js},M=new Int8Array(128),i=0,S=[...{js_str}],o=[],n=S.length,p;'
+        f'for(;i<A.length;i++)M[A.charCodeAt(i)]=i;'
+        f'for(i=0;i<n;){{var c=S[i++];if(c==="~"){{if(S[i]==="~"){{o.push("~");i++}}else{{'
+        f'var d=M[S[i++].charCodeAt(0)]*{_CSS_LZ_BASE}+M[S[i++].charCodeAt(0)]+1,l=M[S[i++].charCodeAt(0)]+5;'
+        f'for(p=o.length-d;l--;p++)o.push(o[p])}}}}else o.push(c)}}'
+        f'var e=document.getElementById("app-styles");if(e)e.textContent=o.join("");'
+        f'if(document.currentScript)document.currentScript.remove()}})();'
+        '</script>'
+    )
+    if len(tag.encode("utf-8")) + 1024 < len(css.encode("utf-8")):
+        return tag
+    return f"<style>{css}</style>"
+
+
 def render_html(
     payload: dict[str, Any],
     profile: str,
@@ -2188,7 +2359,7 @@ def render_html(
     prompts_dir: Path | None = None,
     minify: bool = True,
 ) -> str:
-    """Assemble CSS modules, JS modules, template.html, prompt spec, and payload into one HTML string."""
+    """Assemble CSS modules (incl. v5-cdielts.css), JS modules (incl. 10-cdielts-exam.js), template.html, prompt spec, and payload."""
     sdir = src_dir or SRC_DIR
     styles_css = bundle_styles(sdir, minify=minify)
     app_js = bundle_js(sdir, minify=minify)
@@ -2209,6 +2380,11 @@ def render_html(
         "{{DATA_JSON}}": serialize_data_json(payload, compress_packs=True),
         "{{SCRIPT}}": app_js,
     }
+    if minify:
+        m_style = re.search(r"<style>\s*\{\{STYLES\}\}\s*</style>", template_html)
+        if m_style:
+            replacements.pop("{{STYLES}}")
+            replacements[m_style.group(0)] = encode_css_lz77_tag(styles_css)
     if "{{PROMPT_SPEC_JSON}}" in template_html:
         spec = load_prompt_spec(prompts_dir)
         replacements["{{PROMPT_SPEC_JSON}}"] = serialize_prompt_spec_json(spec)

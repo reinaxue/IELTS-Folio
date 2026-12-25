@@ -726,7 +726,17 @@ function loadV10Harness(opts = {}) {
       renderSpeakingTimerBoxHtml: typeof renderSpeakingTimerBoxHtml === 'function' ? renderSpeakingTimerBoxHtml : null,
       renderSpeakingRecorderBoxHtml: typeof renderSpeakingRecorderBoxHtml === 'function' ? renderSpeakingRecorderBoxHtml : null,
       applySpeakingCardDefaults: typeof applySpeakingCardDefaults === 'function' ? applySpeakingCardDefaults : null,
-      trainerState: typeof trainerState !== 'undefined' ? trainerState : null
+      trainerState: typeof trainerState !== 'undefined' ? trainerState : null,
+      addDaysIso: typeof addDaysIso === 'function' ? addDaysIso : null,
+      mergeBakedAndLocalState: typeof mergeBakedAndLocalState === 'function' ? mergeBakedAndLocalState : null,
+      computeModuleCapabilityStage: typeof computeModuleCapabilityStage === 'function' ? computeModuleCapabilityStage : null,
+      computeMockScheduleSuggestion: typeof computeMockScheduleSuggestion === 'function' ? computeMockScheduleSuggestion : null,
+      applyMockScoreToStudyPlan: typeof applyMockScoreToStudyPlan === 'function' ? applyMockScoreToStudyPlan : null,
+      addMissedWordsToSrs: typeof addMissedWordsToSrs === 'function' ? addMissedWordsToSrs : null,
+      getWritingTopicHints: typeof getWritingTopicHints === 'function' ? getWritingTopicHints : null,
+      stageApi: typeof window !== 'undefined' ? window.__IELTS_STAGE_API__ : null,
+      getCurrentModule: () => (typeof currentModule !== 'undefined' ? currentModule : null),
+      getPendingMockHallOpts: () => (typeof window !== 'undefined' ? window._pendingMockHallOpts : null)
     };
   })();`;
   vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v10.js' });
@@ -1549,6 +1559,635 @@ function loadV10Harness(opts = {}) {
   assert.ok(recP1Html.includes('id="btn-timer-reset" title="重置" disabled'), 'Active recording must lock timer reset');
 
   console.log('  [PASS] Speaking V14: Part-scoped adaptive pace console, shadow duration sync & P2 2-step flow');
+}
+
+// 17. V16 Adaptive 3-Stage Capability Engine, Bidirectional Mock-Exam Closed Loop & mockHistory Persistence
+{
+  const today = api.getTodayIso();
+  const makeItems = (prefix, count, tier = 'T1') =>
+    Array.from({ length: count }, (_, i) => ({
+      w: `${prefix}_word_${i + 1}`,
+      m: `n. 测试词 ${i + 1}`,
+      k: 'word',
+      t: tier,
+      f: '高频',
+      tip: `tip ${i + 1}`
+    }));
+
+  const h17 = loadV10Harness({
+    files: [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js'
+    ],
+    baseData: {
+      meta: {
+        version: '3.0',
+        profile: 'demo',
+        notebookId: 'v16-stage-nb',
+        lastUpdated: today,
+        stateUpdatedAt: `${today}T01:00:00Z`,
+        srs: {},
+        mockHistory: [
+          {
+            id: 'mk-baked-1',
+            testId: 'C19-T1',
+            bookId: 'cam19',
+            year: 2024,
+            module: 'reading',
+            mode: 'exam',
+            stage: 'consolidation',
+            date: '2026-12-01',
+            rawScore: 30,
+            totalQuestions: 40,
+            band: 7.0,
+            durationSec: 3400,
+            missedWords: ['erode'],
+            essayWordCount: null,
+            notes: ''
+          }
+        ]
+      },
+      modules: {
+        writing: { name: '写作', shortName: '写', desc: '' },
+        speaking: { name: '口语', shortName: '说', desc: '' },
+        listening: { name: '听力', shortName: '听', desc: '' },
+        reading: { name: '阅读', shortName: '读', desc: '' }
+      },
+      notes: [],
+      knowledge: [],
+      packs: [
+        { id: 'PK-L-01', module: 'listening', tier: 'T1', part: 'Part 1', title: 'L T1', items: makeItems('listen', 10, 'T1') },
+        { id: 'PK-R-01', module: 'reading', tier: 'T1', part: 'Part 1', title: 'R T1', items: makeItems('read', 10, 'T1') },
+        { id: 'PK-W-01', module: 'writing', tier: 'T1', part: 'Part 1', title: 'W T1 Universal', items: makeItems('write', 10, 'T1') },
+        {
+          id: 'PK-W-60',
+          module: 'writing',
+          tier: 'T2',
+          part: 'Part 60',
+          title: '教育与科技高频搭配',
+          subtitle: 'Task 2 Education & Technology',
+          items: [
+            { w: 'bridge the digital divide', m: '缩小数字鸿沟', k: 'phrase', t: 'T2', tip: '科技+教育必背' },
+            { w: 'foster critical thinking', m: '培养批判性思维', k: 'phrase', t: 'T2', tip: '教育类高频' },
+            { w: 'curriculum reform', m: '课程改革', k: 'phrase', t: 'T2', tip: '学术书面语' }
+          ]
+        },
+        { id: 'PK-S-01', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'S T1', items: makeItems('speak', 10, 'T1') }
+      ]
+    }
+  });
+
+  const v = h17.api;
+  const stageApi = v.stageApi;
+  assert.ok(stageApi, 'window.__IELTS_STAGE_API__ must be exposed');
+  [
+    'getModuleStage',
+    'getAllStages',
+    'setModuleStage',
+    'getMockHistory',
+    'getMockSuggestion',
+    'applyMockScoreToStudyPlan',
+    'addMissedWordsToSrs',
+    'getWritingTopicHints',
+    'openExamHall'
+  ].forEach(fn => assert.equal(typeof stageApi[fn], 'function', `window.__IELTS_STAGE_API__.${fn} must be a function`));
+
+  // 17a. Auto-detection: Foundation (zero-material & large gap) vs Consolidation vs Sprint
+  const farExam = v.addDaysIso(today, 60);
+  v.saveStudyPlan({
+    examDate: farExam,
+    targetOverall: 7.5,
+    targets: { listening: 8.0, reading: 8.0, writing: 7.0, speaking: 7.0 },
+    currentScores: { listening: 6.0, reading: 7.0, writing: null, speaking: null },
+    vocabScope: 'T1+T2',
+    dailyMinutesBudget: 90,
+    studyDaysPerWeek: 6,
+    sprintBufferDays: 7
+  });
+
+  // Listening: gap = 2.0 >= 1.5 -> foundation
+  const lStage0 = stageApi.getModuleStage('listening');
+  assert.equal(lStage0.stage, 'foundation', 'Listening with gap=2.0 must auto-infer foundation');
+  assert.equal(lStage0.source, 'auto');
+  assert.equal(lStage0.scaffoldLevel, 'full');
+  assert.equal(lStage0.recommendedMode, 'practice');
+
+  // Writing: productive module, t1TouchedPct = 0 < 35 & 0 mocks -> foundation
+  const wStage0 = stageApi.getModuleStage('writing');
+  assert.equal(wStage0.stage, 'foundation', 'Zero-material writing must auto-infer foundation');
+
+  // Reading: 1 mock already in baked mockHistory, gap = 1.0 -> consolidation
+  const rStage0 = stageApi.getModuleStage('reading');
+  assert.equal(rStage0.stage, 'consolidation', 'Reading with gap=1.0 & 1 mock must auto-infer consolidation');
+  assert.equal(rStage0.scaffoldLevel, 'light');
+  assert.equal(rStage0.recommendedMode, 'exam');
+
+  // Touch 60%+ of Listening T1 and close gap to <= 0.5 -> auto-upgrades to sprint!
+  for (let i = 1; i <= 7; i++) {
+    v.setSrsRating('listening', `listen_word_${i}`, '', 3, false);
+  }
+  const resMockL = stageApi.applyMockScoreToStudyPlan(
+    {
+      id: 'mk-c20-t1-l',
+      testId: 'C20-T1',
+      bookId: 'cam20',
+      year: 2025,
+      module: 'listening',
+      mode: 'exam',
+      stage: 'foundation',
+      date: today,
+      rawScore: 34,
+      totalQuestions: 40,
+      band: 7.5,
+      durationSec: 1800,
+      missedWords: ['questionnaire', 'accommodation'],
+      notes: 'Part 3 distractor'
+    },
+    { syncScores: true, silent: true }
+  );
+  assert.equal(resMockL.saved, true);
+  assert.equal(resMockL.updatedPlan.currentScores.listening, 7.5, 'syncScores:true must update studyPlan.currentScores.listening');
+  assert.equal(resMockL.newStage.stage, 'sprint', 'Listening gap=0.5 & T1>=60% must auto-upgrade to sprint');
+  assert.equal(resMockL.newStage.scaffoldLevel, 'none');
+
+  const mergedAfterMock = v.getMergedData();
+  assert.equal(mergedAfterMock.dailyLog[today].examsCompleted, 1, 'applyMockScoreToStudyPlan must increment dailyLog[today].examsCompleted');
+  assert.ok(mergedAfterMock.dailyLog[today].minutes >= 30, 'applyMockScoreToStudyPlan must add exam minutes to dailyLog');
+  assert.equal(mergedAfterMock.mockHistory.length, 2, 'Merged mockHistory must preserve baked + appended attempt');
+
+  // syncScores: false must save mockHistory without overwriting currentScores
+  const resNoSync = stageApi.applyMockScoreToStudyPlan(
+    {
+      id: 'mk-c20-t2-r',
+      testId: 'C20-T2',
+      bookId: 'cam20',
+      year: 2025,
+      module: 'reading',
+      mode: 'practice',
+      stage: 'consolidation',
+      date: today,
+      rawScore: 23,
+      totalQuestions: 40,
+      band: 6.0,
+      durationSec: 1200
+    },
+    { syncScores: false, silent: true }
+  );
+  assert.equal(resNoSync.saved, true);
+  assert.equal(v.getMergedData().studyPlan.currentScores.reading, 7.0, 'syncScores:false must NOT overwrite studyPlan.currentScores.reading');
+  assert.equal(stageApi.getMockHistory().length, 3);
+
+  // Near-exam <= 14 days rule + huge gap (>=2.0) safeguard
+  const nearExam = v.addDaysIso(today, 10);
+  v.saveStudyPlan({
+    ...v.getMergedData().studyPlan,
+    examDate: nearExam,
+    currentScores: { listening: 7.5, reading: 7.0, writing: 5.0, speaking: 6.0 },
+    _keepStartDate: true
+  });
+  assert.equal(stageApi.getModuleStage('reading').stage, 'sprint', 'daysLeft<=14 with gap=1.0 must auto-infer sprint');
+  assert.equal(stageApi.getModuleStage('writing').stage, 'foundation', 'daysLeft<=14 with huge gap=2.0 must stay foundation');
+
+  // 17b. Per-module manual override (`moduleStages`) + reset to auto
+  const ovRes = stageApi.setModuleStage('writing', 'sprint', { silent: true });
+  assert.equal(ovRes.stage, 'sprint');
+  assert.equal(ovRes.source, 'manual');
+  assert.equal(v.getMergedData().studyPlan.moduleStages.writing, 'sprint');
+  const autoBack = stageApi.setModuleStage('writing', 'auto', { silent: true });
+  assert.equal(autoBack.source, 'auto');
+  assert.equal(autoBack.stage, 'foundation');
+
+  // 17c. addMissedWordsToSrs inserts/resets at L1 due today, wrong+1
+  const addedCnt = stageApi.addMissedWordsToSrs('listening', ['accommodation', 'questionnaire', 'Accommodation']);
+  assert.equal(addedCnt, 2, 'addMissedWordsToSrs must deduplicate case-insensitively and return count');
+  const srsAcc = v.getMergedData().srs[v.srsKey('listening', 'accommodation')];
+  assert.equal(srsAcc.level, 1);
+  assert.equal(srsAcc.due, today);
+  assert.equal(srsAcc.streak, 0);
+  assert.equal(srsAcc.wrong, 1);
+
+  // 17d. getWritingTopicHints matches PK-W-60+ topic packs and caps at 16
+  const hints = stageApi.getWritingTopicHints(['education', 'technology']);
+  assert.ok(hints.length >= 3 && hints.length <= 16, `Expected 3..16 hints, got ${hints.length}`);
+  assert.equal(hints[0].w, 'bridge the digital divide', 'Topic-matched PK-W-60 collocations must rank first');
+  assert.ok(typeof hints[0].m === 'string' && typeof hints[0].tip === 'string');
+
+  // 17e. computeMockScheduleSuggestion + openExamHall routing
+  const sug = stageApi.getMockSuggestion();
+  assert.ok(['listening', 'reading', 'writing', 'speaking'].includes(sug.targetMod));
+  assert.equal(sug.daysSinceLastMock, 0);
+  assert.equal(sug.lastBandsByMod.listening, 7.5);
+  assert.ok(typeof sug.headline === 'string' && sug.headline.length > 5);
+
+  stageApi.openExamHall({ module: 'reading', mode: 'exam' });
+  assert.equal(v.getCurrentModule(), 'mock', 'openExamHall must navigate to mock module');
+  assert.deepEqual(plain(v.getPendingMockHallOpts()), { module: 'reading', mode: 'exam' });
+
+  // 17f. mockHistory dedup + 120 cap in mergeBakedAndLocalState
+  const manyBaked = Array.from({ length: 80 }, (_, i) => ({
+    id: `mk-b-${i}`,
+    testId: `C18-T${(i % 4) + 1}`,
+    module: 'listening',
+    mode: 'exam',
+    stage: 'consolidation',
+    date: '2026-11-01',
+    band: 7.0
+  }));
+  const manyLocal = Array.from({ length: 60 }, (_, i) => ({
+    id: i < 10 ? `mk-b-${i}` : `mk-l-${i}`,
+    testId: `C20-T${(i % 4) + 1}`,
+    module: 'reading',
+    mode: 'exam',
+    stage: 'sprint',
+    date: '2026-12-20',
+    band: 8.0
+  }));
+  const mergedCap = v.mergeBakedAndLocalState(
+    { stateUpdatedAt: `${today}T01:00:00Z`, mockHistory: manyBaked },
+    { stateUpdatedAt: `${today}T02:00:00Z`, dirty: true, mockHistory: manyLocal }
+  );
+  assert.equal(mergedCap.mockHistory.length, 120, 'mockHistory merge must cap at 120 compact records');
+  assert.ok(mergedCap.mockHistory.some(x => x.id === 'mk-l-59' && x.band === 8.0), 'Newest local attempts must be retained');
+
+  console.log('  [PASS] V16: 3-stage capability auto-detection, manual override, mock-score->studyPlan rebalance & mockHistory persistence');
+}
+
+// 18. V17: 4-Module 2x Consecutive Wrong-Answer Mastery Re-Queue, Listening Blind Default & Cold-Boot Safe Lobby Guard
+{
+  const loadV17Harness = (opts = {}) => {
+    const storageMap = new Map(opts.initialStorage || []);
+    const elValues = new Map();
+    const mkEl = (id = '') => {
+      const el = {
+        id,
+        style: {},
+        dataset: {},
+        get value() { return elValues.has(id) ? elValues.get(id) : ''; },
+        set value(v) { elValues.set(id, String(v)); },
+        textContent: '',
+        innerHTML: '',
+        outerHTML: '<html></html>',
+        classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+        setAttribute() {},
+        removeAttribute() {},
+        getAttribute() { return ''; },
+        addEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        closest() { return null; },
+        click() {},
+        focus() {},
+        select() {},
+        scrollIntoView() {}
+      };
+      return el;
+    };
+    const domMap = new Map();
+    const getOrMkEl = id => {
+      if (!domMap.has(id)) domMap.set(id, mkEl(id));
+      return domMap.get(id);
+    };
+    const contentEl = getOrMkEl('content-area');
+    const writeInpEl = getOrMkEl('write-cloze-input');
+    const listenInpEl = getOrMkEl('listen-spell-input');
+
+    const basePayload = {
+      meta: { version: '3.0', profile: 'demo', notebookId: 'v17-test-nb', lastUpdated: '2026-12-25', srs: {} },
+      modules: {
+        writing: { name: '写作', shortName: '写', desc: '' },
+        speaking: { name: '口语', shortName: '说', desc: '' },
+        listening: { name: '听力', shortName: '听', desc: '' },
+        reading: { name: '阅读', shortName: '读', desc: '' }
+      },
+      notes: [],
+      knowledge: [],
+      packs: [
+        {
+          id: 'PK-L-01', module: 'listening', tier: 'T1', part: 'Part 1', title: 'L1',
+          items: [
+            { w: 'accommodation', m: 'n. 住宿', k: 'word', t: 'T1' },
+            { w: 'questionnaire', m: 'n. 问卷', k: 'word', t: 'T1' },
+            { w: 'environment', m: 'n. 环境', k: 'word', t: 'T1' },
+            { w: 'maintenance', m: 'n. 维护', k: 'word', t: 'T1' },
+            { w: 'laboratory', m: 'n. 实验室', k: 'word', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-R-01', module: 'reading', tier: 'T1', part: 'Part 1', title: 'R1',
+          items: [
+            { w: 'mitigate', m: 'v. 缓解', k: 'word', t: 'T1' },
+            { w: 'catalyst', m: 'n. 催化剂', k: 'word', t: 'T1' },
+            { w: 'ubiquitous', m: 'adj. 无处不在的', k: 'word', t: 'T1' },
+            { w: 'pragmatic', m: 'adj. 务实的', k: 'word', t: 'T1' },
+            { w: 'resilient', m: 'adj. 有韧性的', k: 'word', t: 'T1' },
+            { w: 'scrutiny', m: 'n. 严格审查', k: 'word', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-W-01', module: 'writing', tier: 'T1', part: 'Part 1', title: 'W1',
+          items: [
+            { w: 'pose a threat', m: '构成威胁', k: 'phrase', t: 'T1' },
+            { w: 'bridge the gap', m: '缩小差距', k: 'phrase', t: 'T1' },
+            { w: 'take measures', m: '采取措施', k: 'phrase', t: 'T1' },
+            { w: 'exert pressure', m: '施加压力', k: 'phrase', t: 'T1' },
+            { w: 'yield results', m: '产生结果', k: 'phrase', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-S-01', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'S1',
+          items: [
+            { w: 'from scratch', m: '从零开始', k: 'phrase', t: 'T1' },
+            { w: 'recharge my batteries', m: '充电放松', k: 'phrase', t: 'T1' },
+            { w: 'a steep learning curve', m: '陡峭的学习曲线', k: 'phrase', t: 'T1' },
+            { w: 'pay off', m: '得到回报', k: 'phrase', t: 'T1' },
+            { w: 'on a daily basis', m: '每天', k: 'phrase', t: 'T1' }
+          ]
+        }
+      ]
+    };
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: () => 0,
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+      URLSearchParams,
+      Blob: class MockBlob { constructor(p) { this.p = p; } },
+      location: { search: '', href: 'file:///test.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: { clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false,
+        documentElement: { getAttribute: () => '', setAttribute: () => {}, cloneNode: () => mkEl() },
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } } },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (id === 'content-area') return contentEl;
+          if (id === 'write-cloze-input') return writeInpEl;
+          if (id === 'listen-spell-input') return listenInpEl;
+          return getOrMkEl(id);
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        createElement: () => mkEl()
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    const files = [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js',
+      '05-exam-shell.js',
+      '06-packs.js',
+      '07-trainers.js',
+      '08-notes-kb-history.js',
+      '09-command-palette.js',
+      '09-importer-prompts-init.js'
+    ];
+    const combined = files.map(readJs).join('\n;\n');
+    const wrapper = `(function() {
+      ${combined}
+      globalThis.__V17 = {
+        trainerState,
+        drillTimer,
+        getMergedData,
+        srsKey,
+        getCurrentModule: () => currentModule,
+        getCurrentView: () => currentView,
+        initListeningQueue,
+        submitListeningAnswer,
+        advanceListeningQueue,
+        initReadingVocab,
+        pickReadingMcq,
+        applyReadingSrsChoice,
+        advanceReadingVocab,
+        getTrainerRequeuePlan,
+        initWritingCollocations,
+        submitWritingColloc,
+        applyWritingSrsChoice,
+        advanceWritingColloc,
+        drawSpeakingPhrases,
+        markSpeakingPhraseMissed,
+        markSpeakingPhraseUsed,
+        setInputVal: (id, val) => { const e = document.getElementById(id); if (e) e.value = val; }
+      };
+    })();`;
+    vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v17.js' });
+    return ctx.__V17;
+  };
+
+  // 18a. Cold-boot / page-reload safe lobby guard for reading, writing & listening (even when skipReadyLobby: true!)
+  for (const mod of ['reading', 'writing', 'listening']) {
+    const bootKey = 'ielts_folio_state_v2_demo_v17-test-nb';
+    const vBoot = loadV17Harness({
+      initialStorage: [[bootKey, JSON.stringify({
+        stateUpdatedAt: '2026-12-25T05:00:00Z',
+        uiMemory: { lastModule: mod, lastView: 'train', skipReadyLobby: true }
+      })]]
+    });
+    assert.equal(vBoot.getCurrentModule(), mod, `Reload must restore module ${mod}`);
+    assert.equal(vBoot.getCurrentView(), 'train', `Reload must restore train view for ${mod}`);
+    assert.equal(vBoot.trainerState[mod].previewOpen, true, `Reload on ${mod}/train must land in previewOpen=true lobby`);
+    assert.equal(vBoot.trainerState[mod]._isReadyLobby, true, `Reload on ${mod}/train must set _isReadyLobby=true`);
+    assert.equal(vBoot.drillTimer.running, false, `Reload on ${mod}/train must NOT auto-start drillTimer`);
+  }
+
+  // 18b. Listening default blind spelling + 2x consecutive correct re-queue
+  const v = loadV17Harness();
+  const data = v.getMergedData();
+  assert.equal(v.trainerState.listening.showHintCn, false, 'Listening must default to pure blind spelling (showHintCn === false)');
+
+  const lSt = v.trainerState.listening;
+  lSt.source = 'pack';
+  lSt.packId = 'PK-L-01';
+  v.initListeningQueue(data);
+  const targetLWord = lSt.queue[0].w;
+  v.setInputVal('listen-spell-input', 'wrongspell');
+  v.submitListeningAnswer(false);
+  assert.equal(lSt.queue[0].everWrong, true);
+  assert.equal(lSt.queue[0].consecutiveOk, 0);
+  v.advanceListeningQueue();
+  assert.equal(lSt.queue[2].w, targetLWord, 'Listening wrong word must re-insert at queue[2]');
+  // Advance past 2 intervening words to reach targetLWord
+  for (let i = 0; i < 2; i++) {
+    v.setInputVal('listen-spell-input', lSt.queue[0].w);
+    v.submitListeningAnswer(false);
+    v.advanceListeningQueue();
+  }
+  assert.equal(lSt.queue[0].w, targetLWord);
+  // 1st correct -> consecutiveOk=1, re-queued at index 3
+  v.setInputVal('listen-spell-input', targetLWord);
+  v.submitListeningAnswer(false);
+  assert.equal(lSt.queue[0].consecutiveOk, 1);
+  v.advanceListeningQueue();
+  assert.ok(lSt.queue.some(q => q.w === targetLWord && q.consecutiveOk === 1), 'Listening 1/2 word must stay queued');
+  // Reach it again & answer correctly 2nd time -> cleared!
+  while (lSt.queue[0].w !== targetLWord) {
+    v.setInputVal('listen-spell-input', lSt.queue[0].w);
+    v.submitListeningAnswer(false);
+    v.advanceListeningQueue();
+  }
+  v.setInputVal('listen-spell-input', targetLWord);
+  v.submitListeningAnswer(false);
+  assert.equal(lSt.queue[0].consecutiveOk, 2);
+  v.advanceListeningQueue();
+  assert.ok(!lSt.queue.some(q => q.w === targetLWord), 'Listening 2/2 word must be removed from queue');
+
+  // 18c. Reading wrong-answer 2x mastery state machine (0/2 -> 1/2 -> wrong reset 0/2 -> 1/2 -> 2/2 clear, no roundTotal inflation)
+  const rSt = v.trainerState.reading;
+  rSt.source = 'pack';
+  rSt.packId = 'PK-R-01';
+  rSt.subMode = 'mcq';
+  v.initReadingVocab(data);
+  const origReadLen = rSt.items.length;
+  const rWord0 = rSt.items[0].w;
+  const wrongOptIdx = rSt.mcqOptions.findIndex(o => !o.correct);
+  v.pickReadingMcq(wrongOptIdx, data);
+  const plan0 = v.getTrainerRequeuePlan(rSt, 0);
+  assert.equal(plan0?.kind, 'wrong');
+  assert.equal(plan0?.nextOk, 0);
+  v.advanceReadingVocab(data);
+  assert.equal(rSt.history[0].ok, false, 'Splicing wrong clone must never shift st.history[0]');
+  const cloneIdx1 = rSt.items.findIndex((it, i) => i > 0 && it.w === rWord0 && it._wrongRetry);
+  assert.equal(cloneIdx1, 3, 'First wrong clone must be spliced at idx+3');
+  assert.equal(rSt.items[cloneIdx1]._wrongOkCount, 0);
+
+  // Answer intervening items correctly until reaching cloneIdx1
+  while (rSt.idx < cloneIdx1) {
+    v.pickReadingMcq(rSt.mcqOptions.findIndex(o => o.correct), data);
+    v.advanceReadingVocab(data);
+  }
+  assert.equal(rSt.items[rSt.idx].w, rWord0);
+  assert.equal(rSt.items[rSt.idx]._wrongOkCount, 0);
+  // 1st correct pass (0/2 -> 1/2)
+  v.pickReadingMcq(rSt.mcqOptions.findIndex(o => o.correct), data);
+  assert.equal(rSt.history[rSt.idx].wrongNextOk, 1);
+  assert.equal(v.getMergedData().srs[v.srsKey('reading', rWord0)].level, 2, 'Reading 1/2 pass must keep SRS at L2');
+  const idxAfter1st = rSt.idx;
+  v.advanceReadingVocab(data);
+  const cloneIdx2 = rSt.items.findIndex((it, i) => i > idxAfter1st && it.w === rWord0 && it._wrongRetry);
+  assert.ok(cloneIdx2 > idxAfter1st, '1/2 pass must splice next retry clone ahead');
+  assert.equal(rSt.items[cloneIdx2]._wrongOkCount, 1);
+
+  // Advance to 1/2 clone and answer WRONG -> resets to 0/2!
+  while (rSt.idx < cloneIdx2) {
+    v.pickReadingMcq(rSt.mcqOptions.findIndex(o => o.correct), data);
+    v.advanceReadingVocab(data);
+  }
+  v.pickReadingMcq(rSt.mcqOptions.findIndex(o => !o.correct), data);
+  assert.equal(rSt.history[rSt.idx].wrongNextOk, 0, 'Wrong pick on 1/2 clone must reset progress to 0/2');
+  const idxAfterReset = rSt.idx;
+  v.advanceReadingVocab(data);
+  const cloneIdx3 = rSt.items.findIndex((it, i) => i > idxAfterReset && it.w === rWord0 && it._wrongRetry);
+  assert.ok(cloneIdx3 > idxAfterReset);
+  assert.equal(rSt.items[cloneIdx3]._wrongOkCount, 0, 'Reset clone must restart at _wrongOkCount=0');
+
+  // Now pass 2 consecutive times (0/2 -> 1/2 -> 2/2) until roundDone
+  while (!rSt.roundDone) {
+    v.pickReadingMcq(rSt.mcqOptions.findIndex(o => o.correct), data);
+    v.advanceReadingVocab(data);
+  }
+  assert.equal(rSt.roundTotal, origReadLen, 'roundTotal must equal original pack count without clone inflation');
+  assert.equal(rSt.history[rSt.items.length - 1].wrongNextOk, 2, 'Final clone must clear at 2/2 with no further requeue');
+
+  // 18d. Writing collocation 2x consecutive wrong-answer mastery state machine
+  const wSt = v.trainerState.writing;
+  wSt.source = 'pack';
+  wSt.packId = 'PK-W-01';
+  wSt.chunkSize = 0;
+  v.initWritingCollocations(data);
+  const origWriteLen = wSt.items.length;
+  const wWord0 = wSt.items[0].w;
+  v.submitWritingColloc(true, data); // give up / wrong
+  assert.equal(v.getTrainerRequeuePlan(wSt, 0)?.kind, 'wrong');
+  v.advanceWritingColloc();
+  assert.equal(wSt.history[0].lastOk, false, 'Writing history[0] must remain intact after splice');
+  const wClone1 = wSt.items.findIndex((it, i) => i > 0 && it.w === wWord0 && it._wrongRetry);
+  assert.equal(wClone1, 3, 'Writing wrong clone must splice at idx+3');
+  assert.equal(wSt.items[wClone1]._wrongOkCount, 0);
+  // Advance to wClone1, pass 1/2, fail -> reset 0/2, then pass 2x consecutively
+  while (wSt.idx < wClone1) {
+    v.setInputVal('write-cloze-input', wSt.items[wSt.idx].w);
+    v.submitWritingColloc(false, data);
+    v.advanceWritingColloc();
+  }
+  v.setInputVal('write-cloze-input', wWord0);
+  v.submitWritingColloc(false, data);
+  assert.equal(wSt.history[wSt.idx].wrongNextOk, 1);
+  assert.equal(v.getMergedData().srs[v.srsKey('writing', wWord0)].level, 2, 'Writing 1/2 pass must keep SRS at L2');
+  const wIdxAfter1 = wSt.idx;
+  v.advanceWritingColloc();
+  const wClone2 = wSt.items.findIndex((it, i) => i > wIdxAfter1 && it.w === wWord0 && it._wrongRetry);
+  assert.ok(wClone2 > wIdxAfter1 && wSt.items[wClone2]._wrongOkCount === 1);
+  while (wSt.idx < wClone2) {
+    v.setInputVal('write-cloze-input', wSt.items[wSt.idx].w);
+    v.submitWritingColloc(false, data);
+    v.advanceWritingColloc();
+  }
+  v.submitWritingColloc(true, data); // fail on 1/2 -> reset 0/2
+  assert.equal(wSt.history[wSt.idx].wrongNextOk, 0);
+  v.advanceWritingColloc();
+  while (!wSt.roundDone) {
+    v.setInputVal('write-cloze-input', wSt.items[wSt.idx].w);
+    v.submitWritingColloc(false, data);
+    v.advanceWritingColloc();
+  }
+  assert.equal(wSt.roundTotal, origWriteLen, 'Writing roundTotal must NOT be inflated by retry clones');
+
+  // 18e. Speaking phrase chip 2x consecutive wrong-retry & retention across drawSpeakingPhrases
+  const sSt = v.trainerState.speaking;
+  sSt.phraseSource = 'pack';
+  sSt.packId = 'PK-S-01';
+  v.drawSpeakingPhrases(data);
+  const sPh = sSt.activePhrases[0];
+  v.markSpeakingPhraseMissed(sPh, true);
+  const sKey = sPh.w.toLowerCase();
+  assert.equal(sSt.wrongRetryMap[sKey]?.okCount, 0);
+  assert.equal(v.getMergedData().srs[v.srsKey('speaking', sPh.w)].level, 1);
+  // 1st pass -> 1/2, retained across drawSpeakingPhrases
+  const spRes1 = v.markSpeakingPhraseUsed(sPh.w, sPh.m, true);
+  assert.equal(spRes1.status, 'progress');
+  assert.equal(spRes1.okCount, 1);
+  assert.equal(v.getMergedData().srs[v.srsKey('speaking', sPh.w)].level, 2);
+  v.drawSpeakingPhrases(data);
+  assert.equal(sSt.activePhrases[0].w, sPh.w, 'Pending 1/2 speaking phrase must be retained at front after drawSpeakingPhrases');
+  assert.equal(sSt.usedPhrases.has(sPh.w), false, 'Retained speaking phrase must be unchecked for 2nd pass');
+  // Miss again on 1/2 -> reset back to 0/2
+  v.markSpeakingPhraseMissed(sPh, true);
+  assert.equal(sSt.wrongRetryMap[sKey]?.okCount, 0, 'Re-marking missed on 1/2 must reset okCount to 0');
+  // Two consecutive passes -> cleared!
+  assert.equal(v.markSpeakingPhraseUsed(sPh.w, sPh.m, true).okCount, 1);
+  v.drawSpeakingPhrases(data);
+  const spRes2 = v.markSpeakingPhraseUsed(sPh.w, sPh.m, true);
+  assert.equal(spRes2.status, 'cleared');
+  assert.equal(sSt.wrongRetryMap[sKey], undefined, 'Speaking 2/2 pass must clear wrongRetryMap entry');
+  assert.equal(v.getMergedData().srs[v.srsKey('speaking', sPh.w)].level, 3);
+
+  console.log('  [PASS] V17: 4-module 2x consecutive wrong-retry, Listening blind default & F5 reload safe lobby');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

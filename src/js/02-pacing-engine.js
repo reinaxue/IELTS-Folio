@@ -11,6 +11,7 @@
     vocabScope: 'T1+T2',
     scopeOverrides: {},
     stageOverrides: {},
+    moduleStages: { listening: 'auto', reading: 'auto', writing: 'auto', speaking: 'auto' },
     aheadStrategy: 'rebalance',
     baselineTouched: {},
     studyDaysPerWeek: 6,
@@ -23,6 +24,7 @@
   const PACING_MOD_ORDER = ['listening', 'reading', 'writing', 'speaking'];
   const VALID_VOCAB_SCOPES_LIST = ['T1', 'T1+T2', 'T1-T3', 'ALL'];
   const VALID_AHEAD_STRATEGIES_LIST = ['rebalance', 'keep_pace'];
+  const VALID_CAPABILITY_STAGES_LIST = ['auto', 'foundation', 'consolidation', 'sprint'];
 
   const VOCAB_SCOPE_SEQUENCES = {
     T1: ['T1'],
@@ -394,6 +396,18 @@
     speaking: 0.85
   };
 
+  function normalizeModuleStages(rawMs) {
+    const out = { listening: 'auto', reading: 'auto', writing: 'auto', speaking: 'auto' };
+    if (!rawMs || typeof rawMs !== 'object') return out;
+    PACING_MOD_ORDER.forEach(m => {
+      const v = rawMs[m];
+      if (typeof v === 'string' && VALID_CAPABILITY_STAGES_LIST.includes(v)) {
+        out[m] = v;
+      }
+    });
+    return out;
+  }
+
   function normalizeStageOverrides(rawOv) {
     const out = {};
     if (!rawOv || typeof rawOv !== 'object') return out;
@@ -535,6 +549,7 @@
       vocabScope: VALID_VOCAB_SCOPES_LIST.includes(raw.vocabScope) ? raw.vocabScope : DEFAULT_STUDY_PLAN.vocabScope,
       scopeOverrides: normalizeScopeOverrides(raw.scopeOverrides),
       stageOverrides: normalizeStageOverrides(raw.stageOverrides),
+      moduleStages: normalizeModuleStages(raw.moduleStages),
       aheadStrategy: VALID_AHEAD_STRATEGIES_LIST.includes(raw.aheadStrategy) ? raw.aheadStrategy : DEFAULT_STUDY_PLAN.aheadStrategy,
       baselineTouched: normalizeBaselineTouched(raw.baselineTouched),
       studyDaysPerWeek: Math.min(7, Math.max(1, Math.round(Number(raw.studyDaysPerWeek) || DEFAULT_STUDY_PLAN.studyDaysPerWeek))),
@@ -588,6 +603,10 @@
       ? normalizeStageOverrides(planObj.stageOverrides)
       : normalizeStageOverrides(prevRaw.stageOverrides);
 
+    const nextModuleStages = planObj.moduleStages !== undefined
+      ? normalizeModuleStages({ ...(prevRaw.moduleStages || {}), ...(planObj.moduleStages || {}) })
+      : normalizeModuleStages(prevRaw.moduleStages);
+
     const scopeChanged = Boolean(planObj.vocabScope && prevRaw.vocabScope && planObj.vocabScope !== prevRaw.vocabScope);
     const nextScopeOverrides = planObj.scopeOverrides !== undefined
       ? normalizeScopeOverrides(planObj.scopeOverrides)
@@ -620,6 +639,7 @@
       examDate: nextExam,
       planStartDate: nextStart,
       stageOverrides: nextOverrides,
+      moduleStages: nextModuleStages,
       scopeOverrides: nextScopeOverrides,
       aheadStrategy: nextAheadStrategy,
       baselineTouched: nextBaseline,
@@ -2280,4 +2300,554 @@
 
   function computePacingMetrics(data, planOpt) {
     return computeAdaptivePacingSnapshot(data, planOpt);
+  }
+
+  // =========================================================================
+  // V16 Adaptive 3-Stage Capability Engine & Bidirectional Mock-Exam Loop
+  // =========================================================================
+  const CAPABILITY_STAGE_META = {
+    foundation: {
+      stage: 'foundation',
+      label: '基础积累 · 素材与分块打底',
+      shortLabel: '基础积累',
+      badge: '🌱 基础积累',
+      scaffoldLevel: 'full',
+      recommendedMode: 'practice',
+      actions: {
+        listening: '优先 T1 场景盲拼打底 + 单 Part 精练摸底定位',
+        reading: '优先 T1 高频同义词 + 单篇分屏精读定位',
+        writing: '优先积累 16 大话题搭配 + 带框架精练写作',
+        speaking: '优先 7.0–7.5 双立场跟读 + 8 大串题核心故事'
+      }
+    },
+    consolidation: {
+      stage: 'consolidation',
+      label: '巩固提速 · 单科限时强化',
+      shortLabel: '巩固提速',
+      badge: '⚡ 巩固提速',
+      scaffoldLevel: 'light',
+      recommendedMode: 'exam',
+      actions: {
+        listening: 'T2 扩展词汇 + 每周 1–2 次单科 30m 限时模考',
+        reading: '限时 60m 单科提速 + 错题同义替换回溯',
+        writing: '每周 1–2 篇限时实战 + 轻提示搭配自检',
+        speaking: '挖空脱稿演练 + 单科全套计时开口模考'
+      }
+    },
+    sprint: {
+      stage: 'sprint',
+      label: '考前冲刺 · 全真模考',
+      shortLabel: '考前冲刺',
+      badge: '🏁 考前冲刺',
+      scaffoldLevel: 'none',
+      recommendedMode: 'exam',
+      actions: {
+        listening: '1:1 严格 1x 限播全套模考 + 错词回炉清零',
+        reading: '60m 无查找全真套卷 + 考场配速稳分',
+        writing: '60m 盲写无模板全真机考 + AI 四维精批',
+        speaking: '无提示全真盲说模考 + 稳定流利度与节奏'
+      }
+    }
+  };
+
+  function getMockHistoryList(dataOpt) {
+    const d = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    if (d && Array.isArray(d.mockHistory)) return d.mockHistory;
+    if (d && d.meta && Array.isArray(d.meta.mockHistory)) return d.meta.mockHistory;
+    if (typeof localState !== 'undefined' && localState && Array.isArray(localState.mockHistory)) {
+      return localState.mockHistory;
+    }
+    return [];
+  }
+
+  function getLatestMockForMod(historyList, mod) {
+    let best = null;
+    let bestScoreKey = '';
+    (historyList || []).forEach((rec, idx) => {
+      if (!rec || typeof rec !== 'object') return;
+      if (mod && rec.module !== mod) return;
+      const key = `${String(rec.date || '')}|${String(rec.updatedAt || '')}|${String(idx).padStart(6, '0')}`;
+      if (!best || key >= bestScoreKey) {
+        best = rec;
+        bestScoreKey = key;
+      }
+    });
+    return best;
+  }
+
+  function computeModuleCapabilityStage(dataOpt, mod, planOpt) {
+    const d = dataOpt || (typeof getMergedData === 'function'
+      ? getMergedData()
+      : { packs: [], srs: {}, dailyLog: {}, notes: [], mockHistory: [] });
+    const m = PACING_MOD_ORDER.includes(mod) ? mod : 'listening';
+    const plan = planOpt ? normalizeStudyPlanObj(planOpt) : getStudyPlan(d);
+    const history = getMockHistoryList(d);
+    const modMocks = history.filter(r => r && (r.module === m || r.module === 'full'));
+    const modMockCount = modMocks.length;
+    const latestModBandRec = getLatestMockForMod(
+      history.filter(r => r && r.module === m && typeof r.band === 'number'),
+      m
+    );
+    const latestMockBand = latestModBandRec ? Number(latestModBandRec.band) : null;
+
+    const rawCur = plan.currentScores ? plan.currentScores[m] : null;
+    const currentScore = (rawCur !== null && rawCur !== undefined && rawCur !== '' && !isNaN(Number(rawCur)))
+      ? Number(rawCur)
+      : latestMockBand;
+    const targetScore = Number(plan.targets && plan.targets[m]) || 7.5;
+    const gap = currentScore !== null ? Math.round((targetScore - currentScore) * 10) / 10 : null;
+
+    const t1Stats = getTierItemStats(d, 'T1', m);
+    const t1TouchedPct = t1Stats.touchedPct;
+    const today = getTodayIso();
+    const daysLeft = plan.examDate ? daysBetweenIso(today, plan.examDate) : null;
+
+    const isProductive = m === 'writing' || m === 'speaking';
+    let autoStage = 'consolidation';
+    let autoReason = '';
+
+    const nearExamSprint = Boolean(daysLeft !== null && daysLeft >= 0 && daysLeft <= 14 && !(gap !== null && gap >= 2.0));
+    const readyByScoreAndT1 = Boolean(gap !== null && gap <= 0.5 && t1TouchedPct >= 60);
+    const readyByMocks = Boolean(modMockCount >= 3 && (gap === null || gap <= 0.5));
+
+    const largeGapFoundation = Boolean(gap !== null && gap >= 1.5);
+    const lowBaseFoundation = Boolean(t1TouchedPct < 30 && modMockCount === 0 && (gap === null || gap >= 1.0));
+    const productiveZeroFoundation = Boolean(isProductive && t1TouchedPct < 35 && modMockCount === 0 && (gap === null || gap >= 0.5));
+
+    if (nearExamSprint || readyByScoreAndT1 || readyByMocks) {
+      autoStage = 'sprint';
+      if (nearExamSprint) {
+        autoReason = `距考仅 ${daysLeft} 天，自动切入考前全真模考冲刺`;
+      } else if (readyByScoreAndT1) {
+        autoReason = `距目标分差 ≤0.5 且 T1 已覆盖 ${t1TouchedPct}%，进入全真冲刺稳分`;
+      } else {
+        autoReason = `已完成 ${modMockCount} 次真机实测且接近目标分，进入全真冲刺`;
+      }
+    } else if (largeGapFoundation || lowBaseFoundation || productiveZeroFoundation) {
+      autoStage = 'foundation';
+      if (largeGapFoundation) {
+        autoReason = `当前距目标分差 +${gap.toFixed(1)}，建议先夯实核心素材与分块训练`;
+      } else if (productiveZeroFoundation) {
+        autoReason = `输出科 T1 触达 ${t1TouchedPct}% 且暂无模考，优先积累话题搭配与跟读素材`;
+      } else {
+        autoReason = `T1 核心词触达 ${t1TouchedPct}% 且暂无真机模考，优先完成基础积累`;
+      }
+    } else {
+      autoStage = 'consolidation';
+      if (gap !== null && gap > 0) {
+        autoReason = `距目标分差 +${gap.toFixed(1)} · T1 覆盖 ${t1TouchedPct}%，适合单科限时强化提速`;
+      } else {
+        autoReason = `T1 覆盖 ${t1TouchedPct}% · 已测 ${modMockCount} 次，处于单科限时巩固期`;
+      }
+    }
+
+    const manualVal = plan.moduleStages && plan.moduleStages[m];
+    const isManual = manualVal === 'foundation' || manualVal === 'consolidation' || manualVal === 'sprint';
+    const finalStage = isManual ? manualVal : autoStage;
+    const meta = CAPABILITY_STAGE_META[finalStage] || CAPABILITY_STAGE_META.consolidation;
+    const autoMeta = CAPABILITY_STAGE_META[autoStage] || CAPABILITY_STAGE_META.consolidation;
+
+    return {
+      mod: m,
+      stage: finalStage,
+      autoStage,
+      autoShortLabel: autoMeta.shortLabel,
+      label: meta.label,
+      shortLabel: meta.shortLabel,
+      badge: meta.badge,
+      source: isManual ? 'manual' : 'auto',
+      scaffoldLevel: meta.scaffoldLevel,
+      reason: isManual ? `已手动锁定为「${meta.shortLabel}」（系统感知：${autoMeta.shortLabel}）` : autoReason,
+      recommendedMode: meta.recommendedMode,
+      recommendedAction: meta.actions[m] || meta.actions.listening,
+      gap,
+      currentScore,
+      targetScore,
+      t1TouchedPct,
+      modMockCount,
+      daysLeft
+    };
+  }
+
+  function computeAllCapabilityStages(dataOpt, planOpt) {
+    const d = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    const plan = planOpt || getStudyPlan(d);
+    const out = {};
+    PACING_MOD_ORDER.forEach(m => {
+      out[m] = computeModuleCapabilityStage(d, m, plan);
+    });
+    return out;
+  }
+
+  function setModuleCapabilityStage(mod, stageVal, opts) {
+    if (!PACING_MOD_ORDER.includes(mod)) return null;
+    const clean = VALID_CAPABILITY_STAGES_LIST.includes(stageVal) ? stageVal : 'auto';
+    const d = typeof getMergedData === 'function' ? getMergedData() : null;
+    const curPlan = getStudyPlan(d);
+    const nextMs = normalizeModuleStages({ ...(curPlan.moduleStages || {}), [mod]: clean });
+    saveStudyPlan({ ...curPlan, moduleStages: nextMs, _keepStartDate: true });
+    const freshData = typeof getMergedData === 'function' ? getMergedData() : d;
+    const updatedStage = computeModuleCapabilityStage(freshData, mod);
+    if (!(opts && opts.silent)) {
+      if (typeof renderAll === 'function') renderAll();
+      if (typeof showToast === 'function') {
+        const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' }[mod] || mod;
+        showToast(clean === 'auto'
+          ? `${modCn}已切回自动感知（当前：${updatedStage.shortLabel}）`
+          : `${modCn}能力阶段已切换为「${updatedStage.shortLabel}」`);
+      }
+    }
+    return updatedStage;
+  }
+
+  function computeMockScheduleSuggestion(snapshotOpt, dataOpt) {
+    const d = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : { packs: [], srs: {}, mockHistory: [] });
+    const snap = snapshotOpt || computeAdaptivePacingSnapshot(d);
+    const plan = snap.plan || getStudyPlan(d);
+    const stages = computeAllCapabilityStages(d, plan);
+    const history = getMockHistoryList(d);
+    const today = getTodayIso();
+
+    const lastBandsByMod = { listening: null, reading: null, writing: null, speaking: null };
+    const lastDatesByMod = { listening: null, reading: null, writing: null, speaking: null };
+    const daysSinceByMod = { listening: null, reading: null, writing: null, speaking: null };
+
+    PACING_MOD_ORDER.forEach(m => {
+      const latestModAny = getLatestMockForMod(history.filter(r => r && (r.module === m || r.module === 'full')));
+      const latestBandRec = getLatestMockForMod(history.filter(r => r && r.module === m && typeof r.band === 'number'), m);
+      if (latestBandRec) lastBandsByMod[m] = Number(latestBandRec.band);
+      if (latestModAny && latestModAny.date) {
+        lastDatesByMod[m] = latestModAny.date;
+        const diff = daysBetweenIso(latestModAny.date, today);
+        daysSinceByMod[m] = diff !== null ? Math.max(0, diff) : null;
+      }
+    });
+
+    const latestOverallRec = getLatestMockForMod(history);
+    const daysSinceLastMock = (latestOverallRec && latestOverallRec.date)
+      ? Math.max(0, daysBetweenIso(latestOverallRec.date, today) || 0)
+      : null;
+
+    const bandVals = PACING_MOD_ORDER.map(m => lastBandsByMod[m]).filter(v => typeof v === 'number');
+    const verifiedModCount = bandVals.length;
+    const overallMockBand = verifiedModCount === 4
+      ? calcIeltsOverall(lastBandsByMod)
+      : (verifiedModCount > 0 ? Math.floor(((bandVals.reduce((a, b) => a + b, 0) / verifiedModCount) * 2) + 0.5) / 2 : null);
+
+    // Determine dominant cadence across the 4 skills
+    const stageCounts = { foundation: 0, consolidation: 0, sprint: 0 };
+    PACING_MOD_ORDER.forEach(m => {
+      const s = stages[m] ? stages[m].stage : 'consolidation';
+      if (stageCounts[s] !== undefined) stageCounts[s]++;
+    });
+
+    // Pick priority targetMod: largest score gap first, then longest days since last mock (never mocked = highest)
+    const rankedMods = PACING_MOD_ORDER.slice().sort((a, b) => {
+      const ga = stages[a] && stages[a].gap !== null ? stages[a].gap : 0.25;
+      const gb = stages[b] && stages[b].gap !== null ? stages[b].gap : 0.25;
+      if (gb !== ga) return gb - ga;
+      const da = daysSinceByMod[a] === null ? 9999 : daysSinceByMod[a];
+      const db = daysSinceByMod[b] === null ? 9999 : daysSinceByMod[b];
+      if (db !== da) return db - da;
+      return PACING_MOD_ORDER.indexOf(a) - PACING_MOD_ORDER.indexOf(b);
+    });
+    const targetMod = rankedMods[0] || 'listening';
+    const targetStage = stages[targetMod] ? stages[targetMod].stage : 'consolidation';
+    const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+
+    let dominantStage = 'consolidation';
+    if (snap.phaseId === 'sprint' || stageCounts.sprint >= 2 || targetStage === 'sprint') {
+      dominantStage = 'sprint';
+    } else if (stageCounts.foundation === 4 || (stageCounts.consolidation === 0 && stageCounts.sprint === 0)) {
+      dominantStage = 'foundation';
+    } else {
+      dominantStage = 'consolidation';
+    }
+
+    let recommendedMode = 'exam';
+    let recommendedFormat = 'single';
+    let cadenceLabel = '每周 1–2 次单科限时模考';
+    let dueNow = false;
+    let urgency = 'low';
+    let headline = '';
+
+    if (dominantStage === 'sprint') {
+      recommendedMode = 'exam';
+      recommendedFormat = 'full';
+      cadenceLabel = '每周 2–3 套全真连考（L→R→W）或弱科严考';
+      dueNow = daysSinceLastMock === null || daysSinceLastMock >= 3;
+      urgency = (daysSinceLastMock === null || daysSinceLastMock >= 5) ? 'high' : (dueNow ? 'medium' : 'low');
+      headline = dueNow
+        ? `🏁 冲刺期真机穿插：建议今日完成 1 套全真机考（优先 ${modCn[targetMod]} / L→R→W 全科连考）`
+        : `✓ 冲刺节奏良好（${daysSinceLastMock === 0 ? '今日' : `${daysSinceLastMock} 天前`}已真机实测），今日专注错词回炉与弱项精析`;
+    } else if (dominantStage === 'foundation') {
+      recommendedMode = 'practice';
+      recommendedFormat = 'diagnostic';
+      cadenceLabel = '每 10–14 天 1 次单 Part 精练摸底';
+      dueNow = daysSinceLastMock === null || daysSinceLastMock >= 10;
+      urgency = dueNow ? 'medium' : 'low';
+      headline = dueNow
+        ? `🌱 基础期轻摸底：建议用「精练复盘模式」测 1 组${modCn[targetMod]}真卷，精准校准基线分`
+        : `✓ 基础期已校准基线（${daysSinceLastMock === 0 ? '今日' : `${daysSinceLastMock} 天前`}已测），继续按 T1 核心词与素材稳步打底`;
+    } else {
+      recommendedMode = 'exam';
+      recommendedFormat = 'single';
+      cadenceLabel = '每周 1–2 次单科限时模考';
+      dueNow = daysSinceLastMock === null || daysSinceLastMock >= 5;
+      urgency = (daysSinceLastMock === null || daysSinceLastMock >= 7) ? 'high' : (dueNow ? 'medium' : 'low');
+      const gapHint = (stages[targetMod] && stages[targetMod].gap !== null && stages[targetMod].gap > 0)
+        ? `（当前分差 +${stages[targetMod].gap.toFixed(1)}）`
+        : '';
+      headline = dueNow
+        ? `⚡ 巩固期单科限时模考：建议穿插 1 场「${modCn[targetMod]}」全真机考${gapHint}检验提速效果`
+        : `✓ 本周已完成真机实测（${daysSinceLastMock === 0 ? '今日' : `${daysSinceLastMock} 天前`}），继续日常强化，下场优先测「${modCn[targetMod]}」`;
+    }
+
+    return {
+      dueNow,
+      urgency,
+      headline,
+      targetMod,
+      dominantStage,
+      recommendedMode,
+      recommendedFormat,
+      cadenceLabel,
+      daysSinceLastMock,
+      daysSinceByMod,
+      lastDatesByMod,
+      lastBandsByMod,
+      overallMockBand,
+      verifiedModCount,
+      stages
+    };
+  }
+
+  function applyMockScoreToStudyPlan(attemptRecord, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const rec = typeof normalizeMockAttemptRecord === 'function'
+      ? normalizeMockAttemptRecord({ ...(attemptRecord || {}), updatedAt: getNowIso() })
+      : null;
+    if (!rec) return { saved: false, updatedPlan: null, newStage: null, newSnapshot: null };
+
+    if (!Array.isArray(localState.mockHistory)) localState.mockHistory = [];
+    const existIdx = localState.mockHistory.findIndex(x => x && x.id === rec.id);
+    if (existIdx >= 0) localState.mockHistory[existIdx] = rec;
+    else localState.mockHistory.push(rec);
+    if (localState.mockHistory.length > 120) {
+      localState.mockHistory = localState.mockHistory.slice(-120);
+    }
+    if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+
+    // Update dailyLog[today] (both examDone and examsCompleted + minutes)
+    const today = getTodayIso();
+    const minutesDelta = Math.max(1, Math.round((Number(rec.durationSec) || 600) / 60));
+    const singleMod = PACING_MOD_ORDER.includes(rec.module) ? rec.module : null;
+    if (typeof recordTodayActivity === 'function') {
+      recordTodayActivity(true, singleMod, minutesDelta, { examDone: true, examCompleted: true });
+    }
+    if (localState.dailyLog && localState.dailyLog[today]) {
+      const cnt = Math.max(1, Number(localState.dailyLog[today].examDone) || 0);
+      localState.dailyLog[today].examDone = cnt;
+      localState.dailyLog[today].examsCompleted = cnt;
+    }
+
+    // Optional bidirectional score sync -> studyPlan.currentScores & immediate pacing rebalance
+    const shouldSync = o.syncScores !== false && typeof rec.band === 'number' && !isNaN(rec.band) && singleMod;
+    if (shouldSync) {
+      const curPlan = getStudyPlan(typeof getMergedData === 'function' ? getMergedData() : null);
+      const nextScores = { ...(curPlan.currentScores || {}), [singleMod]: rec.band };
+      saveStudyPlan({ ...curPlan, currentScores: nextScores, _keepStartDate: true });
+    } else if (typeof markDirty === 'function') {
+      markDirty();
+    }
+
+    const freshData = typeof getMergedData === 'function' ? getMergedData() : null;
+    const updatedPlan = getStudyPlan(freshData);
+    const newSnapshot = computeAdaptivePacingSnapshot(freshData);
+    const newStage = singleMod ? computeModuleCapabilityStage(freshData, singleMod, updatedPlan) : null;
+
+    if (!o.silent && typeof renderAll === 'function' && (typeof currentModule === 'undefined' || currentModule !== 'mock')) {
+      renderAll();
+    }
+
+    return {
+      saved: true,
+      record: rec,
+      updatedPlan,
+      newStage,
+      newSnapshot
+    };
+  }
+
+  function addMissedWordsToSrs(mod, words) {
+    const m = PACING_MOD_ORDER.includes(mod) ? mod : 'listening';
+    if (!Array.isArray(words) || !words.length) return 0;
+    const merged = typeof getMergedData === 'function' ? getMergedData() : { srs: {} };
+    if (localState.srs === null || typeof localState.srs !== 'object') localState.srs = {};
+    const today = getTodayIso();
+    const nowIso = getNowIso();
+    const seen = new Set();
+    let added = 0;
+
+    words.forEach(rawW => {
+      const w = String(rawW || '').trim();
+      if (!w) return;
+      const low = w.toLowerCase();
+      if (seen.has(low)) return;
+      seen.add(low);
+      const key = srsKey(m, w);
+      const prev = (merged.srs && merged.srs[key]) || {};
+      const rec = {
+        ...prev,
+        level: 1,
+        due: today,
+        streak: 0,
+        wrong: (Number(prev.wrong) || 0) + 1,
+        mod: m,
+        w: prev.w || w,
+        updated: today,
+        updatedAt: nowIso
+      };
+      if (typeof getWordMeaning === 'function' && !rec.m) {
+        const hitM = getWordMeaning(m, rec.w, prev);
+        if (hitM && (typeof packMeaningIndex === 'undefined' || !packMeaningIndex.has(key))) {
+          rec.m = hitM;
+        }
+      }
+      localState.srs[key] = rec;
+      added++;
+    });
+
+    if (added > 0) {
+      if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+      if (typeof markDirty === 'function') markDirty();
+    }
+    return added;
+  }
+
+  const WRITING_TOPIC_SYNONYMS = {
+    education: ['教育', '学校', '大学', '学生', 'study', 'school', 'university', 'learn', 'academic'],
+    technology: ['科技', '技术', '人工智能', '网络', 'tech', 'ai', 'digital', 'internet', 'automation', 'computer'],
+    media: ['媒体', '新闻', '广告', '社交', 'news', 'advertising', 'social', 'press', 'broadcast'],
+    government: ['政府', '政策', '公共', '税收', 'policy', 'public', 'state', 'tax', 'funding', 'welfare'],
+    development: ['发展', '城市', '经济', '基础', 'urban', 'city', 'economy', 'economic', 'growth', 'infrastructure'],
+    culture: ['文化', '传统', '遗产', '语言', '艺术', 'tradition', 'heritage', 'art', 'language', 'history'],
+    environment: ['环保', '环境', '气候', '能源', '生态', 'climate', 'pollution', 'energy', 'carbon', 'green', 'eco'],
+    crime: ['犯罪', '法律', '治安', '惩罚', 'law', 'prison', 'justice', 'legal', 'police', 'offence'],
+    globalisation: ['全球化', '国际', '跨国', 'globalization', 'global', 'international', 'trade'],
+    globalization: ['全球化', '国际', '跨国', 'globalisation', 'global', 'international', 'trade'],
+    tourism: ['旅游', '旅行', '游客', 'travel', 'tourist', 'destination', 'hospitality'],
+    animal: ['动物', '野生', '保护', 'wildlife', 'species', 'zoo', 'conservation', 'pet'],
+    family: ['家庭', '儿童', '父母', '育儿', 'child', 'children', 'parent', 'marriage', 'youth'],
+    ageing: ['老龄', '老年', '养老', 'aging', 'elderly', 'senior', 'retirement'],
+    aging: ['老龄', '老年', '养老', 'ageing', 'elderly', 'senior', 'retirement'],
+    employment: ['就业', '工作', '职场', '薪资', 'work', 'job', 'career', 'salary', 'remote', 'labour'],
+    food: ['食品', '饮食', '健康', '营养', 'diet', 'health', 'obesity', 'nutrition', 'agriculture'],
+    gender: ['性别', '平等', '女性', 'equality', 'women', 'men', 'diversity'],
+    transport: ['交通', '出行', '拥堵', 'traffic', 'commute', 'vehicle', 'public transport'],
+    chart: ['图表', '趋势', '数据', '增减', '比例', 'trend', 'proportion', 'figure', 'graph', 'table', 'map', 'process']
+  };
+
+  function getWritingTopicHints(topicTags) {
+    const merged = typeof getMergedData === 'function' ? getMergedData() : { packs: [] };
+    const rawTags = Array.isArray(topicTags)
+      ? topicTags
+      : (typeof topicTags === 'string' ? topicTags.split(/[,，\s]+/) : []);
+    const expandedTokens = [];
+    rawTags.forEach(t => {
+      const s = String(t || '').trim().toLowerCase();
+      if (!s) return;
+      expandedTokens.push(s);
+      if (WRITING_TOPIC_SYNONYMS[s]) {
+        WRITING_TOPIC_SYNONYMS[s].forEach(syn => expandedTokens.push(syn));
+      }
+    });
+    const uniqueTokens = Array.from(new Set(expandedTokens));
+
+    const writingPacks = (merged.packs || []).filter(p => p && p.module === 'writing' && Array.isArray(p.items) && p.items.length > 0);
+    const parsePackNum = id => {
+      const m = String(id || '').match(/PK-W-(\d+)/i);
+      return m ? Number(m[1]) : 0;
+    };
+
+    const scoredPacks = writingPacks.map(pk => {
+      const num = parsePackNum(pk.id);
+      const headerTxt = `${pk.title || ''} ${pk.subtitle || ''} ${pk.part || ''}`.toLowerCase();
+      let matchScore = 0;
+      uniqueTokens.forEach(tok => {
+        if (headerTxt.includes(tok)) matchScore += 10;
+      });
+      const tierBonus = pk.tier === 'T2' ? 3 : (pk.tier === 'T1' ? 2 : 1);
+      const topicPackBonus = num >= 60 ? 4 : 0;
+      return { pk, matchScore, sortScore: matchScore * 10 + topicPackBonus + tierBonus };
+    }).sort((a, b) => b.sortScore - a.sortScore);
+
+    const out = [];
+    const seenW = new Set();
+    const pushItem = it => {
+      if (!it || !it.w || out.length >= 16) return;
+      const key = String(it.w).trim().toLowerCase();
+      if (!key || seenW.has(key)) return;
+      seenW.add(key);
+      out.push({ w: String(it.w).trim(), m: String(it.m || '').trim(), tip: String(it.tip || '').trim() });
+    };
+
+    // Pass 1: items from topic-matched writing packs (preferring PK-W-60+ & T2/T1)
+    scoredPacks.filter(x => x.matchScore > 0).forEach(x => {
+      for (let i = 0; i < x.pk.items.length && out.length < 16; i++) {
+        pushItem(x.pk.items[i]);
+      }
+    });
+
+    // Pass 2: individual item matches across remaining writing packs
+    if (out.length < 16 && uniqueTokens.length) {
+      for (let pi = 0; pi < scoredPacks.length && out.length < 16; pi++) {
+        const items = scoredPacks[pi].pk.items;
+        for (let i = 0; i < items.length && out.length < 16; i++) {
+          const it = items[i];
+          const hay = `${it.w || ''} ${it.m || ''} ${it.tip || ''}`.toLowerCase();
+          if (uniqueTokens.some(tok => hay.includes(tok))) pushItem(it);
+        }
+      }
+    }
+
+    // Pass 3: fill up to 16 with universal high-frequency T1/T2 writing collocations
+    if (out.length < 16) {
+      const universalPacks = scoredPacks.filter(x => x.pk.tier === 'T1' || x.pk.tier === 'T2');
+      for (let pi = 0; pi < universalPacks.length && out.length < 16; pi++) {
+        const items = universalPacks[pi].pk.items;
+        for (let i = 0; i < items.length && out.length < 16; i++) {
+          pushItem(items[i]);
+        }
+      }
+    }
+
+    // Pass 4: starter collocations fallback when notebook has 0 writing packs
+    if (out.length < 8 && typeof WRITING_STARTER_COLLOCATIONS !== 'undefined' && Array.isArray(WRITING_STARTER_COLLOCATIONS)) {
+      WRITING_STARTER_COLLOCATIONS.forEach(pushItem);
+    }
+
+    return out.slice(0, 16);
+  }
+
+  // Expose Public Window Bridge for 10-cdielts-exam.js
+  if (typeof window !== 'undefined') {
+    window.__IELTS_STAGE_API__ = {
+      getModuleStage: (mod, dataOpt) => computeModuleCapabilityStage(dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null), mod),
+      getAllStages: (dataOpt) => computeAllCapabilityStages(dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null)),
+      setModuleStage: (mod, stageVal, opts) => setModuleCapabilityStage(mod, stageVal, opts),
+      getMockHistory: (dataOpt) => getMockHistoryList(dataOpt),
+      getMockSuggestion: (snapshotOpt, dataOpt) => computeMockScheduleSuggestion(snapshotOpt, dataOpt),
+      applyMockScoreToStudyPlan: (attemptRecord, opts) => applyMockScoreToStudyPlan(attemptRecord, opts),
+      addMissedWordsToSrs: (mod, words) => addMissedWordsToSrs(mod, words),
+      getWritingTopicHints: (topicTags) => getWritingTopicHints(topicTags),
+      openExamHall: (opts) => {
+        if (typeof openCdIeltsExamHall === 'function') {
+          openCdIeltsExamHall(opts);
+        } else if (typeof navigateTo === 'function') {
+          window._pendingMockHallOpts = (opts && typeof opts === 'object') ? { ...opts } : null;
+          navigateTo('mock', 'notes');
+        }
+      }
+    };
   }

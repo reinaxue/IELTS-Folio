@@ -18,6 +18,10 @@
     audioFallbackId: null
   };
 
+  const byId = id => document.getElementById(id);
+  const onClickId = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
+  const srsBtnsHtml = (attr, act, l1, l2, l3) => `<div class="srs-group srs-group-crisp"><button type="button" class="srs-btn srs-1 ${act === 1 ? 'active' : ''}" ${attr}="1">${l1}</button><button type="button" class="srs-btn srs-2 ${act === 2 ? 'active' : ''}" ${attr}="2">${l2}</button><button type="button" class="srs-btn srs-3 ${act === 3 ? 'active' : ''}" ${attr}="3">${l3}</button></div>`;
+  const renderRetryBadgeHtml = (cur, verb) => cur._wrongRetry ? `<span class="kind-pill is-wrong-retry${(Number(cur._wrongOkCount) || 0) > 0 ? ' is-wrong-progress' : ''}">🔁 错词攻坚 · 需${verb} ${Math.max(1, (Number(cur._wrongTarget) || 2) - (Number(cur._wrongOkCount) || 0))} 次（${Number(cur._wrongOkCount) || 0}/${Number(cur._wrongTarget) || 2}）</span>` : (cur._fuzzyRetry ? `<span class="kind-pill is-fuzzy-retry">🔁 模糊词队尾复测${cur._fuzzyRetryNum > 1 ? ` · 第 ${cur._fuzzyRetryNum} 次` : ''}</span>` : '');
   const getCpPartId = cp => (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
   const findCurPack = (st, packs) => (st.source === 'pack' && st.packId) ? packs.find(p => p.id === st.packId) : null;
   const clearDtFallback = () => { if (drillTimer.audioFallbackId) { clearTimeout(drillTimer.audioFallbackId); drillTimer.audioFallbackId = null; } };
@@ -26,6 +30,35 @@
   const cancelTts = () => { try { if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {} };
   const packOptsHtml = (packs, selId, cpId) => packs.map(p => `<option value="${escapeHtml(p.id)}" ${selId === p.id ? 'selected' : ''}>${p.id === cpId ? '📍 ' : ''}${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('');
   const hasWrongItem = (st, cur) => st.roundWrongItems.some(it => String(it.w || '').toLowerCase() === String(cur.w || '').toLowerCase());
+  const pushWrongItem = (st, cur) => { if (!Array.isArray(st.roundWrongItems)) st.roundWrongItems = []; if (!hasWrongItem(st, cur)) st.roundWrongItems.push(cleanRetryItem(cur)); };
+  const consumePendingLobby = (st, opts) => { const wp = Boolean(st._pendingLobby); const keep = Boolean(wp || (opts && opts.preservePreview && st.previewOpen)); const isL = wp ? true : Boolean(st._isReadyLobby); st._pendingLobby = false; return { keep, isL }; };
+  const applyInitLobby = (st, lob) => { st.previewOpen = lob.keep; st._isReadyLobby = lob.keep ? lob.isL : false; if (lob.keep) { st.exitConfirmOpen = false; stopDrillTimer(); } };
+  const calcWrongOutcome = (cur, isOk, timedOut) => {
+    const isWr = Boolean(cur._wrongRetry), curOk = Number(cur._wrongOkCount) || 0, target = Number(cur._wrongTarget) || 2;
+    if (isWr) {
+      if (isOk) { const nextOk = curOk + 1; return { isWr, curOk, target, wrongNextOk: nextOk, autoLv: nextOk < target ? 2 : (timedOut ? 2 : 3) }; }
+      return { isWr, curOk, target, wrongNextOk: 0, autoLv: 1 };
+    }
+    return { isWr, curOk, target, wrongNextOk: isOk ? undefined : 0, autoLv: isOk ? (timedOut ? 2 : 3) : 1 };
+  };
+  const calcWrongManual = (cur, lv) => {
+    const isWr = Boolean(cur._wrongRetry), curOk = Number(cur._wrongOkCount) || 0, target = Number(cur._wrongTarget) || 2;
+    if (isWr) {
+      if (lv === 3) { const nextOk = curOk + 1; return { isWr, curOk, target, wrongNextOk: nextOk, effLv: nextOk < target ? 2 : 3 }; }
+      return { isWr, curOk, target, wrongNextOk: lv === 2 ? curOk : 0, effLv: lv };
+    }
+    return { isWr, curOk, target, wrongNextOk: lv === 1 ? 0 : undefined, effLv: lv };
+  };
+  const bindTrainerSourceSelects = (mod, data, srcId, pkId, initFn) => {
+    const st = trainerState[mod], srcSel = byId(srcId), pkSel = byId(pkId);
+    const updLock = isSrc => {
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+      const cpId = getCpPartId(cp);
+      st.manualSourceLock = isSrc ? !(st.source === 'pack' && cpId && st.packId === cpId) : Boolean(cpId && st.packId !== cpId);
+    };
+    if (srcSel) srcSel.addEventListener('change', () => { const p = Boolean(st.previewOpen); st.source = srcSel.value; updLock(true); initFn(data, { preservePreview: p }); renderAll(); });
+    if (pkSel) pkSel.addEventListener('change', () => { const p = Boolean(st.previewOpen); st.packId = pkSel.value; updLock(false); initFn(data, { preservePreview: p }); renderAll(); });
+  };
   const scopeDoneHtml = (sc, lbl, cls) => sc ? (cls ? `<div class="${cls}">` : `<p style="font-size:12.5px;color:var(--accent-deep);font-weight:600;">`) + `🎯 当前计划范围（${escapeHtml(sc)}）内${lbl}词包已全部完成！如需进阶更高分级，可在学习计划扩展范围或上方下拉切换。${cls ? '</div>' : '</p>'}` : '';
 
   function isAnyModalOpen() {
@@ -212,9 +245,9 @@
   }
 
   function updateDrillTimerDom() {
-    const fill = document.getElementById('drill-timer-bar-fill');
-    const pill = document.getElementById('drill-timer-pill');
-    const playBtn = document.getElementById('btn-listen-play');
+    const fill = byId('drill-timer-bar-fill');
+    const pill = byId('drill-timer-pill');
+    const playBtn = byId('btn-listen-play');
     if (playBtn) {
       const needsAudio = Boolean(drillTimer.mod === 'listening' && drillTimer.audioBlocked);
       playBtn.classList.toggle('is-needs-audio', needsAudio);
@@ -391,7 +424,7 @@
       return `<span class="dt-speed-badge is-over">⏱ ${escapeHtml(msg)}</span>`;
     }
     const isFast = isOk && timing.elapsedSec <= timing.budgetSec * 0.55;
-    return `<span class="dt-speed-badge ${isFast ? 'is-fast' : 'is-ok'}">${isFast ? '⚡' : '✓'} ${isFast ? `${tStr} 秒答` : `用时 ${tStr}`}</span>`;
+    return `<span class="dt-speed-badge ${isFast ? 'is-fast' : (isOk ? 'is-ok' : '')}">${isFast ? '⚡' : (isOk ? '✓' : '⏱')} ${isFast ? `${tStr} 秒答` : `用时 ${tStr}`}</span>`;
   }
 
   function renderRoundSpeedSummaryHtml(st) {
@@ -772,7 +805,7 @@
     if (!targetPack) return false;
     const st = trainerState[mod];
     if (!st) return false;
-    const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
+    const freshData = getMergedData();
     st.source = 'pack';
     st.packId = targetPack.id;
     const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(freshData, mod) : null;
@@ -789,7 +822,14 @@
     if (mod === 'listening') initListeningQueue(freshData);
     else if (mod === 'reading') initReadingVocab(freshData);
     else if (mod === 'writing') initWritingCollocations(freshData);
-    st.previewOpen = false;
+    if (typeof shouldOpenReadyLobby === 'function' && shouldOpenReadyLobby()) {
+      openTrainerReadyLobby(mod);
+      st._pendingLobby = false;
+    } else {
+      st.previewOpen = false;
+      st._isReadyLobby = false;
+      st._pendingLobby = false;
+    }
     renderAll();
     showToast(`已切入下一组：${targetPack.tier} · ${targetPack.part}（可先预习本组词表或直接开始）`);
     return true;
@@ -828,17 +868,20 @@
     }
   }
 
-  function openTrainerReadyLobby(mod) {
+  function openTrainerReadyLobby(mod, opts) {
     const st = trainerState && trainerState[mod];
     if (!st) return false;
+    const force = Boolean(opts && opts.force);
     st.exitConfirmOpen = false;
-    if (!shouldOpenReadyLobby()) {
+    if (!force && !shouldOpenReadyLobby()) {
       st._isReadyLobby = false;
+      st._pendingLobby = false;
       return false;
     }
     st.previewOpen = true;
     st._isReadyLobby = true;
-    if (typeof stopDrillTimer === 'function') stopDrillTimer();
+    st._pendingLobby = true;
+    stopDrillTimer();
     return true;
   }
 
@@ -898,7 +941,7 @@
   function performTrainerExit(mod) {
     const st = trainerState && trainerState[mod];
     const answered = getTrainerSessionAnsweredCount(mod);
-    if (typeof stopDrillTimer === 'function') stopDrillTimer();
+    stopDrillTimer();
     cancelTts();
     if (mod === 'speaking' && typeof cleanupSpeakingResources === 'function') {
       cleanupSpeakingResources();
@@ -906,6 +949,7 @@
     if (st) {
       st.exitConfirmOpen = false;
       st._isReadyLobby = false;
+      st._pendingLobby = false;
       st.previewOpen = false;
       if (mod === 'listening') st._autoPlayedFor = '';
     }
@@ -1029,8 +1073,6 @@
   }
 
   function bindTrainerGroupPreview(container, mod, st, focusInputId) {
-    const openBtn = document.getElementById('btn-tp-open');
-    const preOpenBtn = document.getElementById('btn-tp-open-prestart');
     const togglePreview = () => {
       if (mod === 'speaking' && st.isRecording) { showToast('录音中，请先停止'); return; }
       st.previewOpen = !st.previewOpen;
@@ -1042,34 +1084,22 @@
       const shouldResumeSp = !st.previewOpen && mod === 'speaking' && Boolean(st._wasTimerRunningBeforeExit);
       if (!st.previewOpen) {
         st._isReadyLobby = false;
+        st._pendingLobby = false;
         if (mod === 'speaking') st._wasTimerRunningBeforeExit = false;
       }
       st.exitConfirmOpen = false;
       renderAll();
       if (shouldResumeSp) startSpeakingTrainerTimer(st);
       if (!st.previewOpen && focusInputId) {
-        const inpEl = document.getElementById(focusInputId);
+        const inpEl = byId(focusInputId);
         if (inpEl) setTimeout(() => { try { inpEl.focus(); } catch (e) {} }, 20);
       }
     };
-    if (openBtn) openBtn.addEventListener('click', togglePreview);
-    if (preOpenBtn) preOpenBtn.addEventListener('click', () => {
-      st.previewOpen = true;
-      st._isReadyLobby = false;
-      st.exitConfirmOpen = false;
-      renderAll();
-    });
+    onClickId('btn-tp-open', togglePreview);
+    onClickId('btn-tp-open-prestart', () => { st.previewOpen = true; st._isReadyLobby = false; st.exitConfirmOpen = false; renderAll(); });
     const tpGrid = container.querySelector('.tp-grid');
-    if (tpGrid && st._previewScrollTop > 0) {
-      tpGrid.scrollTop = st._previewScrollTop;
-    }
-    const toggleCnBtn = document.getElementById('btn-tp-toggle-cn');
-    if (toggleCnBtn) toggleCnBtn.addEventListener('click', () => {
-      st._previewScrollTop = tpGrid ? tpGrid.scrollTop : 0;
-      st.previewHideCn = !st.previewHideCn;
-      st._previewPeek = new Set();
-      renderAll();
-    });
+    if (tpGrid && st._previewScrollTop > 0) tpGrid.scrollTop = st._previewScrollTop;
+    onClickId('btn-tp-toggle-cn', () => { st._previewScrollTop = tpGrid ? tpGrid.scrollTop : 0; st.previewHideCn = !st.previewHideCn; st._previewPeek = new Set(); renderAll(); });
     if (tpGrid) tpGrid.addEventListener('click', e => {
       const el = e.target && e.target.closest && e.target.closest('[data-tp-peek]');
       if (el) {
@@ -1115,32 +1145,23 @@
       const shouldResumeSp = mod === 'speaking' && Boolean(st._wasTimerRunningBeforeExit);
       st.previewOpen = false;
       st._isReadyLobby = false;
+      st._pendingLobby = false;
       st.exitConfirmOpen = false;
       st._previewScrollTop = 0;
       if (mod === 'speaking') st._wasTimerRunningBeforeExit = false;
       renderAll();
       if (shouldResumeSp) startSpeakingTrainerTimer(st);
       if (focusInputId) {
-        const inpEl = document.getElementById(focusInputId);
+        const inpEl = byId(focusInputId);
         if (inpEl) setTimeout(() => { try { inpEl.focus(); } catch (e) {} }, 20);
       }
     };
-    const exitHandler = () => {
-      if (st._isReadyLobby) {
-        performTrainerExit(mod);
-      } else {
-        startHandler();
-      }
-    };
-    const startTop = document.getElementById('btn-tp-start');
-    const startFoot = document.getElementById('btn-tp-start-foot');
-    if (startTop) startTop.addEventListener('click', startHandler);
-    if (startFoot) startFoot.addEventListener('click', startHandler);
-    const exitTop = document.getElementById('btn-tp-exit');
-    const exitFoot = document.getElementById('btn-tp-exit-foot');
-    if (exitTop) exitTop.addEventListener('click', exitHandler);
-    if (exitFoot) exitFoot.addEventListener('click', exitHandler);
-    const prefChk = document.getElementById('chk-tp-lobby-pref');
+    const exitHandler = () => (st._isReadyLobby ? performTrainerExit(mod) : startHandler());
+    onClickId('btn-tp-start', startHandler);
+    onClickId('btn-tp-start-foot', startHandler);
+    onClickId('btn-tp-exit', exitHandler);
+    onClickId('btn-tp-exit-foot', exitHandler);
+    const prefChk = byId('chk-tp-lobby-pref');
     if (prefChk) {
       prefChk.addEventListener('change', () => {
         if (typeof saveUiMemory === 'function') {
@@ -1356,8 +1377,9 @@
     return items;
   }
 
-  function initListeningQueue(data) {
+  function initListeningQueue(data, opts) {
     const st = trainerState.listening;
+    const lob = consumePendingLobby(st, opts);
     const modPacks = data.packs.filter(p => p.module === 'listening');
     if (st.source === 'pack' && (!st.packId || !modPacks.some(p => p.id === st.packId))) {
       st.packId = modPacks.length ? modPacks[0].id : null;
@@ -1431,7 +1453,7 @@
     st.sessionTotal = 0;
     st.history = [];
     st.reviewPos = -1;
-    st.previewOpen = false;
+    applyInitLobby(st, lob);
     st._resumeNoticeDismissed = false;
     st._checkedAt = 0;
     st._playNonce = (st._playNonce || 0) + 1;
@@ -1495,6 +1517,7 @@
     const cp = ensureTrainerAutoAligned(data, 'listening');
     const cpPartId = getCpPartId(cp);
     if (!st.queue.length && st.sessionTotal === 0) initListeningQueue(data);
+    st._pendingLobby = false;
     if (!Array.isArray(st.history)) st.history = [];
     if (typeof st.reviewPos !== 'number') st.reviewPos = -1;
     if (st.reviewPos >= st.history.length) st.reviewPos = st.history.length ? st.history.length - 1 : -1;
@@ -1581,11 +1604,7 @@
             ${revEntry.lastVariantNote ? `<div style="font-size:12px;color:var(--accent-deep);">💡 ${escapeHtml(revEntry.lastVariantNote)}</div>` : ''}
             ${rItem.tip ? `<div style="font-size:12.5px;color:var(--ink-muted);">📌 记忆要点：${formatRich(rItem.tip)}</div>` : ''}
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px dashed var(--line);">
-              <div class="srs-group srs-group-crisp">
-                <button type="button" class="srs-btn srs-1 ${rActiveSrs === 1 ? 'active' : ''}" data-train-srs="1">1 生疏 (0天)</button>
-                <button type="button" class="srs-btn srs-2 ${rActiveSrs === 2 ? 'active' : ''}" data-train-srs="2">2 模糊 (2天)</button>
-                <button type="button" class="srs-btn srs-3 ${rActiveSrs === 3 ? 'active' : ''}" data-train-srs="3">3 牢记 (进阶)</button>
-              </div>
+              ${srsBtnsHtml('data-train-srs', rActiveSrs, '1 生疏 (0天)', '2 模糊 (2天)', '3 牢记 (进阶)')}
               <div class="trainer-nav-inline">
                 ${hasNextHist
                   ? `<button type="button" class="btn btn-primary btn-sm" id="btn-listen-review-next">下一条历史 (Enter) →</button>`
@@ -1656,11 +1675,7 @@
             ${st.lastVariantNote ? `<div style="font-size:12px;color:var(--accent-deep);">💡 ${escapeHtml(st.lastVariantNote)}</div>` : ''}
             ${cur.tip ? `<div style="font-size:12.5px;color:var(--ink-muted);">📌 记忆要点：${formatRich(cur.tip)}</div>` : ''}
             <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px dashed var(--line);">
-              <div class="srs-group srs-group-crisp">
-                <button type="button" class="srs-btn srs-1 ${lActiveSrs === 1 ? 'active' : ''}" data-train-srs="1">1 生疏 (0天)</button>
-                <button type="button" class="srs-btn srs-2 ${lActiveSrs === 2 ? 'active' : ''}" data-train-srs="2">2 模糊 (2天)</button>
-                <button type="button" class="srs-btn srs-3 ${lActiveSrs === 3 ? 'active' : ''}" data-train-srs="3">3 牢记 (进阶)</button>
-              </div>
+              ${srsBtnsHtml('data-train-srs', lActiveSrs, '1 生疏 (0天)', '2 模糊 (2天)', '3 牢记 (进阶)')}
               <div class="trainer-nav-inline">
                 ${st.history.length ? `<button type="button" class="btn btn-sm" id="btn-listen-prev-foot">← 上一词</button>` : ''}
                 <button type="button" class="btn btn-primary btn-sm" id="btn-listen-next">下一词 (Enter) →</button>
@@ -1757,7 +1772,7 @@
     }
     renderAll();
     if (st.reviewPos === -1 && !st.checked) {
-      const inp = document.getElementById('listen-spell-input');
+      const inp = byId('listen-spell-input');
       if (inp) inp.focus();
     }
   }
@@ -1767,7 +1782,7 @@
     st.reviewPos = -1;
     renderAll();
     if (!st.checked) {
-      const inp = document.getElementById('listen-spell-input');
+      const inp = byId('listen-spell-input');
       if (inp) inp.focus();
     }
   }
@@ -1805,7 +1820,7 @@
     st._playNonce = (st._playNonce || 0) + 1;
     st._autoPlayedFor = '';
     renderAll();
-    const inp = document.getElementById('listen-spell-input');
+    const inp = byId('listen-spell-input');
     if (inp) focusNoScroll(inp);
     scrollTrainerStageIntoView();
   }
@@ -1814,7 +1829,7 @@
     const st = trainerState.listening;
     const cur = st.queue[0];
     if (!cur || st.checked) return;
-    const inp = document.getElementById('listen-spell-input');
+    const inp = byId('listen-spell-input');
     const val = forceGiveUp ? '' : (inp ? inp.value.trim() : '');
     if (!forceGiveUp && !val) { showToast('请先输入拼写，或点击「看答案」'); return; }
 
@@ -1861,58 +1876,23 @@
         playListeningWordWithTimer(lCurItem, lKey, { rate: st.speed, isAuto: true });
       }
     }
-    const enterExam = document.getElementById('btn-listen-enter-exam');
-    if (enterExam) enterExam.addEventListener('click', () => openExamSession('listening', 'bundle'));
+    onClickId('btn-listen-enter-exam', () => openExamSession('listening', 'bundle'));
+    bindTrainerSourceSelects('listening', data, 'listen-source-sel', 'listen-pack-sel', initListeningQueue);
+    const batchSel = byId('listen-batch-sel');
+    if (batchSel) batchSel.addEventListener('change', () => { const p = Boolean(st.previewOpen); st.starterBatch = batchSel.value; st.manualSourceLock = true; initListeningQueue(data, { preservePreview: p }); renderAll(); });
+    onClickId('btn-listen-restart', () => { initListeningQueue(data); st.queue = shuffleArray(st.queue); st.resumeInfo = null; renderAll(); showToast('已重新洗牌本组词条'); });
+    onClickId('btn-listen-next-pack', () => { const np = getNextPackForModule(data, 'listening', st.packId); if (np) advanceTrainerToPack(data, 'listening', np); });
+    onClickId('btn-listen-again', () => { initListeningQueue(data); renderAll(); });
+    onClickId('btn-listen-use-starter', () => { st.source = 'starter60'; st.manualSourceLock = true; initListeningQueue(data); renderAll(); });
+    onClickId('btn-listen-toggle-cn', () => { st.showHintCn = !st.showHintCn; renderAll(); });
 
-    const srcSel = document.getElementById('listen-source-sel');
-    if (srcSel) srcSel.addEventListener('change', () => {
-      st.source = srcSel.value;
-      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'listening') : null;
-      const cpPartId = getCpPartId(cp);
-      st.manualSourceLock = !(st.source === 'pack' && cpPartId && st.packId === cpPartId);
-      initListeningQueue(data);
-      renderAll();
-    });
-    const batchSel = document.getElementById('listen-batch-sel');
-    if (batchSel) batchSel.addEventListener('change', () => { st.starterBatch = batchSel.value; st.manualSourceLock = true; initListeningQueue(data); renderAll(); });
-    const packSel = document.getElementById('listen-pack-sel');
-    if (packSel) packSel.addEventListener('change', () => {
-      st.packId = packSel.value;
-      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'listening') : null;
-      const cpPartId = getCpPartId(cp);
-      st.manualSourceLock = Boolean(cpPartId && st.packId !== cpPartId);
-      initListeningQueue(data);
-      renderAll();
-    });
-
-    const restartBtn = document.getElementById('btn-listen-restart');
-    if (restartBtn) restartBtn.addEventListener('click', () => {
-      initListeningQueue(data);
-      st.queue = shuffleArray(st.queue);
-      st.resumeInfo = null;
-      renderAll();
-      showToast('已重新洗牌本组词条');
-    });
-    const nextPackListenBtn = document.getElementById('btn-listen-next-pack');
-    if (nextPackListenBtn) nextPackListenBtn.addEventListener('click', () => {
-      const np = getNextPackForModule(data, 'listening', st.packId);
-      if (np) advanceTrainerToPack(data, 'listening', np);
-    });
-    const againBtn = document.getElementById('btn-listen-again');
-    if (againBtn) againBtn.addEventListener('click', () => { initListeningQueue(data); renderAll(); });
-    const useStarterBtn = document.getElementById('btn-listen-use-starter');
-    if (useStarterBtn) useStarterBtn.addEventListener('click', () => { st.source = 'starter60'; st.manualSourceLock = true; initListeningQueue(data); renderAll(); });
-
-    const cnToggle = document.getElementById('btn-listen-toggle-cn');
-    if (cnToggle) cnToggle.addEventListener('click', () => { st.showHintCn = !st.showHintCn; renderAll(); });
-
-    const playBtn = document.getElementById('btn-listen-play');
+    const playBtn = byId('btn-listen-play');
     const activeListenItem = (typeof st.reviewPos === 'number' && st.reviewPos >= 0 && st.history && st.history[st.reviewPos])
       ? st.history[st.reviewPos].item
       : st.queue[0];
     if (playBtn && activeListenItem) playBtn.addEventListener('click', () => {
       playListeningWordWithTimer(activeListenItem, lKey, { rate: st.speed, isManual: true });
-      const inpEl = document.getElementById('listen-spell-input');
+      const inpEl = byId('listen-spell-input');
       if (inpEl && !st.checked) focusNoScroll(inpEl);
     });
     container.querySelectorAll('[data-listen-speed]').forEach(btn => {
@@ -1927,18 +1907,13 @@
       });
     });
 
-    const prevListenBtn = document.getElementById('btn-listen-prev');
-    if (prevListenBtn) prevListenBtn.addEventListener('click', goPrevListeningWord);
-    const prevListenFootBtn = document.getElementById('btn-listen-prev-foot');
-    if (prevListenFootBtn) prevListenFootBtn.addEventListener('click', goPrevListeningWord);
-    const retListenBtn = document.getElementById('btn-listen-return-live');
-    if (retListenBtn) retListenBtn.addEventListener('click', returnListeningLive);
-    const retListenBtn2 = document.getElementById('btn-listen-return-live-2');
-    if (retListenBtn2) retListenBtn2.addEventListener('click', returnListeningLive);
-    const revNextListenBtn = document.getElementById('btn-listen-review-next');
-    if (revNextListenBtn) revNextListenBtn.addEventListener('click', advanceListeningReviewOrReturn);
+    onClickId('btn-listen-prev', goPrevListeningWord);
+    onClickId('btn-listen-prev-foot', goPrevListeningWord);
+    onClickId('btn-listen-return-live', returnListeningLive);
+    onClickId('btn-listen-return-live-2', returnListeningLive);
+    onClickId('btn-listen-review-next', advanceListeningReviewOrReturn);
 
-    const inp = document.getElementById('listen-spell-input');
+    const inp = byId('listen-spell-input');
     if (inp) {
       if (!st.checked) setTimeout(() => focusNoScroll(inp), 20);
       inp.addEventListener('input', () => releaseDrillTimerAudioWait(lKey));
@@ -1958,12 +1933,9 @@
         }
       });
     }
-    const subBtn = document.getElementById('btn-listen-submit');
-    if (subBtn) subBtn.addEventListener('click', () => submitListeningAnswer(false));
-    const giveBtn = document.getElementById('btn-listen-giveup');
-    if (giveBtn) giveBtn.addEventListener('click', () => submitListeningAnswer(true));
-    const nextBtn = document.getElementById('btn-listen-next');
-    if (nextBtn) nextBtn.addEventListener('click', advanceListeningQueue);
+    onClickId('btn-listen-submit', () => submitListeningAnswer(false));
+    onClickId('btn-listen-giveup', () => submitListeningAnswer(true));
+    onClickId('btn-listen-next', advanceListeningQueue);
 
     bindTrainerSpeakBtns(container);
 
@@ -2106,8 +2078,9 @@
     return shuffleArray([{ text: cur.m, correct: true }, ...distractors]);
   }
 
-  function initReadingVocab(data) {
+  function initReadingVocab(data, opts) {
     const st = trainerState.reading;
+    const lob = consumePendingLobby(st, opts);
     const modPacks = data.packs.filter(p => p.module === 'reading');
     if (st.source === 'pack' && !modPacks.length) st.source = 'kb';
     if (st.source === 'pack' && (!st.packId || !modPacks.some(p => p.id === st.packId))) {
@@ -2166,7 +2139,7 @@
     st.isRetryWrong = false;
     st.history = {};
     st.maxReachedIdx = 0;
-    st.previewOpen = false;
+    applyInitLobby(st, lob);
     st._resumeNoticeDismissed = false;
     st._checkedAt = 0;
     const fallbackPool = extractReadingKbVocab(data);
@@ -2197,6 +2170,7 @@
     const cpPartId = getCpPartId(cp);
 
     if (st.mode === 'vocab' && !st.items.length) initReadingVocab(data);
+    st._pendingLobby = false;
     // Blank Personal Folio cold-start: auto-fallback to built-in paraphrase match starter when 0 packs & 0 KB vocab exist
     if (st.mode === 'vocab' && !st.items.length && !modPacks.length && !kbVocab.length && !st._userPickedMode) {
       st.mode = 'match';
@@ -2264,8 +2238,8 @@
           ((st.idx === 0 && st.roundTotal === 0 && st.mcqPicked === null && !st.flipped) ? renderTrainerPreStartStrip(st.items.length, '阅读词') : '') + `
           <div class="trainer-stage reading-vocab-stage">
             <div class="empty-state" style="padding:28px 18px;border:none;background:transparent;box-shadow:none;">
-              <h3>🎉 ${escapeHtml(titlePrefix)} 已全部刷完！（${st.items.length} / ${st.items.length}）</h3>
-              <p>本轮共检验 <strong>${totalCnt}</strong> 词，秒认/答对 <strong>${rightCnt}</strong> 词（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 词标为生疏/答错。` : '，本组全对通关！'}</p>
+              <h3>🎉 ${escapeHtml(titlePrefix)} 已全部刷完！（${totalCnt} / ${totalCnt}）</h3>
+              <p>本轮共检验 <strong>${totalCnt}</strong> 词，秒认/答对 <strong>${rightCnt}</strong> 词（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 词曾选错，均已回炉成功选对 2 次彻底通关！` : '，本组全对通关！'}</p>
               ${renderRoundSpeedSummaryHtml(st)}
               ${scopeDoneHtml(completedScope, '阅读')}
               <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
@@ -2279,15 +2253,49 @@
         `;
       } else {
         const curReadHist = (st.history && st.history[st.idx]) || null;
-        const willRequeueReadFuzzy = Boolean(curReadHist && Number(curReadHist.lv) === 2 && !curReadHist.requeued && (Number(cur._fuzzyRetryNum) || 0) < 2);
-        const readFuzzyRetryPending = st.items.slice(st.idx + 1).filter(it => it && it._fuzzyRetry).length + (willRequeueReadFuzzy ? 1 : 0);
-        const isLastWord = st.idx >= st.items.length - 1 && !willRequeueReadFuzzy;
+        const readRequeuePlan = getTrainerRequeuePlan(st, st.idx);
+        const willRequeueReadWrong = Boolean(readRequeuePlan && readRequeuePlan.kind === 'wrong');
+        const willRequeueReadFuzzy = Boolean(readRequeuePlan && readRequeuePlan.kind === 'fuzzy');
+        const readRetryPending = st.items.slice(st.idx + 1).filter(it => it && (it._fuzzyRetry || it._wrongRetry)).length + (willRequeueReadWrong || willRequeueReadFuzzy ? 1 : 0);
+        const isLastWord = st.idx >= st.items.length - 1 && !willRequeueReadFuzzy && !willRequeueReadWrong;
         const isAnsweredMcq = st.subMode === 'mcq' && st.mcqPicked !== null;
         const pickedOpt = isAnsweredMcq ? st.mcqOptions[st.mcqPicked] : null;
         const pickedCorrect = Boolean(pickedOpt && pickedOpt.correct);
         const srsRec = (data.srs && data.srs[srsKey('reading', cur.w)]) || null;
         const curLv = (curReadHist && Number(curReadHist.lv)) || (srsRec ? (Number(srsRec.level) || 0) : (isAnsweredMcq ? (pickedCorrect ? 3 : 1) : 0));
         const activeSrsChoice = curLv >= 3 ? 3 : (curLv === 2 ? 2 : (curLv === 1 ? 1 : 0));
+        const curWrongTarget = Number(cur._wrongTarget) || 2;
+        const curWrongOk = Number(cur._wrongOkCount) || 0;
+        const histWrongNextOk = (curReadHist && typeof curReadHist.wrongNextOk === 'number') ? curReadHist.wrongNextOk : curWrongOk;
+        const wrongCleared = Boolean(cur._wrongRetry && histWrongNextOk >= curWrongTarget);
+        const wrongProgressed = Boolean(cur._wrongRetry && !wrongCleared && histWrongNextOk > curWrongOk);
+        const mcqIsOkStyle = cur._wrongRetry
+          ? (wrongCleared || wrongProgressed || (pickedCorrect && activeSrsChoice !== 1))
+          : (pickedCorrect && !willRequeueReadWrong);
+        const mcqVerdictText = cur._wrongRetry
+          ? (wrongCleared
+            ? `✓ 错词已连续选对 ${curWrongTarget}/${curWrongTarget} 次，彻底通关！`
+            : (wrongProgressed
+              ? `🔁 错词巩固 ${histWrongNextOk}/${curWrongTarget}`
+              : (activeSrsChoice === 2 ? `🔁 错词待巩固（${histWrongNextOk}/${curWrongTarget}）` : `✗ 再次选错 · 进度归零 (0/${curWrongTarget})`)))
+          : (willRequeueReadWrong
+            ? (pickedCorrect ? '✓ 已标「生疏」· 加入错词攻坚' : '✗ 选错了 · 已加入错词攻坚队列')
+            : (pickedCorrect ? '✓ 秒选正确' : '✗ 选错了 · 已加入生疏队列'));
+        const mcqAutoSrsText = cur._wrongRetry
+          ? (wrongCleared
+            ? (st.lastTiming && st.lastTiming.timedOut ? '反应超时记为 L2 模糊，已连续选对 2/2 次彻底通关！' : '✓ 错词已连续选对 2/2 次，彻底通关！')
+            : (wrongProgressed
+              ? `🔁 错词巩固 ${histWrongNextOk}/${curWrongTarget} · 切下一词后将再次入队，再选对 ${curWrongTarget - histWrongNextOk} 次即通关！`
+              : (activeSrsChoice === 2
+                ? `已标「模糊」· 进度保持 ${histWrongNextOk}/${curWrongTarget}，切下一词后将再次入队 🔁`
+                : `✗ 再次选错 · 进度归零 (0/${curWrongTarget})，将重新入队须成功选对 ${curWrongTarget} 次通关 🔁`)))
+          : (willRequeueReadWrong
+            ? '切下一词后将自动入队，须成功选对 2 次彻底通关 🔁'
+            : (willRequeueReadFuzzy
+              ? '已标为「模糊」· 切下一词时将自动插回队尾再考一次 🔁'
+              : (pickedCorrect
+                ? (st.lastTiming && st.lastTiming.timedOut ? '反应超时，已按软超时记为「模糊 (2天)」强化秒认，可手动微调' : '已记为「秒认」，下方可手动微调记忆等级')
+                : '请对照下方完整释义与定位提示快速强化')));
         const pctProg = st.items.length ? Math.round(((st.idx + 1) / st.items.length) * 100) : 0;
         const fullMeaningHtml = typeof formatVocabMeaning === 'function'
           ? formatVocabMeaning(cur.m, 'full', { w: cur.w, tip: cur.tip, k: cur.k, showCountability: true })
@@ -2335,13 +2343,13 @@
         ` : '');
 
         const readAnswerHtml = st.subMode === 'mcq' ? (isAnsweredMcq ? `
-          <div class="flashcard-answer ${pickedCorrect ? 'is-ok' : 'is-bad'}">
+          <div class="flashcard-answer ${mcqIsOkStyle ? 'is-ok' : 'is-bad'}">
             <div class="fa-result-head">
               <span style="display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;">
-                <span class="fa-verdict-pill ${pickedCorrect ? 'is-ok' : 'is-bad'}">${pickedCorrect ? '✓ 秒选正确' : '✗ 选错了 · 已加入生疏队列'}</span>
+                <span class="fa-verdict-pill ${mcqIsOkStyle ? 'is-ok' : 'is-bad'}">${mcqVerdictText}</span>
                 ${renderDrillResultSpeedBadge(st.lastTiming, pickedCorrect)}
               </span>
-              <span class="fa-auto-srs">${willRequeueReadFuzzy ? '已标为「模糊」· 切下一词时将自动插回队尾再考一次 🔁' : (pickedCorrect ? (st.lastTiming && st.lastTiming.timedOut ? '反应超时，已按软超时记为「模糊 (2天)」强化秒认，可手动微调' : '已记为「秒认」，下方可手动微调记忆等级') : '请对照下方完整释义与定位提示快速强化')}</span>
+              <span class="fa-auto-srs">${mcqAutoSrsText}</span>
             </div>
             <div class="fa-meaning-block">
               <div class="fa-section-label">完整释义</div>
@@ -2351,11 +2359,7 @@
             ${cur.tip ? `<div class="fa-tip-box"><span class="fa-tip-icon">📌</span><span>${formatRich(cur.tip)}</span></div>` : ''}
             ${morphStripHtml}
             <div class="fa-foot-row trainer-pane-foot">
-              <div class="srs-group srs-group-crisp">
-                <button type="button" class="srs-btn srs-1 ${activeSrsChoice === 1 ? 'active' : ''}" data-r-srs="1">1 生疏</button>
-                <button type="button" class="srs-btn srs-2 ${activeSrsChoice === 2 ? 'active' : ''}" data-r-srs="2">2 模糊</button>
-                <button type="button" class="srs-btn srs-3 ${activeSrsChoice === 3 ? 'active' : ''}" data-r-srs="3">3 秒认</button>
-              </div>
+              ${srsBtnsHtml('data-r-srs', activeSrsChoice, '1 生疏', '2 模糊', '3 秒认')}
               <div class="trainer-nav-inline">
                 ${st.idx > 0 ? `<button type="button" class="btn btn-sm" id="btn-read-prev-foot">← 上一词</button>` : ''}
                 <button type="button" class="btn btn-primary btn-sm" id="btn-read-next">${isLastWord ? '完成本组 (Enter) ✓' : '下一词 (Enter) →'}</button>
@@ -2364,10 +2368,10 @@
           </div>
         ` : '') : (st.flipped ? `
           <div class="flashcard-answer is-ok">
-            ${st.lastTiming && st.lastTiming.active ? `
+            ${(st.lastTiming && st.lastTiming.active) || cur._wrongRetry ? `
               <div class="fa-result-head">
-                ${renderDrillResultSpeedBadge(st.lastTiming, true, st.lastTiming.timedOut ? `用时 ${formatDrillSec(st.lastTiming.elapsedSec)} · 超时慢认，建议选「2 模糊」` : '')}
-                <span class="fa-auto-srs">${st.lastTiming.timedOut ? '超时翻卡建议选 2 模糊，2 天后再练到秒认' : '按下方 1 / 2 / 3 评级并自动下一词'}</span>
+                ${st.lastTiming && st.lastTiming.active ? renderDrillResultSpeedBadge(st.lastTiming, true, st.lastTiming.timedOut ? `用时 ${formatDrillSec(st.lastTiming.elapsedSec)} · 超时慢认，建议选「2 模糊」` : '') : ''}
+                <span class="fa-auto-srs">${cur._wrongRetry ? `🔁 错词攻坚（${curWrongOk}/${curWrongTarget}）：选「3 秒认」推进进度，选「1 生疏」进度归零重练` : (st.lastTiming.timedOut ? '超时翻卡建议选 2 模糊，2 天后再练到秒认' : '按下方 1 / 2 / 3 评级并自动下一词')}</span>
               </div>
             ` : ''}
             <div class="fa-meaning-block">
@@ -2378,11 +2382,7 @@
             ${cur.tip ? `<div class="fa-tip-box"><span class="fa-tip-icon">📌</span><span>${formatRich(cur.tip)}</span></div>` : ''}
             ${morphStripHtml}
             <div class="fa-foot-row trainer-pane-foot">
-              <div class="srs-group srs-group-crisp">
-                <button type="button" class="srs-btn srs-1 ${activeSrsChoice === 1 ? 'active' : ''}" data-r-srs="1">1 生疏 (0天)</button>
-                <button type="button" class="srs-btn srs-2 ${activeSrsChoice === 2 ? 'active' : ''}" data-r-srs="2">2 模糊 (2天)</button>
-                <button type="button" class="srs-btn srs-3 ${activeSrsChoice === 3 ? 'active' : ''}" data-r-srs="3">3 秒认 (进阶)</button>
-              </div>
+              ${srsBtnsHtml('data-r-srs', activeSrsChoice, '1 生疏 (0天)', '2 模糊 (2天)', '3 秒认 (进阶)')}
               <div class="trainer-nav-inline">
                 ${st.idx > 0 ? `<button type="button" class="btn btn-sm" id="btn-read-prev-foot">← 上一词</button>` : ''}
                 <button type="button" class="btn btn-sm" id="btn-read-next">${isLastWord ? '完成本组 ✓' : '下一词 →'}</button>
@@ -2404,7 +2404,7 @@
               <div class="trainer-meta-row">
                 <span class="trainer-nav-inline">
                   <button type="button" class="btn-xs-nav" id="btn-read-prev" ${st.idx > 0 ? '' : 'disabled'}>← 上一词</button>
-                  <span>进度 <strong>${st.idx + 1}</strong> / ${st.items.length}${readFuzzyRetryPending ? `（含队尾复测 ${readFuzzyRetryPending} 词）` : ''}</span>
+                  <span>进度 <strong>${st.idx + 1}</strong> / ${st.items.length}${readRetryPending ? `（含回炉待巩固 ${readRetryPending} 词）` : ''}</span>
                   ${isReviewingEarlierRead ? `<button type="button" class="btn-xs-nav is-accent" id="btn-read-jump-latest">回到最新题 →</button>` : ''}
                 </span>
                 <span class="trainer-nav-inline">
@@ -2419,7 +2419,7 @@
                 <div class="rv-word-hero">
                   <div class="trainer-hero-word">${escapeHtml(cur.w)}</div>
                   <div class="rv-word-pills">
-                    ${cur._fuzzyRetry ? `<span class="kind-pill is-fuzzy-retry">🔁 模糊词队尾复测${cur._fuzzyRetryNum > 1 ? ` · 第 ${cur._fuzzyRetryNum} 次` : ''}</span>` : ''}
+                    ${renderRetryBadgeHtml(cur, '再选对')}
                     ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(cur.w)}">🔊 发音</button>` : ''}
                     <span class="kind-pill ${cur.k === 'phrase' ? 'k-phrase' : ''}">${cur.k === 'phrase' ? '词组' : '单词'}</span>
                   </div>
@@ -2565,33 +2565,73 @@
     `;
   }
 
-  function enqueueFuzzyTailRetry(st, curIdx) {
-    if (!st || !Array.isArray(st.items) || curIdx < 0 || curIdx >= st.items.length) return false;
+  function getTrainerRequeuePlan(st, curIdx) {
+    if (!st || !Array.isArray(st.items) || curIdx < 0 || curIdx >= st.items.length) return null;
     const cur = st.items[curIdx];
     const hist = st.history && st.history[curIdx];
-    if (!cur || !hist || Number(hist.lv) !== 2 || hist.requeued) return false;
+    if (!cur || !hist || hist.requeued) return null;
+    if (cur._wrongRetry) {
+      const target = Number(cur._wrongTarget) || 2;
+      const curOk = Number(cur._wrongOkCount) || 0;
+      const nextOk = typeof hist.wrongNextOk === 'number'
+        ? hist.wrongNextOk
+        : (Number(hist.lv) === 1 ? 0 : (Number(hist.lv) >= 3 ? curOk + 1 : curOk));
+      if (nextOk >= target) return null;
+      return { kind: 'wrong', nextOk, target, offset: nextOk > curOk ? 4 : 3 };
+    }
+    if (Number(hist.lv) === 1) {
+      return { kind: 'wrong', nextOk: 0, target: 2, offset: 3 };
+    }
     const retryNum = Number(cur._fuzzyRetryNum) || 0;
-    if (retryNum >= 2) return false;
+    if (Number(hist.lv) === 2 && retryNum < 2) {
+      return { kind: 'fuzzy', retryNum: retryNum + 1 };
+    }
+    return null;
+  }
+
+  function enqueueTrainerRetry(st, curIdx) {
+    const plan = getTrainerRequeuePlan(st, curIdx);
+    if (!plan) return false;
+    const cur = st.items[curIdx];
+    const hist = st.history[curIdx];
     hist.requeued = true;
-    st.items.push({
-      ...cur,
-      _fuzzyRetry: true,
-      _fuzzyRetryNum: retryNum + 1
-    });
+    if (plan.kind === 'fuzzy') {
+      st.items.push({ ...cur, _fuzzyRetry: true, _fuzzyRetryNum: plan.retryNum });
+      return true;
+    }
+    const wLow = String(cur.w || '').toLowerCase();
+    if (st.items.slice(curIdx + 1).some(it => it && String(it.w || '').toLowerCase() === wLow)) {
+      return false;
+    }
+    const clone = { ...cur, _wrongRetry: true, _wrongOkCount: plan.nextOk, _wrongTarget: plan.target };
+    delete clone._fuzzyRetry;
+    delete clone._fuzzyRetryNum;
+    const insertAt = Math.min(st.items.length, curIdx + plan.offset);
+    st.items.splice(insertAt, 0, clone);
     return true;
+  }
+
+  function cleanRetryItem(cur) {
+    const copy = { ...cur };
+    delete copy._wrongRetry;
+    delete copy._wrongOkCount;
+    delete copy._wrongTarget;
+    delete copy._fuzzyRetry;
+    delete copy._fuzzyRetryNum;
+    return copy;
   }
 
   function recordReadingRoundItem(cur, isRight) {
     const st = trainerState.reading;
     if (!cur) return;
-    if (!cur._fuzzyRetry) {
+    if (!cur._fuzzyRetry && !cur._wrongRetry) {
       st.roundTotal = (st.roundTotal || 0) + 1;
       if (isRight) st.roundRight = (st.roundRight || 0) + 1;
     }
     if (!isRight) {
       if (!Array.isArray(st.roundWrongItems)) st.roundWrongItems = [];
       if (!hasWrongItem(st, cur)) {
-        st.roundWrongItems.push({ ...cur });
+        st.roundWrongItems.push(cleanRetryItem(cur));
       }
     }
   }
@@ -2643,7 +2683,7 @@
   function advanceReadingVocab(data) {
     const st = trainerState.reading;
     if (!st.items.length) return;
-    enqueueFuzzyTailRetry(st, st.idx);
+    enqueueTrainerRetry(st, st.idx);
     if (st.idx + 1 >= st.items.length) {
       st.roundDone = true;
       st.mcqPicked = null;
@@ -2661,51 +2701,37 @@
     const st = trainerState.reading;
     const cur = st.items[st.idx];
     if (!cur) return;
-    const data = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    const data = dataOpt || getMergedData();
     if (!st.history || typeof st.history !== 'object') st.history = {};
-    const alreadyRecorded = Boolean(st.history[st.idx]);
-    const canRequeue = lv === 2 && !((st.history[st.idx] && st.history[st.idx].requeued)) && (Number(cur._fuzzyRetryNum) || 0) < 2;
+    const prevHist = st.history[st.idx] || null;
+    const alreadyRecorded = Boolean(prevHist);
+    const { isWr, curOk, target, wrongNextOk, effLv } = calcWrongManual(cur, lv);
+    const nextHist = st.subMode === 'flash'
+      ? { ...(prevHist || {}), subMode: 'flash', flipped: true, ok: lv >= 2, lv: effLv, timing: st.lastTiming }
+      : { ...(prevHist || {}), lv: effLv };
+    if (typeof wrongNextOk === 'number') nextHist.wrongNextOk = wrongNextOk;
+    else delete nextHist.wrongNextOk;
+    st.history[st.idx] = nextHist;
     if (st.subMode === 'flash') {
-      if (!alreadyRecorded) {
-        recordReadingRoundItem(cur, lv >= 2);
-        recordRoundTimingStats(st, st.lastTiming);
-      }
-      st.history[st.idx] = {
-        ...(st.history[st.idx] || {}),
-        subMode: 'flash',
-        flipped: true,
-        ok: lv >= 2,
-        lv,
-        timing: st.lastTiming
-      };
+      if (!alreadyRecorded) { recordReadingRoundItem(cur, lv >= 2); recordRoundTimingStats(st, st.lastTiming); }
+      else if (lv === 1) pushWrongItem(st, cur);
       st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
-      setSrsRating('reading', cur.w, cur.m, lv, !alreadyRecorded && !cur._fuzzyRetry);
+      setSrsRating('reading', cur.w, cur.m, effLv, !alreadyRecorded && !cur._fuzzyRetry && !isWr);
+      const plan = getTrainerRequeuePlan(st, st.idx);
       if (!alreadyRecorded) {
-        if (canRequeue) showToast('已标「模糊」· 已加入本轮队尾再考一次 🔁');
+        if (isWr) showToast(wrongNextOk >= target ? '✓ 错词已连续选对 2/2 次，彻底通关！' : (wrongNextOk > curOk ? `🔁 错词巩固 ${wrongNextOk}/${target} · 已再次入队，再选对 ${target - wrongNextOk} 次即通关！` : (lv === 2 ? `🔁 仍较模糊（${curOk}/${target}）· 已再次入队，需秒认满 ${target} 次通关` : `✗ 再次选错 · 进度归零 (0/${target})，将重新入队须成功选对 ${target} 次通关 🔁`)));
+        else if (plan) showToast(plan.kind === 'wrong' ? '✗ 已标「生疏」· 将自动入队须成功选对 2 次通关 🔁' : '已标「模糊」· 已加入本轮队尾再考一次 🔁');
         advanceReadingVocab(data);
-      } else {
-        showToast(canRequeue
-          ? '已标「模糊」· 切下一词时将自动插回队尾再考一次 🔁'
-          : `已微调为「${lv === 3 ? '秒认' : (lv === 2 ? '模糊' : '生疏')}」`);
-        renderAll();
+        return;
       }
+      showToast(plan ? (plan.kind === 'wrong' ? '已加入错词攻坚队列 · 切下一词后自动入队 🔁' : '已标「模糊」· 切下一词时将自动插回队尾再考一次 🔁') : `已微调为「${lv === 3 ? '秒认' : (lv === 2 ? '模糊' : '生疏')}」`);
     } else {
-      st.history[st.idx] = {
-        ...(st.history[st.idx] || {}),
-        lv
-      };
-      if (lv === 1) {
-        if (!Array.isArray(st.roundWrongItems)) st.roundWrongItems = [];
-        if (!hasWrongItem(st, cur)) {
-          st.roundWrongItems.push({ ...cur });
-        }
-      }
-      setSrsRating('reading', cur.w, cur.m, lv, false);
-      showToast(canRequeue
-        ? '已标「模糊」· 切下一词时将自动插回队尾再考一次 🔁'
-        : `已微调为「${lv === 3 ? '秒认' : (lv === 2 ? '模糊' : '生疏')}」`);
-      renderAll();
+      if (lv === 1) pushWrongItem(st, cur);
+      setSrsRating('reading', cur.w, cur.m, effLv, false);
+      const plan = getTrainerRequeuePlan(st, st.idx);
+      showToast(plan ? (plan.kind === 'wrong' ? (isWr && wrongNextOk > curOk ? `🔁 错词巩固 ${wrongNextOk}/${target} · 切下一词后将再次入队` : '已标「生疏」· 切下一词后将自动入队须成功选对 2 次通关 🔁') : '已标「模糊」· 切下一词时将自动插回队尾再考一次 🔁') : (isWr && wrongNextOk >= target ? '✓ 错词已连续选对 2/2 次，彻底通关！' : `已微调为「${lv === 3 ? '秒认' : (lv === 2 ? '模糊' : '生疏')}」`));
     }
+    renderAll();
   }
 
   function pickReadingMcq(optIdx, data) {
@@ -2720,22 +2746,13 @@
     st._checkedAt = Date.now();
     if (!st.history || typeof st.history !== 'object') st.history = {};
     const alreadyRecorded = Boolean(st.history[st.idx]);
-    const autoLv = opt.correct ? (timing.timedOut ? 2 : 3) : 1;
-    st.history[st.idx] = {
-      subMode: 'mcq',
-      mcqOptions: st.mcqOptions.map(o => ({ ...o })),
-      mcqPicked: optIdx,
-      flipped: true,
-      ok: Boolean(opt.correct),
-      lv: autoLv,
-      timing
-    };
+    const { isWr, wrongNextOk, autoLv } = calcWrongOutcome(cur, Boolean(opt.correct), timing.timedOut);
+    const entry = { subMode: 'mcq', mcqOptions: st.mcqOptions.map(o => ({ ...o })), mcqPicked: optIdx, flipped: true, ok: Boolean(opt.correct), lv: autoLv, timing };
+    if (typeof wrongNextOk === 'number') entry.wrongNextOk = wrongNextOk;
+    st.history[st.idx] = entry;
     st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
-    if (!alreadyRecorded) {
-      recordReadingRoundItem(cur, Boolean(opt.correct));
-      recordRoundTimingStats(st, timing);
-    }
-    setSrsRating('reading', cur.w, cur.m, autoLv, !alreadyRecorded && !cur._fuzzyRetry, opt.correct);
+    if (!alreadyRecorded) { recordReadingRoundItem(cur, Boolean(opt.correct)); recordRoundTimingStats(st, timing); }
+    setSrsRating('reading', cur.w, cur.m, autoLv, !alreadyRecorded && !cur._fuzzyRetry && !isWr, opt.correct);
     renderAll();
     scrollTrainerFeedbackIntoView('.flashcard-answer');
   }
@@ -2766,11 +2783,11 @@
       syncDrillTimerForActiveView('reading', rKey, rBudget, rRun);
     } else if (st.mode === 'match') {
       const doneR = st.matchedIds.size >= st.matchRound.length && st.matchRound.length > 0;
-      syncDrillTimerForActiveView('reading', `R:match:${st.matchRoundToken}`, getDrillBudgetSec('reading', 'match'), Boolean(st.matchRound.length && !doneR && !st.exitConfirmOpen));
+      syncDrillTimerForActiveView('reading', `R:match:${st.matchRoundToken}`, getDrillBudgetSec('reading', 'match'), Boolean(st.matchRound.length && !doneR && !st.previewOpen && !st.exitConfirmOpen));
     } else {
       const rNotesNow = data.notes.filter(n => n.module === 'reading' && n.readingAnatomy);
       const curRN = rNotesNow[st.blindIdx];
-      syncDrillTimerForActiveView('reading', curRN ? `R:blind:${curRN.id}` : '', getDrillBudgetSec('reading', 'blind'), Boolean(curRN && !st.blindRevealed && !st.exitConfirmOpen));
+      syncDrillTimerForActiveView('reading', curRN ? `R:blind:${curRN.id}` : '', getDrillBudgetSec('reading', 'blind'), Boolean(curRN && !st.blindRevealed && !st.previewOpen && !st.exitConfirmOpen));
     }
     container.querySelectorAll('[data-r-mode]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -2778,11 +2795,12 @@
         st._userPickedMode = true;
         st.mode = btn.dataset.rMode;
         if (st.mode === 'vocab' && !st.items.length) initReadingVocab(data);
+    st._pendingLobby = false;
         if (st.mode === 'match' && !st.matchRound.length) initReadingMatchRound(data);
         renderAll();
       });
     });
-    const fallbackMatchBtn = document.getElementById('btn-read-fallback-match');
+    const fallbackMatchBtn = byId('btn-read-fallback-match');
     if (fallbackMatchBtn) {
       fallbackMatchBtn.addEventListener('click', () => {
         st._userPickedMode = true;
@@ -2801,24 +2819,7 @@
       });
     });
 
-    const srcSel = document.getElementById('read-source-sel');
-    if (srcSel) srcSel.addEventListener('change', () => {
-      st.source = srcSel.value;
-      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'reading') : null;
-      const cpPartId = getCpPartId(cp);
-      st.manualSourceLock = !(st.source === 'pack' && cpPartId && st.packId === cpPartId);
-      initReadingVocab(data);
-      renderAll();
-    });
-    const pkSel = document.getElementById('read-pack-sel');
-    if (pkSel) pkSel.addEventListener('change', () => {
-      st.packId = pkSel.value;
-      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'reading') : null;
-      const cpPartId = getCpPartId(cp);
-      st.manualSourceLock = Boolean(cpPartId && st.packId !== cpPartId);
-      initReadingVocab(data);
-      renderAll();
-    });
+    bindTrainerSourceSelects('reading', data, 'read-source-sel', 'read-pack-sel', initReadingVocab);
 
     container.querySelectorAll('[data-wu-ex-tab]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -2832,7 +2833,7 @@
 
     bindTrainerSpeakBtns(container);
     container.querySelectorAll('[data-r-mcq]').forEach(btn => btn.addEventListener('click', () => pickReadingMcq(Number(btn.dataset.rMcq), data)));
-    const flipBtn = document.getElementById('btn-read-flip');
+    const flipBtn = byId('btn-read-flip');
     if (flipBtn) flipBtn.addEventListener('click', () => {
       st.lastTiming = captureDrillTimingResult('reading');
       st.flipped = true;
@@ -2845,48 +2846,20 @@
         applyReadingSrsChoice(Number(btn.dataset.rSrs), data);
       });
     });
-    const prevReadBtn = document.getElementById('btn-read-prev');
-    if (prevReadBtn) prevReadBtn.addEventListener('click', () => goPrevReadingVocab(data));
-    const prevReadFootBtn = document.getElementById('btn-read-prev-foot');
-    if (prevReadFootBtn) prevReadFootBtn.addEventListener('click', () => goPrevReadingVocab(data));
-    const jumpReadLatestBtn = document.getElementById('btn-read-jump-latest');
-    if (jumpReadLatestBtn) jumpReadLatestBtn.addEventListener('click', () => jumpReadingToLatest(data));
-    const nextBtn = document.getElementById('btn-read-next');
-    if (nextBtn) nextBtn.addEventListener('click', () => advanceReadingVocab(data));
-    const nextPackReadBtn = document.getElementById('btn-read-next-pack');
-    if (nextPackReadBtn) nextPackReadBtn.addEventListener('click', () => {
-      const np = getNextPackForModule(data, 'reading', st.packId);
-      if (np) advanceTrainerToPack(data, 'reading', np);
-    });
-    const retryWrongReadBtn = document.getElementById('btn-read-retry-wrong');
-    if (retryWrongReadBtn) retryWrongReadBtn.addEventListener('click', () => {
-      const wrongs = Array.isArray(st.roundWrongItems) ? st.roundWrongItems.map(it => ({ ...it })) : [];
+    onClickId('btn-read-prev', () => goPrevReadingVocab(data));
+    onClickId('btn-read-prev-foot', () => goPrevReadingVocab(data));
+    onClickId('btn-read-jump-latest', () => jumpReadingToLatest(data));
+    onClickId('btn-read-next', () => advanceReadingVocab(data));
+    onClickId('btn-read-next-pack', () => { const np = getNextPackForModule(data, 'reading', st.packId); if (np) advanceTrainerToPack(data, 'reading', np); });
+    onClickId('btn-read-retry-wrong', () => {
+      const wrongs = Array.isArray(st.roundWrongItems) ? st.roundWrongItems.map(cleanRetryItem) : [];
       if (!wrongs.length) return;
-      st.items = wrongs;
-      st.idx = 0;
-      st.mcqPicked = null;
-      st.flipped = false;
-      st.roundDone = false;
-      st.roundRight = 0;
-      st.roundTotal = 0;
-      st.roundTimeSum = 0;
-      st.roundTimeCount = 0;
-      st.roundTimedOut = 0;
-      st.roundGaveUp = 0;
-      st.roundWrongItems = [];
-      st.isRetryWrong = true;
-      st.history = {};
-      st.maxReachedIdx = 0;
-      st._checkedAt = 0;
+      Object.assign(st, { items: wrongs, idx: 0, mcqPicked: null, flipped: false, roundDone: false, roundRight: 0, roundTotal: 0, roundTimeSum: 0, roundTimeCount: 0, roundTimedOut: 0, roundGaveUp: 0, roundWrongItems: [], isRetryWrong: true, history: {}, maxReachedIdx: 0, _checkedAt: 0 });
       st.mcqOptions = buildReadingMcqChoices(st.items, 0, extractReadingKbVocab(data));
       renderAll();
       showToast(`开始回炉本组 ${wrongs.length} 个错词`);
     });
-    const restartReadBtn = document.getElementById('btn-read-restart');
-    if (restartReadBtn) restartReadBtn.addEventListener('click', () => {
-      initReadingVocab(data);
-      renderAll();
-    });
+    onClickId('btn-read-restart', () => { initReadingVocab(data); renderAll(); });
 
     // Bug 8 Fix: Cancel pending mismatch timer on new clicks / round changes & feed pairs into Reading SRS!
     const tryMatch = () => {
@@ -2939,35 +2912,22 @@
         else renderAll();
       });
     });
-    const newMatchBtn = document.getElementById('btn-match-new');
-    if (newMatchBtn) newMatchBtn.addEventListener('click', () => { initReadingMatchRound(data); renderAll(); });
-    const nextRoundBtn = document.getElementById('btn-match-next-round');
-    if (nextRoundBtn) nextRoundBtn.addEventListener('click', () => { initReadingMatchRound(data); renderAll(); });
+    onClickId('btn-match-new', () => { initReadingMatchRound(data); renderAll(); });
+    onClickId('btn-match-next-round', () => { initReadingMatchRound(data); renderAll(); });
 
     const rNotes = data.notes.filter(n => n.module === 'reading' && n.readingAnatomy);
-    const revBtn = document.getElementById('btn-blind-reveal');
-    if (revBtn) revBtn.addEventListener('click', () => {
+    onClickId('btn-blind-reveal', () => {
       st.blindTiming = captureDrillTimingResult('reading');
       if (!st.blindRevealed) recordTodayActivity(true, 'reading', 1, { noteDone: true });
       st.blindRevealed = true;
       renderAll();
     });
-    const hideBtn = document.getElementById('btn-blind-hide');
-    if (hideBtn) hideBtn.addEventListener('click', () => { st.blindRevealed = false; st.blindTiming = null; stopDrillTimer(); renderAll(); });
-    const openEx = document.getElementById('btn-blind-open-exam');
-    if (openEx && rNotes[st.blindIdx]) openEx.addEventListener('click', () => openExamSession('reading', 'single', rNotes[st.blindIdx].id));
-    const goBlind = delta => {
-      if (!rNotes.length) return;
-      st.blindIdx = (st.blindIdx + delta + rNotes.length) % rNotes.length;
-      st.blindRevealed = false;
-      renderAll();
-    };
-    const bp = document.getElementById('btn-blind-prev');
-    if (bp) bp.addEventListener('click', () => goBlind(-1));
-    const bn1 = document.getElementById('btn-blind-next');
-    if (bn1) bn1.addEventListener('click', () => goBlind(1));
-    const bn2 = document.getElementById('btn-blind-next-2');
-    if (bn2) bn2.addEventListener('click', () => goBlind(1));
+    onClickId('btn-blind-hide', () => { st.blindRevealed = false; st.blindTiming = null; stopDrillTimer(); renderAll(); });
+    if (rNotes[st.blindIdx]) onClickId('btn-blind-open-exam', () => openExamSession('reading', 'single', rNotes[st.blindIdx].id));
+    const goBlind = delta => { if (!rNotes.length) return; st.blindIdx = (st.blindIdx + delta + rNotes.length) % rNotes.length; st.blindRevealed = false; renderAll(); };
+    onClickId('btn-blind-prev', () => goBlind(-1));
+    onClickId('btn-blind-next', () => goBlind(1));
+    onClickId('btn-blind-next-2', () => goBlind(1));
   }
 
   // --- 3C. Writing Band 7.5+ Trainer ---
@@ -3126,13 +3086,15 @@
     const st = ensureWritingChunkState(data);
     if (!st) return false;
     const o = opts || {};
+    const wasPending = Boolean(st._pendingLobby);
+    st._pendingLobby = false;
     if (!Array.isArray(st.chunks) || !st.chunks.length) {
       st.chunkIdx = 0;
       st.resumeInfo = null;
       resetWritingChunkSession(st, []);
       st.previewOpen = false;
       st._isReadyLobby = false;
-      if (typeof stopDrillTimer === 'function') stopDrillTimer();
+      stopDrillTimer();
       return false;
     }
     const clamped = Math.max(0, Math.min(st.chunks.length - 1, Number(targetChunkIdx) || 0));
@@ -3150,15 +3112,16 @@
     resetWritingChunkSession(st, chunkList);
     if (o.openReadyLobby && typeof openTrainerReadyLobby === 'function') {
       openTrainerReadyLobby('writing');
-    } else if (o.preservePreview && wasPreview) {
+      st._pendingLobby = false;
+    } else if (wasPending || (o.preservePreview && wasPreview)) {
       st.previewOpen = true;
-      st._isReadyLobby = wasLobby;
+      st._isReadyLobby = wasPending ? true : wasLobby;
       st.exitConfirmOpen = false;
     } else {
       st.previewOpen = false;
       st._isReadyLobby = false;
     }
-    if (typeof stopDrillTimer === 'function') stopDrillTimer();
+    stopDrillTimer();
     return true;
   }
 
@@ -3171,7 +3134,7 @@
     if (typeof saveUiMemory === 'function') {
       saveUiMemory({ writingChunkSize: norm });
     }
-    const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
+    const freshData = getMergedData();
     if (!st.fullPool.length) {
       initWritingCollocations(freshData, { preservePreview: true });
     } else {
@@ -3181,7 +3144,7 @@
     }
     renderAll();
     if (!st.previewOpen) {
-      const inp = document.getElementById('write-cloze-input');
+      const inp = byId('write-cloze-input');
       if (inp) focusNoScroll(inp);
     }
     if (norm === 0) {
@@ -3245,7 +3208,8 @@
       resetWritingChunkSession(st, []);
       st.previewOpen = false;
       st._isReadyLobby = false;
-      if (typeof stopDrillTimer === 'function') stopDrillTimer();
+      st._pendingLobby = false;
+      stopDrillTimer();
       return;
     }
 
@@ -3313,13 +3277,14 @@
       const keyLow = String(it && it.w || '').trim().toLowerCase();
       const hist = st.history && st.history[idx];
       if (!recapByKey.has(keyLow)) {
-        const entry = { item: it, hist, retried: Boolean(it._fuzzyRetry) };
+        const entry = { item: it, hist, retried: Boolean(it._fuzzyRetry || it._wrongRetry), wrongCleared: Boolean(it._wrongRetry && hist && hist.lastOk && (Number(hist.wrongNextOk) || 0) >= 2) };
         recapByKey.set(keyLow, entry);
         uniqueRecapEntries.push(entry);
       } else {
         const prev = recapByKey.get(keyLow);
         prev.hist = hist || prev.hist;
         prev.retried = true;
+        if (it._wrongRetry && hist && hist.lastOk && (Number(hist.wrongNextOk) || 0) >= 2) prev.wrongCleared = true;
       }
     });
     const baseItemCount = uniqueRecapEntries.length || st.items.length;
@@ -3337,7 +3302,7 @@
       const hist = entry.hist;
       const k = it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word');
       const keyLow = String(it.w || '').trim().toLowerCase();
-      const isWrong = wrongKeySet.has(keyLow) || Boolean(hist && hist.checked && !hist.lastOk);
+      const isWrong = !entry.wrongCleared && (wrongKeySet.has(keyLow) || Boolean(hist && hist.checked && !hist.lastOk));
       const isRetriedOk = Boolean(!isWrong && entry.retried);
       const meanHtml = typeof formatVocabMeaning === 'function'
         ? formatVocabMeaning(it.m || '', 'inline', { w: it.w, word: it.w, tip: it.tip, k, kind: k, showCountability: false })
@@ -3349,7 +3314,7 @@
           <span class="wcr-mean" title="${escapeHtml(it.m || '')}">${meanHtml}</span>
           <div class="wcr-right">
             ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn wcr-tts" data-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>` : ''}
-            <span class="wcr-badge ${isWrong ? 'is-bad' : 'is-ok'}">${isWrong ? '✗ 错词' : (isRetriedOk ? '🔁 复测过关' : '✓ 过关')}</span>
+            <span class="wcr-badge ${isWrong ? 'is-bad' : 'is-ok'}">${isWrong ? '✗ 错词' : (entry.wrongCleared ? '🔁 2/2 通关' : (isRetriedOk ? '🔁 复测过关' : '✓ 过关'))}</span>
           </div>
         </div>
       `;
@@ -3442,6 +3407,7 @@
     const cpPartId = getCpPartId(cp);
 
     if (st.mode === 'collocation' && (!st.items.length || !st.chunks.length)) initWritingCollocations(data);
+    st._pendingLobby = false;
     const hasChunks = Boolean(st.mode === 'collocation' && Array.isArray(st.chunks) && st.chunks.length > 1);
 
     const modeTabsHtml = `
@@ -3504,8 +3470,8 @@
           bodyHtml = topControlsHtml + `
             <div class="trainer-stage">
               <div class="empty-state" style="padding:28px 18px;border:none;background:transparent;box-shadow:none;">
-                <h3>🎉 ${escapeHtml(titlePrefix)} 已全部刷完！（${st.items.length} / ${st.items.length}）</h3>
-                <p>本轮共手敲 <strong>${totalCnt}</strong> 条，拼写精准 <strong>${rightCnt}</strong> 条（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 条有偏差待回炉。` : '，全部精准通关！'}</p>
+                <h3>🎉 ${escapeHtml(titlePrefix)} 已全部刷完！（${totalCnt} / ${totalCnt}）</h3>
+                <p>本轮共手敲 <strong>${totalCnt}</strong> 条，首轮精准 <strong>${rightCnt}</strong> 条（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 条曾答错，均已回炉连续答对 2 次彻底通关！` : '，全部精准通关！'}</p>
                 ${renderRoundSpeedSummaryHtml(st)}
                 ${scopeDoneHtml(completedScope, '写作')}
                 <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
@@ -3520,9 +3486,16 @@
         }
       } else {
         const curWriteHist = (st.history && st.history[st.idx]) || null;
-        const willRequeueWriteFuzzy = Boolean(curWriteHist && Number(curWriteHist.lv) === 2 && !curWriteHist.requeued && (Number(cur._fuzzyRetryNum) || 0) < 2);
-        const writeFuzzyRetryPending = st.items.slice(st.idx + 1).filter(it => it && it._fuzzyRetry).length + (willRequeueWriteFuzzy ? 1 : 0);
-        const isLastColloc = st.idx >= st.items.length - 1 && !willRequeueWriteFuzzy;
+        const writeRequeuePlan = getTrainerRequeuePlan(st, st.idx);
+        const willRequeueWriteWrong = Boolean(writeRequeuePlan && writeRequeuePlan.kind === 'wrong');
+        const willRequeueWriteFuzzy = Boolean(writeRequeuePlan && writeRequeuePlan.kind === 'fuzzy');
+        const writeRetryPending = st.items.slice(st.idx + 1).filter(it => it && (it._fuzzyRetry || it._wrongRetry)).length + (willRequeueWriteWrong || willRequeueWriteFuzzy ? 1 : 0);
+        const isLastColloc = st.idx >= st.items.length - 1 && !willRequeueWriteFuzzy && !willRequeueWriteWrong;
+        const wWrongOk = Number(cur._wrongOkCount) || 0;
+        const wWrongTarget = Number(cur._wrongTarget) || 2;
+        const wHistNextOk = (curWriteHist && typeof curWriteHist.wrongNextOk === 'number') ? curWriteHist.wrongNextOk : wWrongOk;
+        const wWrongCleared = Boolean(cur._wrongRetry && wHistNextOk >= wWrongTarget);
+        const wWrongProgressed = Boolean(cur._wrongRetry && !wWrongCleared && wHistNextOk > wWrongOk);
         const curKind = cur.k || (String(cur.w || '').includes(' ') ? 'phrase' : 'word');
         const effHintLevel = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0);
         const clozePack = getActiveWritingClozeInfo(st, cur);
@@ -3610,11 +3583,11 @@
             <div class="trainer-meta-row">
               <span class="trainer-nav-inline">
                 <button type="button" class="btn-xs-nav" id="btn-write-prev" ${st.idx > 0 ? '' : 'disabled'}>← 上一词</button>
-                <span>${hasChunks ? `小块 <strong>${st.chunkIdx + 1}/${st.chunks.length}</strong> · ` : ''}进度 <strong>${st.idx + 1}</strong> / ${st.items.length}${writeFuzzyRetryPending ? `（含队尾复测 ${writeFuzzyRetryPending} 词）` : ''}</span>
+                <span>${hasChunks ? `小块 <strong>${st.chunkIdx + 1}/${st.chunks.length}</strong> · ` : ''}进度 <strong>${st.idx + 1}</strong> / ${st.items.length}${writeRetryPending ? `（含回炉待巩固 ${writeRetryPending} 词）` : ''}</span>
                 ${isReviewingEarlierWrite ? `<button type="button" class="btn-xs-nav is-accent" id="btn-write-jump-latest">回到最新题 →</button>` : ''}
               </span>
               <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                ${cur._fuzzyRetry ? `<span class="kind-pill is-fuzzy-retry">🔁 模糊词队尾复测${cur._fuzzyRetryNum > 1 ? ` · 第 ${cur._fuzzyRetryNum} 次` : ''}</span>` : ''}
+                ${renderRetryBadgeHtml(cur, '连续答对')}
                 ${renderDrillTimerPillHtml('writing', wBudget, wPaused)}
                 <span class="kind-pill ${curKind === 'phrase' ? 'k-phrase' : ''}">${curKind === 'phrase' ? '词组' : '单词'}</span>
                 <span>${clozePack.hasExample ? `语境挖空 · 共 ${wordCount} 词` : `精确核对 · 共 ${letterCount} 字母`}</span>
@@ -3650,15 +3623,31 @@
 
               ${st.checked ? `
                 <div class="trainer-pane-right">
-                  <div class="diff-box ${st.lastOk ? 'is-ok' : 'is-bad'}">
+                  <div class="diff-box ${(cur._wrongRetry ? (wWrongCleared || wWrongProgressed || (st.lastOk && wActiveSrs !== 1)) : (st.lastOk && !willRequeueWriteWrong)) ? 'is-ok' : 'is-bad'}">
                     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
                       <span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                        <strong style="font-size:13.5px;color:${st.lastOk ? 'var(--accent-deep)' : 'var(--clay)'};">
-                          ${st.lastOk ? '✓ 搭配拼写与语境匹配通过！' : '✗ 存在拼写或介词差异（红=误拼/多词，琥珀=漏词）：'}
+                        <strong style="font-size:13.5px;color:${(cur._wrongRetry ? (wWrongCleared || wWrongProgressed || (st.lastOk && wActiveSrs !== 1)) : (st.lastOk && !willRequeueWriteWrong)) ? 'var(--accent-deep)' : 'var(--clay)'};">
+                          ${cur._wrongRetry
+                            ? (wWrongCleared
+                              ? `✓ 错词已连续答对 ${wWrongTarget}/${wWrongTarget} 次，彻底通关！`
+                              : (wWrongProgressed
+                                ? `🔁 错词巩固 ${wHistNextOk}/${wWrongTarget} · 再答对 ${wWrongTarget - wHistNextOk} 次通关！`
+                                : (wActiveSrs === 2 && st.lastOk ? `🔁 错词待巩固（${wHistNextOk}/${wWrongTarget}）` : `✗ 再次答错 · 进度归零 (0/${wWrongTarget})，请核对差异：`)))
+                            : (willRequeueWriteWrong
+                              ? (st.lastOk ? '✓ 已标「生疏」· 加入错词攻坚队列' : '✗ 存在拼写或介词差异（红=误拼/多词，琥珀=漏词）：')
+                              : (st.lastOk ? '✓ 搭配拼写与语境匹配通过！' : '✗ 存在拼写或介词差异（红=误拼/多词，琥珀=漏词）：'))}
                         </strong>
                         ${renderDrillResultSpeedBadge(st.lastTiming, st.lastOk)}
                       </span>
-                      <span style="font-size:11.5px;color:var(--ink-muted);">${willRequeueWriteFuzzy ? '已标「模糊」· 切下一题时将自动插回队尾再考一次 🔁' : (st.lastOk ? (st.lastTiming && st.lastTiming.timedOut ? '超时慢输出 → 记为「模糊 (2天)」' : '已记为「牢记」，按 Enter 下一题') : '已记为「生疏」，结合用法卡强化')}</span>
+                      <span style="font-size:11.5px;color:var(--ink-muted);">${cur._wrongRetry
+                        ? (wWrongCleared
+                          ? (st.lastTiming && st.lastTiming.timedOut ? '超时慢输出记为 L2 模糊，已连续答对 2/2 次通关！' : '✓ 错词已连续答对 2/2 次，彻底通关！')
+                          : (wWrongProgressed
+                            ? `🔁 错词巩固 ${wHistNextOk}/${wWrongTarget} · 切下一题后将再次入队，再答对 ${wWrongTarget - wHistNextOk} 次通关！`
+                            : `✗ 进度归零 (0/${wWrongTarget}) · 切下一题后将重新入队须连续答对 ${wWrongTarget} 次通关 🔁`))
+                        : (willRequeueWriteWrong
+                          ? '切下一题后将自动入队，须连续答对 2 次彻底通关 🔁'
+                          : (willRequeueWriteFuzzy ? '已标「模糊」· 切下一题时将自动插回队尾再考一次 🔁' : (st.lastOk ? (st.lastTiming && st.lastTiming.timedOut ? '超时慢输出 → 记为「模糊 (2天)」' : '已记为「牢记」，按 Enter 下一题') : '已记为「生疏」，结合用法卡强化')))}</span>
                     </div>
                     ${st.lastGrammarNote ? `<div style="font-size:12px;color:var(--accent-deep);font-weight:600;">💡 ${escapeHtml(st.lastGrammarNote)}</div>` : ''}
                     ${st.synonymAccepted ? `
@@ -3668,7 +3657,14 @@
                         <span class="good-chip">${escapeHtml(cur.w)}</span>
                       </div>
                     ` : (!st.lastOk ? `
-                      <div class="diff-chars" style="font-size:15.5px;">${buildWordDiffHtml(st.lastInput, cur.w)}</div>
+                      <div class="diff-chars" style="font-size:15.5px;">${(() => {
+                        const cj = clozePack.hasExample && clozePack.cloze && clozePack.cloze.anchorTextJoined;
+                        const uTok0 = String(st.lastInput || '').trim().toLowerCase().split(/\s+/)[0] || '';
+                        const cjTok0 = cj ? cj.trim().toLowerCase().split(/\s+/)[0] : '';
+                        const wTok0 = String(cur.w || '').trim().toLowerCase().split(/\s+/)[0] || '';
+                        const diffTarget = (cj && uTok0 && uTok0 === cjTok0 && uTok0 !== wTok0) ? cj : cur.w;
+                        return buildWordDiffHtml(st.lastInput, diffTarget);
+                      })()}</div>
                     ` : '')}
                     <div class="listen-std-row">
                       <strong>标准高分表达：</strong><span class="good-chip">${escapeHtml(cur.w)}</span>
@@ -3681,11 +3677,7 @@
                     ${(!cur.usage && cur.tip) ? `<div style="font-size:12px;color:var(--ink-muted);">📌 ${formatRich(cur.tip)}</div>` : ''}
                     ${writingUsageCardHtml}
                     <div class="trainer-pane-foot" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px dashed var(--line);">
-                      <div class="srs-group srs-group-crisp">
-                        <button type="button" class="srs-btn srs-1 ${wActiveSrs === 1 ? 'active' : ''}" data-w-srs="1">1 生疏</button>
-                        <button type="button" class="srs-btn srs-2 ${wActiveSrs === 2 ? 'active' : ''}" data-w-srs="2">2 模糊</button>
-                        <button type="button" class="srs-btn srs-3 ${wActiveSrs === 3 ? 'active' : ''}" data-w-srs="3">3 牢记</button>
-                      </div>
+                      ${srsBtnsHtml('data-w-srs', wActiveSrs, '1 生疏', '2 模糊', '3 牢记')}
                       <div class="trainer-nav-inline">
                         ${st.idx > 0 ? `<button type="button" class="btn btn-sm" id="btn-write-prev-foot">← 上一词</button>` : ''}
                         <button type="button" class="btn btn-primary btn-sm" id="btn-write-next">${isLastColloc ? (hasChunks ? '完成本小块 (Enter) ✓' : '完成本组 (Enter) ✓') : '下一题 (Enter) →'}</button>
@@ -3848,7 +3840,7 @@
     st._checkedAt = 0;
     stopDrillTimer();
     renderAll();
-    const inp = document.getElementById('write-cloze-input');
+    const inp = byId('write-cloze-input');
     if (inp) inp.focus();
   }
 
@@ -3860,7 +3852,7 @@
     restoreWritingIdxState(nextFresh);
     renderAll();
     if (!st.checked) {
-      const inp = document.getElementById('write-cloze-input');
+      const inp = byId('write-cloze-input');
       if (inp) focusNoScroll(inp);
     }
     scrollTrainerStageIntoView();
@@ -3874,32 +3866,14 @@
     const synIn = st.synonymHit.input || '';
     if (!st.history || typeof st.history !== 'object') st.history = {};
     const alreadyRecorded = Boolean(st.history[st.idx]);
-    st.lastInput = synIn;
-    st.lastOk = true;
-    st.synonymAccepted = true;
-    st.lastTiming = timing;
-    st.lastGrammarNote = `同义替换「${synIn}」已认可过关！建议顺手对比下方目标搭配「${cur.w}」的用法卡`;
-    st.synonymHit = null;
-    st.checked = true;
-    st._checkedAt = Date.now();
-    const synAutoLv = timing.timedOut ? 2 : 3;
-    st.history[st.idx] = {
-      lastInput: synIn,
-      lastOk: true,
-      synonymAccepted: true,
-      lastGrammarNote: st.lastGrammarNote,
-      timing,
-      exampleIdx: st.exampleIdx,
-      lv: synAutoLv,
-      checked: true
-    };
+    const { isWr, wrongNextOk, autoLv: synAutoLv } = calcWrongOutcome(cur, true, timing.timedOut);
+    Object.assign(st, { lastInput: synIn, lastOk: true, synonymAccepted: true, lastTiming: timing, lastGrammarNote: `同义替换「${synIn}」已认可过关！建议顺手对比下方目标搭配「${cur.w}」的用法卡`, synonymHit: null, checked: true, _checkedAt: Date.now() });
+    const entry = { lastInput: synIn, lastOk: true, synonymAccepted: true, lastGrammarNote: st.lastGrammarNote, timing, exampleIdx: st.exampleIdx, lv: synAutoLv, checked: true };
+    if (typeof wrongNextOk === 'number') entry.wrongNextOk = wrongNextOk;
+    st.history[st.idx] = entry;
     st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
-    if (!alreadyRecorded && !cur._fuzzyRetry) {
-      st.roundTotal = (st.roundTotal || 0) + 1;
-      st.roundRight = (st.roundRight || 0) + 1;
-      recordRoundTimingStats(st, timing);
-    }
-    setSrsRating('writing', cur.w, cur.m, synAutoLv, !alreadyRecorded && !cur._fuzzyRetry, true, '');
+    if (!alreadyRecorded && !cur._fuzzyRetry && !isWr) { st.roundTotal = (st.roundTotal || 0) + 1; st.roundRight = (st.roundRight || 0) + 1; recordRoundTimingStats(st, timing); }
+    setSrsRating('writing', cur.w, cur.m, synAutoLv, !alreadyRecorded && !cur._fuzzyRetry && !isWr, true, '');
     renderAll();
     scrollTrainerFeedbackIntoView('.diff-box');
   }
@@ -3908,37 +3882,24 @@
     const st = trainerState.writing;
     const cur = st.items[st.idx];
     if (!cur || st.checked) return;
-    const inp = document.getElementById('write-cloze-input');
+    const inp = byId('write-cloze-input');
     const val = forceGiveUp ? '' : (inp ? inp.value.trim() : '');
     if (!forceGiveUp && !val) { showToast('请先输入英文搭配，或点击「首字母提示」'); return; }
-    if (!forceGiveUp && st.synonymHit && val.toLowerCase() === String(st.synonymHit.input || '').trim().toLowerCase()) {
-      acceptWritingSynonymAndPass();
-      return;
-    }
+    if (!forceGiveUp && st.synonymHit && val.toLowerCase() === String(st.synonymHit.input || '').trim().toLowerCase()) { acceptWritingSynonymAndPass(); return; }
 
     const clozePack = getActiveWritingClozeInfo(st, cur);
-    const data = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
-    const allWItems = data && Array.isArray(data.packs)
-      ? data.packs.filter(p => p.module === 'writing').flatMap(p => p.items || [])
-      : st.items;
-
+    const data = dataOpt || getMergedData();
+    const allWItems = data && Array.isArray(data.packs) ? data.packs.filter(p => p.module === 'writing').flatMap(p => p.items || []) : st.items;
     let res;
-    if (forceGiveUp) {
-      res = { status: 'wrong', note: '' };
-    } else if (typeof checkWritingCollocationAnswer === 'function') {
-      res = checkWritingCollocationAnswer(val, cur, clozePack.cloze, allWItems);
-    } else {
-      const m = checkSpellingMatch(val, cur.w);
-      res = { status: m.ok ? 'exact' : 'wrong', note: m.variantNote || '' };
-    }
+    if (forceGiveUp) res = { status: 'wrong', note: '' };
+    else if (typeof checkWritingCollocationAnswer === 'function') res = checkWritingCollocationAnswer(val, cur, clozePack.cloze, allWItems);
+    else { const m = checkSpellingMatch(val, cur.w); res = { status: m.ok ? 'exact' : 'wrong', note: m.variantNote || '' }; }
 
     if (res.status === 'synonym') {
       pauseDrillTimer();
-      st.lastInput = val;
-      st.synonymHit = { input: val };
-      st._checkedAt = Date.now();
+      Object.assign(st, { lastInput: val, synonymHit: { input: val }, _checkedAt: Date.now() });
       renderAll();
-      const inp2 = document.getElementById('write-cloze-input');
+      const inp2 = byId('write-cloze-input');
       if (inp2) { focusNoScroll(inp2); inp2.select(); }
       scrollTrainerFeedbackIntoView('.wc-syn-box');
       return;
@@ -3948,43 +3909,17 @@
     const isOk = res.status === 'exact';
     if (!st.history || typeof st.history !== 'object') st.history = {};
     const alreadyRecorded = Boolean(st.history[st.idx]);
-    st.lastInput = val;
-    st.lastOk = isOk;
-    st.synonymAccepted = false;
-    st.lastTiming = timing;
-    st.lastGrammarNote = res.note || '';
-    st.synonymHit = null;
-    st.checked = true;
-    st._checkedAt = Date.now();
-    const autoLv = isOk ? (timing.timedOut ? 2 : 3) : 1;
-    st.history[st.idx] = {
-      lastInput: val,
-      lastOk: isOk,
-      synonymAccepted: false,
-      lastGrammarNote: st.lastGrammarNote,
-      timing,
-      exampleIdx: st.exampleIdx,
-      lv: autoLv,
-      checked: true
-    };
+    const { isWr, wrongNextOk, autoLv } = calcWrongOutcome(cur, isOk, timing.timedOut);
+    Object.assign(st, { lastInput: val, lastOk: isOk, synonymAccepted: false, lastTiming: timing, lastGrammarNote: res.note || '', synonymHit: null, checked: true, _checkedAt: Date.now() });
+    const entry = { lastInput: val, lastOk: isOk, synonymAccepted: false, lastGrammarNote: st.lastGrammarNote, timing, exampleIdx: st.exampleIdx, lv: autoLv, checked: true };
+    if (typeof wrongNextOk === 'number') entry.wrongNextOk = wrongNextOk;
+    st.history[st.idx] = entry;
     st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
     if (!alreadyRecorded) {
-      if (!cur._fuzzyRetry) {
-        st.roundTotal = (st.roundTotal || 0) + 1;
-        recordRoundTimingStats(st, timing, { gaveUp: forceGiveUp });
-        if (isOk) st.roundRight = (st.roundRight || 0) + 1;
-      }
-      if (isOk && autoLv >= 3 && Array.isArray(st.roundWrongItems)) {
-        const kLow = String(cur.w || '').toLowerCase();
-        st.roundWrongItems = st.roundWrongItems.filter(it => String(it.w || '').toLowerCase() !== kLow);
-      } else if (!isOk) {
-        if (!Array.isArray(st.roundWrongItems)) st.roundWrongItems = [];
-        if (!hasWrongItem(st, cur)) {
-          st.roundWrongItems.push({ ...cur });
-        }
-      }
+      if (!cur._fuzzyRetry && !isWr) { st.roundTotal = (st.roundTotal || 0) + 1; recordRoundTimingStats(st, timing, { gaveUp: forceGiveUp }); if (isOk) st.roundRight = (st.roundRight || 0) + 1; }
+      if (!isOk) pushWrongItem(st, cur);
     }
-    setSrsRating('writing', cur.w, cur.m, autoLv, !alreadyRecorded && !cur._fuzzyRetry, isOk, isOk ? '' : val);
+    setSrsRating('writing', cur.w, cur.m, autoLv, !alreadyRecorded && !cur._fuzzyRetry && !isWr, isOk, isOk ? '' : val);
     renderAll();
     scrollTrainerFeedbackIntoView('.diff-box');
   }
@@ -3994,29 +3929,26 @@
     const cur = st.items[st.idx];
     if (!cur) return;
     if (!st.history || typeof st.history !== 'object') st.history = {};
-    const prevHist = st.history[st.idx] || {};
-    st.history[st.idx] = { ...prevHist, lv };
-    const canRequeue = lv === 2 && !prevHist.requeued && (Number(cur._fuzzyRetryNum) || 0) < 2;
-    if (lv === 1) {
-      if (!Array.isArray(st.roundWrongItems)) st.roundWrongItems = [];
-      if (!hasWrongItem(st, cur)) {
-        st.roundWrongItems.push({ ...cur });
-      }
-    } else if (lv >= 3 && Array.isArray(st.roundWrongItems)) {
+    const { isWr, curOk, target, wrongNextOk, effLv } = calcWrongManual(cur, lv);
+    const nextHist = { ...(st.history[st.idx] || {}), lv: effLv };
+    if (typeof wrongNextOk === 'number') nextHist.wrongNextOk = wrongNextOk;
+    else delete nextHist.wrongNextOk;
+    st.history[st.idx] = nextHist;
+    if (lv === 1) pushWrongItem(st, cur);
+    else if (!isWr && lv >= 3 && Array.isArray(st.roundWrongItems)) {
       const kLow = String(cur.w || '').toLowerCase();
       st.roundWrongItems = st.roundWrongItems.filter(it => String(it.w || '').toLowerCase() !== kLow);
     }
-    setSrsRating('writing', cur.w, cur.m, lv, false);
-    showToast(canRequeue
-      ? '已标「模糊」· 切下一题时将自动插回队尾再考一次 🔁'
-      : `已调整为「${lv === 3 ? '牢记进阶' : (lv === 2 ? '模糊' : '生疏')}」`);
+    setSrsRating('writing', cur.w, cur.m, effLv, false);
+    const plan = getTrainerRequeuePlan(st, st.idx);
+    showToast(plan ? (plan.kind === 'wrong' ? (isWr && wrongNextOk > curOk ? `🔁 错词巩固 ${wrongNextOk}/${target} · 切下一题后将再次入队` : '已标「生疏」· 切下一题后将自动入队须连续答对 2 次通关 🔁') : '已标「模糊」· 切下一题时将自动插回队尾再考一次 🔁') : (isWr && wrongNextOk >= target ? '✓ 错词已连续答对 2/2 次，彻底通关！' : `已调整为「${lv === 3 ? '牢记进阶' : (lv === 2 ? '模糊' : '生疏')}」`));
     renderAll();
   }
 
   function advanceWritingColloc() {
     const st = trainerState.writing;
     if (!st.items.length) return;
-    enqueueFuzzyTailRetry(st, st.idx);
+    enqueueTrainerRetry(st, st.idx);
     if (st.idx + 1 >= st.items.length) {
       st.roundDone = true;
       st._roundDoneAt = Date.now();
@@ -4027,7 +3959,7 @@
       st.synonymHit = null;
       st.showHint = false;
       st.hintLevel = 0;
-      if (typeof stopDrillTimer === 'function') stopDrillTimer();
+      stopDrillTimer();
       renderAll();
       return;
     }
@@ -4035,7 +3967,7 @@
     st.maxReachedIdx = Math.max(st.maxReachedIdx || 0, st.idx);
     renderAll();
     if (!st.checked) {
-      const inp = document.getElementById('write-cloze-input');
+      const inp = byId('write-cloze-input');
       if (inp) focusNoScroll(inp);
     }
     scrollTrainerStageIntoView();
@@ -4044,13 +3976,13 @@
   function advanceWritingToNextChunk(data) {
     const st = ensureWritingChunkState(data);
     if (!st || !Array.isArray(st.chunks) || st.chunkIdx + 1 >= st.chunks.length) return false;
-    const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
+    const freshData = getMergedData();
     const nextIdx = st.chunkIdx + 1;
     selectWritingChunk(freshData, nextIdx, { openReadyLobby: true });
     renderAll();
     const rangeStr = formatWritingChunkRange(st.chunks, nextIdx);
     if (!st.previewOpen) {
-      const inp = document.getElementById('write-cloze-input');
+      const inp = byId('write-cloze-input');
       if (inp) focusNoScroll(inp);
     }
     showToast(st.previewOpen
@@ -4091,48 +4023,17 @@
       const tPoolNow = data.notes.filter(n => n.module === 'writing' && n.prompt && n.writingVersions && n.writingVersions.length);
       const aPoolNow = tPoolNow.length ? tPoolNow : WRITING_TRANSLATION_FALLBACK;
       const curTNote = aPoolNow[st.transIdx % aPoolNow.length];
-      syncDrillTimerForActiveView('writing', curTNote ? `W:trans:${curTNote.id}` : '', getDrillBudgetSec('writing', 'translation'), Boolean(curTNote && !st.transRevealed && !st.exitConfirmOpen));
+      syncDrillTimerForActiveView('writing', curTNote ? `W:trans:${curTNote.id}` : '', getDrillBudgetSec('writing', 'translation'), Boolean(curTNote && !st.transRevealed && !st.previewOpen && !st.exitConfirmOpen));
     }
-    const openEx = document.getElementById('btn-write-open-exam');
-    if (openEx) openEx.addEventListener('click', () => openExamSession('writing', 'bundle'));
-
-    container.querySelectorAll('[data-w-mode]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        st.mode = btn.dataset.wMode;
-        if (st.mode === 'collocation' && !st.items.length) initWritingCollocations(data);
-        renderAll();
-      });
-    });
-
-    const srcSel = document.getElementById('write-source-sel');
-    if (srcSel) srcSel.addEventListener('change', () => {
-      st.source = srcSel.value;
-      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'writing') : null;
-      const cpPartId = getCpPartId(cp);
-      st.manualSourceLock = !(st.source === 'pack' && cpPartId && st.packId === cpPartId);
-      initWritingCollocations(data);
-      renderAll();
-    });
-    const pkSel = document.getElementById('write-pack-sel');
-    if (pkSel) pkSel.addEventListener('change', () => {
-      st.packId = pkSel.value;
-      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'writing') : null;
-      const cpPartId = getCpPartId(cp);
-      st.manualSourceLock = Boolean(cpPartId && st.packId !== cpPartId);
-      initWritingCollocations(data);
-      renderAll();
-    });
-    const shufBtn = document.getElementById('btn-write-shuffle');
-    if (shufBtn) shufBtn.addEventListener('click', () => {
-      const shuffled = shuffleArray(st.items);
+    onClickId('btn-write-open-exam', () => openExamSession('writing', 'bundle'));
+    container.querySelectorAll('[data-w-mode]').forEach(btn => btn.addEventListener('click', () => { st.mode = btn.dataset.wMode; if (st.mode === 'collocation' && !st.items.length) initWritingCollocations(data); renderAll(); }));
+    bindTrainerSourceSelects('writing', data, 'write-source-sel', 'write-pack-sel', initWritingCollocations);
+    onClickId('btn-write-shuffle', () => {
       st.resumeInfo = null;
-      resetWritingChunkSession(st, shuffled);
-      if (typeof stopDrillTimer === 'function') stopDrillTimer();
+      resetWritingChunkSession(st, shuffleArray(st.items));
+      stopDrillTimer();
       renderAll();
-      if (!st.previewOpen) {
-        const inpEl = document.getElementById('write-cloze-input');
-        if (inpEl) focusNoScroll(inpEl);
-      }
+      if (!st.previewOpen) focusNoScroll(byId('write-cloze-input'));
       showToast(st.chunks.length > 1 ? '已洗牌当前小块搭配顺序' : '已重新洗牌本组搭配');
     });
     container.querySelectorAll('[data-w-chunk-size]').forEach(btn => {
@@ -4146,97 +4047,48 @@
         const targetIdx = Number(btn.dataset.wChunkIdx);
         if (isNaN(targetIdx)) return;
         if (targetIdx === st.chunkIdx && !st.roundDone && !st.isRetryWrong && st.idx === 0 && !st.checked) return;
-        const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
+        const freshData = getMergedData();
         selectWritingChunk(freshData, targetIdx, { preservePreview: true });
         renderAll();
         const rangeStr = formatWritingChunkRange(st.chunks, st.chunkIdx);
         if (!st.previewOpen) {
-          const inpEl = document.getElementById('write-cloze-input');
+          const inpEl = byId('write-cloze-input');
           if (inpEl) focusNoScroll(inpEl);
         }
         showToast(`已切至 小块 ${st.chunkIdx + 1}/${st.chunks.length}（第 ${rangeStr} 词）`);
       });
     });
-    const toggleHintBtn = document.getElementById('btn-write-toggle-hint');
-    if (toggleHintBtn) toggleHintBtn.addEventListener('click', () => {
-      st.alwaysShowHint = !st.alwaysShowHint;
-      if (typeof saveUiMemory === 'function') saveUiMemory({ writeAlwaysHint: st.alwaysShowHint });
-      renderAll();
-    });
-    const swapExBtn = document.getElementById('btn-write-swap-ex');
-    if (swapExBtn) swapExBtn.addEventListener('click', () => {
-      const cur = st.items[st.idx];
-      if (!cur) return;
-      st.exampleIdx = pickRandomWritingExampleIdx(cur, st.exampleIdx);
-      renderAll();
-      const inpEl = document.getElementById('write-cloze-input');
-      if (inpEl) inpEl.focus();
-    });
+    onClickId('btn-write-toggle-hint', () => { st.alwaysShowHint = !st.alwaysShowHint; if (typeof saveUiMemory === 'function') saveUiMemory({ writeAlwaysHint: st.alwaysShowHint }); renderAll(); });
+    onClickId('btn-write-swap-ex', () => { const cur = st.items[st.idx]; if (!cur) return; st.exampleIdx = pickRandomWritingExampleIdx(cur, st.exampleIdx); renderAll(); const el = byId('write-cloze-input'); if (el) el.focus(); });
+    onClickId('btn-write-prev', goPrevWritingColloc);
+    onClickId('btn-write-prev-foot', goPrevWritingColloc);
+    onClickId('btn-write-retry-cur', retryCurrentWritingColloc);
+    onClickId('btn-write-retry-cur-inline', retryCurrentWritingColloc);
+    onClickId('btn-write-jump-latest', jumpWritingToLatest);
+    onClickId('btn-write-jump-latest-2', jumpWritingToLatest);
+    onClickId('btn-write-syn-retry', () => { st.synonymHit = null; st.lastInput = ''; renderAll(); focusNoScroll(byId('write-cloze-input')); });
+    onClickId('btn-write-accept-syn', acceptWritingSynonymAndPass);
 
-    const prevWriteBtn = document.getElementById('btn-write-prev');
-    if (prevWriteBtn) prevWriteBtn.addEventListener('click', goPrevWritingColloc);
-    const prevWriteFootBtn = document.getElementById('btn-write-prev-foot');
-    if (prevWriteFootBtn) prevWriteFootBtn.addEventListener('click', goPrevWritingColloc);
-    const retryCurWriteBtn = document.getElementById('btn-write-retry-cur');
-    if (retryCurWriteBtn) retryCurWriteBtn.addEventListener('click', retryCurrentWritingColloc);
-    const retryCurWriteInline = document.getElementById('btn-write-retry-cur-inline');
-    if (retryCurWriteInline) retryCurWriteInline.addEventListener('click', retryCurrentWritingColloc);
-    const jumpWriteLatestBtn = document.getElementById('btn-write-jump-latest');
-    if (jumpWriteLatestBtn) jumpWriteLatestBtn.addEventListener('click', jumpWritingToLatest);
-    const jumpWriteLatestBtn2 = document.getElementById('btn-write-jump-latest-2');
-    if (jumpWriteLatestBtn2) jumpWriteLatestBtn2.addEventListener('click', jumpWritingToLatest);
-
-    const synRetryBtn = document.getElementById('btn-write-syn-retry');
-    if (synRetryBtn) synRetryBtn.addEventListener('click', () => {
-      st.synonymHit = null;
-      st.lastInput = '';
-      renderAll();
-      const inpEl = document.getElementById('write-cloze-input');
-      if (inpEl) focusNoScroll(inpEl);
-    });
-    const synAcceptBtn = document.getElementById('btn-write-accept-syn');
-    if (synAcceptBtn) synAcceptBtn.addEventListener('click', acceptWritingSynonymAndPass);
-
-    const inp = document.getElementById('write-cloze-input');
+    const inp = byId('write-cloze-input');
     if (inp) {
       if (!st.checked) setTimeout(() => focusNoScroll(inp), 20);
       inp.addEventListener('keydown', e => {
-        if (e.isComposing) return;
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          e.stopPropagation();
-          if (st.checked) advanceWritingColloc();
-          else if (st.synonymHit && String(inp.value || '').trim().toLowerCase() === String(st.synonymHit.input || '').trim().toLowerCase()) {
-            acceptWritingSynonymAndPass();
-          } else submitWritingColloc(false, data);
-        }
+        if (e.isComposing || e.key !== 'Enter') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (st.checked) advanceWritingColloc();
+        else if (st.synonymHit && String(inp.value || '').trim().toLowerCase() === String(st.synonymHit.input || '').trim().toLowerCase()) acceptWritingSynonymAndPass();
+        else submitWritingColloc(false, data);
       });
     }
-    const chkBtn = document.getElementById('btn-write-check');
-    if (chkBtn) chkBtn.addEventListener('click', () => submitWritingColloc(false, data));
-    const hintBtn = document.getElementById('btn-write-hint');
-    if (hintBtn) hintBtn.addEventListener('click', () => {
-      const eff = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0);
-      st.hintLevel = Math.min(2, eff + 1);
-      st.showHint = true;
-      renderAll();
-      const inpEl = document.getElementById('write-cloze-input');
-      if (inpEl) inpEl.focus();
-    });
-    const giveBtn = document.getElementById('btn-write-giveup');
-    if (giveBtn) giveBtn.addEventListener('click', () => submitWritingColloc(true, data));
-    const nextBtn = document.getElementById('btn-write-next');
-    if (nextBtn) nextBtn.addEventListener('click', advanceWritingColloc);
-    const nextChunkWriteBtn = document.getElementById('btn-write-next-chunk');
-    if (nextChunkWriteBtn) nextChunkWriteBtn.addEventListener('click', () => advanceWritingToNextChunk(data));
-    const nextPackWriteBtn = document.getElementById('btn-write-next-pack');
-    if (nextPackWriteBtn) nextPackWriteBtn.addEventListener('click', () => {
-      const np = getNextPackForModule(data, 'writing', st.packId);
-      if (np) advanceTrainerToPack(data, 'writing', np);
-    });
-    const retryWrongWriteBtn = document.getElementById('btn-write-retry-wrong');
-    if (retryWrongWriteBtn) retryWrongWriteBtn.addEventListener('click', () => {
-      const wrongs = Array.isArray(st.roundWrongItems) ? st.roundWrongItems.map(it => ({ ...it })) : [];
+    onClickId('btn-write-check', () => submitWritingColloc(false, data));
+    onClickId('btn-write-hint', () => { const eff = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0); st.hintLevel = Math.min(2, eff + 1); st.showHint = true; renderAll(); const el = byId('write-cloze-input'); if (el) el.focus(); });
+    onClickId('btn-write-giveup', () => submitWritingColloc(true, data));
+    onClickId('btn-write-next', advanceWritingColloc);
+    onClickId('btn-write-next-chunk', () => advanceWritingToNextChunk(data));
+    onClickId('btn-write-next-pack', () => { const np = getNextPackForModule(data, 'writing', st.packId); if (np) advanceTrainerToPack(data, 'writing', np); });
+    onClickId('btn-write-retry-wrong', () => {
+      const wrongs = Array.isArray(st.roundWrongItems) ? st.roundWrongItems.map(cleanRetryItem) : [];
       if (!wrongs.length) return;
       st.resumeInfo = null;
       resetWritingChunkSession(st, wrongs);
@@ -4247,31 +4099,9 @@
       renderAll();
       showToast(st.chunks.length > 1 ? `开始巩固本小块 ${wrongs.length} 个错词` : `开始回炉本组 ${wrongs.length} 个错词`);
     });
-    const restartChunkWriteBtn = document.getElementById('btn-write-restart-chunk');
-    if (restartChunkWriteBtn) restartChunkWriteBtn.addEventListener('click', () => {
-      const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
-      selectWritingChunk(freshData, st.chunkIdx, { preservePreview: false });
-      renderAll();
-      const inpEl = document.getElementById('write-cloze-input');
-      if (inpEl) focusNoScroll(inpEl);
-      showToast(`重新开始本小块（共 ${st.items.length} 词）`);
-    });
-    const restChunkWriteBtn = document.getElementById('btn-write-chunk-rest');
-    if (restChunkWriteBtn) restChunkWriteBtn.addEventListener('click', () => {
-      if (typeof stopDrillTimer === 'function') stopDrillTimer();
-      cancelTts();
-      st.exitConfirmOpen = false;
-      st._isReadyLobby = false;
-      st.previewOpen = false;
-      if (typeof persistPartLastStudied === 'function') persistPartLastStudied('writing');
-      navigateTo('focus', 'notes');
-      showToast('已保存本小块进度，先歇一下！下次回来自动续练');
-    });
-    const restartWriteBtn = document.getElementById('btn-write-restart');
-    if (restartWriteBtn) restartWriteBtn.addEventListener('click', () => {
-      initWritingCollocations(data);
-      renderAll();
-    });
+    onClickId('btn-write-restart-chunk', () => { selectWritingChunk(getMergedData(), st.chunkIdx, { preservePreview: false }); renderAll(); focusNoScroll(byId('write-cloze-input')); showToast(`重新开始本小块（共 ${st.items.length} 词）`); });
+    onClickId('btn-write-chunk-rest', () => { stopDrillTimer(); cancelTts(); st.exitConfirmOpen = false; st._isReadyLobby = false; st.previewOpen = false; if (typeof persistPartLastStudied === 'function') persistPartLastStudied('writing'); navigateTo('focus', 'notes'); showToast('已保存本小块进度，先歇一下！下次回来自动续练'); });
+    onClickId('btn-write-restart', () => { initWritingCollocations(data); renderAll(); });
 
     container.querySelectorAll('[data-w-srs]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -4294,19 +4124,19 @@
     const activePool = tPool.length ? tPool : WRITING_TRANSLATION_FALLBACK;
     const curNote = activePool[st.transIdx % activePool.length];
 
-    const transBox = document.getElementById('write-trans-input');
+    const transBox = byId('write-trans-input');
     if (transBox) {
       transBox.addEventListener('input', () => {
         st.transDraft = transBox.value;
         if (curNote) setActiveDraft(curNote.id, st.transDraft);
-        const wcEl = document.getElementById('write-word-count');
+        const wcEl = byId('write-word-count');
         if (wcEl) wcEl.textContent = `当前词数：${countWords(st.transDraft)} words`;
       });
       transBox.addEventListener('blur', () => {
         if (typeof flushActiveDrafts === 'function') flushActiveDrafts();
       });
     }
-    const revBtn = document.getElementById('btn-trans-reveal');
+    const revBtn = byId('btn-trans-reveal');
     if (revBtn) revBtn.addEventListener('click', () => {
       if (typeof flushActiveDrafts === 'function') flushActiveDrafts();
       if (st.transDraft.trim() && curNote) {
@@ -4339,15 +4169,15 @@
       st.transRevealed = true;
       renderAll();
     });
-    const cpBtn = document.getElementById('btn-trans-copy-prompt');
+    const cpBtn = byId('btn-trans-copy-prompt');
     if (cpBtn && curNote) {
       cpBtn.addEventListener('click', () => {
         copyTextToClipboard(buildWritingGradingPrompt(curNote, st.transDraft), '已复制译文 + 雅思考官批改 Prompt！');
       });
     }
-    const tHintBtn = document.getElementById('btn-trans-hint');
+    const tHintBtn = byId('btn-trans-hint');
     if (tHintBtn) tHintBtn.addEventListener('click', () => { st.transShowHint = !st.transShowHint; renderAll(); });
-    const tClearBtn = document.getElementById('btn-trans-clear');
+    const tClearBtn = byId('btn-trans-clear');
     if (tClearBtn) tClearBtn.addEventListener('click', () => { st.transDraft = ''; if (curNote) { setActiveDraft(curNote.id, ''); if (typeof flushActiveDrafts === 'function') flushActiveDrafts(); } st.transRevealed = false; st.transTiming = null; stopDrillTimer(); renderAll(); });
 
     const goTrans = delta => {
@@ -4360,15 +4190,91 @@
       stopDrillTimer();
       renderAll();
     };
-    const tp = document.getElementById('btn-trans-prev');
+    const tp = byId('btn-trans-prev');
     if (tp) tp.addEventListener('click', () => goTrans(-1));
-    const tn1 = document.getElementById('btn-trans-next');
+    const tn1 = byId('btn-trans-next');
     if (tn1) tn1.addEventListener('click', () => goTrans(1));
-    const tn2 = document.getElementById('btn-trans-next-2');
+    const tn2 = byId('btn-trans-next-2');
     if (tn2) tn2.addEventListener('click', () => goTrans(1));
   }
 
   // --- 3D. Speaking Band 7.5+ Trainer ---
+  function ensureSpeakingWrongMap(st) {
+    if (!st.wrongRetryMap || typeof st.wrongRetryMap !== 'object') st.wrongRetryMap = {};
+    return st.wrongRetryMap;
+  }
+
+  function prependSpeakingPendingRetries(list, st, maxCount) {
+    const map = ensureSpeakingWrongMap(st);
+    const pending = Object.values(map).filter(e => e && e.w && (Number(e.okCount) || 0) < 2);
+    if (!pending.length) return list.slice(0, maxCount);
+    const out = [];
+    const seen = new Set();
+    pending.forEach(e => {
+      const k = String(e.w).trim().toLowerCase();
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        out.push({ w: e.w, m: e.m || '', k: e.k || (String(e.w).includes(' ') ? 'phrase' : 'word'), tip: e.tip || '' });
+      }
+    });
+    const cap = Math.max(maxCount, out.length);
+    for (let i = 0; i < list.length && out.length < cap; i++) {
+      const it = list[i];
+      const k = String(it && it.w || '').trim().toLowerCase();
+      if (k && !seen.has(k)) { seen.add(k); out.push(it); }
+    }
+    return out;
+  }
+
+  function markSpeakingPhraseMissed(ph, silent) {
+    const st = trainerState.speaking;
+    const w = typeof ph === 'string' ? ph : (ph && ph.w);
+    if (!w) return null;
+    const map = ensureSpeakingWrongMap(st);
+    const kLow = String(w).trim().toLowerCase();
+    const m = (ph && ph.m) || '';
+    const k = (ph && ph.k) || (String(w).includes(' ') ? 'phrase' : 'word');
+    const tip = (ph && ph.tip) || '';
+    map[kLow] = { w, m, k, tip, okCount: 0 };
+    if (st.usedPhrases instanceof Set) st.usedPhrases.delete(w);
+    if (st.sessionAwardedPhrases instanceof Set) st.sessionAwardedPhrases.delete(kLow);
+    setSrsRating('speaking', w, m, 1, false, false);
+    if (!silent) showToast(`已标错入队「${w}」· 需连续成功调用 2 次通关 (0/2)`);
+    return map[kLow];
+  }
+
+  function markSpeakingPhraseUsed(w, m, silent) {
+    const st = trainerState.speaking;
+    if (!w || (st.usedPhrases instanceof Set && st.usedPhrases.has(w))) return { changed: false };
+    if (!(st.usedPhrases instanceof Set)) st.usedPhrases = new Set();
+    st.usedPhrases.add(w);
+    if (!(st.sessionAwardedPhrases instanceof Set)) st.sessionAwardedPhrases = new Set();
+    const kLow = String(w).trim().toLowerCase();
+    const map = ensureSpeakingWrongMap(st);
+    const entry = map[kLow];
+    if (entry) {
+      const nextOk = (Number(entry.okCount) || 0) + 1;
+      if (nextOk < 2) {
+        entry.okCount = nextOk;
+        setSrsRating('speaking', w, m || entry.m || '', 2, false, true);
+        if (!silent) showToast(`🔁 「${w}」巩固 ${nextOk}/2 · 下轮/换一批自动保留，再成功调用 1 次通关！`);
+        return { changed: true, status: 'progress', okCount: nextOk };
+      }
+      delete map[kLow];
+      const freshAward = !st.sessionAwardedPhrases.has(kLow);
+      st.sessionAwardedPhrases.add(kLow);
+      setSrsRating('speaking', w, m || entry.m || '', 3, freshAward, true);
+      if (!silent) showToast(`✓ 「${w}」已连续成功调用 2/2 次，彻底通关！`);
+      return { changed: true, status: 'cleared', okCount: 2 };
+    }
+    if (kLow && !st.sessionAwardedPhrases.has(kLow)) {
+      st.sessionAwardedPhrases.add(kLow);
+      setSrsRating('speaking', w, m || '', 3, true, true);
+      if (!silent) showToast(`已成功调用词块「${w}」！`);
+    }
+    return { changed: true, status: 'used' };
+  }
+
   function getSpeakingCuePool(data) {
     const userCards = data.notes.filter(n => n.module === 'speaking').map(normalizeSpeakingNoteCard);
     if (!userCards.length || trainerState.speaking.includeStarters) {
@@ -4428,7 +4334,7 @@
           picked.push({ w: it.w, m: it.m || '', k: it.k || (String(it.w).includes(' ') ? 'phrase' : 'word'), tip: it.tip || '' });
         }
       }
-      st.activePhrases = picked.slice(0, 6);
+      st.activePhrases = prependSpeakingPendingRetries(picked, st, 6);
       st._phrasesCardId = activeCard ? activeCard.id : null;
       st._phrasesSourceActual = 'topic';
       st.resumeInfo = null;
@@ -4502,7 +4408,7 @@
     pickFromBucket(prio.buckets.unseen, 4, pickedPhrases, chosenKeys);
     pickFromBucket(prio.buckets.weak, 4, pickedPhrases, chosenKeys);
     pickFromBucket(prio.buckets.consolidated, 4, pickedPhrases, chosenKeys);
-    st.activePhrases = pickedPhrases;
+    st.activePhrases = prependSpeakingPendingRetries(pickedPhrases, st, 4);
     st._phrasesCardId = activeCard ? activeCard.id : null;
     st._phrasesSourceActual = 'pack';
     st.usedPhrases = new Set();
@@ -4608,16 +4514,21 @@
               <div class="phrase-chip-grid" id="sp-phrase-chip-grid">
                 ${st.activePhrases.map(ph => {
                   const used = st.usedPhrases.has(ph.w);
+                  const wEntry = ensureSpeakingWrongMap(st)[String(ph.w || '').trim().toLowerCase()] || null;
                   const phKind = ph.k || (String(ph.w || '').includes(' ') ? 'phrase' : 'word');
                   const phMeaningHtml = typeof formatVocabMeaning === 'function'
                     ? formatVocabMeaning(ph.m, 'inline', { w: ph.w, word: ph.w, tip: ph.tip || '', k: phKind, kind: phKind, showCountability: true })
                     : escapeHtml(ph.m);
                   return `
-                    <div role="button" tabindex="0" class="phrase-chip ${used ? 'is-used' : ''}" data-use-phrase="${escapeHtml(ph.w)}" data-use-m="${escapeHtml(ph.m)}" title="${escapeHtml(ph.m)}">
+                    <div role="button" tabindex="0" class="phrase-chip ${used ? 'is-used' : ''}${wEntry ? ' is-retry' : ''}" data-use-phrase="${escapeHtml(ph.w)}" data-use-m="${escapeHtml(ph.m)}" title="${escapeHtml(ph.m)}">
                       <div class="phrase-chip-top">
                         <span class="phrase-chip-en">${used ? '✓ ' : '○ '}${escapeHtml(ph.w)}</span>
-                        ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="phrase-chip-tts" data-speak="${escapeHtml(ph.w)}" title="朗读词块">🔊</button>` : ''}
+                        <span class="phrase-chip-acts">
+                          ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="phrase-chip-tts" data-speak="${escapeHtml(ph.w)}" title="朗读词块">🔊</button>` : ''}
+                          <button type="button" class="phrase-chip-miss" data-miss-phrase="${escapeHtml(ph.w)}" data-miss-m="${escapeHtml(ph.m || '')}" data-miss-tip="${escapeHtml(ph.tip || '')}" title="标错/卡壳：自动入队，需连续成功用对 2 次通关">✗</button>
+                        </span>
                       </div>
+                      ${wEntry ? `<span class="kind-pill is-wrong-retry${wEntry.okCount > 0 ? ' is-wrong-progress' : ''} sp-chip-retry">${wEntry.okCount > 0 ? `🔁 巩固 ${wEntry.okCount}/2` : '🔁 错词 0/2'}</span>` : ''}
                       ${st.showPhraseCn ? `<span class="phrase-chip-cn">${phMeaningHtml}</span>` : ''}
                     </div>
                   `;
@@ -4657,10 +4568,10 @@
     const activeQ = questions[st.qIdx] || card.prompt || card.title;
     const slotKey = getSpeakingAudioSlotKey(card, st.qIdx);
 
-    const enterEx = document.getElementById('btn-speak-enter-exam');
+    const enterEx = byId('btn-speak-enter-exam');
     if (enterEx && card) enterEx.addEventListener('click', () => openExamSession('speaking', 'bundle', card.id));
 
-    const starterBtn = document.getElementById('btn-speak-toggle-starters');
+    const starterBtn = byId('btn-speak-toggle-starters');
     if (starterBtn) starterBtn.addEventListener('click', () => {
       cleanupSpeakingResources();
       st.includeStarters = !st.includeStarters;
@@ -4668,7 +4579,7 @@
       st.activeCardId = null;
       renderAll();
     });
-    const cardSel = document.getElementById('speak-card-sel');
+    const cardSel = byId('speak-card-sel');
     if (cardSel) cardSel.addEventListener('change', () => {
       cleanupSpeakingResources();
       if (typeof stopAllAudio === 'function') stopAllAudio();
@@ -4676,9 +4587,9 @@
       st.activeCardId = null;
       renderAll();
     });
-    const packSel = document.getElementById('speak-pack-sel');
+    const packSel = byId('speak-pack-sel');
     if (packSel) packSel.addEventListener('change', () => {
-      const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
+      const freshData = getMergedData();
       st.packId = packSel.value;
       st.phraseSource = 'pack';
       const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(freshData, 'speaking') : null;
@@ -4687,7 +4598,7 @@
       drawSpeakingPhrases(freshData, card);
       renderAll();
     });
-    const onClick = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener('click', fn); };
+    const onClick = onClickId;
     onClick('btn-speak-phrase-src', () => {
       if (st.isRecording) { showToast('录音进行中，停止后再切换词块源'); return; }
       st.phraseSource = st._phrasesSourceActual === 'topic' ? 'pack' : 'topic';
@@ -4696,7 +4607,7 @@
     });
     onClick('btn-speak-draw', () => {
       if (st.isRecording) { showToast('录音进行中，停止后再换词块'); return; }
-      const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
+      const freshData = getMergedData();
       if (st._phrasesSourceActual === 'topic') st.phraseSource = 'pack';
       drawSpeakingPhrases(freshData, card);
       renderAll();
@@ -4753,7 +4664,7 @@
       preloadSpeakingTopicAudio(getSpeakingAudioSlotKey(card, qi));
       renderAll();
     }));
-    const studyDrawer = document.getElementById('sp-study-drawer');
+    const studyDrawer = byId('sp-study-drawer');
     if (studyDrawer) {
       studyDrawer.addEventListener('toggle', () => {
         st.studyDrawerOpen = studyDrawer.open;
@@ -4766,25 +4677,42 @@
     }
     container.querySelectorAll('[data-sp-study-tab]').forEach(btn => btn.addEventListener('click', () => { st.studyTab = btn.dataset.spStudyTab || 'models'; st.studyDrawerOpen = true; st._scrollStudyIntoView = true; renderAll(); }));
     onClick('btn-sp-open-fb-tab', () => { st.studyTab = 'feedback'; st.studyDrawerOpen = true; st._scrollStudyIntoView = true; renderAll(); });
-    const prepTa = document.getElementById('sp-prep-scratchpad');
+    const prepTa = byId('sp-prep-scratchpad');
     if (prepTa && card) prepTa.addEventListener('input', () => { st.prepNotes[card.id] = prepTa.value; });
 
     if (!(st.sessionAwardedPhrases instanceof Set)) st.sessionAwardedPhrases = new Set();
-    const markPhraseUsedInDom = (w, m, silent) => {
-      if (!w || st.usedPhrases.has(w)) return false;
-      st.usedPhrases.add(w);
-      const chip = container.querySelector(`[data-use-phrase="${CSS.escape(w)}"]`);
-      if (chip) { chip.classList.add('is-used'); const enEl = chip.querySelector('.phrase-chip-en'); if (enEl) enEl.textContent = '✓ ' + w; }
-      const awardKey = String(w || '').trim().toLowerCase();
-      if (awardKey && !st.sessionAwardedPhrases.has(awardKey)) {
-        st.sessionAwardedPhrases.add(awardKey);
-        setSrsRating('speaking', w, m || '', 3, true, true);
-        const fresh = getMergedData();
-        if (typeof renderSidebar === 'function') renderSidebar(fresh);
-        if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking');
-        if (!silent) showToast(`已成功调用词块「${w}」！`);
+    const syncSpeakingChipRetryDom = (chip, w) => {
+      if (!chip) return;
+      const entry = ensureSpeakingWrongMap(st)[String(w || '').trim().toLowerCase()] || null;
+      chip.classList.toggle('is-retry', Boolean(entry));
+      let pill = chip.querySelector('.sp-chip-retry');
+      if (entry) {
+        if (!pill) {
+          pill = document.createElement('span');
+          const topEl = chip.querySelector('.phrase-chip-top');
+          if (topEl && topEl.nextSibling) chip.insertBefore(pill, topEl.nextSibling);
+          else chip.appendChild(pill);
+        }
+        pill.className = `kind-pill is-wrong-retry${entry.okCount > 0 ? ' is-wrong-progress' : ''} sp-chip-retry`;
+        pill.textContent = entry.okCount > 0 ? `🔁 巩固 ${entry.okCount}/2` : '🔁 错词 0/2';
+      } else if (pill) {
+        pill.remove();
       }
-      const cntEl = document.getElementById('sp-used-count');
+    };
+    const markPhraseUsedInDom = (w, m, silent) => {
+      const res = markSpeakingPhraseUsed(w, m, silent);
+      if (!res || !res.changed) return false;
+      const chip = container.querySelector(`[data-use-phrase="${CSS.escape(w)}"]`);
+      if (chip) {
+        chip.classList.add('is-used');
+        const enEl = chip.querySelector('.phrase-chip-en');
+        if (enEl) enEl.textContent = '✓ ' + w;
+        syncSpeakingChipRetryDom(chip, w);
+      }
+      const fresh = getMergedData();
+      if (typeof renderSidebar === 'function') renderSidebar(fresh);
+      if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking');
+      const cntEl = byId('sp-used-count');
       if (cntEl) cntEl.textContent = String(st.activePhrases.filter(p => st.usedPhrases.has(p.w)).length);
       return true;
     };
@@ -4792,7 +4720,7 @@
       const lower = String(txt || '').toLowerCase();
       if (lower) st.activePhrases.forEach(ph => { if (matchPhraseInTranscript(ph.w, lower)) markPhraseUsedInDom(ph.w, ph.m, true); });
     };
-    const trInput = document.getElementById('sp-transcript-input');
+    const trInput = byId('sp-transcript-input');
     if (trInput) trInput.addEventListener('input', () => { if (!st.transcripts) st.transcripts = {}; st.transcripts[slotKey] = trInput.value; autoLightChunksFromText(trInput.value); });
     onClick('btn-sp-run-check', () => {
       const tr = (st.transcripts && st.transcripts[slotKey]) || '';
@@ -4810,12 +4738,30 @@
       if (st.usedPhrases.has(w)) {
         st.usedPhrases.delete(w); btn.classList.remove('is-used');
         if (enEl) enEl.textContent = '○ ' + w;
-        const cntEl = document.getElementById('sp-used-count');
+        const cntEl = byId('sp-used-count');
         if (cntEl) cntEl.textContent = String(st.activePhrases.filter(p => st.usedPhrases.has(p.w)).length);
       } else markPhraseUsedInDom(w, m, false);
     };
+    container.querySelectorAll('[data-miss-phrase]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const w = btn.dataset.missPhrase || '';
+        const m = btn.dataset.missM || '';
+        const tip = btn.dataset.missTip || '';
+        markSpeakingPhraseMissed({ w, m, tip }, false);
+        const chip = btn.closest('[data-use-phrase]');
+        if (chip) {
+          chip.classList.remove('is-used');
+          const enEl = chip.querySelector('.phrase-chip-en');
+          if (enEl) enEl.textContent = '○ ' + w;
+          syncSpeakingChipRetryDom(chip, w);
+        }
+        const cntEl = byId('sp-used-count');
+        if (cntEl) cntEl.textContent = String(st.activePhrases.filter(p => st.usedPhrases.has(p.w)).length);
+      });
+    });
     container.querySelectorAll('[data-use-phrase]').forEach(btn => {
-      btn.addEventListener('click', e => { if (!e.target || !e.target.closest('[data-speak], [data-wf-more], .wf-strip')) toggleSpeakingPhraseChip(btn); });
+      btn.addEventListener('click', e => { if (!e.target || !e.target.closest('[data-speak], [data-miss-phrase], [data-wf-more], .wf-strip')) toggleSpeakingPhraseChip(btn); });
       btn.addEventListener('keydown', e => { if (e.target === btn && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleSpeakingPhraseChip(btn); } });
     });
 
@@ -4831,7 +4777,7 @@
     if (card) onClick('btn-sp-copy-prompt', () => copySpeakingGradingBundle(card, slotKey, questions, 'single'));
     if (card) onClick('btn-sp-copy-topic-prompt', () => copySpeakingGradingBundle(card, slotKey, questions, 'topic'));
     container.querySelectorAll('[data-open-sf-modal]').forEach(btn => btn.addEventListener('click', () => openSpeakingFeedbackModal(btn.dataset.openSfModal, 'speaking')));
-    const saveSessBtn = document.getElementById('btn-sp-save-session');
+    const saveSessBtn = byId('btn-sp-save-session');
     if (saveSessBtn && card) saveSessBtn.addEventListener('click', () => saveSpeakingAttemptSession(card, slotKey, questions, {
       onAfterSave: () => { if (!st.isRecording) renderAll(); }
     }));

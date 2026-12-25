@@ -43,6 +43,10 @@ VALID_PACK_TIERS = {"T1", "T2", "T3", "T4"}
 VALID_PACK_KINDS = {"word", "phrase"}
 VALID_VOCAB_SCOPES = {"T1", "T1+T2", "T1-T3", "ALL"}
 VALID_STAGE_OVERRIDES = {"auto", "T1", "T2", "T3", "T4"}
+VALID_CAPABILITY_STAGES = {"auto", "foundation", "consolidation", "sprint"}
+VALID_MOCK_MODULES = {"listening", "reading", "writing", "speaking", "full"}
+VALID_MOCK_MODES = {"exam", "practice"}
+VALID_MOCK_STAGES = {"foundation", "consolidation", "sprint"}
 VALID_AHEAD_STRATEGIES = {"rebalance", "keep_pace"}
 VALID_SUBQUESTION_KINDS = {"question", "drill"}
 
@@ -960,6 +964,18 @@ def validate_meta_and_modules(
                             errors.append(
                                 f"{sctx}.stageOverrides.{mk}: must be one of {sorted(VALID_STAGE_OVERRIDES)}, got {mv!r}"
                             )
+            if "moduleStages" in sp and sp["moduleStages"] is not None:
+                ms = sp["moduleStages"]
+                if not isinstance(ms, dict):
+                    errors.append(f"{sctx}.moduleStages: must be an object")
+                else:
+                    for mk, mv in ms.items():
+                        if mk not in MODULES:
+                            errors.append(f"{sctx}.moduleStages.{mk}: unknown module")
+                        elif mv is not None and (not isinstance(mv, str) or mv not in VALID_CAPABILITY_STAGES):
+                            errors.append(
+                                f"{sctx}.moduleStages.{mk}: must be one of {sorted(VALID_CAPABILITY_STAGES)}, got {mv!r}"
+                            )
             if "aheadStrategy" in sp and sp["aheadStrategy"] is not None:
                 if not isinstance(sp["aheadStrategy"], str) or sp["aheadStrategy"] not in VALID_AHEAD_STRATEGIES:
                     errors.append(
@@ -1110,6 +1126,49 @@ def validate_meta_and_modules(
                     errors.append(f"{ctx}.examHistory.{mk}: unknown module")
                 elif not isinstance(mv, list):
                     errors.append(f"{ctx}.examHistory.{mk}: must be a list")
+
+    if "mockHistory" in meta and meta["mockHistory"] is not None:
+        mh = meta["mockHistory"]
+        if not isinstance(mh, list):
+            errors.append(f"{ctx}.mockHistory: must be a list")
+        else:
+            for idx, item in enumerate(mh):
+                mctx = f"{ctx}.mockHistory[{idx}]"
+                if not isinstance(item, dict):
+                    errors.append(f"{mctx}: must be an object")
+                    continue
+                for s_k in ("id", "testId", "bookId", "notes", "updatedAt"):
+                    _check_optional_str(item, s_k, mctx, errors)
+                if "date" in item and item["date"] not in ("", None):
+                    dv = item["date"]
+                    if not isinstance(dv, str) or not DATE_RE.match(dv):
+                        errors.append(f"{mctx}.date: must match YYYY-MM-DD or be empty, got {dv!r}")
+                if "module" in item and item["module"] is not None:
+                    if not isinstance(item["module"], str) or item["module"] not in VALID_MOCK_MODULES:
+                        errors.append(
+                            f"{mctx}.module: must be one of {sorted(VALID_MOCK_MODULES)}, got {item['module']!r}"
+                        )
+                if "mode" in item and item["mode"] is not None:
+                    if not isinstance(item["mode"], str) or item["mode"] not in VALID_MOCK_MODES:
+                        errors.append(
+                            f"{mctx}.mode: must be one of {sorted(VALID_MOCK_MODES)}, got {item['mode']!r}"
+                        )
+                if "stage" in item and item["stage"] is not None:
+                    if not isinstance(item["stage"], str) or item["stage"] not in VALID_MOCK_STAGES:
+                        errors.append(
+                            f"{mctx}.stage: must be one of {sorted(VALID_MOCK_STAGES)}, got {item['stage']!r}"
+                        )
+                if "band" in item and item["band"] is not None:
+                    bv = item["band"]
+                    if not isinstance(bv, (int, float)) or isinstance(bv, bool) or not (0 <= bv <= 9):
+                        errors.append(f"{mctx}.band: must be a number in [0, 9] or null, got {bv!r}")
+                for num_k in ("year", "rawScore", "totalQuestions", "durationSec", "essayWordCount"):
+                    if num_k in item and item[num_k] is not None:
+                        nv = item[num_k]
+                        if not isinstance(nv, (int, float)) or isinstance(nv, bool) or nv < 0:
+                            errors.append(f"{mctx}.{num_k}: must be a non-negative number or null, got {nv!r}")
+                if "missedWords" in item and item["missedWords"] is not None:
+                    _check_str_list(item["missedWords"], f"{mctx}.missedWords", errors)
 
     if "deletedCustomWords" in meta and meta["deletedCustomWords"] is not None:
         dcw = meta["deletedCustomWords"]

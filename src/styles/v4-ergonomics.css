@@ -1394,7 +1394,7 @@ body.is-trainer-focus .tp-panel .tp-grid {
   flex-direction: column;
   gap: 9px;
   width: 100%;
-  max-width: 900px;
+  max-width: min(1160px, 100%);
   margin: 0 auto;
   min-width: 0;
 }
@@ -1645,7 +1645,7 @@ body.is-trainer-focus .tp-panel .tp-grid {
 .sp-faint{font-size:12px;color:var(--ink-faint)}
 .sp-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .sp-between{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px}
-.phrase-chip-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.phrase-chip-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:6px}
 .phrase-chip{width:100%;min-width:0}
 .ielts-cue-frame{background:var(--canvas);border:1.5px solid var(--accent-border);border-left:4px solid var(--accent);border-radius:var(--radius-sm);padding:11px 13px;display:flex;flex-direction:column;gap:6px}
 .ielts-cue-kicker{display:flex;align-items:center;justify-content:space-between;gap:8px;font-family:var(--font-mono);font-size:10.8px;font-weight:700;letter-spacing:.04em;color:var(--accent-deep)}
@@ -1792,6 +1792,12 @@ body.is-trainer-focus .tp-panel .tp-grid {
 .sp-pace-btn.is-running{border-color:var(--accent-border);background:var(--accent-bg);color:var(--accent-deep);font-weight:700}
 .sp-pace-btn:disabled,.sp-pace-reset:disabled{opacity:.65;cursor:default}
 .sp-rec-stop-btn{border-color:var(--clay);background:var(--clay-bg);color:var(--clay);font-weight:700}
+.kind-pill.is-wrong-retry{background:var(--clay-bg);color:var(--clay);border:1px solid var(--clay-border);font-weight:700}
+.kind-pill.is-wrong-retry.is-wrong-progress{background:var(--ochre-bg);color:var(--ochre);border-color:var(--ochre-border)}
+.phrase-chip-acts{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.phrase-chip-miss{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border-radius:99px;border:1px solid var(--line);background:var(--subtle);color:var(--ink-faint);font-size:11px;font-weight:700;cursor:pointer}
+.phrase-chip-miss:hover{border-color:var(--clay-border);background:var(--clay-bg);color:var(--clay)}
+.sp-chip-retry{align-self:flex-start;margin-top:2px;font-size:10.5px}
 @media (max-width:560px){.sp-pace-main{flex-wrap:wrap}.sp-pace-ctrl{margin-left:auto}}
 
 @media print {

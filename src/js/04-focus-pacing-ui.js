@@ -505,6 +505,107 @@
     const roadmapHtml = renderSequentialRoadmapHtml(p);
     const checklistHtml = renderDailyChecklistHtml(p);
 
+    // V16: Per-Module 3-Stage Capability Pills + Interspersed CD-IELTS Mock Checkpoint Card
+    const capStages = typeof computeAllCapabilityStages === 'function' ? computeAllCapabilityStages(data, plan) : null;
+    const mockSug = typeof computeMockScheduleSuggestion === 'function' ? computeMockScheduleSuggestion(p, data) : null;
+    const mockHist = Array.isArray(data && data.mockHistory) ? data.mockHistory : [];
+
+    const stagePillStyle = stg => {
+      if (stg === 'sprint') return 'background:var(--clay-bg);color:var(--clay);border-color:var(--clay-border, var(--clay));';
+      if (stg === 'foundation') return 'background:var(--ochre-bg);color:var(--ochre);border-color:var(--ochre-border, var(--ochre));';
+      return 'background:var(--accent-bg);color:var(--accent-deep);border-color:var(--accent-border, var(--accent));';
+    };
+
+    const capStripHtml = capStages ? `
+      <div id="capability-stage-strip" style="background:var(--subtle);border:1px solid var(--line-soft);border-radius:10px;padding:10px 12px;margin-top:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
+          <strong style="font-size:13px;color:var(--ink);">🧭 四科当前能力阶段（自动感知 · 可按科微调）</strong>
+          <span style="font-size:11.5px;color:var(--ink-faint);">决定考场提示脚手架与模考穿插频率：基础积累（带框架）→ 巩固提速（轻提示）→ 考前冲刺（全真无提示）</span>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:8px;">
+          ${['listening', 'reading', 'writing', 'speaking'].map(m => {
+            const st = capStages[m];
+            if (!st) return '';
+            const mIcon = { listening: '🎧', reading: '📖', writing: '✍️', speaking: '🗣️' }[m];
+            const mName = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' }[m];
+            const curOv = (plan.moduleStages && plan.moduleStages[m]) || 'auto';
+            return `
+              <div data-cap-card="${m}" style="background:var(--surface);border:1px solid var(--line-soft);border-radius:8px;padding:8px 9px;display:flex;flex-direction:column;gap:5px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                  <strong style="font-size:12.5px;color:var(--ink);">${mIcon} ${mName}</strong>
+                  <span style="font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;border:1px solid transparent;${stagePillStyle(st.stage)}" title="${escapeHtml(st.reason)}">${escapeHtml(st.badge)}${st.source === 'manual' ? ' ⚙' : ''}</span>
+                </div>
+                <div style="font-size:11px;color:var(--ink-muted);line-height:1.4;" title="${escapeHtml(st.recommendedAction)}">${escapeHtml(st.reason)}</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:auto;padding-top:2px;">
+                  <span style="font-size:10.5px;color:var(--ink-faint);">${st.source === 'manual' ? '手动锁定' : '自动感知'}</span>
+                  <select data-cap-stage-mod="${m}" aria-label="${mName}能力阶段切换" style="font-size:11px;padding:2px 6px;border-radius:6px;border:1px solid var(--line);background:var(--subtle);color:var(--ink);cursor:pointer;">
+                    <option value="auto"${curOv === 'auto' ? ' selected' : ''}>自动（${escapeHtml(st.autoShortLabel || st.shortLabel)}）</option>
+                    <option value="foundation"${curOv === 'foundation' ? ' selected' : ''}>🌱 基础积累</option>
+                    <option value="consolidation"${curOv === 'consolidation' ? ' selected' : ''}>⚡ 巩固提速</option>
+                    <option value="sprint"${curOv === 'sprint' ? ' selected' : ''}>🏁 考前冲刺</option>
+                  </select>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    ` : '';
+
+    const mockBannerHtml = mockSug ? (() => {
+      const mShort = { listening: '🎧 听', reading: '📖 读', writing: '✍️ 写', speaking: '🗣️ 说', full: '🖥️ 全科' };
+      const mFull = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+      const urgBg = mockSug.dueNow
+        ? (mockSug.urgency === 'high' ? 'var(--clay-bg)' : 'var(--ochre-bg)')
+        : 'var(--accent-bg)';
+      const urgColor = mockSug.dueNow
+        ? (mockSug.urgency === 'high' ? 'var(--clay)' : 'var(--ochre)')
+        : 'var(--accent-deep)';
+      const urgLabel = mockSug.dueNow
+        ? (mockSug.urgency === 'high' ? '🔔 今日建议穿插' : '📅 本周模考检查点')
+        : '✓ 近期已实测';
+      const scoreVerifyChips = ['listening', 'reading', 'writing', 'speaking'].map(m => {
+        const verified = mockSug.lastBandsByMod ? mockSug.lastBandsByMod[m] : null;
+        const tgt = Number(plan.targets && plan.targets[m]) || 7.5;
+        const met = typeof verified === 'number' && verified >= tgt;
+        const txt = typeof verified === 'number'
+          ? `${mShort[m]} <strong>${verified.toFixed(1)}</strong>/${tgt.toFixed(1)}`
+          : `${mShort[m]} 待实测/${tgt.toFixed(1)}`;
+        return `<span style="font-size:11.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line-soft);background:${met ? 'var(--accent-bg)' : 'var(--surface)'};color:${met ? 'var(--accent-deep)' : 'var(--ink-muted)'};">${txt}</span>`;
+      }).join('');
+      const recentTrend = mockHist.slice(-5).reverse();
+      const trendHtml = recentTrend.length ? `
+        <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px;font-size:11px;color:var(--ink-faint);">
+          <span>📈 近期真机趋势：</span>
+          ${recentTrend.map(rec => {
+            const bStr = typeof rec.band === 'number' ? `Band ${rec.band.toFixed(1)}` : (rec.rawScore !== null && rec.totalQuestions ? `${rec.rawScore}/${rec.totalQuestions}` : '已记录');
+            return `<span style="padding:1px 7px;border-radius:6px;background:var(--surface);border:1px solid var(--line-soft);color:var(--ink-muted);" title="${escapeHtml(rec.date || '')} · ${rec.mode === 'practice' ? '精练复盘' : '全真严考'}">${escapeHtml(rec.testId || 'Mock')} ${mShort[rec.module] || rec.module} <strong style="color:var(--ink);">${escapeHtml(bStr)}</strong></span>`;
+          }).join('')}
+        </div>
+      ` : '';
+      return `
+        <div id="mock-interleave-banner" style="background:var(--subtle);border:1px solid var(--line-soft);border-left:3.5px solid ${urgColor};border-radius:10px;padding:10px 12px;margin-top:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:7px;min-width:0;">
+              <span style="font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:999px;background:${urgBg};color:${urgColor};">${urgLabel}</span>
+              <strong style="font-size:13px;color:var(--ink);">${escapeHtml(mockSug.headline)}</strong>
+            </div>
+            <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
+              <button type="button" class="btn btn-primary btn-sm" data-open-mock-mod="${escapeHtml(mockSug.targetMod)}" data-open-mock-mode="${escapeHtml(mockSug.recommendedMode)}">🖥️ 测「${escapeHtml(mFull[mockSug.targetMod] || '听力')}」真卷</button>
+              <button type="button" class="btn btn-accent-soft btn-sm" data-open-mock-random="1" data-open-mock-mode="${escapeHtml(mockSug.recommendedMode)}">🎲 随机抽卷</button>
+              <button type="button" class="btn btn-sm" data-open-mock-hall="1">📚 真卷大厅</button>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:7px;">
+            <span style="font-size:11.5px;color:var(--ink-faint);">实测分 vs 目标分${mockSug.overallMockBand !== null ? `（实测参考 <strong>${mockSug.overallMockBand.toFixed(1)}</strong>）` : ''}：</span>
+            ${scoreVerifyChips}
+            <span style="font-size:11px;color:var(--ink-faint);margin-left:auto;">推荐频次：${escapeHtml(mockSug.cadenceLabel)}</span>
+          </div>
+          ${trendHtml}
+        </div>
+      `;
+    })() : '';
+
     // Compact action buttons (merged cleanly into the slim top hero — zero duplicate ribbon!)
     const resume = resolveFocusQuickResumeTarget(data, p);
     const l1ByMod = { listening: 0, reading: 0, writing: 0, speaking: 0 };
@@ -566,6 +667,8 @@
         ${sprintT1ChoiceHtml}
         ${overloadHtml}
         ${sprintGuardHtml}
+        ${capStripHtml}
+        ${mockBannerHtml}
         ${checklistHtml}
 
         <details class="focus-drawer" id="focus-drawer-roadmap"${roadmapOpen ? ' open' : ''}>
@@ -1054,6 +1157,36 @@
 
     const planBtn = document.getElementById('btn-open-study-plan');
     if (planBtn) planBtn.addEventListener('click', openStudyPlanModal);
+
+    container.querySelectorAll('[data-cap-stage-mod]').forEach(sel => {
+      sel.addEventListener('change', () => {
+        const mod = sel.dataset.capStageMod;
+        if (typeof setModuleCapabilityStage === 'function' && mod) {
+          setModuleCapabilityStage(mod, sel.value);
+        }
+      });
+    });
+    container.querySelectorAll('[data-open-mock-mod]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mod = btn.dataset.openMockMod || 'listening';
+        const mode = btn.dataset.openMockMode || 'exam';
+        if (typeof openCdIeltsExamHall === 'function') openCdIeltsExamHall({ module: mod, mode });
+        else if (window.__IELTS_STAGE_API__) window.__IELTS_STAGE_API__.openExamHall({ module: mod, mode });
+      });
+    });
+    container.querySelectorAll('[data-open-mock-random]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.openMockMode || 'exam';
+        if (typeof openCdIeltsExamHall === 'function') openCdIeltsExamHall({ random: true, mode });
+        else if (window.__IELTS_STAGE_API__) window.__IELTS_STAGE_API__.openExamHall({ random: true, mode });
+      });
+    });
+    container.querySelectorAll('[data-open-mock-hall]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (typeof openCdIeltsExamHall === 'function') openCdIeltsExamHall({});
+        else if (window.__IELTS_STAGE_API__) window.__IELTS_STAGE_API__.openExamHall({});
+      });
+    });
 
     container.querySelectorAll('[data-quick-scope]').forEach(btn => {
       btn.addEventListener('click', () => {

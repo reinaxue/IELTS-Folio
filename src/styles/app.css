@@ -311,8 +311,8 @@ h2, h3, .exam-q-group-title {
 
 /* Main Content */
 .main {
-  padding: 28px 36px 72px;
-  max-width: 1020px;
+  padding: 22px clamp(16px, 2vw, 32px) 64px;
+  max-width: 100%;
   width: 100%;
   margin: 0 auto;
   min-width: 0;

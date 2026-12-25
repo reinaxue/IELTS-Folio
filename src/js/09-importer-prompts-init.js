@@ -3310,6 +3310,7 @@
             const shouldResumeSp = currentModule === 'speaking' && Boolean(st._wasTimerRunningBeforeExit);
             st.previewOpen = false;
             st._isReadyLobby = false;
+            st._pendingLobby = false;
             if (currentModule === 'speaking') st._wasTimerRunningBeforeExit = false;
             renderAll();
             if (shouldResumeSp && typeof startSpeakingTrainerTimer === 'function') startSpeakingTrainerTimer(st);
@@ -3330,11 +3331,11 @@
         openCommandPalette();
         return;
       }
-      if (currentModule !== 'focus' && currentView === 'packs') {
+      if (currentModule !== 'focus' && currentModule !== 'mock' && currentView === 'packs') {
         const ps = document.getElementById('pack-search-input');
         if (ps) { ps.focus(); ps.select(); }
       } else {
-        if (currentModule === 'focus') navigateTo('writing', 'notes');
+        if (currentModule === 'focus' || currentModule === 'mock') navigateTo('writing', 'notes');
         else if (currentView === 'train') navigateTo(currentModule, 'notes');
         const si = document.getElementById('search-input');
         if (si) { si.focus(); si.select(); }
@@ -3358,15 +3359,16 @@
         '1': 'writing', Digit1: 'writing',
         '2': 'speaking', Digit2: 'speaking',
         '3': 'listening', Digit3: 'listening',
-        '4': 'reading', Digit4: 'reading'
+        '4': 'reading', Digit4: 'reading',
+        '5': 'mock', Digit5: 'mock'
       };
       const targetMod = altModMap[e.key] || altModMap[e.code];
       if (targetMod) {
         e.preventDefault();
-        if (targetMod === 'focus') {
-          navigateTo('focus');
+        if (targetMod === 'focus' || targetMod === 'mock') {
+          navigateTo(targetMod);
         } else {
-          const nextView = currentModule === 'focus' ? (currentView || 'notes') : currentView;
+          const nextView = (currentModule === 'focus' || currentModule === 'mock') ? (currentView || 'notes') : currentView;
           navigateTo(targetMod, nextView);
         }
         return;
@@ -3393,7 +3395,7 @@
     if (currentModule === 'listening') {
       const st = trainerState.listening;
       if (st.previewOpen) {
-        if (e.key === 'Enter') { e.preventDefault(); st.previewOpen = false; st._isReadyLobby = false; renderAll(); }
+        if (e.key === 'Enter') { e.preventDefault(); st.previewOpen = false; st._isReadyLobby = false; st._pendingLobby = false; renderAll(); }
         return;
       }
       const isRev = typeof st.reviewPos === 'number' && st.reviewPos >= 0 && st.history && st.history[st.reviewPos];
@@ -3441,7 +3443,7 @@
     } else if (currentModule === 'reading') {
       const st = trainerState.reading;
       if (st.previewOpen) {
-        if (e.key === 'Enter') { e.preventDefault(); st.previewOpen = false; st._isReadyLobby = false; renderAll(); }
+        if (e.key === 'Enter') { e.preventDefault(); st.previewOpen = false; st._isReadyLobby = false; st._pendingLobby = false; renderAll(); }
         return;
       }
       if (st.mode === 'vocab' && e.key === 'ArrowLeft' && typeof goPrevReadingVocab === 'function') {
@@ -3496,7 +3498,7 @@
     } else if (currentModule === 'writing') {
       const st = trainerState.writing;
       if (st.previewOpen) {
-        if (e.key === 'Enter') { e.preventDefault(); st.previewOpen = false; st._isReadyLobby = false; renderAll(); }
+        if (e.key === 'Enter') { e.preventDefault(); st.previewOpen = false; st._isReadyLobby = false; st._pendingLobby = false; renderAll(); }
         return;
       }
       if (st.mode === 'collocation' && e.key === 'ArrowLeft' && typeof goPrevWritingColloc === 'function') {
@@ -3550,6 +3552,29 @@
       }
     }
   });
+
+  // Wrap renderAll cleanly to route `mock` -> 1:1 CD-IELTS Exam Hall
+  if (typeof renderAll === 'function' && typeof mountCdIeltsExamHallView === 'function') {
+    const _baseRenderAll = renderAll;
+    renderAll = function renderAllWithMockRouting() {
+      if (currentModule === 'mock' && !(typeof examState !== 'undefined' && examState.active)) {
+        mountCdIeltsExamHallView(getMergedData());
+        return;
+      }
+      return _baseRenderAll();
+    };
+    if (typeof window !== 'undefined') window.renderAll = renderAll;
+  }
+
+  // Cold-boot / page-refresh guard: never ambush-start timed drills on F5
+  if (currentView === 'train' && ['listening', 'reading', 'writing'].includes(currentModule)) {
+    if (typeof setTrainerReturnTarget === 'function') {
+      setTrainerReturnTarget({ mod: 'focus', view: 'notes', label: '今日待攻克' });
+    }
+    if (typeof openTrainerReadyLobby === 'function') {
+      openTrainerReadyLobby(currentModule, { force: true });
+    }
+  }
 
   // Boot Render
   renderAll();

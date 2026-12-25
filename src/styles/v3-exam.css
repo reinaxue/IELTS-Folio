@@ -460,14 +460,15 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 
 /* Wide Exam Canvas Mode */
 .app-shell.is-exam-mode .main {
-  max-width: min(1440px, 100%);
-  padding: 16px 24px 92px;
+  max-width: 100%;
+  padding: 14px clamp(14px, 1.8vw, 28px) 84px;
 }
 .app-shell.is-exam-mode #demo-banner {
   display: none !important;
 }
-.app-shell[data-sidebar="mini"] .main {
-  max-width: 1120px;
+.app-shell[data-sidebar="mini"] .main,
+.app-shell[data-sidebar="hidden"] .main {
+  max-width: 100%;
 }
 
 /* ==========================================================================
@@ -3501,7 +3502,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 }
 .tp-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
   gap: 10px;
   max-height: 520px;
   overflow-y: auto;
@@ -3708,13 +3709,13 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
    One-Screen Zero-Scroll Studio Layout (Trainer Focus Mode + Split Deck)
    ========================================================================= */
 body.is-trainer-focus .main {
-  padding: 10px 22px 14px;
-  max-width: 1320px;
+  padding: 10px clamp(14px, 1.8vw, 28px) 14px;
+  max-width: 100%;
   min-width: 0;
   overflow-x: clip;
 }
 body.is-trainer-focus.sidebar-is-hidden .main {
-  max-width: 1380px;
+  max-width: 100%;
 }
 body.is-trainer-focus .sub-tabs {
   margin-bottom: 8px;

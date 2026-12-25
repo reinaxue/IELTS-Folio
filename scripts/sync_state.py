@@ -533,6 +533,18 @@ def _merge_study_plan(
         if merged_ov:
             winner["stageOverrides"] = merged_ov
 
+    # Merge V16 capability moduleStages per module without dropping untouched modules
+    l_ms = loser.get("moduleStages") if isinstance(loser.get("moduleStages"), dict) else {}
+    w_ms = winner.get("moduleStages") if isinstance(winner.get("moduleStages"), dict) else {}
+    if l_ms or w_ms:
+        merged_ms: dict[str, str] = {}
+        for m in validate_mod.MODULES:
+            val = w_ms.get(m) if m in w_ms and w_ms.get(m) is not None else l_ms.get(m)
+            if isinstance(val, str) and val in validate_mod.VALID_CAPABILITY_STAGES:
+                merged_ms[m] = val
+        if merged_ms:
+            winner["moduleStages"] = merged_ms
+
     # Respect explicit cleared `{}` or changed global vocabScope, while losslessly merging multi-tab overrides under same vocabScope
     l_sov = loser.get("scopeOverrides") if isinstance(loser.get("scopeOverrides"), dict) else {}
     w_has_sov = "scopeOverrides" in winner and isinstance(winner.get("scopeOverrides"), dict)
@@ -573,6 +585,55 @@ def _merge_study_plan(
             winner.pop("aheadStrategy", None)
 
     return winner
+
+
+def _merge_mock_history(
+    existing: Any,
+    incoming: Any,
+    inc_is_newer: bool = True,
+    max_len: int = 120,
+) -> list[dict[str, Any]]:
+    """Deduplicate and merge compact CD-IELTS mockHistory records losslessly (capped at 120)."""
+    entries: dict[str, tuple[dict[str, Any], int]] = {}
+    seq = 0
+
+    def _sig(item: dict[str, Any]) -> str:
+        raw_id = str(item.get("id") or "").strip()
+        if raw_id:
+            return raw_id
+        return f"{item.get('date','')}|{item.get('testId','')}|{item.get('module','')}|{item.get('mode','')}|{item.get('rawScore','')}|{item.get('band','')}"
+
+    def _absorb(src: Any, is_inc: bool) -> None:
+        nonlocal seq
+        if not isinstance(src, list):
+            return
+        for raw in src:
+            if not isinstance(raw, dict):
+                continue
+            key = _sig(raw)
+            cur = entries.get(key)
+            if cur is None:
+                entries[key] = (copy.deepcopy(raw), seq)
+                seq += 1
+            else:
+                c_obj, c_seq = cur
+                c_ts = _ts_str(c_obj, "updatedAt", "date")
+                r_ts = _ts_str(raw, "updatedAt", "date")
+                take_new = (r_ts > c_ts) or (r_ts == c_ts and (is_inc if inc_is_newer else not is_inc))
+                if take_new:
+                    entries[key] = (copy.deepcopy(raw), c_seq)
+
+    _absorb(existing, is_inc=False)
+    _absorb(incoming, is_inc=True)
+    ordered = sorted(
+        entries.values(),
+        key=lambda pair: (
+            str(pair[0].get("date") or ""),
+            str(pair[0].get("updatedAt") or ""),
+            pair[1],
+        ),
+    )
+    return [pair[0] for pair in ordered[-max_len:]]
 
 
 def _merge_ui_memory(
@@ -936,6 +997,11 @@ def sync_state(
     if isinstance(inc_meta.get("studyPlan"), dict):
         updated_meta["studyPlan"] = _merge_study_plan(
             updated_meta.get("studyPlan"), inc_meta["studyPlan"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc_meta.get("mockHistory"), list):
+        updated_meta["mockHistory"] = _merge_mock_history(
+            updated_meta.get("mockHistory"), inc_meta["mockHistory"], inc_is_newer=inc_is_newer
         )
 
     if isinstance(inc_meta.get("uiMemory"), dict):
@@ -1335,6 +1401,7 @@ def sync_state(
         "note_memory_entries": len(nm_dict),
         "kb_memory_entries": len(updated_meta.get("kbMemory") or {}),
         "examiner_feedback_entries": fb_count,
+        "mock_history_entries": len(updated_meta.get("mockHistory") or []),
         "has_study_plan": isinstance(updated_meta.get("studyPlan"), dict),
         "notes_added": notes_added,
         "notes_updated": notes_updated,
