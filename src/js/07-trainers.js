@@ -13,6 +13,7 @@
     audioBlocked: false,
     pausedByHidden: false,
     pausedByModal: false,
+    pausedByReload: false,
     lastTickAt: 0,
     intervalId: null,
     audioFallbackId: null
@@ -86,7 +87,7 @@
       return;
     }
     drillTimer.pausedByModal = false;
-    if (drillTimer.audioBlocked) {
+    if (drillTimer.pausedByReload || drillTimer.audioBlocked) {
       updateDrillTimerDom();
       return;
     }
@@ -98,6 +99,35 @@
         startDrillTimerInterval();
       }
     }
+  }
+
+  function resumeDrillTimerFromReload(opts) {
+    if (!drillTimer.pausedByReload) return false;
+    drillTimer.pausedByReload = false;
+    if (opts && opts.skipStart) {
+      updateDrillTimerDom();
+      return true;
+    }
+    if (typeof examState !== 'undefined' && examState && examState.active) return true;
+    const st = drillTimer.mod && typeof trainerState !== 'undefined' ? trainerState[drillTimer.mod] : null;
+    if (st && (st.exitConfirmOpen || st.previewOpen)) {
+      updateDrillTimerDom();
+      return true;
+    }
+    if (drillTimer.key && drillTimer.budgetMs > 0) {
+      if (isAnyModalOpen()) {
+        drillTimer.pausedByModal = true;
+        updateDrillTimerDom();
+      } else if (document.hidden) {
+        drillTimer.pausedByHidden = true;
+        updateDrillTimerDom();
+      } else if (!drillTimer.running && !drillTimer.waitingAudio) {
+        startDrillTimerInterval();
+      }
+    } else {
+      updateDrillTimerDom();
+    }
+    return true;
   }
 
   function getTrainerTimerMode(mod) {
@@ -156,17 +186,7 @@
   function stopDrillTimer() {
     clearDtInterval();
     clearDtFallback();
-    drillTimer.key = '';
-    drillTimer.mod = '';
-    drillTimer.budgetMs = 0;
-    drillTimer.elapsedMs = 0;
-    drillTimer.running = false;
-    drillTimer.waitingAudio = false;
-    drillTimer.audioStarted = false;
-    drillTimer.audioBlocked = false;
-    drillTimer.pausedByHidden = false;
-    drillTimer.pausedByModal = false;
-    drillTimer.lastTickAt = 0;
+    Object.assign(drillTimer, { key: '', mod: '', budgetMs: 0, elapsedMs: 0, running: false, waitingAudio: false, audioStarted: false, audioBlocked: false, pausedByHidden: false, pausedByModal: false, pausedByReload: false, lastTickAt: 0 });
   }
 
   function pauseDrillTimer() {
@@ -262,7 +282,11 @@
     let pillText = '';
     let pct = 100;
 
-    if (drillTimer.waitingAudio) {
+    if (drillTimer.pausedByReload) {
+      cls = 'is-paused';
+      pillText = '⏸ 刷新已暂停 · 操作后继续';
+      pct = 100;
+    } else if (drillTimer.waitingAudio) {
       cls = 'is-wait';
       pillText = '🔊 听音中…';
       pct = 100;
@@ -298,27 +322,27 @@
       return;
     }
     const waitAudio = Boolean(opts && opts.waitForAudio);
+    const wasReloadPaused = Boolean(drillTimer.pausedByReload && (!drillTimer.key || drillTimer.key === key));
     if (drillTimer.key !== key) {
-      clearDtInterval();
-      clearDtFallback();
+      stopDrillTimer();
       drillTimer.key = key;
       drillTimer.mod = mod;
-      drillTimer.budgetMs = Math.round(budgetSec * 1000);
-      drillTimer.elapsedMs = 0;
-      drillTimer.running = false;
-      drillTimer.waitingAudio = false;
-      drillTimer.audioStarted = false;
-      drillTimer.audioBlocked = false;
-      drillTimer.pausedByHidden = false;
-      drillTimer.pausedByModal = false;
-      drillTimer.lastTickAt = 0;
-    } else {
-      drillTimer.budgetMs = Math.round(budgetSec * 1000);
+      if (wasReloadPaused) drillTimer.pausedByReload = true;
     }
+    drillTimer.budgetMs = Math.round(budgetSec * 1000);
 
     if (!shouldRun) {
       if (drillTimer.running || drillTimer.waitingAudio || drillTimer.audioBlocked) pauseDrillTimer();
       else updateDrillTimerDom();
+      return;
+    }
+
+    if (drillTimer.pausedByReload) {
+      if (drillTimer.running || drillTimer.waitingAudio) pauseDrillTimer();
+      drillTimer.running = false;
+      drillTimer.waitingAudio = false;
+      drillTimer.audioBlocked = false;
+      updateDrillTimerDom();
       return;
     }
 
@@ -366,6 +390,7 @@
   }
 
   function captureDrillTimingResult(mod) {
+    drillTimer.pausedByReload = false;
     const mode = getTrainerTimerMode(mod);
     if (mode === 'off' || drillTimer.mod !== mod || !drillTimer.budgetMs) {
       return { active: false, elapsedSec: 0, budgetSec: 0, timedOut: false };
@@ -413,7 +438,10 @@
 
   function renderDrillTimerPillHtml(mod, budgetSec, paused) {
     if (getTrainerTimerMode(mod) === 'off' || !budgetSec) return '';
-    return `<span class="dt-pill${paused ? ' is-paused' : ''}" id="drill-timer-pill" title="单题目标 ${budgetSec}s · 软超时模式">${paused ? '⏸' : '⏱'} ${formatDrillSec(budgetSec)}</span>`;
+    const isReloadPaused = Boolean(drillTimer.pausedByReload && (!drillTimer.mod || drillTimer.mod === mod));
+    const pillCls = (paused || isReloadPaused) ? ' is-paused' : '';
+    const pillTxt = isReloadPaused ? '⏸ 刷新已暂停 · 操作后继续' : `${paused ? '⏸' : '⏱'} ${formatDrillSec(budgetSec)}`;
+    return `<span class="dt-pill${pillCls}" id="drill-timer-pill" title="${isReloadPaused ? '刷新已自动暂停，点击或开始操作后继续倒计时' : `单题目标 ${budgetSec}s · 软超时模式`}">${pillTxt}</span>`;
   }
 
   function renderDrillResultSpeedBadge(timing, isOk, customOverLabel) {
@@ -459,6 +487,16 @@
         showToast(lbl);
       });
     });
+    const pillEl = byId('drill-timer-pill');
+    if (pillEl && !pillEl.dataset.dtReloadBound) {
+      pillEl.dataset.dtReloadBound = '1';
+      pillEl.addEventListener('click', () => {
+        if (drillTimer.pausedByReload) {
+          resumeDrillTimerFromReload();
+          showToast('⏱ 已恢复单题倒计时');
+        }
+      });
+    }
   }
 
   if (typeof document !== 'undefined' && !window.__folioDrillVisBound) {
@@ -475,7 +513,7 @@
           return;
         }
         const st = drillTimer.mod && typeof trainerState !== 'undefined' ? trainerState[drillTimer.mod] : null;
-        if (st && (st.exitConfirmOpen || st.previewOpen)) {
+        if (drillTimer.pausedByReload || (st && (st.exitConfirmOpen || st.previewOpen))) {
           updateDrillTimerDom();
           return;
         }
@@ -624,6 +662,11 @@
     if (!cp || !cp.activeTier) return cp;
     const st = trainerState[mod];
     if (!st) return cp;
+
+    if (st._restoredFromSnap) {
+      st._restoredFromSnap = false;
+      return cp;
+    }
 
     // Never clobber an active Listening exam wrong-words re-drill
     if (mod === 'listening' && st.source === 'customErrors' && Array.isArray(st.customErrorItems) && st.customErrorItems.length) {
@@ -1471,6 +1514,9 @@
     const o = opts && typeof opts === 'object' ? opts : {};
     const rate = Number(o.rate) > 0 ? Number(o.rate) : (st.speed || 1.0);
     const key = lKey || getListeningItemKey(st, item);
+    if (o.isManual && drillTimer.pausedByReload) {
+      drillTimer.pausedByReload = false;
+    }
     const shouldHoldTimer = Boolean(
       o.holdTimer !== false
       && !st.checked
@@ -1867,7 +1913,7 @@
     const lKey = getListeningItemKey(st, lCurItem);
     const lBudget = lCurItem ? getDrillBudgetSec('listening', 'spell', lCurItem) : 0;
     const lShouldRun = Boolean(lCurItem && !st.checked && !st.previewOpen && !st.exitConfirmOpen && !(typeof st.reviewPos === 'number' && st.reviewPos >= 0));
-    const shouldAutoPlay = Boolean(lShouldRun && st._autoPlayedFor !== lKey && !isAnyModalOpen() && !document.hidden);
+    const shouldAutoPlay = Boolean(lShouldRun && !drillTimer.pausedByReload && st._autoPlayedFor !== lKey && !isAnyModalOpen() && !document.hidden);
     const lHasAudioChannel = Boolean(supportsTTS || (typeof localAudioStore !== 'undefined' && localAudioStore && localAudioStore.totalFiles > 0));
     syncDrillTimerForActiveView('listening', lKey, lBudget, lShouldRun, { waitForAudio: Boolean(shouldAutoPlay && lHasAudioChannel) });
     if (shouldAutoPlay) {
@@ -1916,7 +1962,10 @@
     const inp = byId('listen-spell-input');
     if (inp) {
       if (!st.checked) setTimeout(() => focusNoScroll(inp), 20);
-      inp.addEventListener('input', () => releaseDrillTimerAudioWait(lKey));
+      inp.addEventListener('input', () => {
+        if (drillTimer.pausedByReload) resumeDrillTimerFromReload();
+        else releaseDrillTimerAudioWait(lKey);
+      });
       inp.addEventListener('keydown', e => {
         if (e.isComposing) return;
         if (e.code === 'Space' && !st.checked && inp.value === '' && lCurItem) {
@@ -2896,6 +2945,7 @@
     };
     container.querySelectorAll('[data-match-left]').forEach(btn => {
       btn.addEventListener('click', () => {
+        if (drillTimer.pausedByReload) resumeDrillTimerFromReload();
         clearMatchTimer(st);
         st.mismatchPair = null;
         st.selLeft = btn.dataset.matchLeft;
@@ -2905,6 +2955,7 @@
     });
     container.querySelectorAll('[data-match-right]').forEach(btn => {
       btn.addEventListener('click', () => {
+        if (drillTimer.pausedByReload) resumeDrillTimerFromReload();
         clearMatchTimer(st);
         st.mismatchPair = null;
         st.selRight = btn.dataset.matchRight;
@@ -3052,34 +3103,19 @@
     return 0;
   }
 
+  const resetWriteCard = st => Object.assign(st, { checked: false, lastInput: '', lastOk: false, lastGrammarNote: '', lastTiming: null, synonymHit: null, synonymAccepted: false, showHint: false, hintLevel: 0 });
+
   function resetWritingChunkSession(st, itemsList) {
     const list = Array.isArray(itemsList) ? itemsList : [];
-    st.items = list;
-    st.idx = 0;
-    st.checked = false;
-    st.lastInput = '';
-    st.lastOk = false;
-    st.lastGrammarNote = '';
-    st.lastTiming = null;
-    st.synonymHit = null;
-    st.synonymAccepted = false;
-    st.showHint = false;
-    st.hintLevel = 0;
-    st.exampleIdx = list.length ? pickRandomWritingExampleIdx(list[0], -1) : 0;
-    st.roundDone = false;
-    st._roundDoneAt = 0;
-    st.roundRight = 0;
-    st.roundTotal = 0;
-    st.roundTimeSum = 0;
-    st.roundTimeCount = 0;
-    st.roundTimedOut = 0;
-    st.roundGaveUp = 0;
-    st.roundWrongItems = [];
-    st.isRetryWrong = false;
-    st.history = {};
-    st.maxReachedIdx = 0;
-    st._resumeNoticeDismissed = false;
-    st._checkedAt = 0;
+    resetWriteCard(st);
+    Object.assign(st, {
+      items: list, idx: 0,
+      exampleIdx: list.length ? pickRandomWritingExampleIdx(list[0], -1) : 0,
+      roundDone: false, _roundDoneAt: 0, roundRight: 0, roundTotal: 0,
+      roundTimeSum: 0, roundTimeCount: 0, roundTimedOut: 0, roundGaveUp: 0,
+      roundWrongItems: [], isRetryWrong: false, history: {}, maxReachedIdx: 0,
+      _resumeNoticeDismissed: false, _checkedAt: 0
+    });
   }
 
   function selectWritingChunk(data, targetChunkIdx, opts) {
@@ -3214,8 +3250,8 @@
     }
 
     let targetIdx = 0;
-    if (typeof o.chunkIdx === 'number' && o.chunkIdx >= 0 && o.chunkIdx < st.chunks.length) {
-      targetIdx = o.chunkIdx;
+    if (typeof o.chunkIdx === 'number' && !isNaN(o.chunkIdx)) {
+      targetIdx = Math.max(0, Math.min(st.chunks.length - 1, o.chunkIdx));
     } else if (st.source === 'pack' && st.chunks.length > 1) {
       targetIdx = findFirstUnfinishedWritingChunkIdx(st.chunks, data.srs || {});
     }
@@ -3397,6 +3433,21 @@
     return { hasExample: Boolean(cloze && cloze.matched), ex, exCount: exs.length, exIdx: eIdx, cloze };
   }
 
+  function speakActiveWritingExample() {
+    const st = trainerState.writing, cur = st && st.items[st.idx];
+    if (!cur) return false;
+    const b = document.querySelector('.wu-examples [data-wu-ex-pane].is-active [data-speak-sentence]');
+    let en = (b && b.dataset && b.dataset.speakSentence) || '';
+    if (!en) {
+      const cp = getActiveWritingClozeInfo(st, cur);
+      en = (cp.ex && cp.ex.en) || '';
+    }
+    if (en) speakText(en, { rate: 0.96 });
+    else speakWord(cur.w, { rate: 1.0 });
+    pulseSpeakingCard(byId('btn-write-speak-ex') || document.querySelector('.wc-cloze-card'));
+    return true;
+  }
+
   function renderWritingTrainer(data) {
     const st = ensureWritingChunkState(data);
     const modPacks = data.packs.filter(p => p.module === 'writing');
@@ -3538,6 +3589,7 @@
               <div class="trainer-nav-inline">
                 ${clozePack.ex.tag ? `<span class="wu-ex-tag">${escapeHtml(clozePack.ex.tag)}</span>` : ''}
                 ${clozePack.exCount > 1 && !st.checked ? `<button type="button" class="btn-xs-nav" id="btn-write-swap-ex" title="切换另一条不同句位的权威例句">🎲 换一句例句 (${clozePack.exIdx + 1}/${clozePack.exCount})</button>` : ''}
+                ${st.checked ? `<button type="button" class="tts-btn" id="btn-write-speak-ex" data-speak-sentence="${escapeHtml(clozePack.ex.en)}">🔊 整句 (Space)</button>` : ''}
               </div>
             </div>
             <div class="wc-cloze-en">
@@ -3768,7 +3820,7 @@
     }
 
     const kbdTips = st.mode === 'collocation'
-      ? `<span><span class="kbd-key">Enter</span>核对搭配 / 下一题</span><span><span class="kbd-key">←</span>回看上一词</span><span><span class="kbd-key">1</span><span class="kbd-key">2</span><span class="kbd-key">3</span>微调艾宾浩斯评级</span>`
+      ? `<span><span class="kbd-key">Enter</span>核对搭配 / 下一题</span><span><span class="kbd-key">Space</span>朗读整句例句</span><span><span class="kbd-key">←</span>回看上一词</span><span><span class="kbd-key">1</span><span class="kbd-key">2</span><span class="kbd-key">3</span>微调艾宾浩斯评级</span>`
       : `<span>先独立完成英文翻译，再对照 Band 8.0+ 学术范式并保存最近 1 次作答到本题卡片</span>`;
 
     return `
@@ -3788,25 +3840,11 @@
     const st = trainerState.writing;
     st.roundDone = false;
     st.idx = Math.max(0, Math.min(st.items.length - 1, targetIdx));
-    st.showHint = false;
-    st.hintLevel = 0;
-    st.synonymHit = null;
+    resetWriteCard(st);
     const hist = (st.history && st.history[st.idx]) || null;
     if (hist && hist.checked) {
-      st.checked = true;
-      st.lastInput = hist.lastInput || '';
-      st.lastOk = Boolean(hist.lastOk);
-      st.lastGrammarNote = hist.lastGrammarNote || '';
-      st.lastTiming = hist.timing || null;
-      st.synonymAccepted = Boolean(hist.synonymAccepted);
-      st.exampleIdx = typeof hist.exampleIdx === 'number' ? hist.exampleIdx : 0;
+      Object.assign(st, { checked: true, lastInput: hist.lastInput || '', lastOk: Boolean(hist.lastOk), lastGrammarNote: hist.lastGrammarNote || '', lastTiming: hist.timing || null, synonymAccepted: Boolean(hist.synonymAccepted), exampleIdx: typeof hist.exampleIdx === 'number' ? hist.exampleIdx : 0 });
     } else {
-      st.checked = false;
-      st.lastInput = '';
-      st.lastOk = false;
-      st.lastGrammarNote = '';
-      st.lastTiming = null;
-      st.synonymAccepted = false;
       st.exampleIdx = pickRandomWritingExampleIdx(st.items[st.idx], -1);
     }
   }
@@ -3827,15 +3865,7 @@
   function retryCurrentWritingColloc() {
     const st = trainerState.writing;
     if (!st.items[st.idx]) return;
-    st.checked = false;
-    st.lastInput = '';
-    st.lastOk = false;
-    st.lastGrammarNote = '';
-    st.lastTiming = null;
-    st.synonymHit = null;
-    st.synonymAccepted = false;
-    st.showHint = false;
-    st.hintLevel = 0;
+    resetWriteCard(st);
     st.exampleIdx = pickRandomWritingExampleIdx(st.items[st.idx], st.exampleIdx);
     st._checkedAt = 0;
     stopDrillTimer();
@@ -3952,13 +3982,7 @@
     if (st.idx + 1 >= st.items.length) {
       st.roundDone = true;
       st._roundDoneAt = Date.now();
-      st.checked = false;
-      st.lastInput = '';
-      st.lastOk = false;
-      st.lastGrammarNote = '';
-      st.synonymHit = null;
-      st.showHint = false;
-      st.hintLevel = 0;
+      resetWriteCard(st);
       stopDrillTimer();
       renderAll();
       return;
@@ -4072,8 +4096,13 @@
     const inp = byId('write-cloze-input');
     if (inp) {
       if (!st.checked) setTimeout(() => focusNoScroll(inp), 20);
+      inp.addEventListener('input', () => {
+        if (drillTimer.pausedByReload) resumeDrillTimerFromReload();
+      });
       inp.addEventListener('keydown', e => {
-        if (e.isComposing || e.key !== 'Enter') return;
+        if (e.isComposing) return;
+        if (st.checked && e.code === 'Space') { e.preventDefault(); e.stopPropagation(); speakActiveWritingExample(); return; }
+        if (e.key !== 'Enter') return;
         e.preventDefault();
         e.stopPropagation();
         if (st.checked) advanceWritingColloc();
@@ -4082,7 +4111,7 @@
       });
     }
     onClickId('btn-write-check', () => submitWritingColloc(false, data));
-    onClickId('btn-write-hint', () => { const eff = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0); st.hintLevel = Math.min(2, eff + 1); st.showHint = true; renderAll(); const el = byId('write-cloze-input'); if (el) el.focus(); });
+    onClickId('btn-write-hint', () => { if (drillTimer.pausedByReload) resumeDrillTimerFromReload(); const eff = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0); st.hintLevel = Math.min(2, eff + 1); st.showHint = true; renderAll(); const el = byId('write-cloze-input'); if (el) el.focus(); });
     onClickId('btn-write-giveup', () => submitWritingColloc(true, data));
     onClickId('btn-write-next', advanceWritingColloc);
     onClickId('btn-write-next-chunk', () => advanceWritingToNextChunk(data));
@@ -4127,6 +4156,7 @@
     const transBox = byId('write-trans-input');
     if (transBox) {
       transBox.addEventListener('input', () => {
+        if (drillTimer.pausedByReload) resumeDrillTimerFromReload();
         st.transDraft = transBox.value;
         if (curNote) setActiveDraft(curNote.id, st.transDraft);
         const wcEl = byId('write-word-count');
@@ -4668,6 +4698,7 @@
     if (studyDrawer) {
       studyDrawer.addEventListener('toggle', () => {
         st.studyDrawerOpen = studyDrawer.open;
+        if (typeof saveViewSnapshot === 'function') saveViewSnapshot();
         if (studyDrawer.open) studyDrawer.scrollIntoView({ behavior: 'smooth', block: 'end' });
       });
       if (st._scrollStudyIntoView && studyDrawer.open) {

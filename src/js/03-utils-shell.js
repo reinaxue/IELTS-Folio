@@ -1839,6 +1839,19 @@
   // =========================================================================
   const bootMerged = getMergedData();
   const savedUi = bootMerged.uiMemory || {};
+  const VIEW_SNAP_KEY = STORAGE_KEY + ':viewSnap';
+  let suppressViewSnapOnUnload = false;
+  function loadViewSnapshot() {
+    try {
+      const raw = localStorage.getItem(VIEW_SNAP_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object') ? parsed : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  const bootViewSnap = loadViewSnapshot();
   const urlParams = new URLSearchParams(window.location.search);
   const validTabs = ['focus', 'mock', 'writing', 'speaking', 'listening', 'reading'];
   const validViews = ['notes', 'kb', 'packs', 'train'];
@@ -1854,12 +1867,14 @@
   const paramView = (urlParams.get('view') || '').toLowerCase();
 
   const defaultLandingMod = (bootMerged.notes && bootMerged.notes.length > 0) ? 'writing' : 'focus';
+  const snapMod = bootViewSnap && validTabs.includes(bootViewSnap.mod) ? bootViewSnap.mod : null;
+  const snapView = bootViewSnap && bootViewSnap.view ? normalizeView(bootViewSnap.view) : null;
   let currentModule = validTabs.includes(paramTab)
     ? paramTab
-    : (validTabs.includes(savedUi.lastModule) ? savedUi.lastModule : defaultLandingMod);
+    : (snapMod || (validTabs.includes(savedUi.lastModule) ? savedUi.lastModule : defaultLandingMod));
   let currentView = paramView
     ? normalizeView(paramView)
-    : normalizeView(savedUi.lastView || 'notes');
+    : (snapView || normalizeView(savedUi.lastView || 'notes'));
   let quizMode = Boolean(savedUi.quizMode);
   let expandAllReviews = Boolean(savedUi.expandAllReviews);
   let compactMode = Boolean(savedUi.compactMode);
@@ -2506,7 +2521,7 @@
       history: [],
       reviewPos: -1,
       previewOpen: false,
-      previewHideCn: false,
+      previewHideCn: true,
       _checkedAt: 0
     },
     reading: {
@@ -2527,7 +2542,7 @@
       history: {},
       maxReachedIdx: 0,
       previewOpen: false,
-      previewHideCn: false,
+      previewHideCn: true,
       _checkedAt: 0,
       matchPool: [],
       matchRound: [],
@@ -2567,7 +2582,7 @@
       history: {},
       maxReachedIdx: 0,
       previewOpen: false,
-      previewHideCn: false,
+      previewHideCn: true,
       _checkedAt: 0,
       transIdx: 0,
       transDraft: '',
@@ -2593,6 +2608,8 @@
       blindListen: true,
       qTextRevealed: false,
       hintsOpen: false,
+      previewOpen: false,
+      previewHideCn: true,
       studyTab: 'models',
       studyDrawerOpen: false,
       prepNotes: {},
@@ -2666,6 +2683,142 @@
     replayMeta: null,
     lastSubmittedResult: null
   };
+
+  function saveViewSnapshot() {
+    if (suppressViewSnapOnUnload) return null;
+    try {
+      const searchEl = typeof document !== 'undefined' ? document.getElementById('search-input') : null;
+      const statusEl = typeof document !== 'undefined' ? document.getElementById('status-filter') : null;
+      const tagEl = typeof document !== 'undefined' ? document.getElementById('tag-filter') : null;
+
+      const packsSnap = {};
+      MODULE_ORDER.forEach(m => {
+        const ui = packUiState && packUiState[m];
+        if (!ui) return;
+        packsSnap[m] = {
+          tier: ui.tier || 'all',
+          partId: ui.partId || null,
+          partPage: Number(ui.partPage) || 0,
+          query: String(ui.query || ''),
+          hideMeaning: Boolean(ui.hideMeaning),
+          manualTierLock: Boolean(ui.manualTierLock),
+          _manualPartPick: Boolean(ui._manualPartPick),
+          masteryFilter: ui.masteryFilter || 'all'
+        };
+      });
+
+      const kbSnap = {};
+      if (typeof kbFilterState !== 'undefined' && kbFilterState) {
+        MODULE_ORDER.forEach(m => {
+          const kf = kbFilterState[m];
+          if (kf) kbSnap[m] = { tag: kf.tag || 'all', pinnedOnly: Boolean(kf.pinnedOnly) };
+        });
+      }
+
+      const lSt = trainerState.listening;
+      const rSt = trainerState.reading;
+      const wSt = trainerState.writing;
+      const sSt = trainerState.speaking;
+
+      const trainersSnap = {
+        listening: {
+          source: lSt.source || 'starter60',
+          starterBatch: lSt.starterBatch || '0-20',
+          packId: lSt.packId || null,
+          manualSourceLock: Boolean(lSt.manualSourceLock),
+          showHintCn: Boolean(lSt.showHintCn),
+          previewOpen: Boolean(lSt.previewOpen),
+          previewHideCn: lSt.previewHideCn !== false,
+          _isReadyLobby: Boolean(lSt._isReadyLobby),
+          curWord: (Array.isArray(lSt.queue) && lSt.queue[0] && lSt.queue[0].w) ? lSt.queue[0].w : null
+        },
+        reading: {
+          mode: rSt.mode || 'vocab',
+          subMode: rSt.subMode || 'mcq',
+          source: rSt.source || 'pack',
+          packId: rSt.packId || null,
+          manualSourceLock: Boolean(rSt.manualSourceLock),
+          idx: Number(rSt.idx) || 0,
+          curWord: (Array.isArray(rSt.items) && rSt.items[rSt.idx] && rSt.items[rSt.idx].w) ? rSt.items[rSt.idx].w : null,
+          blindIdx: Number(rSt.blindIdx) || 0,
+          previewOpen: Boolean(rSt.previewOpen),
+          previewHideCn: rSt.previewHideCn !== false,
+          _isReadyLobby: Boolean(rSt._isReadyLobby)
+        },
+        writing: {
+          mode: wSt.mode || 'collocation',
+          source: wSt.source || 'pack',
+          packId: wSt.packId || null,
+          manualSourceLock: Boolean(wSt.manualSourceLock),
+          chunkSize: typeof wSt.chunkSize === 'number' ? wSt.chunkSize : 5,
+          chunkIdx: Number(wSt.chunkIdx) || 0,
+          idx: Number(wSt.idx) || 0,
+          curWord: (Array.isArray(wSt.items) && wSt.items[wSt.idx] && wSt.items[wSt.idx].w) ? wSt.items[wSt.idx].w : null,
+          transIdx: Number(wSt.transIdx) || 0,
+          previewOpen: Boolean(wSt.previewOpen),
+          previewHideCn: wSt.previewHideCn !== false,
+          _isReadyLobby: Boolean(wSt._isReadyLobby)
+        },
+        speaking: {
+          cardIdx: Number(sSt.cardIdx) || 0,
+          activeCardId: sSt.activeCardId || null,
+          qIdx: Number(sSt.qIdx) || 0,
+          includeStarters: Boolean(sSt.includeStarters),
+          packId: sSt.packId || null,
+          manualSourceLock: Boolean(sSt.manualSourceLock),
+          phraseSource: sSt.phraseSource || 'topic',
+          showPhraseCn: sSt.showPhraseCn !== false,
+          practiceMode: sSt.practiceMode || 'shadow',
+          shadowStanceIdx: Number(sSt.shadowStanceIdx) || 0,
+          blindListen: sSt.blindListen !== false,
+          previewOpen: Boolean(sSt.previewOpen),
+          previewHideCn: sSt.previewHideCn !== false,
+          _isReadyLobby: Boolean(sSt._isReadyLobby),
+          studyTab: sSt.studyTab || 'models',
+          studyDrawerOpen: Boolean(sSt.studyDrawerOpen)
+        }
+      };
+
+      const mockSnap = typeof getCdIeltsViewSnapshot === 'function'
+        ? getCdIeltsViewSnapshot()
+        : (typeof window !== 'undefined' && typeof window.getCdIeltsViewSnapshot === 'function'
+            ? window.getCdIeltsViewSnapshot()
+            : (typeof window !== 'undefined' && window._pendingCdIeltsViewSnap ? window._pendingCdIeltsViewSnap : null));
+
+      const legacyExamSnap = (typeof examState !== 'undefined' && examState && examState.active)
+        ? {
+            active: true,
+            module: examState.module,
+            scope: examState.scope || 'bundle',
+            noteId: (examState.tasks && examState.tasks[examState.taskIdx] && examState.tasks[examState.taskIdx].id)
+              || (examState.tasks && examState.tasks[0] && examState.tasks[0].id)
+              || null
+          }
+        : null;
+
+      const snap = {
+        v: 1,
+        mod: currentModule,
+        view: currentView,
+        scrollY: Math.round((typeof window !== 'undefined' && (window.scrollY || window.pageYOffset)) || 0),
+        notes: {
+          q: searchEl ? String(searchEl.value || '') : '',
+          status: statusEl ? String(statusEl.value || 'all') : 'all',
+          tag: tagEl ? String(tagEl.value || 'all') : 'all'
+        },
+        kb: kbSnap,
+        packs: packsSnap,
+        trainers: trainersSnap,
+        mock: mockSnap,
+        legacyExam: legacyExamSnap
+      };
+      localStorage.setItem(VIEW_SNAP_KEY, JSON.stringify(snap));
+      return snap;
+    } catch (e) {
+      return null;
+    }
+  }
+  if (typeof window !== 'undefined') window.saveViewSnapshot = saveViewSnapshot;
 
   function stopSpeakingTelemetry(sp) {
     const s = sp || trainerState.speaking;
@@ -3183,7 +3336,9 @@
         const msg = '确认重置本机浏览器缓存吗？\n\n• 将清空当前笔记本尚未导出的本地临时修改（localStorage 缓存）并重新加载页面；\n• 已固化在离线 HTML 文件内的所有笔记、知识库、词库与记忆完全保留。\n\n如需保留当前未导出修改，请先取消并点击「💾 保存离线本」。';
         if (!window.confirm(msg)) return;
         try {
+          suppressViewSnapOnUnload = true;
           localStorage.removeItem(STORAGE_KEY);
+          localStorage.removeItem(VIEW_SNAP_KEY);
           if (bakedNotebookId) {
             localStorage.setItem(MIGRATION_FLAG_KEY, '1');
           } else {
@@ -3545,21 +3700,31 @@
     syncSubTabButtons();
   })();
 
-  // Render Compact Exam Countdown Strip inside Sidebar
+  // Render Compact Exam Countdown Strip inside Sidebar (V20 100% live-synced with adaptive snapshot)
   function renderSidebarCountdown(data) {
     const el = document.getElementById('sidebar-countdown');
     if (!el) return;
-    const pacing = computePacingMetrics(data);
+    const snap = typeof computeAdaptivePacingSnapshot === 'function'
+      ? computeAdaptivePacingSnapshot(data)
+      : computePacingMetrics(data);
+    const sh = snap.scheduleHealth || null;
+    const healthLevel = (sh && sh.healthLevel) || 'ok';
+    const healthBadge = (sh && sh.healthBadge) || '🟢 负荷健康';
+    const healthDot = healthLevel === 'over' ? '🔴' : (healthLevel === 'warn' ? '🟡' : '🟢');
+    const wdMin = snap.weekdayMinutes || (snap.plan && snap.plan.weekdayMinutes) || 90;
+    const weMin = snap.weekendMinutes || (snap.plan && snap.plan.weekendMinutes) || 150;
+    const todayBudget = snap.todayBudgetMinutes || (snap.plan && snap.plan.dailyMinutesBudget) || 90;
+
     let daysText = '设定考期';
     let miniText = '计划';
     let urgencyCls = '';
-    if (pacing.daysLeft !== null) {
-      if (pacing.daysLeft > 0) {
-        daysText = `D-${pacing.daysLeft}`;
-        miniText = `D-${pacing.daysLeft}`;
-        if (pacing.daysLeft <= 7) urgencyCls = 'is-urgent';
-        else if (pacing.daysLeft <= 21) urgencyCls = 'is-warn';
-      } else if (pacing.daysLeft === 0) {
+    if (snap.daysLeft !== null) {
+      if (snap.daysLeft > 0) {
+        daysText = `D-${snap.daysLeft}`;
+        miniText = `D-${snap.daysLeft}`;
+        if (snap.daysLeft <= 7) urgencyCls = 'is-urgent';
+        else if (snap.daysLeft <= 21) urgencyCls = 'is-warn';
+      } else if (snap.daysLeft === 0) {
         daysText = '今天开考';
         miniText = 'D-0';
         urgencyCls = 'is-urgent';
@@ -3568,20 +3733,43 @@
         miniText = '重设';
       }
     }
-    const phaseCls = pacing.phaseId === 'sprint' ? 'p-sprint' : (pacing.phaseId === 'intensive' ? 'p-intensive' : '');
-    const subLine = pacing.daysLeft !== null && pacing.daysLeft >= 0
-      ? `日均 ${pacing.dailyNewQuota} 新词 + ${pacing.dueReviewCount} 待复习 · 约 ${pacing.estimatedMinutes}m`
-      : '点击设置目标考期与四科分数，倒推每日节奏';
+    const phaseCls = snap.phaseId === 'sprint' ? 'p-sprint' : (snap.phaseId === 'intensive' ? 'p-intensive' : '');
+    let subLine = '点击设置目标考期与工作日/周末时长，倒推每日节奏';
+    if (snap.daysLeft !== null && snap.daysLeft >= 0) {
+      if (snap.phaseId === 'sprint') {
+        subLine = `冲刺期 · 待复 ${snap.dueReviewCount} + 模考 · ${todayBudget}m`;
+      } else if (snap.dayType === 'weekend') {
+        subLine = `周末真题日 · 新词 ${snap.dailyNewQuota} + 真卷复盘 · ${todayBudget}m`;
+      } else {
+        subLine = `工作日 · 新词 ${snap.dailyNewQuota} + 复 ${snap.dueReviewCount} · ${todayBudget}m`;
+      }
+    }
+
+    const tooltipParts = [
+      `雅思倒计时 ${daysText} · ${snap.phaseLabel} · ${healthBadge}`,
+      `工作日 ${wdMin}m / 周末 ${weMin}m（今日预算 ${todayBudget}m）`
+    ];
+    if (sh && sh.mockCadenceLabel) tooltipParts.push(sh.mockCadenceLabel);
+    const fullTooltip = `${tooltipParts.join(' · ')}（点击调整计划）`;
+    el.title = fullTooltip;
+
+    const healthDotHtml = (snap.daysLeft !== null && snap.daysLeft >= 0)
+      ? `<span class="sc-health-dot is-${escapeHtml(healthLevel)}" title="${escapeHtml(healthBadge)}" aria-label="${escapeHtml(healthBadge)}">${healthDot}</span>`
+      : '';
+    const miniHealthCls = (snap.daysLeft !== null && snap.daysLeft >= 0) ? `is-health-${healthLevel}` : '';
 
     el.innerHTML = `
       <div class="sc-full">
         <div class="sc-top">
-          <span class="sc-days ${urgencyCls}">${escapeHtml(daysText)}</span>
-          <span class="sc-phase-pill ${phaseCls}">${escapeHtml(pacing.phaseLabel)}</span>
+          <span class="sc-top-left">
+            <span class="sc-days ${urgencyCls}">${escapeHtml(daysText)}</span>
+            ${healthDotHtml}
+          </span>
+          <span class="sc-phase-pill ${phaseCls}">${escapeHtml(snap.phaseLabel)}</span>
         </div>
         <div class="sc-sub">${escapeHtml(subLine)}</div>
       </div>
-      <div class="sc-mini-pill ${urgencyCls}" title="雅思倒计时 ${escapeHtml(daysText)} · ${escapeHtml(pacing.phaseLabel)}（点击设置）">${escapeHtml(miniText)}</div>
+      <div class="sc-mini-pill ${urgencyCls} ${miniHealthCls}" title="${escapeHtml(fullTooltip)}">${escapeHtml(miniText)}</div>
     `;
     el.onclick = () => {
       if (typeof openStudyPlanModal === 'function') openStudyPlanModal();
@@ -3595,18 +3783,26 @@
     if (!nav) return;
     const dueSrsCount = typeof countDueSrs === 'function' ? countDueSrs(data) : getDueSrsList(data).length;
     const pendingNotes = data.notes.filter(n => !data.masteredSet.has(n.id)).length;
-    const dueTotal = dueSrsCount + pendingNotes;
+    const snapSide = typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot(data) : null;
+    const doneModsCnt = (snapSide && snapSide.checkpoints)
+      ? MODULE_ORDER.filter(m => snapSide.checkpoints[m] && snapSide.checkpoints[m].todayCompleted).length
+      : 0;
+    const remModsCnt = Math.max(0, MODULE_ORDER.length - doneModsCnt);
+    const focusBadgeText = remModsCnt > 0
+      ? `剩${remModsCnt}科`
+      : (dueSrsCount > 0 ? `复${dueSrsCount}` : '✓');
+    const focusBadgeTitle = `今日节奏：已完成 ${doneModsCnt}/4 科（剩 ${remModsCnt} 科）· 到期 SRS ${dueSrsCount} 词 · 未掌握笔记 ${pendingNotes} 篇`;
 
     const mockHistCount = Array.isArray(data.mockHistory) ? data.mockHistory.length : 0;
     const mockIconSvg = (typeof NAV_ICONS !== 'undefined' && NAV_ICONS.mock)
       || '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.4"/><line x1="5.5" y1="13.5" x2="10.5" y2="13.5"/><line x1="8" y1="11" x2="8" y2="13.5"/></svg>';
     const focusBtnHtml = `
-      <button type="button" class="nav-btn nav-btn-focus ${currentModule === 'focus' ? 'active' : ''}" data-mod="focus" title="今日待攻克 · 倒推节奏与 SRS 作战板（待处理 ${dueTotal}）">
+      <button type="button" class="nav-btn nav-btn-focus ${currentModule === 'focus' ? 'active' : ''}" data-mod="focus" title="今日待攻克 · ${focusBadgeTitle}">
         <span class="nav-btn-left">
           <span class="nav-svg-icon">${NAV_ICONS.focus}</span>
           <span class="nav-text-label">今日待攻克</span>
         </span>
-        <span class="nav-due-pill" title="到期词条 ${dueSrsCount} · 待复习笔记 ${pendingNotes}">${dueTotal}</span>
+        <span class="nav-due-pill" title="${focusBadgeTitle}">${focusBadgeText}</span>
       </button>
       <button type="button" class="nav-btn nav-btn-mock ${currentModule === 'mock' ? 'active' : ''}" data-mod="mock" title="🖥️ 考场真卷 · 1:1 剑桥机考大厅（已实测 ${mockHistCount} 次）">
         <span class="nav-btn-left">

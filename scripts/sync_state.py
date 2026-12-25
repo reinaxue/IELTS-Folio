@@ -584,6 +584,42 @@ def _merge_study_plan(
         else:
             winner.pop("aheadStrategy", None)
 
+    # Preserve and normalize V20 weekdayMinutes / weekendMinutes / dailyMinutesBudget / dismissedAdviceSig
+    def _opt_num(obj: dict[str, Any], key: str) -> float | None:
+        v = obj.get(key)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return float(v)
+        return None
+
+    w_wd = _opt_num(winner, "weekdayMinutes")
+    w_we = _opt_num(winner, "weekendMinutes")
+    l_wd = _opt_num(loser, "weekdayMinutes")
+    l_we = _opt_num(loser, "weekendMinutes")
+
+    if w_wd is None and w_we is None:
+        if (l_wd is not None or l_we is not None) and winner.get("dailyMinutesBudget") == loser.get("dailyMinutesBudget"):
+            w_wd = l_wd
+            w_we = l_we
+
+    if w_wd is not None or w_we is not None:
+        legacy_ref = _opt_num(winner, "dailyMinutesBudget")
+        wd_val = int(round(w_wd)) if w_wd is not None else (int(round(legacy_ref)) if legacy_ref is not None else 120)
+        wd_val = max(20, min(480, wd_val))
+        if w_we is not None:
+            we_val = max(20, min(600, int(round(w_we))))
+        elif legacy_ref is not None:
+            we_val = max(20, min(480, int(round((legacy_ref * 1.4) / 15.0) * 15)))
+        else:
+            we_val = 240
+        winner["weekdayMinutes"] = wd_val
+        winner["weekendMinutes"] = we_val
+        winner["dailyMinutesBudget"] = max(20, min(480, int(round((wd_val * 5 + we_val * 2) / 7.0))))
+
+    if not isinstance(winner.get("dismissedAdviceSig"), str) or not winner.get("dismissedAdviceSig"):
+        l_sig = loser.get("dismissedAdviceSig")
+        if isinstance(l_sig, str) and l_sig.strip():
+            winner["dismissedAdviceSig"] = l_sig.strip()
+
     return winner
 
 

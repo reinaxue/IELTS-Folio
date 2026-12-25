@@ -416,9 +416,22 @@
       : (p.daysLeft > 0 ? `距考试还剩 ${p.daysLeft} 天（${plan.examDate}）` : (p.daysLeft === 0 ? '今天开考！稳住心态，发挥最佳状态' : `原定考期 ${plan.examDate} 已过`));
     const phaseCls = p.phaseId === 'sprint' ? 'p-sprint' : (p.phaseId === 'intensive' ? 'p-intensive' : '');
 
+    const todayBudgetMin = p.todayBudgetMinutes || plan.dailyMinutesBudget || 90;
+    const wdMin = p.weekdayMinutes || plan.weekdayMinutes || 90;
+    const weMin = p.weekendMinutes || plan.weekendMinutes || 150;
+    const sh = p.scheduleHealth || (typeof computeScheduleHealth === 'function' ? computeScheduleHealth(plan, data) : null);
+    const healthLevel = (sh && sh.healthLevel) || 'ok';
+    const healthBadge = (sh && sh.healthBadge) || '🟢 负荷健康';
+    const mockWkHours = sh && sh.buckets ? (sh.buckets.mockMin / 60).toFixed(1) : '0.0';
+    const healthTooltip = sh
+      ? `工作日 ${wdMin}m / 周末 ${weMin}m · 每周真题+复盘 ${mockWkHours}h · 非冲刺期承载 ~${sh.realisticCapacity} 词（当前剩 ${sh.selectedRemaining} 词）`
+      : `工作日 ${wdMin}m / 周末 ${weMin}m`;
+    const dayTypeIsWe = p.dayType === 'weekend';
+    const dayTypePillText = dayTypeIsWe ? '🖥️ 周末真题复盘日' : '📅 工作日推进日';
+
     const overloadHtml = p.isOverloaded ? `
       <div class="overload-box" id="overload-escape-box">
-        <strong>⚠️ 每日负荷 / 剩余容量超载预警：</strong>三层测算今日需约 <strong>${p.estimatedMinutes} 分钟</strong>（L1 复习 ${p.dueReviewMinutes}m + L2 新词 ${p.vocabNewMinutes}m + L3 实战 ${p.examDrillMinutes}m，预算 ${plan.dailyMinutesBudget}m）${p.checkpoints && Object.values(p.checkpoints).some(c => c.exceedsSprintCapacity) ? '，且当前词库量超出考前有效学习容量' : ''}。一键减压：
+        <strong>⚠️ 每日负荷 / 剩余容量超载预警：</strong>三层测算今日需约 <strong>${p.estimatedMinutes} 分钟</strong>（L1 复习 ${p.dueReviewMinutes}m + L2 新词 ${p.vocabNewMinutes}m + L3 实战 ${p.examDrillMinutes}m，今日预算 ${todayBudgetMin}m）${p.checkpoints && Object.values(p.checkpoints).some(c => c.exceedsSprintCapacity) ? '，且当前词库量超出考前有效学习容量' : ''}。一键减压：
         <ul style="margin:5px 0 6px 18px;font-size:12.3px;">
           ${p.overloadRecommendations.map(r => `<li>${escapeHtml(r)}</li>`).join('')}
         </ul>
@@ -530,7 +543,7 @@
             const mName = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' }[m];
             const curOv = (plan.moduleStages && plan.moduleStages[m]) || 'auto';
             return `
-              <div data-cap-card="${m}" style="background:var(--surface);border:1px solid var(--line-soft);border-radius:8px;padding:8px 9px;display:flex;flex-direction:column;gap:5px;">
+              <div data-cap-card="${m}" style="background:var(--paper);border:1px solid var(--line-soft);border-radius:8px;padding:8px 9px;display:flex;flex-direction:column;gap:5px;">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
                   <strong style="font-size:12.5px;color:var(--ink);">${mIcon} ${mName}</strong>
                   <span style="font-size:11px;font-weight:700;padding:1px 7px;border-radius:999px;border:1px solid transparent;${stagePillStyle(st.stage)}" title="${escapeHtml(st.reason)}">${escapeHtml(st.badge)}${st.source === 'manual' ? ' ⚙' : ''}</span>
@@ -571,7 +584,7 @@
         const txt = typeof verified === 'number'
           ? `${mShort[m]} <strong>${verified.toFixed(1)}</strong>/${tgt.toFixed(1)}`
           : `${mShort[m]} 待实测/${tgt.toFixed(1)}`;
-        return `<span style="font-size:11.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line-soft);background:${met ? 'var(--accent-bg)' : 'var(--surface)'};color:${met ? 'var(--accent-deep)' : 'var(--ink-muted)'};">${txt}</span>`;
+        return `<span style="font-size:11.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line-soft);background:${met ? 'var(--accent-bg)' : 'var(--paper)'};color:${met ? 'var(--accent-deep)' : 'var(--ink-muted)'};">${txt}</span>`;
       }).join('');
       const recentTrend = mockHist.slice(-5).reverse();
       const trendHtml = recentTrend.length ? `
@@ -579,7 +592,7 @@
           <span>📈 近期真机趋势：</span>
           ${recentTrend.map(rec => {
             const bStr = typeof rec.band === 'number' ? `Band ${rec.band.toFixed(1)}` : (rec.rawScore !== null && rec.totalQuestions ? `${rec.rawScore}/${rec.totalQuestions}` : '已记录');
-            return `<span style="padding:1px 7px;border-radius:6px;background:var(--surface);border:1px solid var(--line-soft);color:var(--ink-muted);" title="${escapeHtml(rec.date || '')} · ${rec.mode === 'practice' ? '精练复盘' : '全真严考'}">${escapeHtml(rec.testId || 'Mock')} ${mShort[rec.module] || rec.module} <strong style="color:var(--ink);">${escapeHtml(bStr)}</strong></span>`;
+            return `<span style="padding:1px 7px;border-radius:6px;background:var(--paper);border:1px solid var(--line-soft);color:var(--ink-muted);" title="${escapeHtml(rec.date || '')} · ${rec.mode === 'practice' ? '精练复盘' : '全真严考'}">${escapeHtml(rec.testId || 'Mock')} ${mShort[rec.module] || rec.module} <strong style="color:var(--ink);">${escapeHtml(bStr)}</strong></span>`;
           }).join('')}
         </div>
       ` : '';
@@ -636,6 +649,26 @@
     rmSummaryBits.push(`已触达 ${scopePct}%`);
     if (p.hasRealScores && p.weakestMod) rmSummaryBits.push(`主攻 ${modLabels[p.weakestMod]}`);
 
+    const dismissedAdviceId = String((data && data.uiMemory && data.uiMemory.dismissedAdviceSig) || (plan && plan.dismissedAdviceSig) || '').trim();
+    const advice = (p.postMockPathAdvice && p.postMockPathAdvice.id && p.postMockPathAdvice.id !== dismissedAdviceId)
+      ? p.postMockPathAdvice
+      : null;
+    const postMockAdviceHtml = advice ? `
+      <div class="post-mock-advice-card" id="post-mock-advice-banner" data-advice-id="${escapeHtml(advice.id)}">
+        <div class="pma-head">
+          <div class="pma-title-group">
+            <span class="pma-tag">💡 考后智能路径微调建议</span>
+            <strong class="pma-title">${escapeHtml(advice.title)}</strong>
+          </div>
+          <div class="pma-actions">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-apply-post-mock-advice" data-advice-id="${escapeHtml(advice.id)}">✓ 一键采纳微调</button>
+            <button type="button" class="btn btn-sm" id="btn-dismiss-post-mock-advice" data-advice-id="${escapeHtml(advice.id)}">暂不调整</button>
+          </div>
+        </div>
+        <div class="pma-reason">${escapeHtml(advice.reason)}</div>
+      </div>
+    ` : '';
+
     return `
       <section class="pacing-card focus-workspace-card">
         <div class="focus-hero-compact focus-quick-ribbon" id="focus-quick-ribbon">
@@ -643,12 +676,14 @@
             <div class="fhc-title-group">
               <strong class="fhc-countdown">${escapeHtml(countdownLabel)}</strong>
               <span class="sc-phase-pill ${phaseCls}">${escapeHtml(p.phaseLabel)}</span>
+              <span class="fhc-daytype-pill is-${dayTypeIsWe ? 'weekend' : 'weekday'}" title="工作日 ${wdMin}m / 周末 ${weMin}m（今日按${dayTypeIsWe ? '周末真题复盘日' : '工作日推进日'}排程）">${escapeHtml(dayTypePillText)}</span>
+              <span class="fhc-health-pill is-${escapeHtml(healthLevel)}" title="${escapeHtml(healthTooltip)}">${escapeHtml(healthBadge)}</span>
               <span class="fhc-streak" title="${escapeHtml(p.forecastLabel)}">🔥 ${p.streakDays} 天连击</span>
             </div>
             <div class="fhc-actions">
               <button type="button" class="fqr-pill is-primary" id="btn-fqr-resume" data-fqr-mod="${escapeHtml(resume.mod)}" data-fqr-pack="${escapeHtml(resume.packId || '')}" title="点击先进入练前缓冲页，确认后再开始计时">⚡ ${resume.isLastStudied ? '续练' : '开始'}：${escapeHtml(resume.label)}</button>
               ${weakActionHtml}
-              <button type="button" class="btn btn-sm" id="btn-open-study-plan" title="调整考试日期、目标分数与每日预算">⚙️ 调计划</button>
+              <button type="button" class="btn btn-sm" id="btn-open-study-plan" title="调整考试日期、目标分数与工作日/周末预算">⚙️ 调计划</button>
             </div>
           </div>
           <div class="fhc-metrics-bar">
@@ -656,7 +691,7 @@
             <span class="fhc-sep" aria-hidden="true">·</span>
             <span class="fhc-metric" title="今日到期约 ${p.dueReviewMinutes}m · 稳态波峰预估 ${p.steadyReviewWave} 词">待复习 <strong>${p.dueReviewCount}</strong></span>
             <span class="fhc-sep" aria-hidden="true">·</span>
-            <span class="fhc-metric ${p.isOverloaded ? 'is-warn' : ''}" title="L1 复习 ${p.dueReviewMinutes}m + L2 新词 ${p.vocabNewMinutes}m + L3 实战 ${p.examDrillMinutes}m">预算 <strong>${p.estimatedMinutes}/${plan.dailyMinutesBudget}m</strong></span>
+            <span class="fhc-metric ${p.isOverloaded ? 'is-warn' : ''}" title="L1 复习 ${p.dueReviewMinutes}m + L2 新词 ${p.vocabNewMinutes}m + L3 实战 ${p.examDrillMinutes}m（工作日 ${wdMin}m / 周末 ${weMin}m）">预算 <strong>${p.estimatedMinutes}/${todayBudgetMin}m</strong></span>
             <span class="fhc-sep" aria-hidden="true">·</span>
             <span class="fhc-metric" title="当前范围 ${scopeLabels[plan.vocabScope] || plan.vocabScope}：未学 ${p.unseenCount} · 巩固中 ${p.consolidatingCount} · 稳固 ${p.solidCount}">词库进度 <strong>${touchedTotal}/${p.totalScopeItems}</strong> (${scopePct}%)</span>
             <span class="fhc-sync-note" title="所有练习记录实时保存在浏览器本地，升级新版刷新即自动继承">🛡️ 自动同步</span>
@@ -669,6 +704,7 @@
         ${sprintGuardHtml}
         ${capStripHtml}
         ${mockBannerHtml}
+        ${postMockAdviceHtml}
         ${checklistHtml}
 
         <details class="focus-drawer" id="focus-drawer-roadmap"${roadmapOpen ? ' open' : ''}>
@@ -1188,10 +1224,37 @@
       });
     });
 
+    const applyAdviceBtn = document.getElementById('btn-apply-post-mock-advice');
+    if (applyAdviceBtn) {
+      applyAdviceBtn.addEventListener('click', () => {
+        const freshData = getMergedData();
+        const curSnap = computeAdaptivePacingSnapshot(freshData);
+        const adviceObj = curSnap && curSnap.postMockPathAdvice;
+        if (!adviceObj || !adviceObj.patch) return;
+        const curPlan = getStudyPlan(freshData);
+        const nextPatch = { ...adviceObj.patch };
+        saveStudyPlan({ ...curPlan, ...nextPatch });
+        if (typeof resetModuleAutoAlign === 'function') resetModuleAutoAlign();
+        renderAll();
+        showToast(`已采纳考后路径微调：${adviceObj.actionLabel || adviceObj.title}`);
+      });
+    }
+    const dismissAdviceBtn = document.getElementById('btn-dismiss-post-mock-advice');
+    if (dismissAdviceBtn) {
+      dismissAdviceBtn.addEventListener('click', () => {
+        const advId = (dismissAdviceBtn.dataset.adviceId || '').trim();
+        if (advId && typeof saveUiMemory === 'function') {
+          saveUiMemory({ dismissedAdviceSig: advId });
+        }
+        renderAll();
+        showToast('已忽略当前考后路径建议，后续有新模考记录时将重新评估');
+      });
+    }
+
     container.querySelectorAll('[data-quick-scope]').forEach(btn => {
       btn.addEventListener('click', () => {
         const curPlan = getStudyPlan(getMergedData());
-        saveStudyPlan({ ...curPlan, vocabScope: btn.dataset.quickScope, scopeOverrides: {}, _keepStartDate: true });
+        saveStudyPlan({ ...curPlan, vocabScope: btn.dataset.quickScope, scopeOverrides: {} });
         if (typeof resetModuleAutoAlign === 'function') resetModuleAutoAlign();
         renderAll();
         showToast(`已切换序贯词库路径为：${VOCAB_SCOPE_PATH_LABELS[btn.dataset.quickScope] || btn.dataset.quickScope}`);
@@ -1212,22 +1275,28 @@
       btn.addEventListener('click', () => {
         const act = btn.dataset.escapeAction;
         const val = btn.dataset.escapeVal;
-        const curPlan = getStudyPlan(getMergedData());
+        const freshData = getMergedData();
+        const curPlan = getStudyPlan(freshData);
         if (act === 'shrink-scope' && val) {
-          saveStudyPlan({ ...curPlan, vocabScope: val, scopeOverrides: {}, _keepStartDate: true });
+          saveStudyPlan({ ...curPlan, vocabScope: val, scopeOverrides: {} });
           if (typeof resetModuleAutoAlign === 'function') resetModuleAutoAlign();
           renderAll();
           showToast(`已将全局词库范围收束至 ${val}，每日负荷已重新测算！`);
         } else if (act === 'raise-budget' && Number(val) > 0) {
-          saveStudyPlan({ ...curPlan, dailyMinutesBudget: Number(val), _keepStartDate: true });
+          const snapNow = computeAdaptivePacingSnapshot(freshData);
+          const nextNum = Number(val);
+          const budgetPatch = snapNow.dayType === 'weekend'
+            ? { weekdayMinutes: curPlan.weekdayMinutes, weekendMinutes: Math.max(curPlan.weekendMinutes, nextNum) }
+            : { weekdayMinutes: Math.max(curPlan.weekdayMinutes, nextNum), weekendMinutes: curPlan.weekendMinutes };
+          saveStudyPlan({ ...curPlan, ...budgetPatch });
           renderAll();
-          showToast(`已将每日可用时长预算调至 ${val} 分钟！`);
+          showToast(`已将${snapNow.dayType === 'weekend' ? '周末' : '工作日'}可用时长上调至 ${nextNum} 分钟！`);
         } else if (act === 'raise-days' && Number(val) > 0) {
-          saveStudyPlan({ ...curPlan, studyDaysPerWeek: Number(val), _keepStartDate: true });
+          saveStudyPlan({ ...curPlan, studyDaysPerWeek: Number(val) });
           renderAll();
           showToast(`已将每周学习天数调至 ${val} 天！`);
         } else if (act === 'trim-sprint' && val !== '') {
-          saveStudyPlan({ ...curPlan, sprintBufferDays: Number(val), _keepStartDate: true });
+          saveStudyPlan({ ...curPlan, sprintBufferDays: Number(val) });
           renderAll();
           showToast(`已将考前冲刺缓冲调至 ${val} 天，已腾出更多词库学习日！`);
         }
@@ -1372,9 +1441,47 @@
     });
   }
 
-  // Study Plan Modal Controller
+  // Study Plan Modal Controller (V20: Weekday/Weekend Dual Inputs + 4-Bucket Realistic Health Preview)
   const studyPlanModal = document.getElementById('study-plan-modal');
   let spScopeManualOverride = false;
+  let spDraftScopeOverrides = {};
+
+  function upgradeStudyPlanModalDom() {
+    if (!studyPlanModal || document.getElementById('sp-weekday-min')) return;
+    const oldDailyInput = document.getElementById('sp-daily-mins');
+    const scopeSel = document.getElementById('sp-vocab-scope');
+    if (!oldDailyInput || !scopeSel) return;
+    const scopeGroup = scopeSel.closest('.form-group');
+    const dailyGroup = oldDailyInput.closest('.form-group');
+    const parentRow = scopeGroup ? scopeGroup.closest('.form-row') : null;
+    if (!scopeGroup || !dailyGroup || !parentRow || !parentRow.parentNode) return;
+
+    const budgetRow = document.createElement('div');
+    budgetRow.className = 'form-row';
+    budgetRow.id = 'sp-budget-row';
+    budgetRow.innerHTML = `
+      <div class="form-group">
+        <label for="sp-weekday-min">工作日可用时长（周一–周五，分钟）</label>
+        <input type="number" min="20" max="480" step="10" class="form-control" id="sp-weekday-min" value="90">
+      </div>
+      <div class="form-group">
+        <label for="sp-weekend-min">周末可用时长（周六–周日，分钟）</label>
+        <input type="number" min="20" max="600" step="15" class="form-control" id="sp-weekend-min" value="150">
+      </div>
+    `;
+
+    parentRow.parentNode.insertBefore(budgetRow, parentRow);
+    // Elevate scopeGroup to full-width so the 4-bucket weekly time breakdown bar & health lamp never wrap awkwardly
+    parentRow.parentNode.insertBefore(scopeGroup, parentRow);
+    parentRow.remove();
+  }
+
+  function sameScopeOverridesMap(a, b) {
+    const ka = Object.keys(a || {}).filter(k => a[k]).sort();
+    const kb = Object.keys(b || {}).filter(k => b[k]).sort();
+    if (ka.length !== kb.length) return false;
+    return ka.every((k, i) => k === kb[i] && a[k] === b[k]);
+  }
 
   function readModalTargetsAndCurrent() {
     const readNum = (id, fb) => {
@@ -1398,10 +1505,22 @@
     };
     const examDate = ((document.getElementById('sp-exam-date') && document.getElementById('sp-exam-date').value) || '').trim();
     const targetOverall = Number((document.getElementById('sp-target-overall') && document.getElementById('sp-target-overall').value) || 8.0);
-    const dailyMinutesBudget = readNum('sp-daily-mins', 90);
+    const weekdayMinutes = Math.min(480, Math.max(20, Math.round(readNum('sp-weekday-min', 90))));
+    const weekendMinutes = Math.min(600, Math.max(20, Math.round(readNum('sp-weekend-min', 150))));
+    const dailyMinutesBudget = Math.min(480, Math.max(20, Math.round((weekdayMinutes * 5 + weekendMinutes * 2) / 7)));
     const studyDaysPerWeek = readNum('sp-days-week', 6);
     const sprintBufferDays = readNum('sp-sprint-days', 7);
-    return { examDate, targetOverall, targets, currentScores, dailyMinutesBudget, studyDaysPerWeek, sprintBufferDays };
+    return {
+      examDate,
+      targetOverall,
+      targets,
+      currentScores,
+      weekdayMinutes,
+      weekendMinutes,
+      dailyMinutesBudget,
+      studyDaysPerWeek,
+      sprintBufferDays
+    };
   }
 
   function applyOverallTargetPreset(overallVal, alsoSyncScope, forceUnlockScope) {
@@ -1419,7 +1538,7 @@
     const draft = readModalTargetsAndCurrent();
     const selectedOverall = draft.targetOverall || 8.0;
     const preset = getPresetForOverall(selectedOverall);
-    const { targets, currentScores, dailyMinutesBudget } = draft;
+    const { targets, currentScores, weekdayMinutes, weekendMinutes } = draft;
     const calcOverall = calcIeltsOverall(targets);
     const labelEl = document.getElementById('sp-targets-label');
     if (labelEl) {
@@ -1427,46 +1546,110 @@
       labelEl.textContent = `四科目标分（${preset.label}：L ${preset.targets.listening.toFixed(1)} / R ${preset.targets.reading.toFixed(1)} / W ${preset.targets.writing.toFixed(1)} / S ${preset.targets.speaking.toFixed(1)}${calcTxt ? ` · ${calcTxt}` : ''}，可自由微调）`;
     }
 
-    // Smart context-aware vocabScope recommendation (auto-applies unless user manually locked scope)
+    // Smart context-aware vocabScope recommendation backed by 4-bucket realistic scheduleHealth
     const scopeSel = document.getElementById('sp-vocab-scope');
     const scopeHintEl = document.getElementById('sp-scope-rec-hint');
     const mergedSnap = getMergedData();
     const rec = recommendVocabScope(draft, mergedSnap);
     if (scopeSel && allowAutoScope && !spScopeManualOverride) {
       scopeSel.value = rec.scope;
+      spDraftScopeOverrides = { ...(rec.suggestedScopeOverrides || {}) };
     }
     const savedPlanForPrev = getStudyPlan(mergedSnap);
     const curScopeForPrev = (scopeSel && scopeSel.value) || savedPlanForPrev.vocabScope;
-    const examChanged = draft.examDate !== savedPlanForPrev.examDate;
-    const scopeChanged = curScopeForPrev !== savedPlanForPrev.vocabScope;
+    const activeOverrides = (spDraftScopeOverrides && typeof spDraftScopeOverrides === 'object')
+      ? { ...spDraftScopeOverrides }
+      : {};
+    const scheduleOrScopeChanged = Boolean(
+      draft.examDate !== savedPlanForPrev.examDate ||
+      curScopeForPrev !== savedPlanForPrev.vocabScope ||
+      !sameScopeOverridesMap(activeOverrides, savedPlanForPrev.scopeOverrides) ||
+      weekdayMinutes !== savedPlanForPrev.weekdayMinutes ||
+      weekendMinutes !== savedPlanForPrev.weekendMinutes ||
+      draft.sprintBufferDays !== savedPlanForPrev.sprintBufferDays ||
+      draft.studyDaysPerWeek !== savedPlanForPrev.studyDaysPerWeek
+    );
     const fullPreviewPlan = {
       ...savedPlanForPrev,
       ...draft,
-      planStartDate: examChanged ? '' : savedPlanForPrev.planStartDate,
-      baselineTouched: examChanged ? captureBaselineTouched(mergedSnap) : savedPlanForPrev.baselineTouched,
-      scopeOverrides: scopeChanged ? {} : savedPlanForPrev.scopeOverrides,
+      planStartDate: scheduleOrScopeChanged ? '' : savedPlanForPrev.planStartDate,
+      baselineTouched: scheduleOrScopeChanged ? captureBaselineTouched(mergedSnap) : savedPlanForPrev.baselineTouched,
+      scopeOverrides: activeOverrides,
       vocabScope: curScopeForPrev
     };
     const snapPreview = computeAdaptivePacingSnapshot(mergedSnap, fullPreviewPlan);
+    const sh = snapPreview.scheduleHealth || (typeof computeScheduleHealth === 'function' ? computeScheduleHealth(fullPreviewPlan, mergedSnap) : null);
 
-    if (scopeHintEl && scopeSel) {
-      const curScope = curScopeForPrev;
+    if (scopeHintEl && scopeSel && sh) {
       const rmPreview = snapPreview.roadmap;
-      const schedLine = rmPreview.hasSchedule
-        ? `<div style="margin-top:3px;color:var(--ink-muted);">🗺️ <strong>序贯排期预览：</strong>${rmPreview.nodes.map(nd => `${nd.isSprint ? '冲刺' : nd.tier}（${nd.dateRangeLabel}）`).join(' → ')}</div>`
+      const b = sh.buckets || { newMin: 0, srsMin: 0, mockMin: 0, drillMin: 0 };
+      const bTotal = Math.max(1, (b.newMin || 0) + (b.srsMin || 0) + (b.mockMin || 0) + (b.drillMin || 0));
+      const pctOf = v => (v > 0 ? Math.max(2, Math.round((v / bTotal) * 100)) : 0);
+      const pNew = pctOf(b.newMin);
+      const pSrs = pctOf(b.srsMin);
+      const pMock = pctOf(b.mockMin);
+      const pDrill = pctOf(b.drillMin);
+      const wkHours = (sh.weeklyTotalMin / 60).toFixed(1);
+
+      const capSummary = sh.inSprint
+        ? `周总计 ${wkHours}h · 已进入考前冲刺期（聚焦错词清零 + 全真模考）`
+        : `周总计 ${wkHours}h · 非冲刺期真实净承载 ~${sh.realisticCapacity} 词（当前所选剩 ${sh.selectedRemaining} 词）`;
+
+      const vel = (rec && rec.velocity) || sh.velocity;
+      const velHtml = (vel && vel.calibrated)
+        ? `<div class="sp-rec-vel">⚡ ${escapeHtml(vel.summaryText || `已按近 ${vel.activeDays} 天实测速度校准（×${vel.avgFactor}）`)}</div>`
         : '';
-      if (curScope === rec.scope) {
-        scopeHintEl.innerHTML = `<span style="color:var(--accent-deep);font-weight:600;">✨ 已按条件推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)}${schedLine}`;
-      } else {
-        scopeHintEl.innerHTML = `<span style="color:var(--ochre);font-weight:600;">💡 综合推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} <button type="button" class="btn btn-sm" id="btn-sp-apply-rec-scope" style="padding:1px 7px;font-size:11px;margin-left:4px;">采用推荐范围</button>${schedLine}`;
-        const applyRecBtn = document.getElementById('btn-sp-apply-rec-scope');
-        if (applyRecBtn) {
-          applyRecBtn.addEventListener('click', () => {
-            spScopeManualOverride = false;
-            scopeSel.value = rec.scope;
-            updateStudyPlanModalPreview(false);
-          });
-        }
+
+      const modShortCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+      const ovKeys = Object.keys(activeOverrides).filter(k => activeOverrides[k]);
+      const ovBadgesHtml = ovKeys.length
+        ? `<span class="sp-rec-ov-tag">单科拓展：${ovKeys.map(k => `${modShortCn[k] || k}→${escapeHtml(activeOverrides[k])}`).join(' · ')}</span>`
+        : '';
+
+      const matchesRec = curScopeForPrev === rec.scope && sameScopeOverridesMap(activeOverrides, rec.suggestedScopeOverrides || {});
+      const adviceHtml = matchesRec
+        ? `<div class="sp-rec-advice-row"><div><span class="sp-rec-em-ok">✨ 已采用智能推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} ${ovBadgesHtml}</div></div>`
+        : `<div class="sp-rec-advice-row"><div style="flex:1;min-width:180px;"><span class="sp-rec-em-tip">💡 智能推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} ${ovBadgesHtml}</div><button type="button" class="btn btn-primary btn-sm" id="btn-sp-apply-rec-scope" style="flex-shrink:0;">采用推荐方案</button></div>`;
+
+      const schedLine = rmPreview && rmPreview.hasSchedule
+        ? `<div class="sp-rec-sched">🗺️ <strong>序贯排期预览：</strong>${rmPreview.nodes.map(nd => nd.isExtendedTier ? `${nd.tier}（单科拓展）` : `${nd.isSprint ? '冲刺' : nd.tier}（${nd.dateRangeLabel}）`).join(' → ')}</div>`
+        : '';
+
+      scopeHintEl.innerHTML = `
+        <div class="sp-rec-card" id="sp-rec-card">
+          <div class="sp-rec-head">
+            <span class="sp-health-pill is-${escapeHtml(sh.healthLevel)}">${escapeHtml(sh.healthBadge)}</span>
+            <span class="sp-rec-cap">${escapeHtml(capSummary)}</span>
+          </div>
+          <div class="sp-bucket-bar" role="img" aria-label="每周四桶时间分配：新词 ${b.newMin}m、SRS 复习 ${b.srsMin}m、真题+复盘 ${b.mockMin}m、专项实战 ${b.drillMin}m">
+            ${b.newMin > 0 ? `<div class="sp-bseg sp-bseg-new" style="flex:${b.newMin} 1 0%;min-width:4px;" title="新词记忆&回炉：${b.newMin}m/周 (${pNew}%)"></div>` : ''}
+            ${b.srsMin > 0 ? `<div class="sp-bseg sp-bseg-srs" style="flex:${b.srsMin} 1 0%;min-width:4px;" title="SRS 滚雪球：${b.srsMin}m/周 (${pSrs}%)"></div>` : ''}
+            ${b.mockMin > 0 ? `<div class="sp-bseg sp-bseg-mock" style="flex:${b.mockMin} 1 0%;min-width:4px;" title="真题考+1:1.3精炼复盘：${b.mockMin}m/周 (${pMock}%)"></div>` : ''}
+            ${b.drillMin > 0 ? `<div class="sp-bseg sp-bseg-drill" style="flex:${b.drillMin} 1 0%;min-width:4px;" title="日常单项实战：${b.drillMin}m/周 (${pDrill}%)"></div>` : ''}
+          </div>
+          <div class="sp-bucket-legend">
+            <span><i class="sp-bdot sp-bdot-new"></i>新词记忆&回炉 <strong>${b.newMin}m</strong></span>
+            <span><i class="sp-bdot sp-bdot-srs"></i>SRS 滚雪球 <strong>${b.srsMin}m</strong></span>
+            <span><i class="sp-bdot sp-bdot-mock"></i>真题考+1:1.3精炼复盘 <strong>${b.mockMin}m</strong></span>
+            <span><i class="sp-bdot sp-bdot-drill"></i>日常单项实战 <strong>${b.drillMin}m</strong></span>
+          </div>
+          <div class="sp-rec-cadence">
+            <span>📅 工作日产能上限 <strong>~${sh.weekdayNewEst}词/天</strong> · 🖥️ 周末产能 <strong>~${sh.weekendNewEst}词/天</strong>（其余留给真题+精炼复盘）</span>
+          </div>
+          ${velHtml}
+          ${adviceHtml}
+          ${schedLine}
+        </div>
+      `;
+
+      const applyRecBtn = document.getElementById('btn-sp-apply-rec-scope');
+      if (applyRecBtn) {
+        applyRecBtn.addEventListener('click', () => {
+          spScopeManualOverride = false;
+          scopeSel.value = rec.scope;
+          spDraftScopeOverrides = { ...(rec.suggestedScopeOverrides || {}) };
+          updateStudyPlanModalPreview(false);
+        });
       }
     }
 
@@ -1474,17 +1657,20 @@
     if (!previewEl) return;
     const modCn = { listening: '听力 L', reading: '阅读 R', writing: '写作 W', speaking: '口语 S' };
     if (!snapPreview.hasRealScores && !fullPreviewPlan.examDate) {
-      previewEl.innerHTML = `<span style="color:var(--ink-faint);">💡 填写目标考期或任意单科最近真实分数后，下方将实时演示三层时长配比与每日新词量。</span>`;
+      previewEl.innerHTML = `<span style="color:var(--ink-faint);">💡 填写目标考期或任意单科最近真实分数后，下方将实时演示三层时长配比与工作日/周末每日新词量。</span>`;
       return;
     }
     const curOverall = calcIeltsOverall(currentScores);
-    const overloadTag = snapPreview.isOverloaded
-      ? `<span style="color:var(--clay);font-weight:700;"> · ⚠️ 预估 ${snapPreview.estimatedMinutes}m 超出预算</span>`
-      : ` · 三层合计 ${snapPreview.estimatedMinutes}m`;
+    const todayBgt = snapPreview.todayBudgetMinutes || draft.dailyMinutesBudget;
+    const overloadTag = snapPreview.estimatedMinutes > todayBgt
+      ? `<span style="color:var(--clay);font-weight:700;"> · ⚠️ 预估 ${snapPreview.estimatedMinutes}m 超出今日预算</span>`
+      : (snapPreview.isOverloaded
+        ? ` · 今日三层 ${snapPreview.estimatedMinutes}m <span style="color:var(--ochre);font-weight:700;">· ⚠️ 局部词量超出考前容量</span>`
+        : ` · 今日三层合计 ${snapPreview.estimatedMinutes}m`);
     previewEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
         <strong style="color:var(--accent-deep);">⚡ 实时三层自适应配比${curOverall !== null ? `（当前 ${curOverall.toFixed(1)} → 目标 ${(calcOverall || selectedOverall).toFixed(1)}）` : ''}</strong>
-        <span style="font-size:11.5px;color:var(--ink-faint);">总预算 ${dailyMinutesBudget}m/天${overloadTag} · 新词 ${snapPreview.dailyNewQuota}/天</span>
+        <span style="font-size:11.5px;color:var(--ink-faint);">今日（${escapeHtml(snapPreview.dayTypeLabel || '工作日')}）预算 ${todayBgt}m${overloadTag} · 今日新词 ${snapPreview.dailyNewQuota}</span>
       </div>
       <div class="sp-adaptive-grid">
         ${snapPreview.priorityOrder.map(m => {
@@ -1506,6 +1692,7 @@
   }
 
   function openStudyPlanModal() {
+    upgradeStudyPlanModalDom();
     const mergedSnap = getMergedData();
     const plan = getStudyPlan(mergedSnap);
     const hasSavedPlan = Boolean((localState && localState.studyPlan) || (baseData.meta && baseData.meta.studyPlan));
@@ -1521,11 +1708,16 @@
     setVal('sp-c-writing', plan.currentScores.writing !== null ? plan.currentScores.writing : '');
     setVal('sp-c-speaking', plan.currentScores.speaking !== null ? plan.currentScores.speaking : '');
     setVal('sp-vocab-scope', plan.vocabScope);
-    setVal('sp-daily-mins', plan.dailyMinutesBudget);
+    setVal('sp-weekday-min', plan.weekdayMinutes);
+    setVal('sp-weekend-min', plan.weekendMinutes);
     setVal('sp-days-week', plan.studyDaysPerWeek);
     setVal('sp-sprint-days', plan.sprintBufferDays);
+    spDraftScopeOverrides = { ...(plan.scopeOverrides || {}) };
     const initialRec = recommendVocabScope(plan, mergedSnap);
-    spScopeManualOverride = Boolean(hasSavedPlan && plan.vocabScope && initialRec && plan.vocabScope !== initialRec.scope);
+    spScopeManualOverride = Boolean(
+      hasSavedPlan && plan.vocabScope && initialRec &&
+      (plan.vocabScope !== initialRec.scope || !sameScopeOverridesMap(spDraftScopeOverrides, initialRec.suggestedScopeOverrides || {}))
+    );
     updateStudyPlanModalPreview(false);
     if (studyPlanModal) studyPlanModal.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
@@ -1536,6 +1728,7 @@
   }
 
   (function bindStudyPlanModalOnce() {
+    upgradeStudyPlanModalDom();
     const btnClose = document.getElementById('btn-close-plan');
     const btnCancel = document.getElementById('btn-cancel-plan');
     const btnSave = document.getElementById('btn-save-plan');
@@ -1559,10 +1752,11 @@
     if (scopeSel) {
       scopeSel.addEventListener('change', () => {
         spScopeManualOverride = true;
+        spDraftScopeOverrides = {};
         updateStudyPlanModalPreview(false);
       });
     }
-    ['sp-exam-date', 'sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking', 'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking', 'sp-daily-mins', 'sp-days-week', 'sp-sprint-days'].forEach(id => {
+    ['sp-exam-date', 'sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking', 'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking', 'sp-weekday-min', 'sp-weekend-min', 'sp-days-week', 'sp-sprint-days'].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
         const handler = () => updateStudyPlanModalPreview(true);
@@ -1577,6 +1771,8 @@
           return v === '' ? null : Number(v);
         };
         const examDate = (document.getElementById('sp-exam-date').value || '').trim();
+        const wdMin = Math.min(480, Math.max(20, Math.round(Number(document.getElementById('sp-weekday-min') && document.getElementById('sp-weekday-min').value) || 90)));
+        const weMin = Math.min(600, Math.max(20, Math.round(Number(document.getElementById('sp-weekend-min') && document.getElementById('sp-weekend-min').value) || 150)));
         const plan = {
           examDate,
           targetOverall: Number(document.getElementById('sp-target-overall').value) || 8.0,
@@ -1593,7 +1789,9 @@
             speaking: readNumOrNull('sp-c-speaking')
           },
           vocabScope: document.getElementById('sp-vocab-scope').value || 'T1+T2',
-          dailyMinutesBudget: Number(document.getElementById('sp-daily-mins').value) || 90,
+          scopeOverrides: { ...(spDraftScopeOverrides || {}) },
+          weekdayMinutes: wdMin,
+          weekendMinutes: weMin,
           studyDaysPerWeek: Number(document.getElementById('sp-days-week').value) || 6,
           sprintBufferDays: (() => {
             const rawV = (document.getElementById('sp-sprint-days') && document.getElementById('sp-sprint-days').value || '').trim();
@@ -1604,7 +1802,7 @@
         if (typeof resetModuleAutoAlign === 'function') resetModuleAutoAlign();
         closeStudyPlanModal();
         renderAll();
-        showToast('已更新考试计划并重新排定序贯路线图与今日节奏！');
+        showToast('已更新考试计划并同步刷新今日节奏与侧栏倒计时！');
       });
     }
   })();

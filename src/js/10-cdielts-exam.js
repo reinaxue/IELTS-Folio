@@ -890,12 +890,14 @@
     containerEl.querySelectorAll('[data-cd-set-mode]').forEach(btn => {
       btn.addEventListener('click', () => {
         cdState.lobbyMode = btn.dataset.cdSetMode;
+        triggerCdSnapSave();
         paintLobby(containerEl, indexList);
       });
     });
     containerEl.querySelectorAll('[data-cd-book]').forEach(btn => {
       btn.addEventListener('click', () => {
         cdState.lobbyBookFilter = btn.dataset.cdBook;
+        triggerCdSnapSave();
         paintLobby(containerEl, indexList);
       });
     });
@@ -934,13 +936,18 @@
     });
   }
 
+  function triggerCdSnapSave() {
+    if (typeof saveViewSnapshot === 'function') saveViewSnapshot();
+    else if (typeof window !== 'undefined' && typeof window.saveViewSnapshot === 'function') window.saveViewSnapshot();
+  }
+
   // ---- Start Exam Session (Lazy Load Book Pack) ----
   function startExamByMeta(bookMeta, testId, mod, mode, suiteQueue) {
     cdToast(`正在载入 ${testId} (${CD_MOD_LABELS[mod]})...`);
     loadBookPack(bookMeta).then(bookPack => {
       const testObj = (bookPack.tests || []).find(t => t.id === testId) || (bookPack.tests || [])[0];
       if (!testObj) { cdToast('试卷数据缺失：' + testId); return; }
-      openExamSession(testObj, mod, mode, suiteQueue);
+      openCdExamSession(testObj, mod, mode, suiteQueue);
     }).catch(err => {
       cdToast('加载试卷包失败：' + (err && err.message ? err.message : '请检查 papers 目录'));
     });
@@ -955,14 +962,15 @@
     if (cdState.spPrepTimer) { clearInterval(cdState.spPrepTimer); cdState.spPrepTimer = null; }
   }
 
-  function openExamSession(testObj, mod, mode, suiteQueue) {
+  function openCdExamSession(testObj, mod, mode, suiteQueue, restoreOpts) {
     stopExamTimersAndAudio();
+    const ro = (restoreOpts && typeof restoreOpts === 'object') ? restoreOpts : null;
     const sectionData = testObj[mod] || {};
     const stageInfo = cdGetStage(mod);
     let totalSec = Number(sectionData.totalTimeSec) || (mod === 'listening' ? 1800 : (mod === 'speaking' ? 840 : 3600));
-    const prevContrast = (cdState.session && cdState.session.contrast) || 'white';
-    const prevFont = (cdState.session && cdState.session.fontSize) || 'std';
-    const prevScratch = (cdState.session && cdState.session.scratchpad) || '';
+    const prevContrast = (ro && ro.contrast) || (cdState.session && cdState.session.contrast) || 'white';
+    const prevFont = (ro && ro.fontSize) || (cdState.session && cdState.session.fontSize) || 'std';
+    const prevScratch = (ro && typeof ro.scratchpad === 'string') ? ro.scratchpad : ((cdState.session && cdState.session.scratchpad) || '');
 
     cdState.session = {
       testObj,
@@ -973,28 +981,31 @@
       suiteQueue: suiteQueue || null,
       contrast: prevContrast,
       fontSize: prevFont,
-      splitPct: 50,
-      partIdx: 0,
-      writingTask: 'task1',
-      speakingPart: 1,
-      speakingQIdx: 0,
-      activeQ: 1,
-      answers: {},
-      writingDrafts: { task1: '', task2: '' },
-      speakingTranscripts: {},
+      splitPct: (ro && typeof ro.splitPct === 'number') ? ro.splitPct : 50,
+      partIdx: (ro && typeof ro.partIdx === 'number') ? Math.max(0, ro.partIdx) : 0,
+      writingTask: (ro && ro.writingTask === 'task2') ? 'task2' : 'task1',
+      speakingPart: (ro && typeof ro.speakingPart === 'number') ? ro.speakingPart : 1,
+      speakingQIdx: (ro && typeof ro.speakingQIdx === 'number') ? ro.speakingQIdx : 0,
+      activeQ: (ro && typeof ro.activeQ === 'number') ? ro.activeQ : 1,
+      answers: (ro && ro.answers && typeof ro.answers === 'object') ? { ...ro.answers } : {},
+      writingDrafts: (ro && ro.writingDrafts && typeof ro.writingDrafts === 'object')
+        ? { task1: String(ro.writingDrafts.task1 || ''), task2: String(ro.writingDrafts.task2 || '') }
+        : { task1: '', task2: '' },
+      speakingTranscripts: (ro && ro.speakingTranscripts && typeof ro.speakingTranscripts === 'object') ? { ...ro.speakingTranscripts } : {},
       speakingBlobs: {},
       speakingUrls: {},
-      speakingPrepNote: '',
-      reviewed: new Set(),
-      checkedGroups: {},
-      showTranscript: false,
-      scaffoldOpen: stageInfo.stage === 'foundation',
-      scratchOpen: false,
+      speakingPrepNote: (ro && typeof ro.speakingPrepNote === 'string') ? ro.speakingPrepNote : '',
+      reviewed: new Set(ro && Array.isArray(ro.reviewed) ? ro.reviewed : []),
+      checkedGroups: (ro && ro.checkedGroups && typeof ro.checkedGroups === 'object') ? { ...ro.checkedGroups } : {},
+      showTranscript: Boolean(ro && ro.showTranscript),
+      scaffoldOpen: (ro && typeof ro.scaffoldOpen === 'boolean') ? ro.scaffoldOpen : (stageInfo.stage === 'foundation'),
+      scratchOpen: Boolean(ro && ro.scratchOpen),
       scratchpad: prevScratch,
       helpOpen: false,
-      timerHidden: false,
+      timerHidden: Boolean(ro && ro.timerHidden),
       totalSec,
-      remainSec: totalSec,
+      remainSec: (ro && typeof ro.remainSec === 'number') ? Math.max(0, Math.min(totalSec, Math.floor(ro.remainSec))) : totalSec,
+      pausedByReload: Boolean(ro),
       listenPhase: 'ready', // 'ready' | 'playing' | 'review2m' | 'done'
       listenVolume: 0.9,
       listenSpeed: 1.0,
@@ -1011,17 +1022,27 @@
     };
 
     ensureOverlayDom();
-    startSessionCountdown();
+    if (!cdState.session.pausedByReload) startSessionCountdown();
     renderExamOverlay();
     bindGlobalExamKeys(true);
+    triggerCdSnapSave();
+  }
+
+  function resumeCdSessionFromReload() {
+    const s = cdState.session;
+    if (!s || !s.pausedByReload || s.submitted) return false;
+    s.pausedByReload = false;
+    startSessionCountdown();
+    updateTimerDom();
+    return true;
   }
 
   function startSessionCountdown() {
     const s = cdState.session;
-    if (!s) return;
+    if (!s || s.pausedByReload) return;
     if (s.timerHandle) clearInterval(s.timerHandle);
     s.timerHandle = setInterval(() => {
-      if (!cdState.session || cdState.session.submitted) return;
+      if (!cdState.session || cdState.session.submitted || cdState.session.pausedByReload) return;
       const cur = cdState.session;
       // In listening exam mode, main clock pauses while audio drives parts until 2:00 review starts; or ticks down smoothly
       if (cur.remainSec > 0) {
@@ -1051,6 +1072,11 @@
     const s = cdState.session;
     const el = document.getElementById('cd-timer-el');
     if (!s || !el) return;
+    if (s.pausedByReload) {
+      el.textContent = `⏸ 刷新已暂停 · 点击继续 (${fmtClock(s.remainSec)})`;
+      el.className = 'cd-timer is-paused';
+      return;
+    }
     if (s.timerHidden) {
       el.textContent = '⏱ 已隐藏 (点击显示)';
       el.className = 'cd-timer';
@@ -1660,6 +1686,7 @@
     ov.innerHTML = topBarHtml + `<div class="cd-workspace">${mainHtml}</div>` + bottomHtml + scratchHtml + helpHtml;
     updateTimerDom();
     bindExamOverlayEvents(ov);
+    triggerCdSnapSave();
   }
 
   function renderReadingWorkspace(s) {
@@ -1949,7 +1976,16 @@
     if (!s) return;
 
     const b = (id, fn) => { const el = ov.querySelector('#' + id); if (el) el.addEventListener('click', fn); };
-    b('cd-timer-el', () => { s.timerHidden = !s.timerHidden; updateTimerDom(); });
+    b('cd-timer-el', () => {
+      if (s.pausedByReload) {
+        resumeCdSessionFromReload();
+        cdToast('⏱ 已恢复考场倒计时');
+        return;
+      }
+      s.timerHidden = !s.timerHidden;
+      updateTimerDom();
+      triggerCdSnapSave();
+    });
     ov.querySelectorAll('[data-cd-contrast]').forEach(btn => btn.addEventListener('click', () => { s.contrast = btn.dataset.cdContrast; renderExamOverlay(); }));
     ov.querySelectorAll('[data-cd-font]').forEach(btn => btn.addEventListener('click', () => { s.fontSize = btn.dataset.cdFont; renderExamOverlay(); }));
     b('cd-btn-scratch', () => { s.scratchOpen = !s.scratchOpen; renderExamOverlay(); });
@@ -2013,7 +2049,7 @@
       b('cd-rep-back-lobby', () => closeExamOverlay());
       b('cd-rep-next-mod', () => {
         const nextMod = s.suiteQueue && s.suiteQueue[s.suiteQueue.indexOf(s.module) + 1];
-        if (nextMod) openExamSession(s.testObj, nextMod, s.mode, s.suiteQueue);
+        if (nextMod) openCdExamSession(s.testObj, nextMod, s.mode, s.suiteQueue);
       });
       b('cd-rep-sync-score', () => {
         const rec = makeAttemptRecord(s, s.report.band);
@@ -2063,15 +2099,18 @@
     ov.querySelectorAll('input[type="text"][data-cd-q]').forEach(inp => {
       inp.addEventListener('focus', () => { s.activeQ = Number(inp.dataset.cdQ); updateBottomBarDom(); });
       inp.addEventListener('input', () => {
+        if (s.pausedByReload) resumeCdSessionFromReload();
         const q = inp.dataset.cdQ;
         s.answers[q] = inp.value;
         const maxW = Number(inp.dataset.maxWords) || 0;
         if (maxW > 0) inp.classList.toggle('is-over', cdWords(inp.value) > maxW);
         updateBottomBarDom();
+        triggerCdSnapSave();
       });
     });
     ov.querySelectorAll('input[type="radio"][data-cd-q]').forEach(rad => {
       rad.addEventListener('change', () => {
+        if (s.pausedByReload) resumeCdSessionFromReload();
         const q = rad.dataset.cdQ;
         s.answers[q] = rad.value;
         s.activeQ = Number(q);
@@ -2082,17 +2121,21 @@
           if (lbl) lbl.classList.add('is-selected');
         }
         updateBottomBarDom();
+        triggerCdSnapSave();
       });
     });
     ov.querySelectorAll('select[data-cd-q]').forEach(sel => {
       sel.addEventListener('change', () => {
+        if (s.pausedByReload) resumeCdSessionFromReload();
         s.answers[sel.dataset.cdQ] = sel.value;
         s.activeQ = Number(sel.dataset.cdQ);
         updateBottomBarDom();
+        triggerCdSnapSave();
       });
     });
     ov.querySelectorAll('input[type="checkbox"][data-cd-multi-start]').forEach(chk => {
       chk.addEventListener('change', () => {
+        if (s.pausedByReload) resumeCdSessionFromReload();
         const st = Number(chk.dataset.cdMultiStart);
         const en = Number(chk.dataset.cdMultiEnd);
         const pick = Number(chk.dataset.cdMultiPick) || (en - st + 1);
@@ -2113,6 +2156,7 @@
         });
         s.activeQ = st;
         updateBottomBarDom();
+        triggerCdSnapSave();
       });
     });
     ov.querySelectorAll('[data-cd-check-group]').forEach(btn => {
@@ -2124,8 +2168,9 @@
     });
 
     // Listening Controls
-    b('cd-btn-audio-start', () => playListeningPart(0));
+    b('cd-btn-audio-start', () => { if (s.pausedByReload) resumeCdSessionFromReload(); playListeningPart(0); });
     b('cd-btn-audio-toggle', () => {
+      if (s.pausedByReload) resumeCdSessionFromReload();
       const au = cdState.audioEl;
       if (!au.src || au.error) { playListeningPart(s.partIdx); return; }
       if (au.paused) au.play().then(() => renderExamOverlay()).catch(() => {});
@@ -2169,6 +2214,7 @@
     const wta = ov.querySelector('#cd-writing-ta');
     if (wta) {
       wta.addEventListener('input', () => {
+        if (s.pausedByReload) resumeCdSessionFromReload();
         const k = s.writingTask === 'task2' ? 'task2' : 'task1';
         s.writingDrafts[k] = wta.value;
         const wc = cdWords(wta.value);
@@ -2183,6 +2229,7 @@
         }
         const botBtn = ov.querySelector(`.cd-bottombar [data-cd-wtask="${k}"]`);
         if (botBtn) botBtn.textContent = `${k === 'task1' ? 'Task 1' : 'Task 2'} (${wc}w)`;
+        triggerCdSnapSave();
       });
     }
     b('cd-btn-toggle-scaffold', () => { s.scaffoldOpen = !s.scaffoldOpen; renderExamOverlay(); });
@@ -2265,18 +2312,101 @@
     const ov = document.getElementById('cd-exam-overlay');
     if (ov) ov.remove();
     cdState.session = null;
+    triggerCdSnapSave();
     if (cdState.lobbyContainer) {
       ensurePaperIndex().then(idx => paintLobby(cdState.lobbyContainer, idx));
     }
   }
 
+  function getCdIeltsViewSnapshot() {
+    const s = cdState.session;
+    const activeSession = (s && !s.submitted && s.testObj)
+      ? {
+          bookId: s.testObj.bookId || 'builtin',
+          testId: s.testObj.id || '',
+          testNum: Number(s.testObj.testNum) || 1,
+          sectionMod: s.module,
+          partIdx: Number(s.partIdx) || 0,
+          writingTask: s.writingTask || 'task1',
+          speakingPart: Number(s.speakingPart) || 1,
+          speakingQIdx: Number(s.speakingQIdx) || 0,
+          activeQ: Number(s.activeQ) || 1,
+          strictMode: s.mode === 'exam',
+          mode: s.mode || 'exam',
+          suiteQueue: Array.isArray(s.suiteQueue) ? s.suiteQueue.slice() : null,
+          answers: { ...(s.answers || {}) },
+          writingDrafts: { ...(s.writingDrafts || { task1: '', task2: '' }) },
+          speakingTranscripts: { ...(s.speakingTranscripts || {}) },
+          speakingPrepNote: String(s.speakingPrepNote || ''),
+          reviewed: Array.from(s.reviewed || []),
+          checkedGroups: { ...(s.checkedGroups || {}) },
+          showTranscript: Boolean(s.showTranscript),
+          scaffoldOpen: Boolean(s.scaffoldOpen),
+          scratchOpen: Boolean(s.scratchOpen),
+          scratchpad: String(s.scratchpad || ''),
+          contrast: s.contrast || 'white',
+          fontSize: s.fontSize || 'std',
+          splitPct: Number(s.splitPct) || 50,
+          timerHidden: Boolean(s.timerHidden),
+          remainSec: typeof s.remainSec === 'number' ? Math.max(0, Math.floor(s.remainSec)) : undefined
+        }
+      : null;
+    return {
+      lobbyMode: cdState.lobbyMode || 'exam',
+      lobbyBookFilter: cdState.lobbyBookFilter || 'all',
+      activeSession
+    };
+  }
+
+  function restoreCdIeltsViewSnapshot(snap, opts) {
+    if (!snap || typeof snap !== 'object') return false;
+    if (snap.lobbyMode === 'exam' || snap.lobbyMode === 'practice') {
+      cdState.lobbyMode = snap.lobbyMode;
+    }
+    if (typeof snap.lobbyBookFilter === 'string' && snap.lobbyBookFilter) {
+      cdState.lobbyBookFilter = snap.lobbyBookFilter;
+    }
+    const shouldRestoreSession = !(opts && opts.restoreActiveSession === false);
+    const as = snap.activeSession;
+    if (shouldRestoreSession && as && typeof as === 'object' && as.sectionMod && CD_MOD_LABELS[as.sectionMod]) {
+      ensurePaperIndex().then(indexList => {
+        let book = indexList.find(b => b && b.bookId === as.bookId);
+        if (!book && as.testId) {
+          book = indexList.find(b => b && Array.isArray(b.tests) && b.tests.some(t => t.id === as.testId));
+        }
+        if (!book) book = indexList[0];
+        if (!book) return;
+        loadBookPack(book).then(bookPack => {
+          const tests = (bookPack && bookPack.tests) || [];
+          const testObj = tests.find(t => (as.testId && t.id === as.testId) || (as.testNum && t.testNum === as.testNum)) || tests[0];
+          if (!testObj) return;
+          const mode = as.mode || (as.strictMode === false ? 'practice' : 'exam');
+          openCdExamSession(testObj, as.sectionMod, mode, Array.isArray(as.suiteQueue) ? as.suiteQueue : null, as);
+        }).catch(() => {});
+      });
+    }
+    return true;
+  }
+
   // Expose Public Global Entry API & Helper Engine
   window.renderCdIeltsExamHall = renderCdIeltsExamHall;
+  window.getCdIeltsViewSnapshot = getCdIeltsViewSnapshot;
+  window.restoreCdIeltsViewSnapshot = restoreCdIeltsViewSnapshot;
   window.__CD_IELTS_ENGINE__ = {
     renderCdIeltsExamHall,
+    getCdIeltsViewSnapshot,
+    restoreCdIeltsViewSnapshot,
     convertBand,
     normalizeIeltsAnswer,
     expandOfficialKeyVariants,
     gradeObjectiveModule,
     matchAudioFileToKey
   };
+
+  if (typeof window !== 'undefined' && window._pendingCdIeltsViewSnap) {
+    const pendingSnap = window._pendingCdIeltsViewSnap;
+    window._pendingCdIeltsViewSnap = null;
+    restoreCdIeltsViewSnapshot(pendingSnap, {
+      restoreActiveSession: typeof currentModule === 'undefined' || currentModule === 'mock'
+    });
+  }

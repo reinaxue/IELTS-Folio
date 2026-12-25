@@ -16,7 +16,10 @@
     baselineTouched: {},
     studyDaysPerWeek: 6,
     sprintBufferDays: 7,
-    dailyMinutesBudget: 90
+    weekdayMinutes: 120,
+    weekendMinutes: 240,
+    dailyMinutesBudget: 154,
+    dismissedAdviceSig: ''
   };
 
   const STAGE_FALLBACK_WEIGHTS = { T1: 16, T2: 14, T3: 11, T4: 11 };
@@ -162,7 +165,7 @@
     const parts = [];
     if (mNew > 0) parts.push(`${mNew} 词新学`);
     if (dueCnt > 0) parts.push(`${dueCnt} 词 SRS 复习`);
-    if (l3 > 0) parts.push(`${l3}m ${modExamPhrase}`);
+    if (l3 > 0) parts.push(`${l3}m ${ctx.isWeekend ? `真题套卷 + 1:1.3 精炼复盘（${modExamPhrase}）` : modExamPhrase}`);
     if (!parts.length) return buildModuleDrillAction(mod, ctx.tierId, ctx.phaseId);
     return parts.join(' + ');
   }
@@ -267,24 +270,344 @@
     return { hasRealScores, plans, priorityOrder };
   }
 
-  // Context-aware default vocabScope recommendation from goals, real scores, examDate & time budget
+  // Realistic full-lifecycle cognitive cost per item (minutes) by module (V20)
+  // First-pass active study: memorize + recall think + 2x error retry + example reading
+  const MOD_FIRST_PASS_MIN = {
+    reading: 0.70,
+    listening: 1.00,
+    writing: 1.30,
+    speaking: 1.40
+  };
+  // Cumulative multi-round SRS snowball reserve per item across non-sprint lifecycle
+  const MOD_SRS_RESERVE_MIN = {
+    reading: 0.40,
+    listening: 0.60,
+    writing: 0.70,
+    speaking: 0.80
+  };
+  // Total lifecycle cost per new item = firstPass + srsReserve (R 1.10m, L 1.60m, W 2.00m, S 2.20m)
+  const MOD_LIFECYCLE_MIN = {
+    reading: 1.10,
+    listening: 1.60,
+    writing: 2.00,
+    speaking: 2.20
+  };
+  // First-day active study cost per item (kept exported under legacy name for compatibility)
+  const MOD_ITEM_MIN_COST = {
+    listening: 1.00,
+    reading: 0.70,
+    writing: 1.30,
+    speaking: 1.40
+  };
+  // Authentic Mock + 1:1.3 Deep Post-Exam Review duration table (minutes)
+  const MOCK_DEEP_REVIEW_MIN = {
+    listening: 85,
+    reading: 135,
+    writing: 120,
+    speaking: 60,
+    full: 330
+  };
+
+  function _hasFinitePlanNum(v) {
+    return v !== undefined && v !== null && v !== '' && !isNaN(Number(v)) && isFinite(Number(v));
+  }
+
+  // Personal Velocity Calibration (±25%) based on actual dailyLog active days & per-module SRS error friction
+  function computePersonalVelocityFactors(dataOpt) {
+    const d = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : { dailyLog: {}, srs: {} });
+    const dailyLog = (d && d.dailyLog && typeof d.dailyLog === 'object') ? d.dailyLog : {};
+    const srsMap = (d && d.srs && typeof d.srs === 'object') ? d.srs : {};
+
+    let activeDays = 0;
+    Object.keys(dailyLog).forEach(day => {
+      const rec = dailyLog[day];
+      if (rec && Number(rec.done) > 0) activeDays++;
+    });
+
+    const statsByMod = {};
+    PACING_MOD_ORDER.forEach(m => {
+      statsByMod[m] = { count: 0, wrong: 0, streak: 0 };
+    });
+
+    let totalSrs = 0;
+    Object.keys(srsMap).forEach(k => {
+      const rec = srsMap[k];
+      if (!rec || typeof rec !== 'object') return;
+      let mod = rec.mod;
+      if (!PACING_MOD_ORDER.includes(mod) && typeof k === 'string') {
+        const parts = k.split(':');
+        if (parts.length >= 3 && PACING_MOD_ORDER.includes(parts[1])) mod = parts[1];
+      }
+      if (!PACING_MOD_ORDER.includes(mod)) return;
+      totalSrs++;
+      statsByMod[mod].count++;
+      statsByMod[mod].wrong += Math.max(0, Number(rec.wrong) || 0);
+      statsByMod[mod].streak += Math.max(0, Number(rec.streak) || 0);
+    });
+
+    const calibrated = activeDays >= 3 && totalSrs >= 25;
+    const factors = { listening: 1.0, reading: 1.0, writing: 1.0, speaking: 1.0 };
+
+    if (!calibrated) {
+      return {
+        calibrated: false,
+        activeDays,
+        totalSrs,
+        factors,
+        summaryText: `个人速度校准积累中（活跃 ${activeDays}/3 天 · 词条 ${totalSrs}/25），当前采用标准基线 1.00×`
+      };
+    }
+
+    let factorSum = 0;
+    PACING_MOD_ORDER.forEach(m => {
+      const st = statsByMod[m];
+      if (st.count < 5) {
+        factors[m] = 1.0;
+      } else {
+        const friction = st.wrong / Math.max(1, st.wrong + st.streak + 1);
+        const rawF = 0.85 + (friction - 0.05) * 0.75;
+        factors[m] = Math.round(Math.min(1.25, Math.max(0.75, rawF)) * 100) / 100;
+      }
+      factorSum += factors[m];
+    });
+
+    const avgFactor = Math.round((factorSum / PACING_MOD_ORDER.length) * 100) / 100;
+    let toneText = '与标准节奏基本一致';
+    if (avgFactor <= 0.94) toneText = '近期正确率高，容量略提升';
+    else if (avgFactor >= 1.06) toneText = '含错词 2× 回炉余量，已自动留足缓冲';
+
+    return {
+      calibrated: true,
+      activeDays,
+      totalSrs,
+      avgFactor,
+      factors,
+      summaryText: `已按近 ${activeDays} 天实测速度校准（均值 ${avgFactor.toFixed(2)}× · ${toneText}）`
+    };
+  }
+
+  // 4-Bucket Weekly Schedule Health Engine (New First-Pass + SRS Snowball + Mock/1:1.3 Review + Targeted Drills)
+  function computeScheduleHealth(planDraft, dataOpt) {
+    const d = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : { packs: [], srs: {}, dailyLog: {}, mockHistory: [] });
+    const plan = normalizeStudyPlanObj(planDraft || getStudyPlan(d));
+    const velocity = computePersonalVelocityFactors(d);
+    const today = getTodayIso();
+    const daysLeft = plan.examDate ? daysBetweenIso(today, plan.examDate) : null;
+    const hasSchedule = Boolean(plan.examDate && daysLeft !== null && daysLeft >= 0);
+    const effSprintDays = hasSchedule ? Math.min(plan.sprintBufferDays, daysLeft) : plan.sprintBufferDays;
+    const nonSprintDays = hasSchedule ? Math.max(0, daysLeft - effSprintDays) : null;
+    const inSprint = Boolean(hasSchedule && effSprintDays > 0 && daysLeft <= effSprintDays);
+    const nonSprintWeeks = hasSchedule ? Math.max(0, nonSprintDays / 7) : 8;
+
+    const daysPerWeek = plan.studyDaysPerWeek;
+    const weekendStudyDays = daysPerWeek >= 6 ? 2 : 1;
+    const weekdayStudyDays = Math.max(0, daysPerWeek - weekendStudyDays);
+    const weekdayTotalWk = weekdayStudyDays * plan.weekdayMinutes;
+    const weekendTotalWk = weekendStudyDays * plan.weekendMinutes;
+    const weeklyTotalMin = weekdayTotalWk + weekendTotalWk;
+
+    // Determine dominant capability stage for realistic weekly mock + 1:1.3 deep review accounting
+    const capStages = computeAllCapabilityStages(d, plan);
+    const stageCounts = { foundation: 0, consolidation: 0, sprint: 0 };
+    PACING_MOD_ORDER.forEach(m => {
+      const s = capStages[m] ? capStages[m].stage : 'consolidation';
+      if (stageCounts[s] !== undefined) stageCounts[s]++;
+    });
+    let dominantStage = 'consolidation';
+    if (inSprint || (hasSchedule && daysLeft <= 14) || stageCounts.sprint >= 2) {
+      dominantStage = 'sprint';
+    } else if (stageCounts.foundation === 4 || (stageCounts.consolidation === 0 && stageCounts.sprint === 0)) {
+      dominantStage = 'foundation';
+    }
+
+    const stageMockTargetMap = { foundation: 110, consolidation: 220, sprint: 360 };
+    const stageCadenceMap = {
+      foundation: '基础期：每周 ~1 次单 Part 精练 + 1:1.3 复盘（约 110m/周）',
+      consolidation: '巩固期：每周 1–2 场单科限时真卷 + 1:1.3 复盘（约 220m/周）',
+      sprint: '冲刺期：每周全真连考 + 弱科严考与 1:1.3 深度复盘（约 360m/周）'
+    };
+    const rawMockTarget = stageMockTargetMap[dominantStage] || 220;
+    const mockCap = dominantStage === 'sprint'
+      ? Math.round(weeklyTotalMin * 0.55)
+      : (weekendTotalWk > 0 ? Math.round(weekendTotalWk * 0.65) : Math.round(weeklyTotalMin * 0.30));
+    const mockMin = Math.max(0, Math.min(rawMockTarget, mockCap));
+
+    // Weekday non-vocab targeted drill floor (~28% of weekday study minutes)
+    const rawDrillMin = weekdayTotalWk > 0
+      ? Math.round(weekdayTotalWk * 0.28)
+      : Math.round(weeklyTotalMin * 0.22);
+    const drillMin = Math.max(0, Math.min(rawDrillMin, Math.max(0, weeklyTotalMin - mockMin)));
+
+    // Remaining weekly vocab pool
+    const vocabPoolWk = Math.max(0, weeklyTotalMin - mockMin - drillMin);
+
+    // Count actual unseen items per (mod, tier) from data.packs
+    const srsMap = (d && d.srs && typeof d.srs === 'object') ? d.srs : {};
+    const unseenByModTier = {};
+    const corpusByModTier = {};
+    PACING_MOD_ORDER.forEach(m => {
+      unseenByModTier[m] = { T1: 0, T2: 0, T3: 0, T4: 0 };
+      corpusByModTier[m] = { T1: 0, T2: 0, T3: 0, T4: 0 };
+    });
+    const seenKeys = new Set();
+    let totalCorpus = 0;
+    if (d && Array.isArray(d.packs)) {
+      d.packs.forEach(pk => {
+        if (!pk || !Array.isArray(pk.items) || !PACING_MOD_ORDER.includes(pk.module)) return;
+        const m = pk.module;
+        const pkTier = String(pk.tier || 'T1').toUpperCase();
+        pk.items.forEach(it => {
+          if (!it || !it.w) return;
+          const k = srsKey(m, it.w);
+          if (seenKeys.has(k)) return;
+          seenKeys.add(k);
+          const tRaw = String(it.t || pkTier).toUpperCase();
+          const t = TIER_ORDER.includes(tRaw) ? tRaw : 'T1';
+          corpusByModTier[m][t]++;
+          totalCorpus++;
+          if (!srsMap[k]) unseenByModTier[m][t]++;
+        });
+      });
+    }
+
+    // Fallback estimates only when corpus is completely absent (e.g. standalone preview without packs)
+    const useFallback = totalCorpus === 0;
+    const effUnseen = useFallback
+      ? {
+          listening: { T1: 320, T2: 655, T3: 140, T4: 0 },
+          reading: { T1: 610, T2: 1060, T3: 705, T4: 525 },
+          writing: { T1: 395, T2: 905, T3: 470, T4: 0 },
+          speaking: { T1: 220, T2: 475, T3: 100, T4: 0 }
+        }
+      : unseenByModTier;
+
+    const countsByScope = { T1: 0, 'T1+T2': 0, 'T1-T3': 0, ALL: 0 };
+    const selectedUnseenByMod = { listening: 0, reading: 0, writing: 0, speaking: 0 };
+    let selectedRemaining = 0;
+
+    PACING_MOD_ORDER.forEach(m => {
+      const mt = effUnseen[m];
+      countsByScope.T1 += mt.T1;
+      countsByScope['T1+T2'] += mt.T1 + mt.T2;
+      countsByScope['T1-T3'] += mt.T1 + mt.T2 + mt.T3;
+      countsByScope.ALL += mt.T1 + mt.T2 + mt.T3 + mt.T4;
+
+      const modSeq = getModuleStageSequence(plan, m);
+      let modRem = 0;
+      modSeq.forEach(t => { modRem += mt[t] || 0; });
+      selectedUnseenByMod[m] = modRem;
+      selectedRemaining += modRem;
+    });
+
+    // Weighted full-lifecycle cognitive cost applying personal velocity factors
+    let sumFirst = 0;
+    let sumSrs = 0;
+    let sumW = 0;
+    PACING_MOD_ORDER.forEach(m => {
+      const w = selectedUnseenByMod[m] > 0
+        ? selectedUnseenByMod[m]
+        : (countsByScope.ALL > 0
+            ? (effUnseen[m].T1 + effUnseen[m].T2 + effUnseen[m].T3 + effUnseen[m].T4)
+            : 1);
+      if (w <= 0) return;
+      const vf = (velocity.factors && velocity.factors[m]) || 1.0;
+      sumFirst += w * (MOD_FIRST_PASS_MIN[m] * vf);
+      sumSrs += w * (MOD_SRS_RESERVE_MIN[m] * vf);
+      sumW += w;
+    });
+    if (sumW <= 0) {
+      PACING_MOD_ORDER.forEach(m => {
+        const vf = (velocity.factors && velocity.factors[m]) || 1.0;
+        sumFirst += MOD_FIRST_PASS_MIN[m] * vf;
+        sumSrs += MOD_SRS_RESERVE_MIN[m] * vf;
+        sumW += 1;
+      });
+    }
+    const avgFirstPassMin = Math.round((sumFirst / sumW) * 1000) / 1000;
+    const avgSrsReserveMin = Math.round((sumSrs / sumW) * 1000) / 1000;
+    const avgLifecycleMin = Math.round((avgFirstPassMin + avgSrsReserveMin) * 1000) / 1000;
+    const newShareRatio = avgLifecycleMin > 0 ? (avgFirstPassMin / avgLifecycleMin) : 0.63;
+
+    const newMin = Math.round(vocabPoolWk * newShareRatio);
+    const srsMin = Math.max(0, vocabPoolWk - newMin);
+
+    const realisticCapacity = (hasSchedule && nonSprintDays <= 0)
+      ? 0
+      : Math.max(0, Math.round((vocabPoolWk * nonSprintWeeks) / Math.max(0.5, avgLifecycleMin)));
+
+    const loadRatio = selectedRemaining === 0
+      ? 0
+      : Math.round((selectedRemaining / Math.max(1, realisticCapacity)) * 100) / 100;
+
+    let healthLevel = 'ok';
+    let healthBadge = '🟢 负荷健康';
+    if (loadRatio > 1.35) {
+      healthLevel = 'over';
+      healthBadge = '🔴 负荷超载';
+    } else if (loadRatio > 1.0) {
+      healthLevel = 'warn';
+      healthBadge = '🟡 节奏偏紧';
+    }
+
+    // Weekday vs Weekend estimated daily new words (weekend scaled ~0.35x to reserve mock+review time)
+    const effWdSlots = Math.max(0.35, weekdayStudyDays + weekendStudyDays * 0.35);
+    const sustainableWkNew = Math.round(newMin / Math.max(0.5, avgFirstPassMin));
+    const requiredWkNew = nonSprintWeeks > 0 ? Math.ceil(selectedRemaining / Math.max(0.25, nonSprintWeeks)) : 0;
+    const plannedWkNew = (hasSchedule && nonSprintDays <= 0)
+      ? 0
+      : (selectedRemaining > 0 ? Math.min(sustainableWkNew, requiredWkNew) : sustainableWkNew);
+    const weekdayNewEst = plannedWkNew > 0 ? Math.max(1, Math.round(plannedWkNew / effWdSlots)) : 0;
+    const weekendNewEst = weekdayNewEst > 0 ? Math.max(1, Math.round(weekdayNewEst * 0.35)) : 0;
+
+    return {
+      hasSchedule,
+      daysLeft,
+      nonSprintDays,
+      nonSprintWeeks: Math.round(nonSprintWeeks * 100) / 100,
+      inSprint,
+      dominantStage,
+      mockCadenceLabel: stageCadenceMap[dominantStage] || stageCadenceMap.consolidation,
+      weeklyTotalMin,
+      weekdayStudyDays,
+      weekendStudyDays,
+      weekdayMinutes: plan.weekdayMinutes,
+      weekendMinutes: plan.weekendMinutes,
+      buckets: { newMin, srsMin, mockMin, drillMin },
+      vocabPoolWk,
+      avgFirstPassMin,
+      avgSrsReserveMin,
+      avgLifecycleMin,
+      realisticCapacity,
+      selectedRemaining,
+      loadRatio,
+      healthLevel,
+      healthBadge,
+      weekdayNewEst,
+      weekendNewEst,
+      velocity,
+      countsByScope,
+      unseenByModTier: effUnseen
+    };
+  }
+
+  // Context-aware vocabScope recommendation backed by computeScheduleHealth (V20)
   function recommendVocabScope(planDraft, data) {
-    const p = planDraft || {};
-    const targets = p.targets || DEFAULT_STUDY_PLAN.targets;
-    const currentScores = p.currentScores || {};
-    const calcTgt = calcIeltsOverall(targets) || Number(p.targetOverall) || 8.0;
+    const d = data || (typeof getMergedData === 'function' ? getMergedData() : { packs: [], srs: {}, dailyLog: {}, mockHistory: [] });
+    const plan = normalizeStudyPlanObj(planDraft || getStudyPlan(d));
+    const health = computeScheduleHealth(plan, d);
+    const targets = plan.targets || DEFAULT_STUDY_PLAN.targets;
+    const currentScores = plan.currentScores || {};
+    const calcTgt = calcIeltsOverall(targets) || Number(plan.targetOverall) || 8.0;
     const calcCur = calcIeltsOverall(currentScores);
     const curVals = PACING_MOD_ORDER
       .map(m => currentScores[m])
       .filter(v => v !== null && v !== undefined && v !== '' && !isNaN(Number(v)))
       .map(Number);
     const avgCur = calcCur !== null ? calcCur : (curVals.length ? curVals.reduce((a, b) => a + b, 0) / curVals.length : null);
-    const budget = Math.max(20, Number(p.dailyMinutesBudget) || 90);
-    const daysPerWeek = Math.min(7, Math.max(1, Number(p.studyDaysPerWeek) || 6));
-    const hasSprintRaw = p.sprintBufferDays !== undefined && p.sprintBufferDays !== null && p.sprintBufferDays !== '' && !isNaN(Number(p.sprintBufferDays));
-    const sprintDays = Math.min(30, Math.max(0, hasSprintRaw ? Number(p.sprintBufferDays) : 7));
-    const today = getTodayIso();
-    const daysLeft = p.examDate ? daysBetweenIso(today, p.examDate) : null;
+    const daysLeft = health.daysLeft;
+    const sprintDays = plan.sprintBufferDays;
+    const counts = health.countsByScope;
+    const capacity = health.realisticCapacity;
 
     const scopeNames = {
       T1: '仅 T1（单阶段必稳盘）',
@@ -292,28 +615,7 @@
       'T1-T3': '先 T1 → T2 → T3（三阶段高阶盘）',
       ALL: '全库 T1 → T2 → T3 → T4'
     };
-
-    const realCounts = { T1: 0, 'T1+T2': 0, 'T1-T3': 0, ALL: 0 };
-    const srsMap = (data && data.srs) || {};
-    const seenKeys = new Set();
-    if (data && Array.isArray(data.packs)) {
-      data.packs.forEach(pk => {
-        if (!pk || !Array.isArray(pk.items)) return;
-        pk.items.forEach(it => {
-          if (!it || !it.w) return;
-          const k = srsKey(pk.module, it.w);
-          if (seenKeys.has(k) || srsMap[k]) return;
-          seenKeys.add(k);
-          const t = String(it.t || pk.tier || 'T1').toUpperCase();
-          realCounts.ALL++;
-          if (t === 'T1') { realCounts.T1++; realCounts['T1+T2']++; realCounts['T1-T3']++; }
-          else if (t === 'T2') { realCounts['T1+T2']++; realCounts['T1-T3']++; }
-          else if (t === 'T3') { realCounts['T1-T3']++; }
-        });
-      });
-    }
-    const useReal = realCounts.ALL >= 300;
-    const estCounts = useReal ? realCounts : { T1: 1600, 'T1+T2': 3000, 'T1-T3': 4100, ALL: 5200 };
+    const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
 
     let desired = 'T1+T2';
     let baseReason = `目标总分 ${calcTgt.toFixed(1)}，优先覆盖核心提分词`;
@@ -325,76 +627,99 @@
       baseReason = `当前摸底约 ${avgCur.toFixed(1)}，先锁定 T1 打牢地基再扩 T2 更高效`;
     } else if (calcTgt >= 8.5 && (Number(targets.reading) || 8.0) >= 8.5) {
       desired = 'ALL';
-      baseReason = `冲击 ${calcTgt.toFixed(1)} 且阅读目标 ${Number(targets.reading).toFixed(1)}，建议覆盖全库`;
+      baseReason = `冲击 ${calcTgt.toFixed(1)} 且阅读目标 ${Number(targets.reading).toFixed(1)}，目标覆盖全库`;
     } else if (calcTgt >= 8.0) {
       desired = 'T1-T3';
-      baseReason = `冲击 ${calcTgt.toFixed(1)} 高分段，建议推进至 T3 精准词`;
+      baseReason = `冲击 ${calcTgt.toFixed(1)} 高分段，目标推进至 T3 精准词`;
     }
 
     const ladder = ['T1', 'T1+T2', 'T1-T3', 'ALL'];
     let idx = ladder.indexOf(desired);
     if (idx < 0) idx = 1;
 
-    if (daysLeft !== null && daysLeft >= 0) {
-      if (daysLeft <= Math.max(14, sprintDays + 5)) {
-        return {
-          scope: 'T1',
-          label: scopeNames.T1,
-          reason: `距考仅 ${daysLeft} 天，建议锁定 T1 基本盘保底零失误，避免临考负荷爆表`
-        };
-      }
-      const usableDays = Math.max(1, Math.round(Math.max(1, daysLeft - sprintDays) * (daysPerWeek / 7)));
-      const drillMin = daysLeft <= 28 ? 35 : 25;
-      const vocabMin = Math.max(20, budget - drillMin);
-      const maxNewPerDay = Math.max(15, Math.round(vocabMin / 0.92));
-      const capacity = Math.round(usableDays * maxNewPerDay * 1.15);
+    const packResult = (scope, label, reason, suggestedScopeOverrides) => ({
+      scope,
+      label,
+      reason,
+      suggestedScopeOverrides: suggestedScopeOverrides || {},
+      healthLevel: health.healthLevel,
+      healthBadge: health.healthBadge,
+      loadRatio: health.loadRatio,
+      weeklyTotalMin: health.weeklyTotalMin,
+      buckets: health.buckets,
+      realisticCapacity: health.realisticCapacity,
+      selectedRemaining: health.selectedRemaining,
+      weekdayNewEst: health.weekdayNewEst,
+      weekendNewEst: health.weekendNewEst,
+      velocity: health.velocity,
+      mockCadenceLabel: health.mockCadenceLabel
+    });
 
-      const originalIdx = idx;
-      while (idx > 0 && estCounts[ladder[idx]] > capacity) {
-        idx--;
-      }
-      const chosen = ladder[idx];
-      if (idx < originalIdx) {
-        return {
-          scope: chosen,
-          label: scopeNames[chosen],
-          reason: `距考 ${daysLeft} 天 / ${budget}m/天，已自动收束至 ${scopeNames[chosen]} 防过载`
-        };
-      }
-      return {
-        scope: chosen,
-        label: scopeNames[chosen],
-        reason: `${baseReason}（距考 ${daysLeft} 天 / ${budget}m/天负荷合理）`
-      };
+    if (daysLeft !== null && daysLeft >= 0 && daysLeft <= Math.max(14, sprintDays + 5)) {
+      return packResult(
+        'T1',
+        scopeNames.T1,
+        `距考仅 ${daysLeft} 天（已预留每周 ${health.buckets.mockMin}m 真题+1:1.3精炼复盘），建议锁定 T1 基本盘（剩 ${counts.T1} 词）保底零失误，避免临考负荷爆表`,
+        {}
+      );
     }
 
-    if (budget < 45 && idx > 0) {
-      idx = 0;
-      return {
-        scope: 'T1',
-        label: scopeNames.T1,
-        reason: `每日预算 ${budget} 分钟，先锁定 T1 高频基本盘确保稳步推进`
-      };
+    const originalIdx = idx;
+    while (idx > 0 && counts[ladder[idx]] > capacity * 1.15) {
+      idx--;
     }
-    if (budget < 70 && idx > 1) {
-      idx = 1;
-      return {
-        scope: 'T1+T2',
-        label: scopeNames['T1+T2'],
-        reason: `每日预算 ${budget} 分钟偏紧凑，优先聚焦 T1+T2 核心盘不贪多`
-      };
+
+    let chosen = ladder[idx];
+    let label = scopeNames[chosen];
+    let suggestedScopeOverrides = {};
+    let reason = '';
+
+    // Hybrid recommendation: T1 fits cleanly + surplus capacity for top-gap module T2, while full T1+T2 overloads
+    const t1Rem = counts.T1;
+    const t1t2Rem = counts['T1+T2'];
+    if (chosen === 'T1' && originalIdx > 0 && t1Rem <= capacity && t1t2Rem > capacity * 1.15) {
+      const gapInfo = computeScoreGapWeights(targets, currentScores);
+      const rankedCandidates = PACING_MOD_ORDER.slice().sort((a, b) => {
+        const ga = gapInfo.plans[a].gap !== null ? gapInfo.plans[a].gap : 0.25;
+        const gb = gapInfo.plans[b].gap !== null ? gapInfo.plans[b].gap : 0.25;
+        if (gb !== ga) return gb - ga;
+        const t2a = (health.unseenByModTier[a] && health.unseenByModTier[a].T2) || 0;
+        const t2b = (health.unseenByModTier[b] && health.unseenByModTier[b].T2) || 0;
+        return t2a - t2b;
+      });
+      let pickedMod = null;
+      let pickedT2Rem = 0;
+      for (let i = 0; i < rankedCandidates.length; i++) {
+        const m = rankedCandidates[i];
+        const mT2 = (health.unseenByModTier[m] && health.unseenByModTier[m].T2) || 0;
+        if (mT2 > 0 && capacity >= t1Rem + mT2 * 0.85) {
+          pickedMod = m;
+          pickedT2Rem = mT2;
+          break;
+        }
+      }
+      if (pickedMod) {
+        suggestedScopeOverrides = { [pickedMod]: 'T1+T2' };
+        label = '全科稳吃 T1 + 短板科拓展 T2';
+        reason = `非冲刺期真实净承载约 ${capacity} 词（已预留每周 ${health.buckets.mockMin}m 真题+1:1.3精炼复盘与 ${health.buckets.drillMin}m 日常专项）：全科 T1+T2（${t1t2Rem} 词）会超载，建议全科稳吃 T1（${t1Rem} 词）并单独拓展短板科「${modCn[pickedMod]}」T2（+${pickedT2Rem} 词）`;
+        return packResult('T1', label, reason, suggestedScopeOverrides);
+      }
     }
-    const chosen = ladder[idx];
-    return { scope: chosen, label: scopeNames[chosen], reason: baseReason };
+
+    const horizonTxt = daysLeft !== null
+      ? `距考 ${daysLeft} 天（非冲刺 ${health.nonSprintDays} 天）`
+      : `按周总计 ${(health.weeklyTotalMin / 60).toFixed(1)}h`;
+
+    if (idx < originalIdx) {
+      reason = `${horizonTxt}，扣除每周 ${health.buckets.mockMin}m 真题+1:1.3复盘与 ${health.buckets.drillMin}m 专项后真实净承载约 ${capacity} 词；原目标 ${desired}（剩 ${counts[desired]} 词）将严重过载，已收束至 ${scopeNames[chosen]}（剩 ${counts[chosen]} 词）`;
+    } else if (chosen === 'T1' && counts.T1 > capacity * 1.15) {
+      reason = `${horizonTxt}，真实净承载约 ${capacity} 词（已预留每周 ${health.buckets.mockMin}m 真题+1:1.3复盘），T1 尚余 ${counts.T1} 词仍偏紧凑，建议锁定 T1 或适当调高周末/工作日时长`;
+    } else {
+      reason = `${baseReason}（${horizonTxt}，扣除每周 ${health.buckets.mockMin}m 真题+1:1.3复盘后真实净承载约 ${capacity} 词，所选剩 ${counts[chosen]} 词负荷健康）`;
+    }
+
+    return packResult(chosen, label, reason, suggestedScopeOverrides);
   }
-
-  // Estimated study cost per item (minutes) by module
-  const MOD_ITEM_MIN_COST = {
-    listening: 0.65,
-    reading: 0.35,
-    writing: 0.75,
-    speaking: 0.85
-  };
 
   function normalizeModuleStages(rawMs) {
     const out = { listening: 'auto', reading: 'auto', writing: 'auto', speaking: 'auto' };
@@ -530,6 +855,40 @@
     const raw = (rawObj && typeof rawObj === 'object') ? rawObj : {};
     const examDate = typeof raw.examDate === 'string' ? raw.examDate.trim() : '';
     const rawStart = typeof raw.planStartDate === 'string' ? raw.planStartDate.trim() : '';
+
+    const clampWd = v => Math.min(480, Math.max(20, Math.round(Number(v))));
+    const clampWe = v => Math.min(600, Math.max(20, Math.round(Number(v))));
+    const clampLegacy = v => Math.min(480, Math.max(20, Math.round(Number(v))));
+
+    const hasWd = _hasFinitePlanNum(raw.weekdayMinutes);
+    const hasWe = _hasFinitePlanNum(raw.weekendMinutes);
+    const hasLegacy = _hasFinitePlanNum(raw.dailyMinutesBudget);
+
+    let weekdayMinutes;
+    let weekendMinutes;
+    let dailyMinutesBudget;
+
+    if (hasWd || hasWe) {
+      const legacyRef = hasLegacy ? clampLegacy(raw.dailyMinutesBudget) : null;
+      weekdayMinutes = hasWd
+        ? clampWd(raw.weekdayMinutes)
+        : (legacyRef !== null ? legacyRef : DEFAULT_STUDY_PLAN.weekdayMinutes);
+      weekendMinutes = hasWe
+        ? clampWe(raw.weekendMinutes)
+        : (legacyRef !== null
+            ? Math.min(480, Math.max(20, Math.round((legacyRef * 1.4) / 15) * 15))
+            : DEFAULT_STUDY_PLAN.weekendMinutes);
+      dailyMinutesBudget = clampLegacy(Math.round((weekdayMinutes * 5 + weekendMinutes * 2) / 7));
+    } else if (hasLegacy) {
+      dailyMinutesBudget = clampLegacy(raw.dailyMinutesBudget);
+      weekdayMinutes = dailyMinutesBudget;
+      weekendMinutes = Math.min(480, Math.max(20, Math.round((dailyMinutesBudget * 1.4) / 15) * 15));
+    } else {
+      weekdayMinutes = DEFAULT_STUDY_PLAN.weekdayMinutes;
+      weekendMinutes = DEFAULT_STUDY_PLAN.weekendMinutes;
+      dailyMinutesBudget = clampLegacy(Math.round((weekdayMinutes * 5 + weekendMinutes * 2) / 7));
+    }
+
     return {
       examDate,
       planStartDate: /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : '',
@@ -558,7 +917,10 @@
           ? Number(raw.sprintBufferDays)
           : DEFAULT_STUDY_PLAN.sprintBufferDays
       ))),
-      dailyMinutesBudget: Math.min(480, Math.max(20, Math.round(Number(raw.dailyMinutesBudget) || DEFAULT_STUDY_PLAN.dailyMinutesBudget)))
+      weekdayMinutes,
+      weekendMinutes,
+      dailyMinutesBudget,
+      dismissedAdviceSig: typeof raw.dismissedAdviceSig === 'string' ? raw.dismissedAdviceSig.trim() : ''
     };
   }
 
@@ -568,21 +930,51 @@
   }
 
   function saveStudyPlan(planObj) {
+    const src = (planObj && typeof planObj === 'object') ? planObj : {};
     const prevRaw = (localState && localState.studyPlan) || (baseData.meta && baseData.meta.studyPlan) || {};
+    const prevNorm = normalizeStudyPlanObj(prevRaw);
     const prevExam = typeof prevRaw.examDate === 'string' ? prevRaw.examDate.trim() : '';
     const prevStart = (typeof prevRaw.planStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(prevRaw.planStartDate.trim()))
       ? prevRaw.planStartDate.trim()
       : '';
-    const nextExam = typeof planObj.examDate === 'string' ? planObj.examDate.trim() : '';
-    const explicitStart = (typeof planObj.planStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(planObj.planStartDate.trim()))
-      ? planObj.planStartDate.trim()
+    const nextExam = typeof src.examDate === 'string' ? src.examDate.trim() : '';
+    const explicitStart = (typeof src.planStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(src.planStartDate.trim()))
+      ? src.planStartDate.trim()
       : '';
+
+    const hasIncomingWdWe = _hasFinitePlanNum(src.weekdayMinutes) || _hasFinitePlanNum(src.weekendMinutes);
+    const hasIncomingLegacyOnly = !hasIncomingWdWe && _hasFinitePlanNum(src.dailyMinutesBudget);
+    const budgetPreviewInput = hasIncomingWdWe
+      ? { ...prevRaw, ...src }
+      : (hasIncomingLegacyOnly
+          ? { ...prevRaw, ...src, weekdayMinutes: undefined, weekendMinutes: undefined }
+          : { ...prevRaw, ...src });
+    const nextNormPreview = normalizeStudyPlanObj(budgetPreviewInput);
+
+    const scopeChanged = Boolean(src.vocabScope && src.vocabScope !== prevNorm.vocabScope);
+    const nextScopeOverrides = src.scopeOverrides !== undefined
+      ? normalizeScopeOverrides(src.scopeOverrides)
+      : (scopeChanged ? {} : normalizeScopeOverrides(prevRaw.scopeOverrides));
+    const scopeOverridesChanged = JSON.stringify(nextScopeOverrides) !== JSON.stringify(prevNorm.scopeOverrides || {});
+    const sprintChanged = src.sprintBufferDays !== undefined && nextNormPreview.sprintBufferDays !== prevNorm.sprintBufferDays;
+    const budgetChanged = Boolean(
+      (hasIncomingWdWe && (
+        nextNormPreview.weekdayMinutes !== prevNorm.weekdayMinutes ||
+        nextNormPreview.weekendMinutes !== prevNorm.weekendMinutes
+      )) ||
+      (hasIncomingLegacyOnly && nextNormPreview.dailyMinutesBudget !== prevNorm.dailyMinutesBudget)
+    );
+    const daysPerWeekChanged = src.studyDaysPerWeek !== undefined && nextNormPreview.studyDaysPerWeek !== prevNorm.studyDaysPerWeek;
+    const scheduleOrScopeChanged = Boolean(scopeChanged || scopeOverridesChanged || sprintChanged || budgetChanged || daysPerWeekChanged);
 
     let nextStart = '';
     let planWindowReset = false;
     if (nextExam) {
-      if (nextExam !== prevExam) {
-        if (planObj._keepStartDate && explicitStart && explicitStart <= nextExam) {
+      if (!src._keepStartDate && (nextExam !== prevExam || scheduleOrScopeChanged)) {
+        nextStart = getTodayIso();
+        planWindowReset = true;
+      } else if (nextExam !== prevExam) {
+        if (src._keepStartDate && explicitStart && explicitStart <= nextExam) {
           nextStart = explicitStart;
         } else {
           nextStart = getTodayIso();
@@ -599,41 +991,38 @@
       }
     }
 
-    const nextOverrides = planObj.stageOverrides !== undefined
-      ? normalizeStageOverrides(planObj.stageOverrides)
+    const nextOverrides = src.stageOverrides !== undefined
+      ? normalizeStageOverrides(src.stageOverrides)
       : normalizeStageOverrides(prevRaw.stageOverrides);
 
-    const nextModuleStages = planObj.moduleStages !== undefined
-      ? normalizeModuleStages({ ...(prevRaw.moduleStages || {}), ...(planObj.moduleStages || {}) })
+    const nextModuleStages = src.moduleStages !== undefined
+      ? normalizeModuleStages({ ...(prevRaw.moduleStages || {}), ...(src.moduleStages || {}) })
       : normalizeModuleStages(prevRaw.moduleStages);
 
-    const scopeChanged = Boolean(planObj.vocabScope && prevRaw.vocabScope && planObj.vocabScope !== prevRaw.vocabScope);
-    const nextScopeOverrides = planObj.scopeOverrides !== undefined
-      ? normalizeScopeOverrides(planObj.scopeOverrides)
-      : (scopeChanged ? {} : normalizeScopeOverrides(prevRaw.scopeOverrides));
-
-    const nextAheadStrategy = VALID_AHEAD_STRATEGIES_LIST.includes(planObj.aheadStrategy)
-      ? planObj.aheadStrategy
+    const nextAheadStrategy = VALID_AHEAD_STRATEGIES_LIST.includes(src.aheadStrategy)
+      ? src.aheadStrategy
       : (VALID_AHEAD_STRATEGIES_LIST.includes(prevRaw.aheadStrategy) ? prevRaw.aheadStrategy : DEFAULT_STUDY_PLAN.aheadStrategy);
 
-    // Anchor baselineTouched whenever examDate/planStartDate is initialized or rescheduled (A1)
+    const nextDismissedAdviceSig = typeof src.dismissedAdviceSig === 'string'
+      ? src.dismissedAdviceSig.trim()
+      : (typeof prevRaw.dismissedAdviceSig === 'string' ? prevRaw.dismissedAdviceSig.trim() : '');
+
+    // Anchor baselineTouched whenever examDate/planStartDate is initialized, rescheduled, or scope/budget adjusted (V20 zero phantom debt)
     let nextBaseline = {};
     if (nextExam) {
-      if (planObj.baselineTouched !== undefined && !planWindowReset) {
-        nextBaseline = normalizeBaselineTouched(planObj.baselineTouched);
-      } else if (planWindowReset) {
-        nextBaseline = planObj.baselineTouched !== undefined
-          ? normalizeBaselineTouched(planObj.baselineTouched)
-          : captureBaselineTouched(typeof getMergedData === 'function' ? getMergedData() : null);
+      if (planWindowReset) {
+        nextBaseline = captureBaselineTouched(typeof getMergedData === 'function' ? getMergedData() : null);
+      } else if (src.baselineTouched !== undefined) {
+        nextBaseline = normalizeBaselineTouched(src.baselineTouched);
       } else {
         nextBaseline = normalizeBaselineTouched(prevRaw.baselineTouched);
       }
     }
 
-    const cleaned = { ...planObj };
+    const cleaned = { ...src };
     delete cleaned._keepStartDate;
 
-    localState.studyPlan = {
+    const nextStoredPlan = {
       ...DEFAULT_STUDY_PLAN,
       ...cleaned,
       examDate: nextExam,
@@ -643,9 +1032,31 @@
       scopeOverrides: nextScopeOverrides,
       aheadStrategy: nextAheadStrategy,
       baselineTouched: nextBaseline,
-      targets: { ...DEFAULT_STUDY_PLAN.targets, ...(planObj.targets || {}) },
-      currentScores: { ...DEFAULT_STUDY_PLAN.currentScores, ...(planObj.currentScores || {}) }
+      dismissedAdviceSig: nextDismissedAdviceSig,
+      targets: { ...DEFAULT_STUDY_PLAN.targets, ...(src.targets || {}) },
+      currentScores: { ...DEFAULT_STUDY_PLAN.currentScores, ...(src.currentScores || {}) }
     };
+
+    if (hasIncomingWdWe) {
+      nextStoredPlan.weekdayMinutes = nextNormPreview.weekdayMinutes;
+      nextStoredPlan.weekendMinutes = nextNormPreview.weekendMinutes;
+      nextStoredPlan.dailyMinutesBudget = nextNormPreview.dailyMinutesBudget;
+    } else if (hasIncomingLegacyOnly) {
+      // Preserve legacy dailyMinutesBudget verbatim without polluting raw stored object with default weekday/weekend
+      nextStoredPlan.dailyMinutesBudget = nextNormPreview.dailyMinutesBudget;
+      delete nextStoredPlan.weekdayMinutes;
+      delete nextStoredPlan.weekendMinutes;
+    } else if (_hasFinitePlanNum(prevRaw.weekdayMinutes) || _hasFinitePlanNum(prevRaw.weekendMinutes)) {
+      nextStoredPlan.weekdayMinutes = prevNorm.weekdayMinutes;
+      nextStoredPlan.weekendMinutes = prevNorm.weekendMinutes;
+      nextStoredPlan.dailyMinutesBudget = prevNorm.dailyMinutesBudget;
+    } else if (_hasFinitePlanNum(prevRaw.dailyMinutesBudget)) {
+      nextStoredPlan.dailyMinutesBudget = prevNorm.dailyMinutesBudget;
+      delete nextStoredPlan.weekdayMinutes;
+      delete nextStoredPlan.weekendMinutes;
+    }
+
+    localState.studyPlan = nextStoredPlan;
     if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
 
     // Refresh today's cached startTargets when plan parameters change (handles both localState and baked HTML dailyLog!)
@@ -1137,6 +1548,15 @@
       return _pacingSnapshotCache;
     }
     const plan = planOpt ? normalizeStudyPlanObj(planOpt) : getStudyPlan(d);
+    const todayDow = new Date(`${today}T12:00:00`).getDay();
+    const todayIsWeekend = (planOpt && typeof planOpt._forceWeekend === 'boolean')
+      ? planOpt._forceWeekend
+      : (todayDow === 0 || todayDow === 6);
+    const dayType = todayIsWeekend ? 'weekend' : 'weekday';
+    const dayTypeLabel = todayIsWeekend ? '周末真题复盘日' : '工作日推进日';
+    const todayBudgetMinutes = todayIsWeekend ? plan.weekendMinutes : plan.weekdayMinutes;
+    const velocity = computePersonalVelocityFactors(d);
+    const scheduleHealth = computeScheduleHealth(plan, d);
     const daysLeft = plan.examDate ? daysBetweenIso(today, plan.examDate) : null;
     const roadmap = computeSequentialRoadmap(d, plan);
     const srsMap = d.srs || {};
@@ -1570,6 +1990,18 @@
         }
       }
 
+      // Weekend pacing (V20): scale today's mandatoryNew to ~0.35x of weekday baseline so Layer 3 reserves 真题套卷 + 1:1.3 精炼复盘
+      if (
+        todayIsWeekend &&
+        !roadmap.inSprint &&
+        !hasFrozenPositiveTarget &&
+        storedModTarget === null &&
+        mandatoryNew > 0 &&
+        unseenAtStartOfDay > 3
+      ) {
+        mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, Math.round(mandatoryNew * 0.35)));
+      }
+
       // Projected slip days (invariant mid-day & free of double-ceil false +1d on Day 1!)
       if (roadmap.hasSchedule && !roadmap.inSprint && !activeStageConquered && unseenInStage > 0 && mandatoryNew > 0) {
         const effRate = Math.max(1, mandatoryNew);
@@ -1592,14 +2024,19 @@
         }
         const totalModRemUnseen = unseenInStage + futureUnseenInMod;
         const maxCapBeforeSprint = Math.max(1, (daysToSprint || 0) * studyRatio) * Math.max(1, catchUpCap);
-        if (totalModRemUnseen > maxCapBeforeSprint * 1.05) {
+        const modVelF = (velocity.calibrated && velocity.factors && velocity.factors[m]) ? velocity.factors[m] : 1.0;
+        const modTotalLifecycleMin = totalModRemUnseen * (MOD_LIFECYCLE_MIN[m] || 1.65) * modVelF;
+        const planVocabTotalMin = scheduleHealth.vocabPoolWk * Math.max(0.5, scheduleHealth.nonSprintWeeks || 1);
+        const realisticModOver = scheduleHealth.healthLevel !== 'ok' && (totalModRemUnseen > maxCapBeforeSprint * 1.05 || modTotalLifecycleMin > planVocabTotalMin * 0.72);
+        if (realisticModOver) {
           exceedsSprintCapacity = true;
         }
       }
 
-      // Layer 1 (Due SRS floor) & Layer 2 (Mandatory new vocab) minutes
-      const itemCost = MOD_ITEM_MIN_COST[m] || 0.55;
-      const reviewCost = itemCost * 0.62;
+      // Layer 1 (Due SRS floor) & Layer 2 (Mandatory new vocab) minutes (V20 realistic cognitive cost × velocity)
+      const velFactor = (velocity.calibrated && velocity.factors && velocity.factors[m]) ? velocity.factors[m] : 1.0;
+      const itemCost = (MOD_FIRST_PASS_MIN[m] || MOD_ITEM_MIN_COST[m] || 1.0) * velFactor;
+      const reviewCost = (MOD_SRS_RESERVE_MIN[m] || (itemCost * 0.58)) * velFactor;
       const layer1Minutes = dueAtStartOfDay > 0 ? Math.max(1, Math.round(dueAtStartOfDay * reviewCost)) : 0;
       const layer2Minutes = mandatoryNew > 0 ? Math.max(1, Math.round(mandatoryNew * itemCost)) : 0;
 
@@ -1718,16 +2155,18 @@
       };
     });
 
-    // 6. Pass B: 3-Layer Additive Time Budget & Layer-3 Score-Gap + Rebalance Distribution
-    const budget = Math.max(20, Number(plan.dailyMinutesBudget) || 90);
+    // 6. Pass B: 3-Layer Additive Time Budget & Layer-3 Score-Gap + Rebalance Distribution (V20 Workday/Weekend Budget)
+    const budget = Math.max(20, Number(todayBudgetMinutes) || Number(plan.dailyMinutesBudget) || 120);
     const dueReviewMinutes = PACING_MOD_ORDER.reduce((a, m) => a + modDraft[m].layer1Minutes, 0);
     const vocabNewMinutes = PACING_MOD_ORDER.reduce((a, m) => a + modDraft[m].layer2Minutes, 0);
     const rawVocabMinutes = dueReviewMinutes + vocabNewMinutes;
     const residualMinutes = Math.max(0, budget - rawVocabMinutes);
-    // Clamp Layer-3 floor to dailyMinutesBudget so low-budget plans (e.g. 40m Sprint) never falsely overload at 0 vocab!
+    // Clamp Layer-3 floor to todayBudgetMinutes so low-budget plans never falsely overload; reserve extra floor on weekends
     const effectiveExamFloor = phaseId === 'sprint'
       ? Math.min(phaseExamFloor, budget)
-      : Math.min(phaseExamFloor, Math.max(10, Math.round(budget * 0.4)));
+      : (todayIsWeekend
+          ? Math.min(budget, Math.max(phaseExamFloor, Math.round(budget * 0.45)))
+          : Math.min(phaseExamFloor, Math.max(10, Math.round(budget * 0.35))));
     const totalLayer3Minutes = Math.max(residualMinutes, effectiveExamFloor);
 
     // Compute Layer-3 weights implementing A1 pivot (gap > 0) vs donate (gap <= 0)
@@ -1850,7 +2289,8 @@
         ...md,
         tierId: sp.tierId,
         phaseId,
-        isSprint: roadmap.inSprint
+        isSprint: roadmap.inSprint,
+        isWeekend: todayIsWeekend && !roadmap.inSprint
       });
 
       const availSet = new Set(md.modStageSeq);
@@ -1979,12 +2419,13 @@
     let totalModItems = 0;
     PACING_MOD_ORDER.forEach(m => {
       const cnt = (unseenByMod[m] || 0) + (dueByMod[m] || 0);
-      totalWeightedCost += cnt * (MOD_ITEM_MIN_COST[m] || 0.55);
+      const vf = (velocity.calibrated && velocity.factors && velocity.factors[m]) ? velocity.factors[m] : 1.0;
+      totalWeightedCost += cnt * ((MOD_SRS_RESERVE_MIN[m] || 0.60) * vf);
       totalModItems += cnt;
     });
-    const avgItemMin = totalModItems > 0 ? (totalWeightedCost / totalModItems) : 0.55;
+    const avgReviewMin = totalModItems > 0 ? (totalWeightedCost / totalModItems) : 0.60;
     const steadyReviewWave = dueReviewCount + Math.round(dailyNewQuota * 1.4);
-    const srsWaveMinutes = Math.round(steadyReviewWave * avgItemMin * 0.62);
+    const srsWaveMinutes = Math.round(steadyReviewWave * avgReviewMin);
 
     // 9. Sprint Cold-Start Guard & Sprint T1 Choice Detection (Fixes #10)
     const sprintUnfinishedT1Mods = PACING_MOD_ORDER.filter(m => checkpoints[m].sprintHasUnfinishedT1);
@@ -2020,7 +2461,8 @@
         overloadRecommendations.push(`将全局词库范围收缩为「${nextSc}」，优先稳吃高频核心词`);
         escapeActions.push({ id: 'shrink-scope', value: nextSc, label: `📉 词库收束至 ${nextSc}` });
       }
-      const suggestedBudget = Math.min(480, Math.max(budget + 15, Math.ceil(estimatedMinutes / 10) * 10));
+      const maxBudgetCap = todayIsWeekend ? 600 : 480;
+      const suggestedBudget = Math.min(maxBudgetCap, Math.max(budget + 15, Math.ceil(estimatedMinutes / 10) * 10));
       if (suggestedBudget > budget) {
         overloadRecommendations.push(`将每日可用时长预算从 ${budget} 分钟上调至 ${suggestedBudget} 分钟`);
         escapeActions.push({ id: 'raise-budget', value: String(suggestedBudget), label: `⏱️ 每日预算调至 ${suggestedBudget}m` });
@@ -2158,6 +2600,14 @@
     const snapshot = {
       plan,
       today,
+      dayType,
+      dayTypeLabel,
+      todayBudgetMinutes: budget,
+      weekdayMinutes: plan.weekdayMinutes,
+      weekendMinutes: plan.weekendMinutes,
+      scheduleHealth,
+      velocity,
+      postMockPathAdvice: null,
       daysLeft,
       phaseId,
       phaseLabel,
@@ -2210,6 +2660,7 @@
       roadmap,
       checkpoints
     };
+    snapshot.postMockPathAdvice = computePostMockPathAdvice(d, plan, snapshot);
     if (!planOpt) {
       _pacingSnapshotCache = snapshot;
       _pacingSnapshotCacheRev = curRev;
@@ -2217,6 +2668,107 @@
       _pacingSnapshotCacheDataRef = d;
     }
     return snapshot;
+  }
+
+  // Post-Mock Intelligent Path Adjustment Advice (V20)
+  function computePostMockPathAdvice(dataOpt, planOpt, snapshotOpt) {
+    const d = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : { packs: [], srs: {}, mockHistory: [], uiMemory: {} });
+    const plan = planOpt ? normalizeStudyPlanObj(planOpt) : getStudyPlan(d);
+    const history = getMockHistoryList(d).filter(r => r && typeof r.band === 'number' && !isNaN(r.band));
+    if (!history.length) return null;
+
+    const dismissedSig = String(
+      (d && d.uiMemory && d.uiMemory.dismissedAdviceSig) ||
+      (plan && plan.dismissedAdviceSig) ||
+      ''
+    ).trim();
+
+    const latestOverall = getLatestMockForMod(history);
+    const latestMockId = latestOverall ? String(latestOverall.id || latestOverall.date || 'mock') : 'mock';
+    const health = (snapshotOpt && snapshotOpt.scheduleHealth) || computeScheduleHealth(plan, d);
+    const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+
+    let advice = null;
+
+    // (a) A mocked module reached/exceeded its target band (gap <= 0) while still carrying T2/T3/T4 stretch vocab
+    for (let i = 0; i < PACING_MOD_ORDER.length; i++) {
+      const m = PACING_MOD_ORDER[i];
+      const modMocks = history.filter(r => r.module === m);
+      if (!modMocks.length) continue;
+      const latestModRec = getLatestMockForMod(modMocks, m);
+      const tgt = Number(plan.targets && plan.targets[m]) || 7.5;
+      const rawCur = plan.currentScores ? plan.currentScores[m] : null;
+      const cur = _hasFinitePlanNum(rawCur) ? Number(rawCur) : (latestModRec ? Number(latestModRec.band) : null);
+      if (cur === null) continue;
+      const gap = Math.round((tgt - cur) * 10) / 10;
+      const modScope = getModuleVocabScope(plan, m);
+      const mt = (health.unseenByModTier && health.unseenByModTier[m]) || { T1: 0, T2: 0, T3: 0, T4: 0 };
+      const stretchUnseen = (mt.T2 || 0) + (mt.T3 || 0) + (mt.T4 || 0);
+      if (gap <= 0 && modScope !== 'T1' && (stretchUnseen > 0 || !d.packs || d.packs.length === 0)) {
+        const nextOv = { ...(plan.scopeOverrides || {}), [m]: 'T1' };
+        advice = {
+          id: `mock-trim-${m}-${cur.toFixed(1)}-${modScope}-${latestMockId}`,
+          title: `${modCn[m]}已达目标 ${tgt.toFixed(1)} 分 · 可收束拓展词库`,
+          reason: `近期真机平滑分已达 ${cur.toFixed(1)}（目标 ${tgt.toFixed(1)}），当前仍携带 ${modScope} 拓展词（剩余约 ${stretchUnseen} 词）。建议将${modCn[m]}收束至 T1 保手感，释放时间支援短板科与真题复盘。`,
+          actionLabel: `收束${modCn[m]}至 T1`,
+          patch: { scopeOverrides: nextOv }
+        };
+        break;
+      }
+    }
+
+    // (b) Current scheduleHealth is overloaded after mock-based recalibration
+    if (!advice && health.healthLevel === 'over') {
+      const rec = recommendVocabScope(plan, d);
+      const nextOv = rec.suggestedScopeOverrides || {};
+      const differs = rec.scope !== plan.vocabScope || JSON.stringify(nextOv) !== JSON.stringify(plan.scopeOverrides || {});
+      if (differs) {
+        advice = {
+          id: `mock-overload-${plan.vocabScope}-to-${rec.scope}-${latestMockId}`,
+          title: `考后负荷重算超载（${health.healthBadge}）· 建议收束路径`,
+          reason: `扣除每周 ${health.buckets.mockMin}m 真题+1:1.3复盘与日常专项后，非冲刺期真实净承载约 ${health.realisticCapacity} 词，当前所选剩 ${health.selectedRemaining} 词（负荷比 ${health.loadRatio}×）。建议切换为「${rec.label}」。`,
+          actionLabel: `采纳「${rec.scope}」方案`,
+          patch: { vocabScope: rec.scope, scopeOverrides: { ...nextOv } }
+        };
+      }
+    }
+
+    // (c) A mocked module with strong mock score + T1 conquered is ready to expand T2
+    if (!advice && health.healthLevel !== 'over') {
+      for (let i = 0; i < PACING_MOD_ORDER.length; i++) {
+        const m = PACING_MOD_ORDER[i];
+        const modMocks = history.filter(r => r.module === m);
+        if (!modMocks.length) continue;
+        const modScope = getModuleVocabScope(plan, m);
+        if (modScope !== 'T1') continue;
+        const t1St = getTierItemStats(d, 'T1', m);
+        if (!(t1St.totalItems > 0 && t1St.isConquered)) continue;
+        const t2St = getTierItemStats(d, 'T2', m);
+        if (!(t2St.totalItems > 0 && !t2St.isConquered)) continue;
+        const latestModRec = getLatestMockForMod(modMocks, m);
+        const tgt = Number(plan.targets && plan.targets[m]) || 7.5;
+        const rawCur = plan.currentScores ? plan.currentScores[m] : null;
+        const cur = _hasFinitePlanNum(rawCur) ? Number(rawCur) : (latestModRec ? Number(latestModRec.band) : null);
+        if (cur === null) continue;
+        const strongMock = cur >= tgt - 0.5 || cur >= 7.0;
+        const t2Rem = Math.max(0, t2St.totalItems - t2St.touchedItems);
+        const fitsCapacity = (health.selectedRemaining + t2Rem) <= Math.max(1, health.realisticCapacity) * 1.15;
+        if (strongMock && fitsCapacity) {
+          const nextOv = { ...(plan.scopeOverrides || {}), [m]: 'T1+T2' };
+          advice = {
+            id: `mock-expand-${m}-T2-${latestMockId}`,
+            title: `${modCn[m]} T1 已通关且模考稳健 · 可拓展 T2 词库`,
+            reason: `${modCn[m]} T1 已通关且近期真机实测达 ${cur.toFixed(1)} 分，当前时间预算尚有富余（承载 ${health.realisticCapacity} 词），建议单独解锁${modCn[m]} T2（+${t2Rem} 词）冲刺高分。`,
+            actionLabel: `拓展${modCn[m]}至 T1+T2`,
+            patch: { scopeOverrides: nextOv }
+          };
+          break;
+        }
+      }
+    }
+
+    if (advice && dismissedSig && advice.id === dismissedSig) return null;
+    return advice;
   }
 
   function computeStartTargetsSnapshot(data) {
@@ -2651,11 +3203,22 @@
       localState.dailyLog[today].examsCompleted = cnt;
     }
 
-    // Optional bidirectional score sync -> studyPlan.currentScores & immediate pacing rebalance
+    // Optional bidirectional score sync -> 2-attempt smoothed (0.65 latest / 0.35 prev) into studyPlan.currentScores
     const shouldSync = o.syncScores !== false && typeof rec.band === 'number' && !isNaN(rec.band) && singleMod;
+    let syncedBand = null;
     if (shouldSync) {
-      const curPlan = getStudyPlan(typeof getMergedData === 'function' ? getMergedData() : null);
-      const nextScores = { ...(curPlan.currentScores || {}), [singleMod]: rec.band };
+      const mergedForHist = typeof getMergedData === 'function' ? getMergedData() : null;
+      const allHist = getMockHistoryList(mergedForHist);
+      const modBandRecs = allHist.filter(r => r && r.module === singleMod && typeof r.band === 'number' && !isNaN(r.band));
+      if (modBandRecs.length >= 2) {
+        const latestBand = Number(modBandRecs[modBandRecs.length - 1].band);
+        const prevBand = Number(modBandRecs[modBandRecs.length - 2].band);
+        syncedBand = Math.min(9, Math.max(0, Math.round((latestBand * 0.65 + prevBand * 0.35) * 2) / 2));
+      } else {
+        syncedBand = Number(rec.band);
+      }
+      const curPlan = getStudyPlan(mergedForHist);
+      const nextScores = { ...(curPlan.currentScores || {}), [singleMod]: syncedBand };
       saveStudyPlan({ ...curPlan, currentScores: nextScores, _keepStartDate: true });
     } else if (typeof markDirty === 'function') {
       markDirty();
@@ -2666,13 +3229,18 @@
     const newSnapshot = computeAdaptivePacingSnapshot(freshData);
     const newStage = singleMod ? computeModuleCapabilityStage(freshData, singleMod, updatedPlan) : null;
 
-    if (!o.silent && typeof renderAll === 'function' && (typeof currentModule === 'undefined' || currentModule !== 'mock')) {
-      renderAll();
+    if (!o.silent) {
+      if (typeof renderAll === 'function' && (typeof currentModule === 'undefined' || currentModule !== 'mock')) {
+        renderAll();
+      } else if (typeof renderSidebar === 'function') {
+        renderSidebar(freshData);
+      }
     }
 
     return {
       saved: true,
       record: rec,
+      syncedBand,
       updatedPlan,
       newStage,
       newSnapshot
@@ -2830,7 +3398,7 @@
     return out.slice(0, 16);
   }
 
-  // Expose Public Window Bridge for 10-cdielts-exam.js
+  // Expose Public Window Bridge for 10-cdielts-exam.js & V20 UI/tests
   if (typeof window !== 'undefined') {
     window.__IELTS_STAGE_API__ = {
       getModuleStage: (mod, dataOpt) => computeModuleCapabilityStage(dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null), mod),
@@ -2841,6 +3409,11 @@
       applyMockScoreToStudyPlan: (attemptRecord, opts) => applyMockScoreToStudyPlan(attemptRecord, opts),
       addMissedWordsToSrs: (mod, words) => addMissedWordsToSrs(mod, words),
       getWritingTopicHints: (topicTags) => getWritingTopicHints(topicTags),
+      computeScheduleHealth: (planDraft, dataOpt) => computeScheduleHealth(planDraft, dataOpt),
+      computePersonalVelocityFactors: (dataOpt) => computePersonalVelocityFactors(dataOpt),
+      computePostMockPathAdvice: (dataOpt, planOpt, snapshotOpt) => computePostMockPathAdvice(dataOpt, planOpt, snapshotOpt),
+      recommendVocabScope: (planDraft, dataOpt) => recommendVocabScope(planDraft, dataOpt),
+      getPacingSnapshot: (dataOpt, planOpt) => computeAdaptivePacingSnapshot(dataOpt, planOpt),
       openExamHall: (opts) => {
         if (typeof openCdIeltsExamHall === 'function') {
           openCdIeltsExamHall(opts);

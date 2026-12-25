@@ -2255,74 +2255,169 @@ _CSS_LZ_BASE = len(_CSS_LZ_ALPH)
 _CSS_LZ_IDX = {ch: i for i, ch in enumerate(_CSS_LZ_ALPH)}
 _CSS_LZ_MAX_D = _CSS_LZ_BASE * _CSS_LZ_BASE
 _CSS_LZ_MAX_L = _CSS_LZ_BASE + 4
+_WF_ENCODED_STMT_RE = re.compile(r"const WORD_FAMILY_CLUSTERS=`[\s\S]*?`\.split\('\\n'\);")
 
 
-def _css_lz77_encode(css: str) -> str:
-    n = len(css)
+def _js_safe_string_literal(text: str) -> str:
+    """Serialize `text` as a double-quoted JS string literal safe inside HTML `<script>`."""
+    raw = json.dumps(text, ensure_ascii=False)
+    raw = raw.replace("</", "<\\/")
+    raw = raw.replace("<!--", "\\u003c!--")
+    raw = raw.replace("-->", "--\\u003e")
+    raw = raw.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    return raw
+
+
+def _lz77_u16_encode(text: str, max_cands: int = 16) -> str:
+    """Losslessly compress `text` with UTF-16 code-unit LZ77 distances/lengths on code-point boundaries.
+
+    Every match starts and ends on a Python Unicode code-point boundary so UTF-16 surrogate pairs
+    are never split and the encoded output is always valid UTF-8, while JS can decode directly via
+    `charCodeAt` into a flat `Uint16Array` without `[...str]` array overhead.
+    """
+    n = len(text)
+    has_astral = any(ord(c) > 0xFFFF for c in text)
+    if has_astral:
+        u16_off = [0] * (n + 1)
+        acc = 0
+        for idx, ch in enumerate(text):
+            acc += 2 if ord(ch) > 0xFFFF else 1
+            u16_off[idx + 1] = acc
+    else:
+        u16_off = None
+
+    alph = _CSS_LZ_ALPH
+    base = _CSS_LZ_BASE
+    max_d = _CSS_LZ_MAX_D
+    max_l = _CSS_LZ_MAX_L
     out: list[str] = []
     buckets: dict[str, list[int]] = {}
     i = 0
     while i < n:
-        best_l = 0
-        best_d = 0
+        best_l_cp = 0
+        best_l_u16 = 0
+        best_d_u16 = 0
         if i + 5 <= n:
-            cands = buckets.get(css[i : i + 5])
+            cands = buckets.get(text[i : i + 5])
             if cands:
-                min_pos = i - _CSS_LZ_MAX_D
-                limit = min(_CSS_LZ_MAX_L, n - i)
-                for pos in reversed(cands[-48:]):
-                    if pos < min_pos:
+                cur_u16 = u16_off[i] if u16_off else i
+                min_u16 = cur_u16 - max_d
+                limit_cp = n - i
+                start_idx = max(0, len(cands) - max_cands)
+                for k in range(len(cands) - 1, start_idx - 1, -1):
+                    pos = cands[k]
+                    pos_u16 = u16_off[pos] if u16_off else pos
+                    if pos_u16 < min_u16:
                         break
-                    l = 5
-                    while l < limit and css[pos + l] == css[i + l]:
-                        l += 1
-                    if l > best_l:
-                        best_l = l
-                        best_d = i - pos
-                        if best_l == limit:
+                    if best_l_cp >= 5:
+                        if i + best_l_cp >= n or text[pos + best_l_cp] != text[i + best_l_cp]:
+                            continue
+                        if text[pos + 5 : pos + best_l_cp] != text[i + 5 : i + best_l_cp]:
+                            continue
+                    l_cp = best_l_cp if best_l_cp >= 5 else 5
+                    max_cp = min(limit_cp, max_l)
+                    while l_cp < max_cp and text[pos + l_cp] == text[i + l_cp]:
+                        l_cp += 1
+                    if u16_off:
+                        while l_cp > 0 and (u16_off[i + l_cp] - cur_u16) > max_l:
+                            l_cp -= 1
+                        l_u16 = u16_off[i + l_cp] - cur_u16
+                    else:
+                        l_u16 = l_cp
+                    if l_u16 >= 5 and l_u16 > best_l_u16:
+                        best_l_cp = l_cp
+                        best_l_u16 = l_u16
+                        best_d_u16 = cur_u16 - pos_u16
+                        if best_l_u16 == max_l:
                             break
-        if best_l >= 5:
-            d0 = best_d - 1
-            out.append(
-                "~"
-                + _CSS_LZ_ALPH[d0 // _CSS_LZ_BASE]
-                + _CSS_LZ_ALPH[d0 % _CSS_LZ_BASE]
-                + _CSS_LZ_ALPH[best_l - 5]
-            )
-            for k in range(i, min(i + best_l, n - 4)):
-                buckets.setdefault(css[k : k + 5], []).append(k)
-            i += best_l
+        if best_l_u16 >= 5:
+            d0 = best_d_u16 - 1
+            out.append("~" + alph[d0 // base] + alph[d0 % base] + alph[best_l_u16 - 5])
+            end_k = min(i + best_l_cp, n - 4)
+            for k in range(i, end_k):
+                key = text[k : k + 5]
+                lst = buckets.get(key)
+                if lst is None:
+                    buckets[key] = [k]
+                else:
+                    if len(lst) >= 32:
+                        del lst[:16]
+                    lst.append(k)
+            i += best_l_cp
         else:
-            ch = css[i]
+            ch = text[i]
             out.append("~~" if ch == "~" else ch)
             if i + 5 <= n:
-                buckets.setdefault(css[i : i + 5], []).append(i)
+                key = text[i : i + 5]
+                lst = buckets.get(key)
+                if lst is None:
+                    buckets[key] = [i]
+                else:
+                    if len(lst) >= 32:
+                        del lst[:16]
+                    lst.append(i)
             i += 1
     return "".join(out)
 
 
-def _css_lz77_decode(enc: str) -> str:
-    out: list[str] = []
+def _lz77_u16_decode(enc: str) -> str:
+    """Exact UTF-16 code-unit mirror of the inline JS decoder for mandatory roundtrip checks."""
+    out = bytearray()
+    raw = enc.encode("utf-16-le")
+    n = len(raw) // 2
     i = 0
-    n = len(enc)
+    base = _CSS_LZ_BASE
+    idx_map = _CSS_LZ_IDX
     while i < n:
-        ch = enc[i]
+        lo = raw[2 * i]
+        hi = raw[2 * i + 1]
+        cu = lo | (hi << 8)
         i += 1
-        if ch == "~":
-            if enc[i] == "~":
-                out.append("~")
+        if cu == 126:
+            nxt = raw[2 * i] | (raw[2 * i + 1] << 8)
+            if nxt == 126:
+                out.extend(b"~\x00")
                 i += 1
             else:
-                d = _CSS_LZ_IDX[enc[i]] * _CSS_LZ_BASE + _CSS_LZ_IDX[enc[i + 1]] + 1
-                l = _CSS_LZ_IDX[enc[i + 2]] + 5
+                c1 = chr(nxt)
+                c2 = chr(raw[2 * (i + 1)] | (raw[2 * (i + 1) + 1] << 8))
+                c3 = chr(raw[2 * (i + 2)] | (raw[2 * (i + 2) + 1] << 8))
                 i += 3
-                p = len(out) - d
-                for _ in range(l):
-                    out.append(out[p])
-                    p += 1
+                d_bytes = (idx_map[c1] * base + idx_map[c2] + 1) * 2
+                l_bytes = (idx_map[c3] + 5) * 2
+                p = len(out) - d_bytes
+                while l_bytes > d_bytes:
+                    out.extend(out[p : p + d_bytes])
+                    l_bytes -= d_bytes
+                out.extend(out[p : p + l_bytes])
         else:
-            out.append(ch)
-    return "".join(out)
+            out.append(lo)
+            out.append(hi)
+    return out.decode("utf-16-le")
+
+
+def _css_lz77_encode(css: str) -> str:
+    return _lz77_u16_encode(css)
+
+
+def _css_lz77_decode(enc: str) -> str:
+    return _lz77_u16_decode(enc)
+
+
+def _lz77_js_decoder_body(text: str, enc: str) -> str:
+    """Return compact JS statements decoding `enc` into string variable `o`."""
+    out_u16_len = len(text.encode("utf-16-le")) // 2
+    js_str = _js_safe_string_literal(enc)
+    alph_js = json.dumps(_CSS_LZ_ALPH, ensure_ascii=False)
+    return (
+        f"var A={alph_js},M=new Int8Array(128),i=0,S={js_str},n=S.length,"
+        f"B=new Uint16Array({out_u16_len}),w=0;"
+        f"for(;i<A.length;i++)M[A.charCodeAt(i)]=i;"
+        f"for(i=0;i<n;){{var c=S.charCodeAt(i++);if(c===126){{if(S.charCodeAt(i)===126)"
+        f"{{B[w++]=126;i++}}else{{var d=M[S.charCodeAt(i++)]*{_CSS_LZ_BASE}+M[S.charCodeAt(i++)]+1,"
+        f"l=M[S.charCodeAt(i++)]+5,p=w-d;while(l--)B[w++]=B[p++]}}}}else B[w++]=c}}"
+        f'var o="";for(i=0;i<w;i+=16384)o+=String.fromCharCode.apply(null,B.subarray(i,i+16384>w?w:i+16384));'
+    )
 
 
 def encode_css_lz77_tag(css: str) -> str:
@@ -2331,25 +2426,49 @@ def encode_css_lz77_tag(css: str) -> str:
     Verifies bit-for-bit Python roundtrip equality before emitting; removes its own
     <script> tag after populating <style id="app-styles"> so exported offline HTML stays clean.
     """
-    enc = _css_lz77_encode(css)
-    if _css_lz77_decode(enc) != css:
+    enc = _lz77_u16_encode(css)
+    if _lz77_u16_decode(enc) != css:
         raise ValueError("CSS LZ77 roundtrip verification failed")
-    js_str = _escape_script_close(json.dumps(enc, ensure_ascii=False))
-    alph_js = json.dumps(_CSS_LZ_ALPH, ensure_ascii=False)
+    body = _lz77_js_decoder_body(css, enc)
     tag = (
         '<style id="app-styles"></style><script>'
-        f'(function(){{var A={alph_js},M=new Int8Array(128),i=0,S=[...{js_str}],o=[],n=S.length,p;'
-        f'for(;i<A.length;i++)M[A.charCodeAt(i)]=i;'
-        f'for(i=0;i<n;){{var c=S[i++];if(c==="~"){{if(S[i]==="~"){{o.push("~");i++}}else{{'
-        f'var d=M[S[i++].charCodeAt(0)]*{_CSS_LZ_BASE}+M[S[i++].charCodeAt(0)]+1,l=M[S[i++].charCodeAt(0)]+5;'
-        f'for(p=o.length-d;l--;p++)o.push(o[p])}}}}else o.push(c)}}'
-        f'var e=document.getElementById("app-styles");if(e)e.textContent=o.join("");'
+        f'(function(){{{body}var e=document.getElementById("app-styles");if(e)e.textContent=o;'
         f'if(document.currentScript)document.currentScript.remove()}})();'
         '</script>'
     )
     if len(tag.encode("utf-8")) + 1024 < len(css.encode("utf-8")):
         return tag
     return f"<style>{css}</style>"
+
+
+def encode_js_lz77_script(js: str) -> str:
+    """Losslessly pack minified JS into a synchronous inline Uint16Array LZ77 unpacker.
+
+    Preserves the LCP-encoded `const WORD_FAMILY_CLUSTERS=...;` statement verbatim outside the
+    LZ77 stream (so external checks inspecting the LCP cluster block in built HTML keep working),
+    verifies bit-for-bit Python roundtrip equality before emitting, and executes the unpacked
+    IIFE synchronously with zero DOM side effects so offline HTML re-exports stay equally compact.
+    """
+    m_wf = _WF_ENCODED_STMT_RE.search(js)
+    if m_wf:
+        wf_stmt = m_wf.group(0)
+        prev_ch = js[m_wf.start() - 1] if m_wf.start() > 0 else ""
+        sep = "" if prev_ch in ("", ";", "{", "}", "\n") else ";"
+        inner_js = js[: m_wf.start()] + sep + js[m_wf.end() :]
+        exec_stmt = '(new Function("WORD_FAMILY_CLUSTERS",o))(WORD_FAMILY_CLUSTERS)'
+    else:
+        wf_stmt = ""
+        inner_js = js
+        exec_stmt = "(new Function(o))()"
+
+    enc = _lz77_u16_encode(inner_js)
+    if _lz77_u16_decode(enc) != inner_js:
+        raise ValueError("JS LZ77 roundtrip verification failed")
+    body = _lz77_js_decoder_body(inner_js, enc)
+    packed = f"(function(){{{wf_stmt}{body}{exec_stmt}}})();"
+    if len(packed.encode("utf-8")) + 1024 < len(js.encode("utf-8")):
+        return packed
+    return js
 
 
 def render_html(
@@ -2378,7 +2497,7 @@ def render_html(
         "{{TITLE}}": html.escape(title),
         "{{STYLES}}": styles_css,
         "{{DATA_JSON}}": serialize_data_json(payload, compress_packs=True),
-        "{{SCRIPT}}": app_js,
+        "{{SCRIPT}}": encode_js_lz77_script(app_js) if minify else app_js,
     }
     if minify:
         m_style = re.search(r"<style>\s*\{\{STYLES\}\}\s*</style>", template_html)

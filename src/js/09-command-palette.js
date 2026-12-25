@@ -12,14 +12,1107 @@
 
   const cmdpState = {
     open: false,
-    scope: 'all', // 'all' | 'vocab' | 'notes' | 'commands'
+    scope: 'all', // 'all' | 'vocab' | 'notes' | 'commands' | 'dict'
     query: '',
     activeIdx: 0,
     items: [],
     prevFocusEl: null,
     vocabCacheSig: '',
-    vocabCache: []
+    vocabCache: [],
+    dictActiveIdx: 0,
+    dictResults: [],
+    dictSelectedMod: '',
+    dictHistory: [],
+    dictSearchSeq: 0,
+    dictLoading: false
   };
+
+  // =========================================================================
+  // V21 Offline Sharded Dictionary Runtime (Zero-CORS <script> loader +
+  // Bidirectional EN<->CN / Inflection->Lemma / Phrase & Idiom Engine)
+  // =========================================================================
+  const dictState = {
+    manifest: null,
+    manifestLoaded: false,
+    manifestFailed: false,
+    mounted: false,
+    letters: Object.create(null), // letter -> { wordLow: [ipa, enDef, cnDef, tagsCsv, exchangeStr, displayWord?] }
+    cnIndex: null,                // { cnTerm: [enWord1, enWord2, ...] }
+    phrases: null,                // raw array: [[phrase, tagLabel, cnDef, enDef, example, source], ...]
+    phrasesIdx: null,             // pre-normalized array for instant search
+    promises: Object.create(null),
+    failed: Object.create(null)
+  };
+
+  const DICT_IRREG_LEMMAS = {
+    children: 'child', men: 'man', women: 'woman', feet: 'foot', teeth: 'tooth',
+    mice: 'mouse', geese: 'goose', people: 'person', oxen: 'ox', lice: 'louse',
+    better: 'good', best: 'good', worse: 'bad', worst: 'bad',
+    more: 'much', most: 'much', less: 'little', least: 'little',
+    further: 'far', furthest: 'far', farther: 'far', farthest: 'far',
+    elder: 'old', eldest: 'old',
+    went: 'go', gone: 'go', was: 'be', were: 'be', been: 'be', am: 'be', is: 'be', are: 'be',
+    did: 'do', done: 'do', does: 'do', had: 'have', has: 'have',
+    said: 'say', made: 'make', knew: 'know', known: 'know', thought: 'think',
+    took: 'take', taken: 'take', saw: 'see', seen: 'see', came: 'come',
+    gave: 'give', given: 'give', found: 'find', told: 'tell', became: 'become',
+    left: 'leave', felt: 'feel', brought: 'bring', began: 'begin', begun: 'begin',
+    kept: 'keep', held: 'hold', wrote: 'write', written: 'write', stood: 'stand',
+    heard: 'hear', meant: 'mean', met: 'meet', ran: 'run', paid: 'pay', sat: 'sit',
+    spoke: 'speak', spoken: 'speak', lay: 'lie', lain: 'lie', led: 'lead',
+    grew: 'grow', grown: 'grow', lost: 'lose', fell: 'fall', fallen: 'fall',
+    sent: 'send', built: 'build', understood: 'understand', drew: 'draw', drawn: 'draw',
+    broke: 'break', broken: 'break', spent: 'spend', rose: 'rise', risen: 'rise',
+    drove: 'drive', driven: 'drive', bought: 'buy', wore: 'wear', worn: 'wear',
+    chose: 'choose', chosen: 'choose', taught: 'teach', caught: 'catch', fought: 'fight',
+    sought: 'seek', shook: 'shake', shaken: 'shake', struck: 'strike',
+    forbade: 'forbid', forbidden: 'forbid', forgave: 'forgive', forgiven: 'forgive',
+    forgot: 'forget', forgotten: 'forget', froze: 'freeze', frozen: 'freeze',
+    stole: 'steal', stolen: 'steal', tore: 'tear', torn: 'tear',
+    swore: 'swear', sworn: 'swear', threw: 'throw', thrown: 'throw',
+    blew: 'blow', blown: 'blow', flew: 'fly', flown: 'fly',
+    shrank: 'shrink', shrunk: 'shrink', sank: 'sink', sunk: 'sink',
+    sprang: 'spring', sprung: 'spring', swam: 'swim', swum: 'swim',
+    sang: 'sing', sung: 'sing', drank: 'drink', drunk: 'drink',
+    rang: 'ring', rung: 'ring', won: 'win', hung: 'hang', dug: 'dig',
+    stuck: 'stick', clung: 'cling', swung: 'swing', spun: 'spin',
+    lit: 'light', slid: 'slide', bit: 'bite', bitten: 'bite',
+    hid: 'hide', hidden: 'hide', rode: 'ride', ridden: 'ride',
+    woke: 'wake', woken: 'wake', wove: 'weave', woven: 'weave',
+    arose: 'arise', arisen: 'arise', bore: 'bear', borne: 'bear',
+    beaten: 'beat', bent: 'bend', bound: 'bind', bled: 'bleed', bred: 'breed',
+    dealt: 'deal', fed: 'feed', fled: 'flee', lent: 'lend', shone: 'shine',
+    shot: 'shoot', slept: 'sleep', swept: 'sweep', wept: 'weep',
+    crept: 'creep', knelt: 'kneel', leapt: 'leap', burnt: 'burn',
+    learnt: 'learn', dreamt: 'dream', spelt: 'spell', spilt: 'spill',
+    spoilt: 'spoil', smelt: 'smell',
+    criteria: 'criterion', phenomena: 'phenomenon', analyses: 'analysis',
+    crises: 'crisis', theses: 'thesis', hypotheses: 'hypothesis',
+    indices: 'index', matrices: 'matrix', vertices: 'vertex', appendices: 'appendix',
+    stimuli: 'stimulus', fungi: 'fungus', alumni: 'alumnus', cacti: 'cactus',
+    nuclei: 'nucleus', radii: 'radius', curricula: 'curriculum', media: 'medium',
+    bacteria: 'bacterium', strata: 'stratum', foci: 'focus', oases: 'oasis',
+    axes: 'axis', bases: 'basis', diagnoses: 'diagnosis', syntheses: 'synthesis',
+    leaves: 'leaf', lives: 'life', knives: 'knife', wives: 'wife', wolves: 'wolf',
+    halves: 'half', shelves: 'shelf', thieves: 'thief', calves: 'calf', loaves: 'loaf',
+    scarves: 'scarf', selves: 'self', studies: 'study', studied: 'study'
+  };
+
+  const DICT_EXCHANGE_LABELS = {
+    p: '过去式',
+    d: '过去分词',
+    i: '现在分词',
+    '3': '三单',
+    s: '复数',
+    r: '比较级',
+    t: '最高级',
+    '0': '原形'
+  };
+
+  function buildDictPhrasesIndex(arr) {
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    for (let i = 0; i < arr.length; i++) {
+      const it = arr[i];
+      if (!Array.isArray(it) || !it[0]) continue;
+      const phrase = String(it[0]).trim();
+      if (!phrase) continue;
+      const phraseLow = phrase.toLowerCase();
+      const tagLabel = String(it[1] || '').trim();
+      const cnDef = String(it[2] || '').trim();
+      const enDef = String(it[3] || '').trim();
+      const example = String(it[4] || '').trim();
+      const source = String(it[5] || '').trim();
+      const tokens = phraseLow.replace(/[^a-z0-9'\s-]/g, ' ').split(/\s+/).filter(Boolean);
+      out.push({
+        phrase,
+        phraseLow,
+        tagLabel,
+        cnDef,
+        cnLow: cnDef.toLowerCase(),
+        enDef,
+        enLow: enDef.toLowerCase(),
+        example,
+        source,
+        tokens
+      });
+    }
+    return out;
+  }
+
+  function registerDictCallbacks() {
+    const g = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+    if (!g) return;
+    if (g.__IELTS_DICT_MANIFEST__ && !dictState.manifest) {
+      dictState.manifest = g.__IELTS_DICT_MANIFEST__;
+      dictState.manifestLoaded = true;
+      dictState.mounted = true;
+    }
+    g.__IELTS_DICT_LOAD__ = function onIeltsDictLoad(letter, mapObj) {
+      const ch = String(letter || '').trim().toLowerCase();
+      if (!ch || !mapObj || typeof mapObj !== 'object') return;
+      dictState.letters[ch] = mapObj;
+      dictState.mounted = true;
+      dictState.manifestFailed = false;
+    };
+    g.__IELTS_DICT_CN__ = function onIeltsDictCn(cnIndexObj) {
+      if (!cnIndexObj || typeof cnIndexObj !== 'object') return;
+      dictState.cnIndex = cnIndexObj;
+      dictState.mounted = true;
+      dictState.manifestFailed = false;
+    };
+    g.__IELTS_DICT_PHRASES__ = function onIeltsDictPhrases(phrasesArr) {
+      if (!Array.isArray(phrasesArr)) return;
+      dictState.phrases = phrasesArr;
+      dictState.phrasesIdx = buildDictPhrasesIndex(phrasesArr);
+      dictState.mounted = true;
+      dictState.manifestFailed = false;
+    };
+  }
+  registerDictCallbacks();
+
+  function loadDictShardScript(relPath, checkReadyFn) {
+    if (typeof checkReadyFn === 'function' && checkReadyFn()) {
+      return Promise.resolve(true);
+    }
+    if (dictState.failed[relPath]) {
+      return Promise.resolve(false);
+    }
+    if (dictState.promises[relPath]) {
+      return dictState.promises[relPath];
+    }
+    if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+      return Promise.resolve(false);
+    }
+    const parent = document.head || document.body || document.documentElement;
+    if (!parent || typeof parent.appendChild !== 'function') {
+      return Promise.resolve(false);
+    }
+
+    const p = new Promise(resolve => {
+      let settled = false;
+      let timer = null;
+      const done = ok => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        if (!ok) dictState.failed[relPath] = true;
+        delete dictState.promises[relPath];
+        resolve(Boolean(ok));
+      };
+      timer = setTimeout(() => done(typeof checkReadyFn === 'function' ? checkReadyFn() : false), 6000);
+      try {
+        const sc = document.createElement('script');
+        sc.async = true;
+        sc.src = `./dict/${relPath}`;
+        sc.onload = () => {
+          if (sc.parentNode) {
+            try { sc.parentNode.removeChild(sc); } catch (_) {}
+          }
+          const ok = typeof checkReadyFn === 'function' ? checkReadyFn() : true;
+          done(ok);
+        };
+        sc.onerror = () => {
+          if (sc.parentNode) {
+            try { sc.parentNode.removeChild(sc); } catch (_) {}
+          }
+          done(false);
+        };
+        parent.appendChild(sc);
+      } catch (e) {
+        done(false);
+      }
+    });
+    dictState.promises[relPath] = p;
+    return p;
+  }
+
+  function ensureDictManifest() {
+    const g = typeof window !== 'undefined' ? window : globalThis;
+    if (g && g.__IELTS_DICT_MANIFEST__) {
+      dictState.manifest = g.__IELTS_DICT_MANIFEST__;
+      dictState.manifestLoaded = true;
+      dictState.mounted = true;
+      return Promise.resolve(dictState.manifest);
+    }
+    if (dictState.mounted) return Promise.resolve(dictState.manifest);
+    if (dictState.manifestFailed) return Promise.resolve(null);
+    return loadDictShardScript('manifest.js', () => Boolean(g && g.__IELTS_DICT_MANIFEST__)).then(ok => {
+      if (ok && g && g.__IELTS_DICT_MANIFEST__) {
+        dictState.manifest = g.__IELTS_DICT_MANIFEST__;
+        dictState.manifestLoaded = true;
+        dictState.mounted = true;
+        return dictState.manifest;
+      }
+      if (!dictState.mounted) dictState.manifestFailed = true;
+      return null;
+    });
+  }
+
+  function ensureDictLetter(letter) {
+    const ch = String(letter || '').trim().toLowerCase();
+    if (!(/^[a-z]$/.test(ch) || ch === 'other')) return Promise.resolve(null);
+    if (dictState.letters[ch]) return Promise.resolve(dictState.letters[ch]);
+    if (dictState.manifestFailed && !dictState.mounted) return Promise.resolve(null);
+    if (dictState.manifest && Array.isArray(dictState.manifest.letters) && dictState.manifest.letters.length) {
+      const hasL = dictState.manifest.letters.some(x => String(x || '').toLowerCase() === ch);
+      if (!hasL) return Promise.resolve(null);
+    }
+    return loadDictShardScript(`${ch}.js`, () => Boolean(dictState.letters[ch])).then(ok => (ok ? dictState.letters[ch] : null));
+  }
+
+  function ensureDictCn() {
+    if (dictState.cnIndex) return Promise.resolve(dictState.cnIndex);
+    if (dictState.manifestFailed && !dictState.mounted) return Promise.resolve(null);
+    if (dictState.manifest && dictState.manifest.hasCn === false) return Promise.resolve(null);
+    return loadDictShardScript('cn.js', () => Boolean(dictState.cnIndex)).then(ok => (ok ? dictState.cnIndex : null));
+  }
+
+  function ensureDictPhrases() {
+    if (dictState.phrasesIdx) return Promise.resolve(dictState.phrasesIdx);
+    if (dictState.manifestFailed && !dictState.mounted) return Promise.resolve(null);
+    return loadDictShardScript('phrases.js', () => Boolean(dictState.phrasesIdx)).then(ok => (ok ? dictState.phrasesIdx : null));
+  }
+
+  function isStrictExamActive() {
+    if (typeof examState !== 'undefined' && examState && examState.active) return true;
+    if (typeof window !== 'undefined' && window.__CD_IELTS_STRICT_ACTIVE__) return true;
+    try {
+      if (typeof window !== 'undefined' && typeof window.getCdIeltsViewSnapshot === 'function') {
+        const snap = window.getCdIeltsViewSnapshot();
+        if (snap && snap.activeSession && (snap.activeSession.strictMode === true || snap.activeSession.mode === 'exam')) {
+          return true;
+        }
+      }
+    } catch (e) {}
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+      if (document.querySelector('.cd-exam-root.is-strict')) return true;
+      const ov = document.getElementById('cd-exam-overlay');
+      if (ov && typeof ov.querySelector === 'function') {
+        if (ov.querySelector('#cd-btn-submit') && ov.querySelector('.cd-mode-tag:not(.is-practice)')) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function parseDictExchange(exchangeStr) {
+    const raw = String(exchangeStr || '').trim();
+    const forms = [];
+    let lemma = '';
+    let formCode = '';
+    if (!raw) return { lemma, formCode, forms };
+    const seen = new Set();
+    raw.split('/').forEach(part => {
+      const idx = part.indexOf(':');
+      if (idx <= 0) return;
+      const code = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      if (!val) return;
+      if (code === '0') {
+        lemma = val;
+      } else if (code === '1') {
+        formCode = val;
+      } else if (DICT_EXCHANGE_LABELS[code]) {
+        const k = `${code}:${val.toLowerCase()}`;
+        if (!seen.has(k)) {
+          seen.add(k);
+          forms.push({ code, tag: DICT_EXCHANGE_LABELS[code], form: val });
+        }
+      }
+    });
+    return { lemma, formCode, forms };
+  }
+
+  function parseDictTags(tagsCsv) {
+    const raw = String(tagsCsv || '').trim();
+    if (!raw) return [];
+    const tokens = raw.split(/[\s,;|]+/).map(t => t.trim()).filter(Boolean);
+    const pills = [];
+    const seen = new Set();
+    const pushPill = (label, cls) => {
+      if (!label || seen.has(label)) return;
+      seen.add(label);
+      pills.push({ label, cls });
+    };
+    for (let i = 0; i < tokens.length; i++) {
+      const t = tokens[i];
+      const low = t.toLowerCase();
+      if (low === 'ox3' || low === 'ox3000' || low === 'oxford' || low === 'oxford3000' || low === 'ox') {
+        pushPill('Oxford 3000', 'is-ox');
+      } else if (/^(?:c|collins)[:_-]?([1-5])$/.test(low)) {
+        const m = low.match(/([1-5])$/);
+        const n = m ? Number(m[1]) : 0;
+        if (n >= 1) pushPill(`Collins ${'★'.repeat(n)}`, 'is-collins');
+      } else if (low === 'ielts') {
+        pushPill('IELTS', 'is-ielts');
+      } else if (low === 'toefl') {
+        pushPill('TOEFL', 'is-toefl');
+      } else if (low === 'gre') {
+        pushPill('GRE', 'is-gre');
+      } else if (low === 'cet6') {
+        pushPill('CET-6', 'is-exam');
+      } else if (low === 'cet4') {
+        pushPill('CET-4', 'is-exam');
+      } else if (low === 'ky') {
+        pushPill('考研', 'is-exam');
+      } else if (low === 'gk') {
+        pushPill('高考', 'is-exam');
+      } else if (low === 'zk') {
+        pushPill('中考', 'is-exam');
+      } else if (!/^(?:bnc|frq|pos)[:_-]?/i.test(low) && t.length <= 18 && !/^\d+$/.test(t)) {
+        pushPill(t, 'is-tag');
+      }
+    }
+    return pills.slice(0, 6);
+  }
+
+  function getInflectionLemmaCandidates(wordLow) {
+    const w = String(wordLow || '').trim().toLowerCase();
+    const cands = [];
+    const add = c => {
+      const s = String(c || '').trim().toLowerCase();
+      if (s && s !== w && /^[a-z][a-z'-]*$/.test(s) && !cands.includes(s)) cands.push(s);
+    };
+    if (!w) return cands;
+    if (DICT_IRREG_LEMMAS[w]) add(DICT_IRREG_LEMMAS[w]);
+    if (typeof UK_US_EQUIV !== 'undefined' && UK_US_EQUIV && UK_US_EQUIV[w]) add(UK_US_EQUIV[w]);
+    if (typeof lemmatizeSingleWord === 'function') {
+      const lem = lemmatizeSingleWord(w);
+      if (lem && lem !== w) {
+        add(lem);
+        if (!lem.endsWith('e')) add(lem + 'e');
+        if (DICT_IRREG_LEMMAS[lem]) add(DICT_IRREG_LEMMAS[lem]);
+      }
+    }
+    if (w.length >= 5 && w.endsWith('ies')) add(w.slice(0, -3) + 'y');
+    if (w.length >= 5 && w.endsWith('ied')) add(w.slice(0, -3) + 'y');
+    if (w.length >= 5 && w.endsWith('ier')) add(w.slice(0, -3) + 'y');
+    if (w.length >= 6 && w.endsWith('iest')) add(w.slice(0, -4) + 'y');
+    if (w.length >= 5 && w.endsWith('ves')) {
+      add(w.slice(0, -3) + 'f');
+      add(w.slice(0, -3) + 'fe');
+    }
+    if (w.length >= 5 && w.endsWith('ing')) {
+      const stem = w.slice(0, -3);
+      add(stem);
+      add(stem + 'e');
+      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) add(stem.slice(0, -1));
+      if (w.endsWith('ying')) add(w.slice(0, -4) + 'ie');
+    }
+    if (w.length >= 4 && w.endsWith('ed')) {
+      const stem = w.slice(0, -2);
+      add(stem);
+      add(stem + 'e');
+      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) add(stem.slice(0, -1));
+    }
+    if (w.length >= 4 && w.endsWith('er')) {
+      const stem = w.slice(0, -2);
+      add(stem);
+      add(stem + 'e');
+      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) add(stem.slice(0, -1));
+    }
+    if (w.length >= 5 && w.endsWith('est')) {
+      const stem = w.slice(0, -3);
+      add(stem);
+      add(stem + 'e');
+      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) add(stem.slice(0, -1));
+    }
+    if (w.length >= 4 && w.endsWith('es')) {
+      add(w.slice(0, -2));
+      add(w.slice(0, -1));
+    }
+    if (w.length >= 4 && w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') && !w.endsWith('is')) {
+      add(w.slice(0, -1));
+    }
+    if (typeof getWordMorphology === 'function' && w.length >= 3) {
+      try {
+        const mo = getWordMorphology(w, '', 'word');
+        if (mo && mo.family && Array.isArray(mo.derivatives)) {
+          mo.derivatives.slice(0, 3).forEach(d => { if (d && d.w) add(d.w); });
+        }
+      } catch (e) {}
+    }
+    return cands;
+  }
+
+  function dictEntryFromTuple(wordKey, tuple, extra) {
+    const arr = Array.isArray(tuple) ? tuple : [];
+    const displayWord = (arr[5] && String(arr[5]).trim()) ? String(arr[5]).trim() : String(wordKey || '').trim();
+    const ipaRaw = String(arr[0] || '').trim();
+    const ipa = ipaRaw ? (ipaRaw.startsWith('/') ? ipaRaw : `/${ipaRaw}/`) : '';
+    const enDef = String(arr[1] || '').replace(/\\n/g, '\n').trim();
+    const cnDef = String(arr[2] || '').replace(/\\n/g, '\n').trim();
+    const tagsCsv = String(arr[3] || '').trim();
+    const exchangeStr = String(arr[4] || '').trim();
+    const ex = parseDictExchange(exchangeStr);
+    const pills = parseDictTags(tagsCsv);
+    return Object.assign({
+      kind: displayWord.includes(' ') ? 'phrase' : 'word',
+      word: displayWord,
+      wordLow: displayWord.toLowerCase(),
+      ipa,
+      enDef,
+      cnDef,
+      tagsCsv,
+      pills,
+      exchangeStr,
+      exchange: ex,
+      example: '',
+      source: '',
+      matchedFrom: '',
+      score: 0,
+      fromDict: true
+    }, extra || {});
+  }
+
+  function dictEntryFromPhraseObj(pObj, extra) {
+    const pills = [];
+    if (pObj.tagLabel) {
+      pObj.tagLabel.split(/[\/|,，·]+/).map(s => s.trim()).filter(Boolean).forEach(lbl => {
+        const isOx = /oxford|idiom|习语/i.test(lbl);
+        pills.push({ label: lbl, cls: isOx ? 'is-ox' : 'is-phrase' });
+      });
+    } else {
+      pills.push({ label: '高频词块', cls: 'is-phrase' });
+    }
+    return Object.assign({
+      kind: 'phrase',
+      word: pObj.phrase,
+      wordLow: pObj.phraseLow,
+      ipa: '',
+      enDef: pObj.enDef,
+      cnDef: pObj.cnDef,
+      tagsCsv: pObj.tagLabel,
+      pills,
+      exchangeStr: '',
+      exchange: { lemma: '', formCode: '', forms: [] },
+      example: pObj.example,
+      source: pObj.source,
+      matchedFrom: '',
+      score: 0,
+      fromDict: true
+    }, extra || {});
+  }
+
+  function findFolioMatchesForDictWord(data, word, altLemma) {
+    const idx = getCmdpVocabIndex(data);
+    const srsMap = (data && data.srs) || {};
+    const targets = new Set();
+    if (word) targets.add(String(word).trim().toLowerCase());
+    if (altLemma) targets.add(String(altLemma).trim().toLowerCase());
+    if (!targets.size) return [];
+    const hits = [];
+    for (let i = 0; i < idx.length; i++) {
+      const e = idx[i];
+      if (!targets.has(e.wLow)) continue;
+      const rec = srsMap[srsKey(e.mod, e.w)];
+      const lv = rec ? (Number(rec.level) || 0) : 0;
+      hits.push({
+        mod: e.mod,
+        packId: e.packId,
+        part: e.part,
+        tier: e.tier,
+        w: e.w,
+        m: e.m,
+        tip: e.tip,
+        k: e.k,
+        lv
+      });
+    }
+    hits.sort((a, b) => {
+      if (a.mod === currentModule && b.mod !== currentModule) return -1;
+      if (b.mod === currentModule && a.mod !== currentModule) return 1;
+      return (b.lv || 0) - (a.lv || 0);
+    });
+    return hits;
+  }
+
+  function enrichDictResultsWithFolio(results, data) {
+    return results.map(item => {
+      const folioHits = findFolioMatchesForDictWord(data, item.word, item.matchedFrom);
+      return Object.assign({}, item, { folioHits });
+    });
+  }
+
+  function inferSmartDictTargetMod(entry) {
+    if (!entry) return 'reading';
+    const isPhrase = entry.kind === 'phrase' || String(entry.word || '').includes(' ');
+    const tagBlob = `${entry.tagsCsv || ''} ${entry.source || ''}`.toLowerCase();
+    if (isPhrase) {
+      if (/idiom|习语|生活|日常|口语|daily|speak|slang/i.test(tagBlob)) return 'speaking';
+      if (/writing|essay|academic|写作|论证/i.test(tagBlob)) return 'writing';
+      if (typeof currentModule === 'string' && (currentModule === 'writing' || currentModule === 'speaking')) return currentModule;
+      return 'speaking';
+    }
+    if (typeof currentModule === 'string' && MODULE_ORDER.includes(currentModule)) {
+      return currentModule;
+    }
+    return 'reading';
+  }
+
+  async function searchOfflineDict(rawQuery, data, opts) {
+    const qTrim = String(rawQuery || '').trim();
+    const qLow = qTrim.toLowerCase();
+    const limit = Number((opts && opts.limit) || 14);
+    if (!qTrim) return { results: [], mounted: dictState.mounted, queryType: 'empty' };
+
+    await ensureDictManifest();
+
+    const hasCjk = /[\u4e00-\u9fa5]/.test(qTrim);
+    const outMap = new Map(); // wordLow -> entry
+    const pushHit = entry => {
+      if (!entry || !entry.wordLow) return;
+      const existing = outMap.get(entry.wordLow);
+      if (!existing) {
+        outMap.set(entry.wordLow, entry);
+      } else {
+        // Keep richer entry (e.g. with IPA / enDef / example) and higher score
+        const merged = Object.assign({}, existing);
+        if ((entry.score || 0) > (existing.score || 0)) merged.score = entry.score;
+        if (!merged.ipa && entry.ipa) merged.ipa = entry.ipa;
+        if (!merged.enDef && entry.enDef) merged.enDef = entry.enDef;
+        if (!merged.cnDef && entry.cnDef) merged.cnDef = entry.cnDef;
+        if (!merged.example && entry.example) merged.example = entry.example;
+        if (!merged.source && entry.source) merged.source = entry.source;
+        if (!merged.exchangeStr && entry.exchangeStr) {
+          merged.exchangeStr = entry.exchangeStr;
+          merged.exchange = entry.exchange;
+        }
+        if ((!merged.pills || !merged.pills.length) && entry.pills && entry.pills.length) {
+          merged.pills = entry.pills;
+        }
+        if (!merged.matchedFrom && entry.matchedFrom) merged.matchedFrom = entry.matchedFrom;
+        outMap.set(entry.wordLow, merged);
+      }
+    };
+
+    if (hasCjk) {
+      // ---- Chinese -> English Reverse Lookup ----
+      const [cnIdx, phrasesIdx] = await Promise.all([ensureDictCn(), ensureDictPhrases()]);
+      const rankedWords = [];
+      const seenW = new Set();
+      const pushCnWord = (w, score) => {
+        const wl = String(w || '').trim().toLowerCase();
+        if (!wl || seenW.has(wl)) return;
+        seenW.add(wl);
+        rankedWords.push({ w: String(w).trim(), wl, score });
+      };
+
+      if (cnIdx) {
+        // 1. Exact Chinese key
+        if (Array.isArray(cnIdx[qTrim])) {
+          cnIdx[qTrim].forEach((w, idx) => pushCnWord(w, 120 - Math.min(25, idx * 2)));
+        }
+        // 2. Prefix / substring Chinese keys
+        const keys = Object.keys(cnIdx);
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          if (k === qTrim) continue;
+          let s = 0;
+          if (k.startsWith(qTrim)) s = 92;
+          else if (k.includes(qTrim)) s = 76;
+          else if (qTrim.length >= 2 && k.length >= 2 && qTrim.includes(k)) s = 58;
+          if (s > 0 && Array.isArray(cnIdx[k])) {
+            const arr = cnIdx[k];
+            for (let j = 0; j < arr.length && j < 8; j++) {
+              pushCnWord(arr[j], s - j);
+            }
+          }
+          if (rankedWords.length >= 48) break;
+        }
+      }
+
+      // Lazily load letter shards for top matched English headwords
+      const topCnWords = rankedWords.slice(0, 14);
+      const phraseByLow = new Map();
+      if (phrasesIdx) {
+        for (let pi = 0; pi < phrasesIdx.length; pi++) {
+          phraseByLow.set(phrasesIdx[pi].phraseLow, phrasesIdx[pi]);
+        }
+      }
+      const lettersToLoad = new Set();
+      topCnWords.forEach(item => {
+        if (item.wl.includes(' ') && phraseByLow.has(item.wl)) return;
+        const ch = item.wl[0];
+        if (ch && /^[a-z]$/.test(ch)) lettersToLoad.add(ch);
+      });
+      await Promise.all(Array.from(lettersToLoad).map(ch => ensureDictLetter(ch)));
+
+      topCnWords.forEach(item => {
+        if (phraseByLow.has(item.wl)) {
+          pushHit(dictEntryFromPhraseObj(phraseByLow.get(item.wl), { score: item.score }));
+          return;
+        }
+        const ch = item.wl[0];
+        const shard = ch ? dictState.letters[ch] : null;
+        const tup = shard && (shard[item.wl] || shard[item.w]);
+        if (tup) {
+          pushHit(dictEntryFromTuple(item.w, tup, { score: item.score }));
+        } else {
+          pushHit({
+            kind: item.w.includes(' ') ? 'phrase' : 'word',
+            word: item.w,
+            wordLow: item.wl,
+            ipa: '',
+            enDef: '',
+            cnDef: qTrim,
+            tagsCsv: '',
+            pills: [],
+            exchangeStr: '',
+            exchange: { lemma: '', formCode: '', forms: [] },
+            example: '',
+            source: '',
+            matchedFrom: '',
+            score: item.score - 10,
+            fromDict: true
+          });
+        }
+      });
+
+      // Phrases Chinese match
+      if (phrasesIdx) {
+        for (let i = 0; i < phrasesIdx.length; i++) {
+          const p = phrasesIdx[i];
+          if (!p.cnDef) continue;
+          let s = 0;
+          if (p.cnDef === qTrim) s = 112;
+          else if (p.cnDef.includes(qTrim)) s = 84;
+          if (s > 0) pushHit(dictEntryFromPhraseObj(p, { score: s }));
+        }
+      }
+
+      // Internal Folio vocab Chinese match (works even when ./dict/ is unmounted!)
+      const folioHits = searchCmdpVocab(data, qTrim, 10);
+      folioHits.forEach((fv, idx) => {
+        pushHit({
+          kind: fv.k || (fv.w.includes(' ') ? 'phrase' : 'word'),
+          word: fv.w,
+          wordLow: fv.wLow,
+          ipa: '',
+          enDef: '',
+          cnDef: fv.m,
+          tagsCsv: '',
+          pills: [{ label: `本库 ${fv.tier}`, cls: 'is-ielts' }],
+          exchangeStr: '',
+          exchange: { lemma: '', formCode: '', forms: [] },
+          example: fv.tip || '',
+          source: `${(CMDP_MOD_META[fv.mod] && CMDP_MOD_META[fv.mod].short) || fv.mod} · ${fv.part}`,
+          matchedFrom: '',
+          score: 70 - idx,
+          fromDict: false
+        });
+      });
+
+      const list = Array.from(outMap.values()).sort((a, b) => (b.score - a.score) || a.wordLow.localeCompare(b.wordLow)).slice(0, limit);
+      return { results: enrichDictResultsWithFolio(list, data), mounted: dictState.mounted, queryType: 'cn' };
+    }
+
+    // ---- English Multi-Word Phrase / Idiom OR Single Word ----
+    const isMultiWord = /\s+/.test(qLow);
+    const cleanTokens = qLow.replace(/[^a-z0-9'\s-]/g, ' ').split(/\s+/).filter(Boolean);
+    const firstAlpha = (qLow.match(/[a-z]/) || [])[0] || '';
+
+    if (isMultiWord) {
+      const lettersNeeded = new Set();
+      if (firstAlpha) lettersNeeded.add(firstAlpha);
+      cleanTokens.slice(0, 3).forEach(tk => {
+        if (tk.length >= 3 && /^[a-z]/.test(tk)) lettersNeeded.add(tk[0]);
+      });
+      const [phrasesIdx] = await Promise.all([
+        ensureDictPhrases(),
+        ...Array.from(lettersNeeded).map(ch => ensureDictLetter(ch))
+      ]);
+
+      // 1. Search phrases.js
+      if (phrasesIdx) {
+        const stopSet = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'for', 'with', 'sb', 'sth', 'one', 'ones']);
+        const contentToks = cleanTokens.filter(t => !stopSet.has(t) && t.length >= 2);
+        for (let i = 0; i < phrasesIdx.length; i++) {
+          const p = phrasesIdx[i];
+          let s = 0;
+          if (p.phraseLow === qLow) s = 130;
+          else if (p.phraseLow.startsWith(qLow)) s = 104;
+          else if (p.phraseLow.includes(qLow)) s = 88;
+          else if (cleanTokens.length >= 2 && cleanTokens.every(t => p.phraseLow.includes(t))) s = 76;
+          else if (contentToks.length >= 2 && contentToks.every(t => p.phraseLow.includes(t))) s = 68;
+          if (s > 0) pushHit(dictEntryFromPhraseObj(p, { score: s }));
+        }
+      }
+
+      // 2. Direct multi-word entry in letter shard (if present)
+      const shard0 = firstAlpha ? dictState.letters[firstAlpha] : null;
+      if (shard0 && shard0[qLow]) {
+        pushHit(dictEntryFromTuple(qLow, shard0[qLow], { score: 118 }));
+      }
+
+      // 3. Internal Folio phrases (includes T3 daily-life & Oxford Idioms packs!)
+      const folioPhrases = searchCmdpVocab(data, qLow, 10);
+      folioPhrases.forEach((fv, idx) => {
+        const exact = fv.wLow === qLow;
+        pushHit({
+          kind: fv.k || 'phrase',
+          word: fv.w,
+          wordLow: fv.wLow,
+          ipa: '',
+          enDef: '',
+          cnDef: fv.m,
+          tagsCsv: '',
+          pills: [{ label: `本库 ${fv.tier}`, cls: 'is-ielts' }],
+          exchangeStr: '',
+          exchange: { lemma: '', formCode: '', forms: [] },
+          example: fv.tip || '',
+          source: `${(CMDP_MOD_META[fv.mod] && CMDP_MOD_META[fv.mod].short) || fv.mod} · ${fv.part}`,
+          matchedFrom: '',
+          score: exact ? 124 : (86 - idx * 2),
+          fromDict: false
+        });
+      });
+
+      // 4. Component headword fallback if few phrase matches
+      if (outMap.size < 3) {
+        const stopW = new Set(['a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'for', 'with', 'up', 'out', 'off', 'by', 'as', 'is', 'be']);
+        const compTokens = cleanTokens.filter(t => t.length >= 3 && !stopW.has(t)).slice(0, 3);
+        for (let ci = 0; ci < compTokens.length; ci++) {
+          const tk = compTokens[ci];
+          const sh = dictState.letters[tk[0]];
+          if (sh && sh[tk]) {
+            pushHit(dictEntryFromTuple(tk, sh[tk], { score: 44 - ci * 2 }));
+          } else {
+            const cands = getInflectionLemmaCandidates(tk);
+            for (let li = 0; li < cands.length; li++) {
+              const lc = cands[li];
+              const lsh = dictState.letters[lc[0]] || await ensureDictLetter(lc[0]);
+              if (lsh && lsh[lc]) {
+                pushHit(dictEntryFromTuple(lc, lsh[lc], { score: 42 - ci * 2, matchedFrom: tk }));
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      const list = Array.from(outMap.values()).sort((a, b) => (b.score - a.score) || a.wordLow.length - b.wordLow.length).slice(0, limit);
+      return { results: enrichDictResultsWithFolio(list, data), mounted: dictState.mounted, queryType: 'phrase' };
+    }
+
+    // ---- English Single Word (Exact + Exchange 0:lemma + Inflection Fallback + Prefix + Phrases) ----
+    const lemmaCands = getInflectionLemmaCandidates(qLow);
+    const lettersToLoad = new Set();
+    if (firstAlpha) lettersToLoad.add(firstAlpha);
+    lemmaCands.slice(0, 4).forEach(lc => {
+      if (lc && /^[a-z]/.test(lc[0])) lettersToLoad.add(lc[0]);
+    });
+
+    const [phrasesIdx] = await Promise.all([
+      ensureDictPhrases(),
+      ...Array.from(lettersToLoad).map(ch => ensureDictLetter(ch))
+    ]);
+
+    const mainShard = firstAlpha ? dictState.letters[firstAlpha] : null;
+    const exactTup = mainShard ? mainShard[qLow] : null;
+    if (mainShard) {
+      if (exactTup) {
+        const directEntry = dictEntryFromTuple(qLow, exactTup, { score: 120 });
+        const exLemma = directEntry.exchange && directEntry.exchange.lemma
+          ? directEntry.exchange.lemma.trim().toLowerCase()
+          : '';
+        // Follow ECDICT `0:<lemma>` to enrich / promote the true base headword!
+        if (exLemma && exLemma !== qLow && /^[a-z]/.test(exLemma)) {
+          const lemShard = dictState.letters[exLemma[0]] || await ensureDictLetter(exLemma[0]);
+          const lemTup = lemShard && lemShard[exLemma];
+          if (lemTup) {
+            pushHit(dictEntryFromTuple(exLemma, lemTup, { score: 132, matchedFrom: qTrim }));
+            directEntry.score = 112;
+          }
+        }
+        pushHit(directEntry);
+      }
+
+      // Prefix & substring matches inside the loaded letter shard
+      if (qLow.length >= 2) {
+        const keys = Object.keys(mainShard);
+        let prefCount = 0;
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          if (k === qLow || outMap.has(k)) continue;
+          if (k.startsWith(qLow)) {
+            const tup = mainShard[k];
+            const bonus = (Array.isArray(tup) && tup[3] && /ox3000|ielts|c[45]/i.test(String(tup[3]))) ? 6 : 0;
+            pushHit(dictEntryFromTuple(k, tup, { score: 82 + bonus - Math.min(18, k.length - qLow.length) }));
+            prefCount++;
+            if (prefCount >= 18) break;
+          }
+        }
+      }
+    }
+
+    // Inflection / Lemma fallback (e.g. mitigated -> mitigate, children -> child, better -> good, studies -> study)
+    for (let li = 0; li < lemmaCands.length; li++) {
+      const lc = lemmaCands[li];
+      const lShard = dictState.letters[lc[0]];
+      if (lShard && lShard[lc]) {
+        const lEntry = dictEntryFromTuple(lc, lShard[lc], {
+          score: exactTup ? 102 - li : 126 - li * 2,
+          matchedFrom: qTrim
+        });
+        pushHit(lEntry);
+        const deepLem = lEntry.exchange && lEntry.exchange.lemma ? lEntry.exchange.lemma.toLowerCase() : '';
+        if (deepLem && deepLem !== lc && /^[a-z]/.test(deepLem)) {
+          const dShard = dictState.letters[deepLem[0]] || await ensureDictLetter(deepLem[0]);
+          if (dShard && dShard[deepLem]) {
+            pushHit(dictEntryFromTuple(deepLem, dShard[deepLem], { score: 124 - li, matchedFrom: qTrim }));
+          }
+        }
+        break;
+      }
+    }
+
+    // Phrase prefix/word matches in phrases.js
+    if (phrasesIdx && qLow.length >= 2) {
+      let pHits = 0;
+      for (let i = 0; i < phrasesIdx.length; i++) {
+        const p = phrasesIdx[i];
+        let s = 0;
+        if (p.phraseLow === qLow) s = 122;
+        else if (p.phraseLow.startsWith(qLow + ' ')) s = 74;
+        else if (p.tokens.includes(qLow)) s = 62;
+        if (s > 0) {
+          pushHit(dictEntryFromPhraseObj(p, { score: s }));
+          pHits++;
+          if (pHits >= 6) break;
+        }
+      }
+    }
+
+    // Internal Folio vocab fallback / enrichment
+    const folioVocab = searchCmdpVocab(data, qLow, 8);
+    folioVocab.forEach((fv, idx) => {
+      if (!outMap.has(fv.wLow)) {
+        pushHit({
+          kind: fv.k || (fv.w.includes(' ') ? 'phrase' : 'word'),
+          word: fv.w,
+          wordLow: fv.wLow,
+          ipa: '',
+          enDef: '',
+          cnDef: fv.m,
+          tagsCsv: '',
+          pills: [{ label: `本库 ${fv.tier}`, cls: 'is-ielts' }],
+          exchangeStr: '',
+          exchange: { lemma: '', formCode: '', forms: [] },
+          example: fv.tip || '',
+          source: `${(CMDP_MOD_META[fv.mod] && CMDP_MOD_META[fv.mod].short) || fv.mod} · ${fv.part}`,
+          matchedFrom: fv.matchedMorph || '',
+          score: fv.wLow === qLow ? 115 : (72 - idx * 2),
+          fromDict: false
+        });
+      }
+    });
+
+    const list = Array.from(outMap.values()).sort((a, b) => (b.score - a.score) || (a.wordLow.length - b.wordLow.length)).slice(0, limit);
+    return { results: enrichDictResultsWithFolio(list, data), mounted: dictState.mounted, queryType: 'en' };
+  }
+
+  function addDictWordToNotebook(payload) {
+    if (!payload || !payload.word) return { ok: false, reason: 'empty' };
+    const mod = MODULE_ORDER.includes(payload.mod) ? payload.mod : 'reading';
+    const cleanW = typeof sanitizeTerms === 'function' ? sanitizeTerms(String(payload.word).trim()) : String(payload.word).trim();
+    const rawM = String(payload.meaning || '').replace(/\r?\n+/g, '；').trim();
+    const cleanM = (typeof sanitizeTerms === 'function' ? sanitizeTerms(rawM) : rawM) || '（离线词典收录）';
+    const rawTip = String(payload.tip || '').trim();
+    const cleanTip = typeof sanitizeTerms === 'function' ? sanitizeTerms(rawTip) : rawTip;
+    const k = payload.kind === 'phrase' || cleanW.includes(' ') ? 'phrase' : 'word';
+    const low = cleanW.toLowerCase();
+    const today = typeof getTodayIso === 'function' ? getTodayIso() : new Date().toISOString().slice(0, 10);
+
+    if (typeof localState !== 'undefined' && localState) {
+      localState.customWords = (localState.customWords || []).filter(
+        cw => !(cw && cw.mod === mod && String(cw.w || '').trim().toLowerCase() === low)
+      );
+      localState.customWords.push({
+        mod,
+        tier: 'T1',
+        w: cleanW,
+        m: cleanM.slice(0, 220),
+        k,
+        tip: cleanTip.slice(0, 240),
+        src: payload.source || '离线词典收录',
+        createdAt: today
+      });
+      if (Array.isArray(localState.deletedCustomWords)) {
+        localState.deletedCustomWords = localState.deletedCustomWords.filter(d => {
+          if (typeof isDeletedCustomWordEntryMatch === 'function') {
+            return !isDeletedCustomWordEntryMatch(d, mod, low);
+          }
+          if (!d) return false;
+          if (typeof d === 'string') return d.toLowerCase() !== `${mod}::${low}` && d.toLowerCase() !== `${mod}|${low}`;
+          return !(d.mod === mod && String(d.w || '').trim().toLowerCase() === low);
+        });
+      }
+      if (typeof baseData !== 'undefined' && baseData && baseData.meta) {
+        baseData.meta.lastUpdated = today;
+      }
+      if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+      if (typeof markDirty === 'function') markDirty();
+    }
+
+    if (typeof setSrsRating === 'function') {
+      setSrsRating(mod, cleanW, cleanM.slice(0, 220), 1, false);
+    }
+
+    // Invalidate command palette vocab cache so internal Folio banner updates immediately
+    cmdpState.vocabCacheSig = '';
+    cmdpState.vocabCache = [];
+
+    if (typeof renderSidebar === 'function' && typeof getMergedData === 'function') {
+      try { renderSidebar(getMergedData()); } catch (_) {}
+    }
+
+    const prefix = (typeof MODULE_PREFIX !== 'undefined' && MODULE_PREFIX[mod]) ? MODULE_PREFIX[mod] : mod.toUpperCase();
+    return {
+      ok: true,
+      mod,
+      packId: `PK-${prefix}-CUSTOM`,
+      word: cleanW
+    };
+  }
+
+  function formatDictDefLinesHtml(rawText) {
+    const normalized = String(rawText || '')
+      .replace(/\\n/g, '\n')
+      .replace(/\s+;\s+(?=[a-z]{1,6}\.\s)/gi, '\n');
+    const lines = normalized.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    if (!lines.length) return '';
+    return lines.map(line => {
+      const m = line.match(/^([a-z]{1,6}\.)\s*(.*)$/i);
+      if (m) {
+        return `<div class="dict-def-line"><span class="dict-pos-tag">${escapeHtml(m[1])}</span><span>${escapeHtml(m[2])}</span></div>`;
+      }
+      return `<div class="dict-def-line">${escapeHtml(line)}</div>`;
+    }).join('');
+  }
+
+  function renderDictDetailCardHtml(entry, data) {
+    if (!entry) return '';
+    const folioHits = Array.isArray(entry.folioHits) ? entry.folioHits : findFolioMatchesForDictWord(data, entry.word, entry.matchedFrom);
+    const primaryFolio = folioHits[0] || null;
+    let folioBannerHtml = '';
+    if (primaryFolio) {
+      const mm = CMDP_MOD_META[primaryFolio.mod] || { icon: '📦', short: primaryFolio.mod };
+      const srsTxt = primaryFolio.lv > 0 ? `SRS L${primaryFolio.lv}` : '未学';
+      const extraCount = folioHits.length > 1
+        ? ` +${folioHits.slice(1).map(h => (CMDP_MOD_META[h.mod] && CMDP_MOD_META[h.mod].short) || h.mod).join('/')}`
+        : '';
+      folioBannerHtml = `
+        <div class="dict-folio-banner">
+          <span class="dict-folio-banner-text">✅ 已在本库：<strong>${escapeHtml(mm.short)} ${escapeHtml(primaryFolio.tier)} · ${escapeHtml(primaryFolio.part)}</strong>（${escapeHtml(srsTxt)}）${escapeHtml(extraCount)}</span>
+          ${primaryFolio.packId ? `<button type="button" class="btn btn-sm dict-folio-jump-btn" data-dict-jump-mod="${escapeHtml(primaryFolio.mod)}" data-dict-jump-pack="${escapeHtml(primaryFolio.packId)}" data-dict-jump-word="${escapeHtml(primaryFolio.w)}">跳转词包 →</button>` : ''}
+        </div>
+      `;
+    }
+
+    const pillsHtml = (entry.pills || []).map(p => `<span class="dict-badge ${escapeHtml(p.cls || '')}">${escapeHtml(p.label)}</span>`).join('');
+    const lemmaHintHtml = entry.matchedFrom && entry.matchedFrom.toLowerCase() !== entry.wordLow
+      ? `<span class="dict-lemma-chip">↳ 原形解析：${escapeHtml(entry.matchedFrom)} → ${escapeHtml(entry.word)}</span>`
+      : '';
+
+    const cnHtml = entry.cnDef ? formatDictDefLinesHtml(entry.cnDef) : '<div class="dict-def-line is-muted">（暂无中文释义）</div>';
+    const enHtml = entry.enDef ? formatDictDefLinesHtml(entry.enDef) : '';
+
+    // Inflections from exchangeStr + morphology derivatives
+    const exForms = (entry.exchange && Array.isArray(entry.exchange.forms)) ? entry.exchange.forms : [];
+    const exPillsHtml = exForms.map(f =>
+      `<span class="wf-inflect-pill"><span class="wf-inflect-tag">${escapeHtml(f.tag)}</span><span class="wf-inflect-form">${escapeHtml(f.form)}</span></span>`
+    ).join('');
+    let morphDerivHtml = '';
+    if (typeof renderWordMorphologyStrip === 'function' && entry.kind !== 'phrase' && !entry.word.includes(' ')) {
+      try {
+        morphDerivHtml = renderWordMorphologyStrip(entry.word, entry.cnDef || '', 'word', { compact: true, maxDerivs: 6 });
+      } catch (e) {}
+    }
+
+    const exampleHtml = entry.example
+      ? `<div class="dict-section"><div class="dict-sec-label">例句</div><div class="dict-example-box">${escapeHtml(entry.example)}${entry.source ? `<span class="dict-source-tag">来源：${escapeHtml(entry.source)}</span>` : ''}</div></div>`
+      : (entry.source ? `<div class="dict-source-row">来源：${escapeHtml(entry.source)}</div>` : '');
+
+    // Smart target module for "+ 收入生词本"
+    const activeMod = MODULE_ORDER.includes(cmdpState.dictSelectedMod)
+      ? cmdpState.dictSelectedMod
+      : inferSmartDictTargetMod(entry);
+    const alreadyInSelectedMod = folioHits.some(h => h.mod === activeMod && h.lv >= 1);
+    const modBtns = [
+      { id: 'listening', label: '🎧 听' },
+      { id: 'reading', label: '📖 读' },
+      { id: 'writing', label: '✍️ 写' },
+      { id: 'speaking', label: '🗣️ 口' }
+    ].map(m =>
+      `<button type="button" class="dict-mod-pill ${activeMod === m.id ? 'active' : ''}" data-dict-pick-mod="${m.id}">${m.label}</button>`
+    ).join('');
+
+    const saveBtnLabel = alreadyInSelectedMod ? '✓ 已收入生词本' : '+ 收入生词本';
+    const saveBtnCls = alreadyInSelectedMod ? 'btn btn-sm dict-add-srs-btn is-saved' : 'btn btn-primary btn-sm dict-add-srs-btn';
+
+    return `
+      <div class="dict-detail-card" data-dict-word="${escapeHtml(entry.word)}">
+        ${folioBannerHtml}
+        <div class="dict-card-head">
+          <div class="dict-head-left">
+            <span class="dict-headword">${escapeHtml(entry.word)}</span>
+            ${entry.ipa ? `<span class="dict-ipa">${escapeHtml(entry.ipa)}</span>` : ''}
+            <button type="button" class="btn btn-sm dict-speak-btn" data-speak="${escapeHtml(entry.word)}" title="离线朗读发音">🔊 发音</button>
+          </div>
+          ${lemmaHintHtml}
+          ${pillsHtml ? `<div class="dict-pills-row">${pillsHtml}</div>` : ''}
+        </div>
+        <div class="dict-card-body">
+          <div class="dict-section">
+            <div class="dict-sec-label">中文释义</div>
+            <div class="dict-def-block dict-def-cn">${cnHtml}</div>
+          </div>
+          ${enHtml ? `<div class="dict-section"><div class="dict-sec-label">英英释义</div><div class="dict-def-block dict-def-en">${enHtml}</div></div>` : ''}
+          ${exampleHtml}
+          ${exPillsHtml ? `<div class="dict-section"><div class="dict-sec-label">词形变形</div><div class="wf-pills">${exPillsHtml}</div></div>` : ''}
+          ${morphDerivHtml ? `<div class="dict-section dict-morph-wrap">${morphDerivHtml}</div>` : ''}
+        </div>
+        <div class="dict-card-foot">
+          <div class="dict-mod-group" role="group" aria-label="选择收录模块">${modBtns}</div>
+          <button type="button" class="${saveBtnCls}" id="btn-dict-add-srs" data-dict-add-srs="1">${saveBtnLabel}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDictCandidateRowHtml(entry, idx, isActive) {
+    const firstCn = String(entry.cnDef || entry.enDef || '').replace(/\r?\n+/g, ' · ').slice(0, 64);
+    const inFolio = Array.isArray(entry.folioHits) && entry.folioHits.length > 0;
+    const pillsMini = (entry.pills || []).slice(0, 2).map(p => `<span class="dict-badge is-mini ${escapeHtml(p.cls || '')}">${escapeHtml(p.label)}</span>`).join('');
+    return `
+      <div class="cmdp-item dict-cand-item ${isActive ? 'is-active' : ''}" data-cmdp-idx="${idx}" data-dict-cand-idx="${idx}" role="option" aria-selected="${isActive ? 'true' : 'false'}">
+        <div class="cmdp-item-main">
+          <div class="cmdp-item-title">
+            <strong class="cmdp-word-text">${escapeHtml(entry.word)}</strong>
+            ${entry.ipa ? `<span class="dict-ipa-mini">${escapeHtml(entry.ipa)}</span>` : ''}
+            ${pillsMini}
+            ${inFolio ? '<span class="dict-folio-mini-tag">✅ 本库</span>' : ''}
+          </div>
+          ${firstCn ? `<div class="cmdp-item-meta">${escapeHtml(firstCn)}</div>` : ''}
+        </div>
+        <div class="cmdp-item-actions">
+          <button type="button" class="btn btn-sm" data-speak="${escapeHtml(entry.word)}" title="朗读">🔊</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function pushDictHistory(q) {
+    const clean = String(q || '').trim();
+    if (!clean || clean.length > 42) return;
+    cmdpState.dictHistory = [clean, ...cmdpState.dictHistory.filter(x => x.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
+  }
 
   function buildCmdpVocabCacheSignature(data) {
     const packsRev = typeof _packsRev !== 'undefined' ? _packsRev : 0;
@@ -262,6 +1355,15 @@
     const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
 
     return [
+      {
+        id: 'cmd-dict-lookup',
+        icon: '📖',
+        title: '打开离线双语大词典（Alt+D）',
+        meta: '英汉/汉英双向检索 · 词形还原 · 牛津习语/生活词块 · 一键收入生词本',
+        keywords: 'dict dictionary lookup 词典 查词 离线 英汉 汉英 习语 alt+d',
+        featured: true,
+        run: () => openDictLookup('')
+      },
       {
         id: 'cmd-focus',
         icon: '🎯',
@@ -798,15 +1900,133 @@
     `;
   }
 
+  function renderDictScopeEmptyHtml() {
+    const m = dictState.manifest;
+    const unmountedBanner = (!dictState.mounted && dictState.manifestFailed)
+      ? `<div class="dict-fallback-tip">ℹ️ 本地分片大词典未挂载，当前仅检索本库词条</div>`
+      : '';
+    const statusLine = m
+      ? `<div class="dict-status-line">📚 已挂载本地离线大词典 · <strong>${Number(m.totalEntries || 0).toLocaleString()}</strong> 词条${m.totalPhrases ? ` + <strong>${Number(m.totalPhrases).toLocaleString()}</strong> 习语短语` : ''}</div>`
+      : (dictState.mounted
+        ? `<div class="dict-status-line">📚 离线词典分片已就绪 · 支持英汉 / 汉英 / 词形还原 / 习语短语</div>`
+        : '');
+    const samples = ['mitigated', '缓解', 'cut corners', 'brush up on', 'alleviate'];
+    const sampleChips = samples.map(s =>
+      `<button type="button" class="dict-quick-chip" data-dict-quick-q="${escapeHtml(s)}">${escapeHtml(s)}</button>`
+    ).join('');
+    const histChips = cmdpState.dictHistory.length
+      ? `<div class="dict-quick-row"><span class="dict-quick-label">最近查词：</span>${cmdpState.dictHistory.map(h =>
+        `<button type="button" class="dict-quick-chip" data-dict-quick-q="${escapeHtml(h)}">${escapeHtml(h)}</button>`
+      ).join('')}</div>`
+      : '';
+    return `
+      <div class="dict-empty-wrap">
+        ${unmountedBanner}
+        ${statusLine}
+        <div class="dict-empty-title">输入英文单词、变形词（如 <code>mitigated</code> / <code>children</code>）、习语短语或中文释义</div>
+        <div class="dict-quick-row"><span class="dict-quick-label">试试查询：</span>${sampleChips}</div>
+        ${histChips}
+      </div>
+    `;
+  }
+
+  function paintDictScopeView(resultsEl, statEl, q, dtMs, opts) {
+    const data = getMergedData();
+    const list = cmdpState.dictResults || [];
+    const unmountedTip = (!dictState.mounted && dictState.manifestFailed)
+      ? `<div class="dict-fallback-tip">ℹ️ 本地分片大词典未挂载，当前仅检索本库词条</div>`
+      : '';
+
+    if (!list.length) {
+      cmdpState.items = [];
+      cmdpState.activeIdx = -1;
+      resultsEl.innerHTML = `${unmountedTip}<div class="cmdp-empty">未找到与「<strong>${escapeHtml(q)}</strong>」匹配的离线词典或本库词条，请检查拼写或换个关键词试试。</div>`;
+      resultsEl.scrollTop = 0;
+      if (statEl) statEl.textContent = `未找到匹配 · ${dtMs}ms`;
+      return;
+    }
+
+    const activeIdx = Math.max(0, Math.min(list.length - 1, cmdpState.dictActiveIdx || 0));
+    cmdpState.dictActiveIdx = activeIdx;
+    const activeEntry = list[activeIdx];
+    const detailHtml = renderDictDetailCardHtml(activeEntry, data);
+
+    const flatItems = [];
+    let candHtml = '';
+    if (list.length > 1) {
+      const rows = list.map((it, idx) => {
+        flatItems.push({ type: 'dict', payload: it });
+        return renderDictCandidateRowHtml(it, idx, idx === activeIdx);
+      }).join('');
+      candHtml = `<div class="cmdp-group-title">📖 相关候选词条（${list.length}）</div>${rows}`;
+    } else {
+      flatItems.push({ type: 'dict', payload: activeEntry });
+    }
+
+    cmdpState.items = flatItems;
+    cmdpState.activeIdx = activeIdx;
+    resultsEl.innerHTML = `${unmountedTip}${detailHtml}${candHtml}`;
+    if (!(opts && opts.preserveScroll)) {
+      resultsEl.scrollTop = 0;
+    }
+    if (statEl) {
+      statEl.textContent = `📖 词典命中 ${list.length} 条 · ${dtMs}ms · Alt+D 随时查词`;
+    }
+  }
+
   function renderCommandPaletteResults() {
     const resultsEl = document.getElementById('cmdp-results');
     const statEl = document.getElementById('cmdp-stat');
+    const boxEl = document.querySelector('#cmdp-modal .cmdp-box');
     if (!resultsEl) return;
 
     const t0 = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
     const data = getMergedData();
     const q = (cmdpState.query || '').trim();
     const scope = cmdpState.scope || 'all';
+    if (boxEl && boxEl.classList) {
+      boxEl.classList.toggle('is-dict-mode', scope === 'dict');
+    }
+
+    // ---- Scope: 📖 词典 (Async lazy-shard bidirectional lookup) ----
+    if (scope === 'dict') {
+      const seq = ++cmdpState.dictSearchSeq;
+      if (!q) {
+        cmdpState.dictResults = [];
+        cmdpState.dictActiveIdx = 0;
+        cmdpState.items = [];
+        cmdpState.activeIdx = -1;
+        resultsEl.innerHTML = renderDictScopeEmptyHtml();
+        if (statEl) statEl.textContent = 'Alt+D 随时呼出离线大词典 · 不中断当前训练';
+        ensureDictManifest().then(() => {
+          if (cmdpState.open && cmdpState.scope === 'dict' && !(cmdpState.query || '').trim() && seq === cmdpState.dictSearchSeq) {
+            resultsEl.innerHTML = renderDictScopeEmptyHtml();
+          }
+        });
+        return;
+      }
+
+      cmdpState.dictLoading = true;
+      resultsEl.innerHTML = `<div class="dict-loading-row">正在检索离线词典「${escapeHtml(q)}」…</div>`;
+      if (statEl) statEl.textContent = '检索中…';
+
+      searchOfflineDict(q, data, { limit: 14 }).then(res => {
+        if (!cmdpState.open || cmdpState.scope !== 'dict' || seq !== cmdpState.dictSearchSeq) return;
+        cmdpState.dictLoading = false;
+        cmdpState.dictResults = res.results || [];
+        cmdpState.dictActiveIdx = 0;
+        cmdpState.dictSelectedMod = '';
+        if (cmdpState.dictResults.length) pushDictHistory(q);
+        const dt = Math.max(0, Math.round((typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()) - t0));
+        paintDictScopeView(resultsEl, statEl, q, dt);
+      }).catch(() => {
+        if (!cmdpState.open || cmdpState.scope !== 'dict' || seq !== cmdpState.dictSearchSeq) return;
+        cmdpState.dictLoading = false;
+        resultsEl.innerHTML = `<div class="cmdp-empty">离线词典检索遇到异常，请重试。</div>`;
+      });
+      return;
+    }
+
     const flatItems = [];
     const htmlChunks = [];
 
@@ -891,7 +2111,7 @@
         }
       }
 
-      if (!flatItems.length) {
+      if (!flatItems.length && scope !== 'all') {
         htmlChunks.push(`<div class="cmdp-empty">未找到与「<strong>${escapeHtml(q)}</strong>」匹配的词条、笔记或命令，换个关键词或切换上方作用域试试。</div>`);
       }
     }
@@ -904,7 +2124,32 @@
     if (statEl) {
       statEl.textContent = q
         ? `共 ${flatItems.length} 条结果 · ${dt}ms`
-        : 'Ctrl+K 随时呼出 · 不中断当前训练';
+        : 'Ctrl+K 随时呼出 · Alt+D 离线词典';
+    }
+
+    // In `all` scope with non-empty query, asynchronously append top offline dictionary hits!
+    if (scope === 'all' && q) {
+      const seq = ++cmdpState.dictSearchSeq;
+      searchOfflineDict(q, data, { limit: 4 }).then(res => {
+        if (!cmdpState.open || cmdpState.scope !== 'all' || seq !== cmdpState.dictSearchSeq) return;
+        const dictHits = (res.results || []).filter(r => r.fromDict || !flatItems.some(fi => fi.type === 'vocab' && fi.payload && fi.payload.wLow === r.wordLow)).slice(0, 4);
+        if (!dictHits.length) {
+          if (!cmdpState.items.length) {
+            resultsEl.innerHTML = `<div class="cmdp-empty">未找到与「<strong>${escapeHtml(q)}</strong>」匹配的词条、笔记或命令，换个关键词或切换「📖 词典」试试。</div>`;
+          }
+          return;
+        }
+        const hadEmpty = cmdpState.items.length === 0;
+        const rows = dictHits.map(d => {
+          const idx = cmdpState.items.length;
+          cmdpState.items.push({ type: 'dict-preview', payload: d });
+          return renderDictCandidateRowHtml(d, idx, hadEmpty && idx === 0);
+        }).join('');
+        const block = `<div class="cmdp-group-title">📖 离线词典速查（点击展开详情）</div>${rows}`;
+        resultsEl.insertAdjacentHTML('beforeend', block);
+        if (hadEmpty) cmdpState.activeIdx = 0;
+        if (statEl) statEl.textContent = `共 ${cmdpState.items.length} 条结果 · 含离线词典`;
+      }).catch(() => {});
     }
   }
 
@@ -914,6 +2159,15 @@
     const len = cmdpState.items.length;
     const clamped = ((nextIdx % len) + len) % len;
     cmdpState.activeIdx = clamped;
+
+    if (cmdpState.scope === 'dict' && cmdpState.dictResults.length > 1) {
+      cmdpState.dictActiveIdx = clamped;
+      cmdpState.dictSelectedMod = '';
+      paintDictScopeView(resultsEl, document.getElementById('cmdp-stat'), (cmdpState.query || '').trim(), 0);
+      const actNode = resultsEl.querySelector(`.cmdp-item[data-cmdp-idx="${clamped}"]`);
+      if (actNode && typeof actNode.scrollIntoView === 'function') actNode.scrollIntoView({ block: 'nearest' });
+      return;
+    }
 
     const nodes = resultsEl.querySelectorAll('.cmdp-item');
     for (let i = 0; i < nodes.length; i++) {
@@ -929,6 +2183,24 @@
   function executeCmdpItem(idx, actionOverride) {
     const entry = cmdpState.items[idx];
     if (!entry) return;
+
+    if (entry.type === 'dict-preview') {
+      const w = entry.payload && entry.payload.word ? entry.payload.word : cmdpState.query;
+      openDictLookup(w);
+      return;
+    }
+
+    if (entry.type === 'dict') {
+      if (idx !== cmdpState.dictActiveIdx) {
+        cmdpState.dictActiveIdx = idx;
+        cmdpState.dictSelectedMod = '';
+        paintDictScopeView(document.getElementById('cmdp-results'), document.getElementById('cmdp-stat'), (cmdpState.query || '').trim(), 0);
+      } else if (entry.payload && entry.payload.word) {
+        if (typeof speakWord === 'function') speakWord(entry.payload.word, { rate: 1.0 });
+        else if (typeof speakEnglish === 'function') speakEnglish(entry.payload.word, 1.0);
+      }
+      return;
+    }
 
     if (entry.type === 'command') {
       closeCommandPalette(false);
@@ -971,18 +2243,65 @@
     }
   }
 
-  function syncCmdpScopeTabs() {
+  function ensureDictPaletteUi() {
+    if (typeof document === 'undefined') return;
     const tabsEl = document.getElementById('cmdp-tabs');
-    if (!tabsEl) return;
-    tabsEl.querySelectorAll('.cmdp-tab').forEach(btn => {
-      const isAct = btn.dataset.cmdpScope === cmdpState.scope;
-      btn.classList.toggle('active', isAct);
-      btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
-    });
+    if (tabsEl && typeof tabsEl.querySelector === 'function' && !tabsEl.querySelector('[data-cmdp-scope="dict"]')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cmdp-tab';
+      btn.dataset.cmdpScope = 'dict';
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', 'false');
+      btn.textContent = '📖 词典';
+      if (typeof tabsEl.appendChild === 'function') tabsEl.appendChild(btn);
+    }
+    const headEl = document.querySelector('#cmdp-modal .cmdp-head');
+    if (headEl && typeof headEl.querySelector === 'function' && !headEl.querySelector('#btn-cmdp-dict-trigger')) {
+      const dictBtn = document.createElement('button');
+      dictBtn.type = 'button';
+      dictBtn.id = 'btn-cmdp-dict-trigger';
+      dictBtn.className = 'btn btn-sm cmdp-dict-trigger-btn';
+      dictBtn.title = '切换至离线双语大词典（Alt+D）';
+      dictBtn.textContent = '📖 词典 (Alt+D)';
+      const closeBtn = document.getElementById('btn-close-cmdp');
+      if (closeBtn && closeBtn.parentNode === headEl && typeof headEl.insertBefore === 'function') {
+        headEl.insertBefore(dictBtn, closeBtn);
+      } else if (typeof headEl.appendChild === 'function') {
+        headEl.appendChild(dictBtn);
+      }
+    }
+    const footEl = document.querySelector('#cmdp-modal .cmdp-foot > span:first-child');
+    if (footEl && footEl.innerHTML && !footEl.innerHTML.includes('Alt+D')) {
+      footEl.innerHTML = '<kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Alt+D</kbd> 词典 · <kbd>Esc</kbd> 关闭';
+    }
   }
 
-  function openCommandPalette(initialQuery) {
-    if (typeof examState !== 'undefined' && examState && examState.active) return;
+  function syncCmdpScopeTabs() {
+    ensureDictPaletteUi();
+    const tabsEl = document.getElementById('cmdp-tabs');
+    if (tabsEl) {
+      tabsEl.querySelectorAll('.cmdp-tab').forEach(btn => {
+        const isAct = btn.dataset.cmdpScope === cmdpState.scope;
+        btn.classList.toggle('active', isAct);
+        btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+      });
+    }
+    const inputEl = document.getElementById('cmdp-input');
+    if (inputEl) {
+      inputEl.placeholder = cmdpState.scope === 'dict'
+        ? '查英文单词 / 词形变形 / 牛津习语短语 / 中文反查（Alt+D）...'
+        : '查全站词库 / 派生词 / 笔记 / 技巧，或输入快捷命令...';
+    }
+    const headDictBtn = document.getElementById('btn-cmdp-dict-trigger');
+    if (headDictBtn && headDictBtn.classList) {
+      headDictBtn.classList.toggle('active', cmdpState.scope === 'dict');
+    }
+  }
+
+  function openCommandPalette(initialQuery, opts) {
+    if (isStrictExamActive()) return;
+    ensureDictPaletteUi();
     const modalEl = document.getElementById('cmdp-modal');
     const inputEl = document.getElementById('cmdp-input');
     if (!modalEl) return;
@@ -991,8 +2310,10 @@
       cmdpState.prevFocusEl = document.activeElement || null;
     }
     cmdpState.open = true;
-    cmdpState.scope = 'all';
-    cmdpState.query = typeof initialQuery === 'string' ? initialQuery : '';
+    const reqScope = opts && opts.scope;
+    cmdpState.scope = ['all', 'vocab', 'notes', 'commands', 'dict'].includes(reqScope) ? reqScope : 'all';
+    cmdpState.query = typeof initialQuery === 'string' ? initialQuery.trim() : '';
+    cmdpState.dictSelectedMod = '';
 
     if (inputEl) inputEl.value = cmdpState.query;
     syncCmdpScopeTabs();
@@ -1014,6 +2335,31 @@
     }, 32);
   }
 
+  function openDictLookup(initialQuery) {
+    if (isStrictExamActive()) return false;
+    openCommandPalette(typeof initialQuery === 'string' ? initialQuery : '', { scope: 'dict' });
+    return true;
+  }
+
+  if (typeof window !== 'undefined') {
+    window.openDictLookup = openDictLookup;
+    window.isStrictExamActive = isStrictExamActive;
+    window.__IELTS_DICT_API__ = {
+      dictState,
+      ensureDictManifest,
+      ensureDictLetter,
+      ensureDictCn,
+      ensureDictPhrases,
+      searchOfflineDict,
+      parseDictExchange,
+      parseDictTags,
+      getInflectionLemmaCandidates,
+      addDictWordToNotebook,
+      openDictLookup,
+      isStrictExamActive
+    };
+  }
+
   let cmdpInputDebounceTimer = null;
   function clearCmdpInputDebounce() {
     if (cmdpInputDebounceTimer) {
@@ -1024,6 +2370,7 @@
 
   function closeCommandPalette(restoreFocus) {
     clearCmdpInputDebounce();
+    cmdpState.dictSearchSeq++;
     const modalEl = document.getElementById('cmdp-modal');
     if (!modalEl) return;
     const wasOpen = cmdpState.open || modalEl.classList.contains('open');
@@ -1035,6 +2382,8 @@
     if (inputEl) inputEl.value = '';
     cmdpState.items = [];
     cmdpState.activeIdx = -1;
+    cmdpState.dictResults = [];
+    cmdpState.dictActiveIdx = 0;
 
     const prev = cmdpState.prevFocusEl;
     cmdpState.prevFocusEl = null;
@@ -1051,14 +2400,22 @@
 
   (function bindCommandPaletteOnce() {
     if (typeof document === 'undefined') return;
+    ensureDictPaletteUi();
     const modalEl = document.getElementById('cmdp-modal');
     const inputEl = document.getElementById('cmdp-input');
     const tabsEl = document.getElementById('cmdp-tabs');
     const resultsEl = document.getElementById('cmdp-results');
     const closeBtn = document.getElementById('btn-close-cmdp');
 
-    // Global click delegation for #btn-open-cmdp and any [data-open-cmdp] trigger
+    // Global click delegation for #btn-open-cmdp, [data-open-cmdp], and [data-open-dict]
     document.addEventListener('click', e => {
+      const dictTrigger = e.target && e.target.closest ? e.target.closest('[data-open-dict]') : null;
+      if (dictTrigger) {
+        e.preventDefault();
+        if (typeof closeMobileMenu === 'function') closeMobileMenu();
+        openDictLookup(dictTrigger.dataset.dictQuery || '');
+        return;
+      }
       const trigger = e.target && e.target.closest ? e.target.closest('#btn-open-cmdp, [data-open-cmdp]') : null;
       if (!trigger) return;
       e.preventDefault();
@@ -1071,6 +2428,17 @@
 
     modalEl.addEventListener('click', e => {
       if (e.target === modalEl) closeCommandPalette(true);
+      const headDictBtn = e.target && e.target.closest ? e.target.closest('#btn-cmdp-dict-trigger') : null;
+      if (headDictBtn) {
+        e.preventDefault();
+        clearCmdpInputDebounce();
+        cmdpState.scope = 'dict';
+        syncCmdpScopeTabs();
+        renderCommandPaletteResults();
+        if (inputEl) {
+          try { inputEl.focus({ preventScroll: true }); } catch (_) {}
+        }
+      }
     });
     if (closeBtn) {
       closeBtn.addEventListener('click', () => closeCommandPalette(true));
@@ -1081,7 +2449,7 @@
         const tab = e.target && e.target.closest ? e.target.closest('.cmdp-tab') : null;
         if (!tab) return;
         const nextScope = tab.dataset.cmdpScope || 'all';
-        if (['all', 'vocab', 'notes', 'commands'].includes(nextScope)) {
+        if (['all', 'vocab', 'notes', 'commands', 'dict'].includes(nextScope)) {
           clearCmdpInputDebounce();
           cmdpState.scope = nextScope;
           syncCmdpScopeTabs();
@@ -1119,6 +2487,7 @@
           clearCmdpInputDebounce();
           if (inputEl) cmdpState.query = inputEl.value;
           renderCommandPaletteResults();
+          return;
         }
         if (cmdpState.activeIdx >= 0) executeCmdpItem(cmdpState.activeIdx);
       } else if (e.key === 'Escape') {
@@ -1141,11 +2510,72 @@
           }
           return;
         }
-        // 2. Morphology "+N" expand toggle: keep palette open
+        // 2. Quick sample / history chip inside dict empty state
+        const quickChip = e.target && e.target.closest ? e.target.closest('[data-dict-quick-q]') : null;
+        if (quickChip) {
+          e.stopPropagation();
+          const qVal = quickChip.dataset.dictQuickQ || '';
+          cmdpState.query = qVal;
+          if (inputEl) inputEl.value = qVal;
+          renderCommandPaletteResults();
+          return;
+        }
+        // 3. Internal Folio jump button inside dict detail card
+        const jumpBtn = e.target && e.target.closest ? e.target.closest('[data-dict-jump-mod]') : null;
+        if (jumpBtn) {
+          e.stopPropagation();
+          const jMod = jumpBtn.dataset.dictJumpMod;
+          const jPack = jumpBtn.dataset.dictJumpPack;
+          const jWord = jumpBtn.dataset.dictJumpWord;
+          closeCommandPalette(false);
+          jumpToPackAndWord(jMod, jPack, jWord);
+          return;
+        }
+        // 4. Module picker pill inside dict detail card
+        const modPill = e.target && e.target.closest ? e.target.closest('[data-dict-pick-mod]') : null;
+        if (modPill) {
+          e.stopPropagation();
+          const m = modPill.dataset.dictPickMod;
+          if (MODULE_ORDER.includes(m)) {
+            cmdpState.dictSelectedMod = m;
+            paintDictScopeView(resultsEl, document.getElementById('cmdp-stat'), (cmdpState.query || '').trim(), 0);
+          }
+          return;
+        }
+        // 5. One-click "+ 收入生词本" (Add to custom pack + SRS L1)
+        const addBtn = e.target && e.target.closest ? e.target.closest('[data-dict-add-srs]') : null;
+        if (addBtn) {
+          e.stopPropagation();
+          const curEntry = cmdpState.dictResults[cmdpState.dictActiveIdx || 0];
+          if (!curEntry) return;
+          const targetMod = MODULE_ORDER.includes(cmdpState.dictSelectedMod)
+            ? cmdpState.dictSelectedMod
+            : inferSmartDictTargetMod(curEntry);
+          const res = addDictWordToNotebook({
+            mod: targetMod,
+            word: curEntry.word,
+            meaning: curEntry.cnDef || curEntry.enDef,
+            kind: curEntry.kind,
+            tip: curEntry.example || curEntry.enDef || '',
+            source: curEntry.source || '离线词典收录'
+          });
+          if (res.ok) {
+            const refreshedData = getMergedData();
+            cmdpState.dictResults = enrichDictResultsWithFolio(cmdpState.dictResults, refreshedData);
+            cmdpState.dictSelectedMod = targetMod;
+            paintDictScopeView(resultsEl, document.getElementById('cmdp-stat'), (cmdpState.query || '').trim(), 0);
+            if (typeof showToast === 'function') {
+              const mm = CMDP_MOD_META[targetMod] || { short: targetMod };
+              showToast(`已将「${curEntry.word}」收入 ${mm.short} 生词本并加入 SRS 复习队列！`);
+            }
+          }
+          return;
+        }
+        // 6. Morphology "+N" expand toggle: keep palette open
         if (e.target && e.target.closest && e.target.closest('[data-wf-more]')) {
           return;
         }
-        // 3. Explicit action button inside row
+        // 7. Explicit action button inside row
         const actBtn = e.target && e.target.closest ? e.target.closest('[data-cmdp-act]') : null;
         if (actBtn) {
           e.stopPropagation();
@@ -1153,7 +2583,7 @@
           if (!isNaN(idx)) executeCmdpItem(idx, actBtn.dataset.cmdpAct);
           return;
         }
-        // 4. Clicking anywhere else on a result row executes default action
+        // 8. Clicking anywhere else on a result row executes default action
         const row = e.target && e.target.closest ? e.target.closest('.cmdp-item') : null;
         if (row) {
           const idx = Number(row.dataset.cmdpIdx);
@@ -1162,6 +2592,7 @@
       });
 
       resultsEl.addEventListener('mousemove', e => {
+        if (cmdpState.scope === 'dict') return;
         const row = e.target && e.target.closest ? e.target.closest('.cmdp-item') : null;
         if (!row) return;
         const idx = Number(row.dataset.cmdpIdx);

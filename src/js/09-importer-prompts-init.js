@@ -3275,8 +3275,200 @@
   })();
 
   // =========================================================================
-  // 9H. Global Keyboard Shortcuts (Esc, Ctrl+K, /, Alt+N, Alt+0~4, Trainer Hotkeys) & Boot Init
+  // 9H. Global Keyboard Shortcuts (Esc, Ctrl+K, Alt+D, /, Alt+N, Alt+0~4, Trainer Hotkeys)
+  //     + Non-Intrusive Text-Selection Floating Lookup Pill (#dict-sel-pill)
   // =========================================================================
+  let dictSelPendingText = '';
+  let dictSelShowTimer = null;
+
+  function isDictLookupBlockedByExam() {
+    if (typeof isStrictExamActive === 'function') return isStrictExamActive();
+    if (typeof examState !== 'undefined' && examState && examState.active) return true;
+    return false;
+  }
+
+  function sanitizeSelectionTextForDict(raw) {
+    const cleaned = String(raw || '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[\s"'“”‘’()[\]{},.;:!?<>《》【】、，。！？；：—–-]+|[\s"'“”‘’()[\]{},.;:!?<>《》【】、，。！？；：—–-]+$/g, '')
+      .trim();
+    if (!cleaned || cleaned.length > 42) return '';
+    const hasCjk = /[\u4e00-\u9fa5]/.test(cleaned);
+    if (hasCjk) {
+      const cjkChars = cleaned.match(/[\u4e00-\u9fa5]/g) || [];
+      if (cjkChars.length >= 1 && cjkChars.length <= 6 && cleaned.length <= 12) {
+        return cleaned;
+      }
+      return '';
+    }
+    if (!/[A-Za-z]/.test(cleaned)) return '';
+    if (!/^[A-Za-z0-9\s'’./-]+$/.test(cleaned)) return '';
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    if (words.length >= 1 && words.length <= 4) {
+      return cleaned;
+    }
+    return '';
+  }
+
+  function isNodeInsideDisallowedDictLookupZone(node) {
+    let el = node && node.nodeType === 1 ? node : (node && node.parentElement ? node.parentElement : null);
+    if (!el) return false;
+    const tag = (el.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return true;
+    if (typeof el.closest === 'function') {
+      if (el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], .modal-backdrop, #cmdp-modal, #dict-sel-pill, #hl-popover, #cd-hl-menu')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function getSelectedTextForDictLookup() {
+    if (isDictLookupBlockedByExam()) return '';
+    if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return '';
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
+    if (isNodeInsideDisallowedDictLookupZone(sel.anchorNode) || isNodeInsideDisallowedDictLookupZone(sel.focusNode)) {
+      return '';
+    }
+    return sanitizeSelectionTextForDict(sel.toString());
+  }
+
+  function ensureDictSelectionPill() {
+    if (typeof document === 'undefined' || !document.body) return null;
+    let pill = document.getElementById('dict-sel-pill');
+    if (pill) return pill;
+    pill = document.createElement('button');
+    pill.type = 'button';
+    pill.id = 'dict-sel-pill';
+    pill.className = 'dict-sel-pill';
+    pill.style.display = 'none';
+    pill.setAttribute('aria-label', '离线词典查词');
+    pill.textContent = '🔍 查词';
+    pill.addEventListener('mousedown', e => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+    pill.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const q = dictSelPendingText || getSelectedTextForDictLookup();
+      hideDictSelectionPill();
+      if (q && !isDictLookupBlockedByExam() && typeof openDictLookup === 'function') {
+        openDictLookup(q);
+      }
+    });
+    if (typeof document.body.appendChild === 'function') {
+      document.body.appendChild(pill);
+    }
+    return pill;
+  }
+
+  function hideDictSelectionPill() {
+    if (dictSelShowTimer) {
+      clearTimeout(dictSelShowTimer);
+      dictSelShowTimer = null;
+    }
+    dictSelPendingText = '';
+    if (typeof document === 'undefined') return;
+    const pill = document.getElementById('dict-sel-pill');
+    if (pill && pill.style) pill.style.display = 'none';
+  }
+
+  function positionDictSelectionPill(evTarget) {
+    if (isDictLookupBlockedByExam()) {
+      hideDictSelectionPill();
+      return false;
+    }
+    if (typeof isAnyModalOpen === 'function' && isAnyModalOpen()) {
+      hideDictSelectionPill();
+      return false;
+    }
+    if (evTarget && isNodeInsideDisallowedDictLookupZone(evTarget)) {
+      hideDictSelectionPill();
+      return false;
+    }
+    const text = getSelectedTextForDictLookup();
+    if (!text) {
+      hideDictSelectionPill();
+      return false;
+    }
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) {
+      hideDictSelectionPill();
+      return false;
+    }
+    const range = sel.getRangeAt(0);
+    const rect = range && typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      hideDictSelectionPill();
+      return false;
+    }
+    const pill = ensureDictSelectionPill();
+    if (!pill || !pill.style) return false;
+    dictSelPendingText = text;
+    pill.dataset.dictText = text;
+    pill.style.display = 'inline-flex';
+    const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1280;
+    const pillW = pill.offsetWidth || 78;
+    const pillH = pill.offsetHeight || 30;
+    let top = rect.top - pillH - 8;
+    if (top < 8) top = rect.bottom + 8;
+    const centerLeft = rect.left + rect.width / 2 - pillW / 2;
+    const clampedLeft = Math.max(8, Math.min(vw - pillW - 8, centerLeft));
+    pill.style.top = `${Math.round(top)}px`;
+    pill.style.left = `${Math.round(clampedLeft)}px`;
+    return true;
+  }
+
+  if (typeof window !== 'undefined') {
+    window.__IELTS_DICT_SEL_UI__ = {
+      sanitizeSelectionTextForDict,
+      getSelectedTextForDictLookup,
+      positionDictSelectionPill,
+      hideDictSelectionPill,
+      isDictLookupBlockedByExam
+    };
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('mouseup', e => {
+      if (e && e.target && e.target.closest && e.target.closest('#dict-sel-pill')) return;
+      if (isDictLookupBlockedByExam()) {
+        hideDictSelectionPill();
+        return;
+      }
+      if (dictSelShowTimer) clearTimeout(dictSelShowTimer);
+      const target = e ? e.target : null;
+      dictSelShowTimer = setTimeout(() => {
+        dictSelShowTimer = null;
+        positionDictSelectionPill(target);
+      }, 12);
+    });
+
+    document.addEventListener('mousedown', e => {
+      if (e && e.target && e.target.closest && e.target.closest('#dict-sel-pill')) return;
+      hideDictSelectionPill();
+    });
+
+    document.addEventListener('selectionchange', () => {
+      if (isDictLookupBlockedByExam()) {
+        hideDictSelectionPill();
+        return;
+      }
+      if (typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+        const sel = window.getSelection();
+        if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+          hideDictSelectionPill();
+        }
+      }
+    });
+
+    document.addEventListener('scroll', () => hideDictSelectionPill(), { capture: true, passive: true });
+  }
+
   document.addEventListener('keydown', e => {
     const tag = (document.activeElement && document.activeElement.tagName) ? document.activeElement.tagName.toUpperCase() : '';
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
@@ -3285,6 +3477,7 @@
       const hadModal = typeof isAnyModalOpen === 'function' ? isAnyModalOpen() : false;
       const popOpen = Boolean(document.getElementById('accent-popover-menu') && document.getElementById('accent-popover-menu').classList.contains('open'));
       const hlOpen = Boolean(document.getElementById('hl-popover') && document.getElementById('hl-popover').style.display !== 'none');
+      hideDictSelectionPill();
       if (typeof closeCommandPalette === 'function') closeCommandPalette();
       closePasteModal();
       closePromptStudioModal();
@@ -3323,10 +3516,25 @@
       return;
     }
 
+    // Alt+D opens Offline Bilingual Dictionary Lookup anywhere outside strict exam mode
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === 'd' || e.code === 'KeyD')) {
+      if (isDictLookupBlockedByExam()) return;
+      const otherModalOpen = typeof isAnyModalOpen === 'function' && isAnyModalOpen() && !(typeof cmdpState !== 'undefined' && cmdpState && cmdpState.open);
+      if (otherModalOpen) return;
+      e.preventDefault();
+      const selQ = getSelectedTextForDictLookup();
+      hideDictSelectionPill();
+      if (typeof openDictLookup === 'function') {
+        openDictLookup(selQ);
+      }
+      return;
+    }
+
     // Ctrl+K / Cmd+K opens Global Command Palette (with fallback to search focus)
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
-      if (examState.active) return;
+      if (isDictLookupBlockedByExam()) return;
+      hideDictSelectionPill();
       if (typeof openCommandPalette === 'function') {
         openCommandPalette();
         return;
@@ -3391,6 +3599,16 @@
     const isTrainerHotkey = e.key === 'Enter' || e.code === 'Space' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4';
     if (!isTrainerHotkey) return;
     if (trainerState && trainerState[currentModule] && trainerState[currentModule].exitConfirmOpen) return;
+
+    if (
+      typeof drillTimer !== 'undefined' &&
+      drillTimer &&
+      drillTimer.pausedByReload &&
+      !(trainerState && trainerState[currentModule] && trainerState[currentModule].previewOpen) &&
+      !(currentModule === 'listening' && e.code === 'Space')
+    ) {
+      if (typeof resumeDrillTimerFromReload === 'function') resumeDrillTimerFromReload();
+    }
 
     if (currentModule === 'listening') {
       const st = trainerState.listening;
@@ -3526,7 +3744,10 @@
         return;
       }
       if (st.mode === 'collocation' && st.items[st.idx] && st.checked) {
-        if (e.key === 'Enter' || e.key === 'ArrowRight') {
+        if (e.code === 'Space') {
+          e.preventDefault();
+          if (typeof speakActiveWritingExample === 'function') speakActiveWritingExample();
+        } else if (e.key === 'Enter' || e.key === 'ArrowRight') {
           if (Date.now() - (st._checkedAt || 0) < 260) return;
           e.preventDefault();
           advanceWritingColloc();
@@ -3553,28 +3774,372 @@
     }
   });
 
-  // Wrap renderAll cleanly to route `mock` -> 1:1 CD-IELTS Exam Hall
+  function restoreViewSnapshot(snap, opts) {
+    if (!snap || typeof snap !== 'object') return { restored: false, activeDrillReloaded: false, scrollY: 0 };
+    const o = opts || {};
+    const ignoreUrl = Boolean(o.ignoreUrlParams);
+    const data = getMergedData();
+
+    // 1. Restore mod & view (URL query params take precedence unless ignoreUrlParams)
+    if ((ignoreUrl || !validTabs.includes(paramTab)) && validTabs.includes(snap.mod)) {
+      currentModule = snap.mod;
+    }
+    if ((ignoreUrl || !paramView) && snap.view) {
+      currentView = normalizeView(snap.view);
+    }
+
+    // 2. Restore Packs UI state per module
+    if (snap.packs && typeof snap.packs === 'object' && typeof packUiState !== 'undefined') {
+      MODULE_ORDER.forEach(m => {
+        const pSnap = snap.packs[m];
+        const ui = packUiState[m];
+        if (!pSnap || !ui) return;
+        if (typeof pSnap.tier === 'string') ui.tier = pSnap.tier;
+        if (pSnap.partId !== undefined) ui.partId = pSnap.partId || null;
+        if (typeof pSnap.partPage === 'number' && !isNaN(pSnap.partPage)) ui.partPage = Math.max(0, pSnap.partPage);
+        if (typeof pSnap.query === 'string') ui.query = pSnap.query;
+        if (typeof pSnap.hideMeaning === 'boolean') ui.hideMeaning = pSnap.hideMeaning;
+        if (typeof pSnap.manualTierLock === 'boolean') ui.manualTierLock = pSnap.manualTierLock;
+        if (typeof pSnap._manualPartPick === 'boolean') ui._manualPartPick = pSnap._manualPartPick;
+        if (typeof pSnap.masteryFilter === 'string') ui.masteryFilter = pSnap.masteryFilter;
+        if (pSnap.tier || pSnap.partId || pSnap.query || pSnap.hideMeaning || pSnap.manualTierLock || pSnap._manualPartPick) {
+          ui._cpAligned = true;
+          const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, m) : null;
+          if (cp && typeof buildPackPlanSignature === 'function') {
+            ui._cpPlanSig = buildPackPlanSignature(data, m, cp);
+          }
+        }
+      });
+    }
+
+    // 3. Restore KB filters
+    if (snap.kb && typeof snap.kb === 'object' && typeof kbFilterState !== 'undefined' && kbFilterState) {
+      MODULE_ORDER.forEach(m => {
+        const kSnap = snap.kb[m];
+        if (!kSnap) return;
+        if (!kbFilterState[m]) kbFilterState[m] = { tag: 'all', pinnedOnly: false };
+        if (typeof kSnap.tag === 'string') kbFilterState[m].tag = kSnap.tag;
+        if (typeof kSnap.pinnedOnly === 'boolean') kbFilterState[m].pinnedOnly = kSnap.pinnedOnly;
+      });
+    }
+
+    // 4. Restore Notes toolbar filters
+    if (snap.notes && typeof snap.notes === 'object' && typeof document !== 'undefined') {
+      const si = document.getElementById('search-input');
+      const sf = document.getElementById('status-filter');
+      const tf = document.getElementById('tag-filter');
+      if (si && typeof snap.notes.q === 'string') si.value = snap.notes.q;
+      if (sf && typeof snap.notes.status === 'string') sf.value = snap.notes.status;
+      if (tf && typeof snap.notes.tag === 'string') {
+        if (typeof renderTagFilter === 'function' && MODULE_ORDER.includes(currentModule)) {
+          renderTagFilter(data);
+        }
+        tf.value = snap.notes.tag;
+      }
+    }
+
+    // 5. Restore Trainers
+    const tSnaps = (snap.trainers && typeof snap.trainers === 'object') ? snap.trainers : {};
+    const sameModTrainReload = snap.mod === currentModule && snap.view === 'train' && currentView === 'train';
+    let activeDrillReloaded = false;
+
+    // 5a. Listening
+    if (tSnaps.listening && trainerState && trainerState.listening) {
+      const ls = tSnaps.listening;
+      const st = trainerState.listening;
+      if (typeof ls.source === 'string') st.source = ls.source;
+      if (typeof ls.starterBatch === 'string') st.starterBatch = ls.starterBatch;
+      if (ls.packId !== undefined) st.packId = ls.packId || null;
+      if (typeof ls.manualSourceLock === 'boolean') st.manualSourceLock = ls.manualSourceLock;
+      if (typeof ls.showHintCn === 'boolean') st.showHintCn = ls.showHintCn;
+      if (typeof ls.previewHideCn === 'boolean') st.previewHideCn = ls.previewHideCn;
+      const wantLobby = Boolean(ls.previewOpen);
+      st.previewOpen = wantLobby;
+      st._isReadyLobby = Boolean(ls._isReadyLobby && wantLobby);
+      st._pendingLobby = false;
+      if (st.packId || st.source) {
+        st._cpAutoAligned = true;
+        st._cpNeedsRefresh = false;
+        st._restoredFromSnap = true;
+        const cpL = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'listening') : null;
+        if (cpL && typeof buildPackPlanSignature === 'function') st._cpPlanSig = buildPackPlanSignature(data, 'listening', cpL);
+      }
+      if (currentModule === 'listening' && currentView === 'train' && typeof initListeningQueue === 'function') {
+        initListeningQueue(data, { preservePreview: wantLobby });
+        st.previewOpen = wantLobby;
+        st._isReadyLobby = Boolean(ls._isReadyLobby && wantLobby);
+        st._pendingLobby = false;
+        if (ls.curWord && Array.isArray(st.queue) && st.queue.length > 0) {
+          const wLow = String(ls.curWord).toLowerCase();
+          const wIdx = st.queue.findIndex(it => it && String(it.w || '').toLowerCase() === wLow);
+          if (wIdx > 0) {
+            const [hit] = st.queue.splice(wIdx, 1);
+            st.queue.unshift(hit);
+          }
+        }
+        if (sameModTrainReload && ls.previewOpen === false) {
+          activeDrillReloaded = true;
+        }
+      }
+    }
+
+    // 5b. Reading
+    if (tSnaps.reading && trainerState && trainerState.reading) {
+      const rs = tSnaps.reading;
+      const st = trainerState.reading;
+      if (['vocab', 'match', 'blind'].includes(rs.mode)) {
+        st.mode = rs.mode;
+        if (rs.mode !== 'vocab') st._userPickedMode = true;
+      }
+      if (['mcq', 'flash'].includes(rs.subMode)) st.subMode = rs.subMode;
+      if (typeof rs.source === 'string') st.source = rs.source;
+      if (rs.packId !== undefined) st.packId = rs.packId || null;
+      if (typeof rs.manualSourceLock === 'boolean') st.manualSourceLock = rs.manualSourceLock;
+      if (typeof rs.blindIdx === 'number' && !isNaN(rs.blindIdx)) st.blindIdx = Math.max(0, rs.blindIdx);
+      if (typeof rs.previewHideCn === 'boolean') st.previewHideCn = rs.previewHideCn;
+      const wantLobby = st.mode === 'vocab' && Boolean(rs.previewOpen);
+      st.previewOpen = wantLobby;
+      st._isReadyLobby = Boolean(rs._isReadyLobby && wantLobby);
+      st._pendingLobby = false;
+      if (st.packId || st.source || st.mode !== 'vocab') {
+        st._cpAutoAligned = true;
+        st._cpNeedsRefresh = false;
+        st._restoredFromSnap = true;
+        const cpR = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'reading') : null;
+        if (cpR && typeof buildPackPlanSignature === 'function') st._cpPlanSig = buildPackPlanSignature(data, 'reading', cpR);
+      }
+      if (currentModule === 'reading' && currentView === 'train') {
+        if (st.mode === 'vocab' && typeof initReadingVocab === 'function') {
+          initReadingVocab(data, { preservePreview: wantLobby });
+          st.previewOpen = wantLobby;
+          st._isReadyLobby = Boolean(rs._isReadyLobby && wantLobby);
+          st._pendingLobby = false;
+          let targetIdx = -1;
+          if (rs.curWord && st.items.length) {
+            const wLow = String(rs.curWord).toLowerCase();
+            targetIdx = st.items.findIndex(it => it && String(it.w || '').toLowerCase() === wLow);
+          }
+          if (targetIdx < 0 && typeof rs.idx === 'number' && !isNaN(rs.idx) && st.items.length) {
+            targetIdx = Math.max(0, Math.min(st.items.length - 1, rs.idx));
+          }
+          if (targetIdx >= 0 && targetIdx < st.items.length) {
+            st.idx = targetIdx;
+            st.maxReachedIdx = targetIdx;
+            if (typeof buildReadingMcqChoices === 'function') {
+              st.mcqOptions = buildReadingMcqChoices(st.items, st.idx, extractReadingKbVocab(data));
+            }
+          }
+        } else if (st.mode === 'match' && typeof initReadingMatchRound === 'function') {
+          initReadingMatchRound(data);
+          st.previewOpen = false;
+          st._isReadyLobby = false;
+        } else if (st.mode === 'blind') {
+          const rNotes = data.notes.filter(n => n.module === 'reading' && n.readingAnatomy);
+          st.blindIdx = rNotes.length ? Math.max(0, Math.min(rNotes.length - 1, st.blindIdx)) : 0;
+          st.blindRevealed = false;
+          st.previewOpen = false;
+          st._isReadyLobby = false;
+        }
+        if (sameModTrainReload && (rs.previewOpen === false || st.mode !== 'vocab')) {
+          activeDrillReloaded = true;
+        }
+      }
+    }
+
+    // 5c. Writing
+    if (tSnaps.writing && trainerState && trainerState.writing) {
+      const ws = tSnaps.writing;
+      const st = trainerState.writing;
+      if (['collocation', 'translation'].includes(ws.mode)) st.mode = ws.mode;
+      if (typeof ws.source === 'string') st.source = ws.source;
+      if (ws.packId !== undefined) st.packId = ws.packId || null;
+      if (typeof ws.manualSourceLock === 'boolean') st.manualSourceLock = ws.manualSourceLock;
+      if (typeof ws.chunkSize === 'number' && typeof normalizeWritingChunkSize === 'function') {
+        st.chunkSize = normalizeWritingChunkSize(ws.chunkSize);
+      }
+      if (typeof ws.chunkIdx === 'number' && !isNaN(ws.chunkIdx)) st.chunkIdx = Math.max(0, ws.chunkIdx);
+      if (typeof ws.transIdx === 'number' && !isNaN(ws.transIdx)) st.transIdx = Math.max(0, ws.transIdx);
+      if (typeof ws.previewHideCn === 'boolean') st.previewHideCn = ws.previewHideCn;
+      const wantLobby = st.mode === 'collocation' && Boolean(ws.previewOpen);
+      st.previewOpen = wantLobby;
+      st._isReadyLobby = Boolean(ws._isReadyLobby && wantLobby);
+      st._pendingLobby = false;
+      if (st.packId || st.source || st.mode !== 'collocation') {
+        st._cpAutoAligned = true;
+        st._cpNeedsRefresh = false;
+        st._restoredFromSnap = true;
+        const cpW = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'writing') : null;
+        if (cpW && typeof buildPackPlanSignature === 'function') st._cpPlanSig = buildPackPlanSignature(data, 'writing', cpW);
+      }
+      if (currentModule === 'writing' && currentView === 'train') {
+        if (st.mode === 'collocation' && typeof initWritingCollocations === 'function') {
+          initWritingCollocations(data, {
+            chunkIdx: typeof ws.chunkIdx === 'number' ? ws.chunkIdx : undefined,
+            preservePreview: wantLobby
+          });
+          st.previewOpen = wantLobby;
+          st._isReadyLobby = Boolean(ws._isReadyLobby && wantLobby);
+          st._pendingLobby = false;
+          let targetIdx = -1;
+          if (ws.curWord && st.items.length) {
+            const wLow = String(ws.curWord).toLowerCase();
+            targetIdx = st.items.findIndex(it => it && String(it.w || '').toLowerCase() === wLow);
+          }
+          if (targetIdx < 0 && typeof ws.idx === 'number' && !isNaN(ws.idx) && st.items.length) {
+            targetIdx = Math.max(0, Math.min(st.items.length - 1, ws.idx));
+          }
+          if (targetIdx >= 0 && targetIdx < st.items.length) {
+            st.idx = targetIdx;
+            st.maxReachedIdx = targetIdx;
+            if (typeof pickRandomWritingExampleIdx === 'function') {
+              st.exampleIdx = pickRandomWritingExampleIdx(st.items[targetIdx], -1);
+            }
+          }
+        } else if (st.mode === 'translation') {
+          const transNotes = data.notes.filter(n => n.module === 'writing' && n.prompt && n.writingVersions && n.writingVersions.length);
+          const pool = transNotes.length ? transNotes : WRITING_TRANSLATION_FALLBACK;
+          st.transIdx = pool.length ? Math.max(0, Math.min(pool.length - 1, st.transIdx)) : 0;
+          st.previewOpen = false;
+          st._isReadyLobby = false;
+        }
+        if (sameModTrainReload && (ws.previewOpen === false || st.mode !== 'collocation')) {
+          activeDrillReloaded = true;
+        }
+      }
+    }
+
+    // 5d. Speaking
+    if (tSnaps.speaking && trainerState && trainerState.speaking) {
+      const ss = tSnaps.speaking;
+      const st = trainerState.speaking;
+      if (typeof ss.includeStarters === 'boolean') st.includeStarters = ss.includeStarters;
+      if (ss.packId !== undefined) st.packId = ss.packId || null;
+      if (typeof ss.manualSourceLock === 'boolean') st.manualSourceLock = ss.manualSourceLock;
+      if (typeof ss.phraseSource === 'string') st.phraseSource = ss.phraseSource;
+      if (typeof ss.showPhraseCn === 'boolean') st.showPhraseCn = ss.showPhraseCn;
+      if (typeof ss.practiceMode === 'string') st.practiceMode = ss.practiceMode;
+      if (typeof ss.blindListen === 'boolean') st.blindListen = ss.blindListen;
+      if (typeof ss.previewOpen === 'boolean') st.previewOpen = ss.previewOpen;
+      if (typeof ss.previewHideCn === 'boolean') st.previewHideCn = ss.previewHideCn;
+      if (typeof ss._isReadyLobby === 'boolean') st._isReadyLobby = Boolean(ss._isReadyLobby && st.previewOpen);
+      if (typeof ss.studyTab === 'string') st.studyTab = ss.studyTab;
+      if (typeof ss.studyDrawerOpen === 'boolean') st.studyDrawerOpen = ss.studyDrawerOpen;
+      st._cpAutoAligned = true;
+      st._cpNeedsRefresh = false;
+      st._restoredFromSnap = true;
+      if (typeof getSpeakingCuePool === 'function') {
+        const cards = getSpeakingCuePool(data);
+        let cIdx = -1;
+        if (ss.activeCardId) cIdx = cards.findIndex(c => c && c.id === ss.activeCardId);
+        if (cIdx < 0 && typeof ss.cardIdx === 'number' && !isNaN(ss.cardIdx) && cards.length) {
+          cIdx = Math.max(0, Math.min(cards.length - 1, ss.cardIdx));
+        }
+        if (cIdx >= 0 && cards[cIdx]) {
+          st.cardIdx = cIdx;
+          const card = cards[cIdx];
+          if (typeof applySpeakingCardDefaults === 'function') {
+            applySpeakingCardDefaults(card, { keepQuestion: true, keepBlind: true });
+          }
+          const qs = typeof parseSpeakingQuestions === 'function' ? parseSpeakingQuestions(card) : [];
+          st.qIdx = (typeof ss.qIdx === 'number' && !isNaN(ss.qIdx) && qs.length)
+            ? Math.max(0, Math.min(qs.length - 1, ss.qIdx))
+            : (typeof ss.qIdx === 'number' ? Math.max(0, ss.qIdx) : 0);
+          if (typeof ss.shadowStanceIdx === 'number' && !isNaN(ss.shadowStanceIdx)) {
+            st.shadowStanceIdx = Math.max(0, ss.shadowStanceIdx);
+          }
+          if (typeof ss.blindListen === 'boolean') {
+            st.blindListen = ss.blindListen;
+            st.qTextRevealed = !ss.blindListen;
+          }
+          st.activeCardId = card.id;
+          if (typeof drawSpeakingPhrases === 'function') drawSpeakingPhrases(data, card);
+        }
+      }
+    }
+
+    // 6. Restore CD-IELTS Exam Hall snapshot (immediately if loaded, else deferred for 10-cdielts-exam.js)
+    if (snap.mock && typeof snap.mock === 'object') {
+      if (typeof window !== 'undefined') window._pendingCdIeltsViewSnap = snap.mock;
+      if (typeof window !== 'undefined' && typeof window.restoreCdIeltsViewSnapshot === 'function') {
+        const toApply = window._pendingCdIeltsViewSnap;
+        window._pendingCdIeltsViewSnap = null;
+        window.restoreCdIeltsViewSnapshot(toApply, { restoreActiveSession: currentModule === 'mock' });
+      }
+    }
+
+    // 7. Prevent initial renderAll() from treating restored module as moduleChanged reset
+    if (typeof lastRenderedModule !== 'undefined' && MODULE_ORDER.includes(currentModule)) {
+      lastRenderedModule = currentModule;
+    }
+
+    // 8. Legacy Exam Mode restoration (only if no explicit URL override)
+    if ((ignoreUrl || (!paramTab && !paramView)) && snap.legacyExam && snap.legacyExam.active && typeof openExamSession === 'function') {
+      openExamSession(snap.legacyExam.module, snap.legacyExam.scope || 'bundle', snap.legacyExam.noteId || undefined);
+      if (typeof stopExamTimer === 'function') stopExamTimer();
+    }
+
+    return {
+      restored: true,
+      activeDrillReloaded,
+      scrollY: typeof snap.scrollY === 'number' && snap.scrollY > 0 ? snap.scrollY : 0
+    };
+  }
+
+  // Wrap renderAll cleanly to route `mock` -> 1:1 CD-IELTS Exam Hall and persist viewSnap
   if (typeof renderAll === 'function' && typeof mountCdIeltsExamHallView === 'function') {
     const _baseRenderAll = renderAll;
     renderAll = function renderAllWithMockRouting() {
+      let res;
       if (currentModule === 'mock' && !(typeof examState !== 'undefined' && examState.active)) {
-        mountCdIeltsExamHallView(getMergedData());
-        return;
+        res = mountCdIeltsExamHallView(getMergedData());
+      } else {
+        res = _baseRenderAll();
       }
-      return _baseRenderAll();
+      if (typeof saveViewSnapshot === 'function') saveViewSnapshot();
+      return res;
     };
     if (typeof window !== 'undefined') window.renderAll = renderAll;
   }
 
-  // Cold-boot / page-refresh guard: never ambush-start timed drills on F5
+  // Restore saved view snapshot BEFORE initial renderAll
+  const bootRestoreInfo = (typeof bootViewSnap !== 'undefined' && bootViewSnap)
+    ? restoreViewSnapshot(bootViewSnap)
+    : { restored: false, activeDrillReloaded: false, scrollY: 0 };
+
+  // Harmonized Zero-Jump + Anti-Auto-Timer boot guard:
+  // Case A (no snap, URL jump to train, or refreshed on 练前缓冲) -> keep/open 练前缓冲 (timer stopped)
+  // Case B (refreshed inside an active drill) -> stay in exact screen/question with pausedByReload = true
   if (currentView === 'train' && ['listening', 'reading', 'writing'].includes(currentModule)) {
     if (typeof setTrainerReturnTarget === 'function') {
       setTrainerReturnTarget({ mod: 'focus', view: 'notes', label: '今日待攻克' });
     }
-    if (typeof openTrainerReadyLobby === 'function') {
+    if (bootRestoreInfo.activeDrillReloaded) {
+      if (typeof drillTimer !== 'undefined' && drillTimer) {
+        drillTimer.pausedByReload = true;
+        drillTimer.running = false;
+      }
+    } else if (typeof openTrainerReadyLobby === 'function') {
       openTrainerReadyLobby(currentModule, { force: true });
     }
   }
 
+  // Capture last-millisecond scrollY & UI state on beforeunload / pagehide
+  if (typeof window !== 'undefined' && !window.__folioViewSnapUnloadBound) {
+    window.__folioViewSnapUnloadBound = true;
+    const flushViewSnap = () => {
+      if (typeof saveViewSnapshot === 'function') saveViewSnapshot();
+    };
+    window.addEventListener('beforeunload', flushViewSnap);
+    window.addEventListener('pagehide', flushViewSnap);
+  }
+
   // Boot Render
   renderAll();
+
+  // Gently restore scrollY after initial boot render
+  if (bootRestoreInfo.scrollY > 0 && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    const targetY = bootRestoreInfo.scrollY;
+    const doScroll = () => { try { window.scrollTo(0, targetY); } catch (e) {} };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(doScroll);
+    else doScroll();
+  }

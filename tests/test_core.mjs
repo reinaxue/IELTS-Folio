@@ -695,7 +695,13 @@ function loadV10Harness(opts = {}) {
       getPacksRev: () => (typeof _packsRev !== 'undefined' ? _packsRev : -1),
       getCompactedSrsCache: () => (typeof _compactedSrsCache !== 'undefined' ? _compactedSrsCache : null),
       computeAdaptivePacingSnapshot: typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot : null,
+      computeScheduleHealth: typeof computeScheduleHealth === 'function' ? computeScheduleHealth : null,
+      computePersonalVelocityFactors: typeof computePersonalVelocityFactors === 'function' ? computePersonalVelocityFactors : null,
+      computePostMockPathAdvice: typeof computePostMockPathAdvice === 'function' ? computePostMockPathAdvice : null,
+      recommendVocabScope: typeof recommendVocabScope === 'function' ? recommendVocabScope : null,
+      normalizeStudyPlanObj: typeof normalizeStudyPlanObj === 'function' ? normalizeStudyPlanObj : null,
       saveStudyPlan: typeof saveStudyPlan === 'function' ? saveStudyPlan : null,
+      saveUiMemory: typeof saveUiMemory === 'function' ? saveUiMemory : null,
       persistPartLastStudied: typeof persistPartLastStudied === 'function' ? persistPartLastStudied : null,
       packUiState: typeof packUiState !== 'undefined' ? packUiState : null,
       UK_US_EQUIV: typeof UK_US_EQUIV !== 'undefined' ? UK_US_EQUIV : null,
@@ -1820,7 +1826,12 @@ function loadV10Harness(opts = {}) {
   const loadV17Harness = (opts = {}) => {
     const storageMap = new Map(opts.initialStorage || []);
     const elValues = new Map();
+    const docListeners = {};
+    const mockUtterances = [];
+    let activeExSentence = '';
+    class MockUtt { constructor(t) { this.text = t; this.lang = ''; this.rate = 1; this.voice = null; } }
     const mkEl = (id = '') => {
+      const listeners = {};
       const el = {
         id,
         style: {},
@@ -1834,7 +1845,8 @@ function loadV10Harness(opts = {}) {
         setAttribute() {},
         removeAttribute() {},
         getAttribute() { return ''; },
-        addEventListener() {},
+        addEventListener(ev, fn) { listeners[ev] = [fn]; },
+        __fire(ev, e) { (listeners[ev] || []).forEach(fn => fn(e)); },
         querySelector() { return null; },
         querySelectorAll() { return []; },
         closest() { return null; },
@@ -1889,7 +1901,7 @@ function loadV10Harness(opts = {}) {
         {
           id: 'PK-W-01', module: 'writing', tier: 'T1', part: 'Part 1', title: 'W1',
           items: [
-            { w: 'pose a threat', m: '构成威胁', k: 'phrase', t: 'T1' },
+            { w: 'pose a threat', m: '构成威胁', k: 'phrase', t: 'T1', usage: { examples: [{ en: 'Climate change may pose a threat to coastal cities.', cn: '气候变化可能对沿海城市构成威胁。' }] } },
             { w: 'bridge the gap', m: '缩小差距', k: 'phrase', t: 'T1' },
             { w: 'take measures', m: '采取措施', k: 'phrase', t: 'T1' },
             { w: 'exert pressure', m: '施加压力', k: 'phrase', t: 'T1' },
@@ -1921,6 +1933,8 @@ function loadV10Harness(opts = {}) {
       URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
       URLSearchParams,
       Blob: class MockBlob { constructor(p) { this.p = p; } },
+      SpeechSynthesisUtterance: MockUtt,
+      speechSynthesis: { getVoices: () => [], speak: u => { mockUtterances.push(u); }, cancel: () => {} },
       location: { search: '', href: 'file:///test.html', hash: '' },
       history: { replaceState() {} },
       addEventListener: () => {},
@@ -1945,9 +1959,9 @@ function loadV10Harness(opts = {}) {
           if (id === 'listen-spell-input') return listenInpEl;
           return getOrMkEl(id);
         },
-        querySelector: () => null,
+        querySelector: sel => (sel === '.wu-examples [data-wu-ex-pane].is-active [data-speak-sentence]' && activeExSentence ? { dataset: { speakSentence: activeExSentence } } : null),
         querySelectorAll: () => [],
-        addEventListener: () => {},
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
         createElement: () => mkEl()
       }
     };
@@ -1990,6 +2004,9 @@ function loadV10Harness(opts = {}) {
         submitWritingColloc,
         applyWritingSrsChoice,
         advanceWritingColloc,
+        speakActiveWritingExample,
+        bindWritingTrainer,
+        navigateTo,
         drawSpeakingPhrases,
         markSpeakingPhraseMissed,
         markSpeakingPhraseUsed,
@@ -1997,7 +2014,12 @@ function loadV10Harness(opts = {}) {
       };
     })();`;
     vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v17.js' });
-    return ctx.__V17;
+    return Object.assign(ctx.__V17, {
+      getMockUtterances: () => mockUtterances,
+      setActiveExSentence: s => { activeExSentence = s; },
+      dispatchDocKey: e => { (docListeners.keydown || []).forEach(fn => fn(e)); },
+      dispatchWriteInpKey: e => { writeInpEl.__fire('keydown', e); }
+    });
   };
 
   // 18a. Cold-boot / page-reload safe lobby guard for reading, writing & listening (even when skipReadyLobby: true!)
@@ -2187,7 +2209,1302 @@ function loadV10Harness(opts = {}) {
   assert.equal(sSt.wrongRetryMap[sKey], undefined, 'Speaking 2/2 pass must clear wrongRetryMap entry');
   assert.equal(v.getMergedData().srs[v.srsKey('speaking', sPh.w)].level, 3);
 
-  console.log('  [PASS] V17: 4-module 2x consecutive wrong-retry, Listening blind default & F5 reload safe lobby');
+  // 18f. V18: Writing collocation Space-to-speak full example sentence (only after checked)
+  {
+    const v18 = loadV17Harness();
+    const d18 = v18.getMergedData();
+    const utts = v18.getMockUtterances();
+    v18.navigateTo('writing', 'train');
+    const st18 = v18.trainerState.writing;
+    st18.source = 'pack';
+    st18.packId = 'PK-W-01';
+    st18.chunkSize = 0;
+    st18.previewOpen = false;
+    v18.initWritingCollocations(d18);
+    st18.previewOpen = false;
+    v18.bindWritingTrainer({ querySelector: () => null, querySelectorAll: () => [] }, d18);
+    // Ensure item 0 is 'pose a threat' with example
+    assert.equal(st18.items[0].w, 'pose a threat');
+    assert.equal(st18.checked, false);
+
+    // Before checked: Space must NOT trigger TTS or prevent typing spaces
+    utts.length = 0;
+    let docPrev = false, inpPrev = false;
+    v18.dispatchDocKey({ code: 'Space', key: ' ', preventDefault() { docPrev = true; } });
+    v18.dispatchWriteInpKey({ code: 'Space', key: ' ', preventDefault() { inpPrev = true; }, stopPropagation() {} });
+    assert.equal(utts.length, 0, 'Unchecked Writing collocation must NOT trigger TTS on Space');
+    assert.equal(docPrev, false);
+    assert.equal(inpPrev, false);
+
+    // After checked: Space on document AND readonly #write-cloze-input speaks full example at rate 0.96
+    v18.setInputVal('write-cloze-input', 'pose a threat');
+    v18.submitWritingColloc(false, d18);
+    assert.equal(st18.checked, true);
+    utts.length = 0;
+    v18.dispatchDocKey({ code: 'Space', key: ' ', preventDefault() { docPrev = true; } });
+    assert.equal(docPrev, true, 'Checked global Space must preventDefault');
+    assert.equal(utts.length, 1);
+    assert.equal(utts[0].text, 'Climate change may pose a threat to coastal cities.');
+    assert.equal(utts[0].rate, 0.96);
+
+    let inpStop = false;
+    utts.length = 0;
+    v18.dispatchWriteInpKey({ code: 'Space', key: ' ', preventDefault() { inpPrev = true; }, stopPropagation() { inpStop = true; } });
+    assert.equal(inpPrev, true, 'Checked readonly input Space must preventDefault');
+    assert.equal(inpStop, true);
+    assert.equal(utts.length, 1);
+    assert.equal(utts[0].text, 'Climate change may pose a threat to coastal cities.');
+    assert.equal(utts[0].rate, 0.96);
+
+    // Active example tab in right usage panel takes precedence
+    utts.length = 0;
+    v18.setActiveExSentence('Rapid urbanization could pose a threat to biodiversity.');
+    assert.equal(v18.speakActiveWritingExample(), true);
+    assert.equal(utts.length, 1);
+    assert.equal(utts[0].text, 'Rapid urbanization could pose a threat to biodiversity.');
+    assert.equal(utts[0].rate, 0.96);
+    v18.setActiveExSentence('');
+
+    // Fallback to cur.w at rate 1.0 when item has NO example sentence
+    v18.advanceWritingColloc();
+    assert.equal(st18.items[st18.idx].w, 'bridge the gap');
+    v18.setInputVal('write-cloze-input', 'bridge the gap');
+    v18.submitWritingColloc(false, d18);
+    utts.length = 0;
+    assert.equal(v18.speakActiveWritingExample(), true);
+    assert.equal(utts.length, 1);
+    assert.equal(utts[0].text, 'bridge the gap');
+    assert.equal(utts[0].rate, 1.0);
+  }
+
+  console.log('  [PASS] V17/V18: 4-module 2x wrong-retry, Listening blind default, F5 reload lobby & Writing Space-to-speak example');
+}
+
+// 19. V19: Reload-Stay-In-Place Persistence (viewSnap), Zero-Ambush pausedByReload, Pre-Drill Masked Default & CD-IELTS Mock Restore
+{
+  const loadV19Harness = (opts = {}) => {
+    const storageMap = new Map(opts.initialStorage || []);
+    const elValues = new Map();
+    const docListeners = {};
+    const winListeners = {};
+    const mockUtterances = [];
+    const scrollCalls = [];
+    class MockUtt { constructor(t) { this.text = t; this.lang = ''; this.rate = 1; this.voice = null; } }
+    const mkEl = (id = '') => {
+      const listeners = {};
+      const classes = new Set();
+      const attrs = {};
+      const el = {
+        id,
+        style: {},
+        dataset: {},
+        get value() { return elValues.has(id) ? elValues.get(id) : ''; },
+        set value(v) { elValues.set(id, String(v)); },
+        textContent: '',
+        innerHTML: '',
+        outerHTML: '<html></html>',
+        get className() { return Array.from(classes).join(' '); },
+        set className(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); },
+        classList: {
+          add(...cs) { cs.forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, force) {
+            if (force === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); }
+            else if (force) classes.add(c); else classes.delete(c);
+          },
+          contains(c) { return classes.has(c); }
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        removeAttribute(k) { delete attrs[k]; },
+        getAttribute(k) { return attrs[k] || ''; },
+        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+        __fire(ev, e) { (listeners[ev] || []).forEach(fn => fn(e || {})); },
+        querySelector() { return null; },
+        querySelectorAll() { return []; },
+        closest() { return null; },
+        appendChild() {},
+        remove() {},
+        click() { el.__fire('click', {}); },
+        focus() {},
+        select() {},
+        scrollIntoView() {}
+      };
+      return el;
+    };
+    const domMap = new Map();
+    const getOrMkEl = id => {
+      if (!domMap.has(id)) domMap.set(id, mkEl(id));
+      return domMap.get(id);
+    };
+    const writeBigItems = Array.from({ length: 16 }, (_, i) => ({
+      w: `colloc phrase ${i + 1}`,
+      m: `搭配释义 ${i + 1}`,
+      k: 'phrase',
+      t: 'T1'
+    }));
+    const basePayload = {
+      meta: { version: '3.0', profile: 'demo', notebookId: 'v19-test-nb', lastUpdated: '2026-12-25', srs: {} },
+      modules: {
+        writing: { name: '写作', shortName: '写', desc: '' },
+        speaking: { name: '口语', shortName: '说', desc: '' },
+        listening: { name: '听力', shortName: '听', desc: '' },
+        reading: { name: '阅读', shortName: '读', desc: '' }
+      },
+      notes: [
+        { id: 'R-001', module: 'reading', title: 'Reading Note 1', prompt: 'Q1', tags: ['syntax'], readingAnatomy: { rawPassage: 'Passage 1 text.', passageSegments: [{ text: 'Passage 1 text.' }] } },
+        { id: 'R-002', module: 'reading', title: 'Reading Note 2', prompt: 'Q2', tags: ['syntax'], readingAnatomy: { rawPassage: 'Passage 2 text.', passageSegments: [{ text: 'Passage 2 text.' }] } },
+        { id: 'R-003', module: 'reading', title: 'Reading Note 3', prompt: 'Q3', tags: ['logic'], readingAnatomy: { rawPassage: 'Passage 3 text.', passageSegments: [{ text: 'Passage 3 text.' }] } },
+        { id: 'W-001', module: 'writing', title: 'Writing Note 1', prompt: 'Translate 1', tags: ['edu'], writingVersions: [{ tag: 'Band 8', text: 'Education fosters equity.' }] },
+        { id: 'W-002', module: 'writing', title: 'Writing Note 2', prompt: 'Translate 2', tags: ['env'], writingVersions: [{ tag: 'Band 8', text: 'Renewable energy mitigates emissions.' }] },
+        {
+          id: 'S-001', module: 'speaking', title: 'Hometown', prompt: 'Tell me about your hometown.\nWhat do you like most about it?',
+          tags: ['P1'],
+          speakingCard: {
+            part: 'Part 1',
+            cuePoints: ['Where is your hometown?', 'What do you like most about it?', 'Has it changed recently?'],
+            idioms: [{ phrase: 'off the beaten track', meaning: '人迹罕至的' }]
+          }
+        },
+        {
+          id: 'S-002', module: 'speaking', title: 'Work & Routine', prompt: 'Do you work or study?\nWhat is your favourite part of the day?\nWould you change your schedule?',
+          tags: ['P1'],
+          speakingCard: {
+            part: 'Part 1',
+            cuePoints: ['Do you work or study?', 'What is your favourite part of the day?', 'Would you change your schedule?'],
+            idioms: [{ phrase: 'hit the ground running', meaning: '迅速进入状态' }]
+          }
+        }
+      ],
+      knowledge: [],
+      packs: [
+        {
+          id: 'PK-L-01', module: 'listening', tier: 'T1', part: 'Part 1', title: 'L1',
+          items: [
+            { w: 'accommodation', m: 'n. 住宿', k: 'word', t: 'T1' },
+            { w: 'questionnaire', m: 'n. 问卷', k: 'word', t: 'T1' },
+            { w: 'environment', m: 'n. 环境', k: 'word', t: 'T1' },
+            { w: 'maintenance', m: 'n. 维护', k: 'word', t: 'T1' },
+            { w: 'laboratory', m: 'n. 实验室', k: 'word', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-R-01', module: 'reading', tier: 'T1', part: 'Part 1', title: 'R1',
+          items: [
+            { w: 'mitigate', m: 'v. 缓解', k: 'word', t: 'T1' },
+            { w: 'catalyst', m: 'n. 催化剂', k: 'word', t: 'T1' },
+            { w: 'ubiquitous', m: 'adj. 无处不在的', k: 'word', t: 'T1' },
+            { w: 'pragmatic', m: 'adj. 务实的', k: 'word', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-R-T2-01', module: 'reading', tier: 'T2', part: 'Part 1', title: 'R-T2',
+          items: [
+            { w: 'alleviate', m: 'v. 减轻', k: 'word', t: 'T2' },
+            { w: 'proliferate', m: 'v. 激增', k: 'word', t: 'T2' }
+          ]
+        },
+        {
+          id: 'PK-W-BIG', module: 'writing', tier: 'T1', part: 'Part 1', title: 'W-Big',
+          items: writeBigItems
+        },
+        {
+          id: 'PK-S-01', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'S1',
+          items: [
+            { w: 'from scratch', m: '从零开始', k: 'phrase', t: 'T1' },
+            { w: 'recharge my batteries', m: '充电放松', k: 'phrase', t: 'T1' }
+          ]
+        }
+      ]
+    };
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { fn(); return 0; },
+      scrollY: Number(opts.scrollY) || 0,
+      scrollTo: (x, y) => { scrollCalls.push([x, y]); },
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+      URLSearchParams,
+      Blob: class MockBlob { constructor(p) { this.p = p; } },
+      SpeechSynthesisUtterance: MockUtt,
+      speechSynthesis: { getVoices: () => [], speak: u => { mockUtterances.push(u); }, cancel: () => {} },
+      location: { search: opts.search || '', href: 'file:///test.html' + (opts.search || ''), hash: '', reload() {} },
+      history: { replaceState() {} },
+      addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: { clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false,
+        head: { appendChild() {} },
+        documentElement: { getAttribute: () => '', setAttribute: () => {}, cloneNode: () => mkEl() },
+        body: {
+          classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+          appendChild() {}
+        },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          return getOrMkEl(id);
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+        createElement: tag => {
+          const el = mkEl('');
+          el.tagName = String(tag || '').toUpperCase();
+          return el;
+        }
+      }
+    };
+    if (opts.withBuiltinPaperIndex) {
+      sandbox.__IELTS_PAPER_INDEX__ = [{
+        bookId: 'builtin',
+        bookLabel: 'Built-in Sample',
+        year: 2026,
+        scriptFile: '',
+        tests: [{ id: 'BUILTIN-01', testNum: 1, label: 'Built-in Sample · Test 1', topics: {} }]
+      }];
+    }
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    const files = [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js',
+      '05-exam-shell.js',
+      '06-packs.js',
+      '07-trainers.js',
+      '08-notes-kb-history.js',
+      '09-command-palette.js',
+      '09-importer-prompts-init.js',
+      '10-cdielts-exam.js'
+    ];
+    const combined = files.map(readJs).join('\n;\n');
+    const wrapper = `(function() {
+      ${combined}
+      globalThis.__V19 = {
+        STORAGE_KEY,
+        VIEW_SNAP_KEY,
+        trainerState,
+        packUiState,
+        drillTimer,
+        getMergedData,
+        saveViewSnapshot,
+        loadViewSnapshot,
+        restoreViewSnapshot,
+        resumeDrillTimerFromReload,
+        renderAll,
+        navigateTo,
+        initWritingCollocations,
+        selectWritingChunk,
+        getCurrentModule: () => currentModule,
+        getCurrentView: () => currentView,
+        getCdSnap: () => window.getCdIeltsViewSnapshot(),
+        restoreCdSnap: (s, o) => window.restoreCdIeltsViewSnapshot(s, o)
+      };
+    })();`;
+    vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v19.js' });
+    return Object.assign(ctx.__V19, {
+      storageMap,
+      getEl: getOrMkEl,
+      getMockUtterances: () => mockUtterances,
+      getScrollCalls: () => scrollCalls,
+      fireWinEvent: ev => { (winListeners[ev] || []).forEach(fn => fn({})); }
+    });
+  };
+
+  // 19a. All 4 trainers default to previewHideCn === true (pre-drill masked self-test default)
+  {
+    const v0 = loadV19Harness();
+    for (const mod of ['listening', 'reading', 'writing', 'speaking']) {
+      assert.equal(v0.trainerState[mod].previewHideCn, true, `${mod} trainer must default to previewHideCn === true`);
+    }
+    // Toggling previewHideCn to false on lobby survives F5 without jumping out of lobby
+    v0.navigateTo('writing', 'train');
+    v0.trainerState.writing.previewOpen = true;
+    v0.trainerState.writing._isReadyLobby = true;
+    v0.trainerState.writing.previewHideCn = false;
+    v0.saveViewSnapshot();
+
+    const v0Reload = loadV19Harness({ initialStorage: Array.from(v0.storageMap.entries()) });
+    assert.equal(v0Reload.getCurrentModule(), 'writing');
+    assert.equal(v0Reload.getCurrentView(), 'train');
+    assert.equal(v0Reload.trainerState.writing.previewOpen, true, 'Reload from lobby stays in lobby');
+    assert.equal(v0Reload.trainerState.writing._isReadyLobby, true);
+    assert.equal(v0Reload.trainerState.writing.previewHideCn, false, 'previewHideCn toggle must survive F5');
+    assert.equal(v0Reload.drillTimer.running, false);
+  }
+
+  // 19b. Active Writing drill (collocation, packId, chunkSize: 5, chunkIdx: 2, idx: 3, previewOpen: false)
+  //      -> stays in place with pausedByReload: true & running: false, resumes on interaction!
+  {
+    const vW1 = loadV19Harness({ scrollY: 240 });
+    const dW1 = vW1.getMergedData();
+    vW1.navigateTo('writing', 'train', { skipLobby: true });
+    const wSt = vW1.trainerState.writing;
+    wSt.mode = 'collocation';
+    wSt.source = 'pack';
+    wSt.packId = 'PK-W-BIG';
+    wSt.chunkSize = 5;
+    wSt.previewOpen = false;
+    wSt._isReadyLobby = false;
+    vW1.initWritingCollocations(dW1, { chunkIdx: 2, preservePreview: false });
+    wSt.idx = 3; // 'colloc phrase 14' (items 11..15 in chunk 2, idx 3 => 14)
+    const expectedWord = wSt.items[3].w;
+    assert.equal(expectedWord, 'colloc phrase 14');
+    vW1.fireWinEvent('beforeunload');
+
+    // Simulate F5 reload using saved localStorage
+    const vW2 = loadV19Harness({ initialStorage: Array.from(vW1.storageMap.entries()) });
+    assert.equal(vW2.getCurrentModule(), 'writing', 'F5 stays on writing');
+    assert.equal(vW2.getCurrentView(), 'train', 'F5 stays on train');
+    assert.equal(vW2.trainerState.writing.mode, 'collocation');
+    assert.equal(vW2.trainerState.writing.packId, 'PK-W-BIG');
+    assert.equal(vW2.trainerState.writing.chunkIdx, 2, 'F5 preserves chunkIdx: 2');
+    assert.equal(vW2.trainerState.writing.idx, 3, 'F5 preserves exact idx: 3');
+    assert.equal(vW2.trainerState.writing.items[3].w, expectedWord, 'F5 lands on exact curWord');
+    assert.equal(vW2.trainerState.writing.previewOpen, false, 'Active drill F5 must NOT jump back to lobby');
+    assert.equal(vW2.drillTimer.pausedByReload, true, 'Active drill F5 must pause countdown via pausedByReload');
+    assert.equal(vW2.drillTimer.running, false, 'Active drill F5 must NOT auto-start countdown');
+    assert.equal(vW2.getEl('drill-timer-pill').textContent, '⏸ 刷新已暂停 · 操作后继续');
+    assert.equal(vW2.getScrollCalls().length, 1);
+    assert.deepEqual(vW2.getScrollCalls()[0], [0, 240], 'Boot must gently restore saved scrollY');
+
+    // First interaction (typing in #write-cloze-input) automatically resumes countdown!
+    vW2.getEl('write-cloze-input').__fire('input', {});
+    assert.equal(vW2.drillTimer.pausedByReload, false, 'Typing in input must clear pausedByReload');
+    assert.equal(vW2.drillTimer.running, true, 'Typing in input must resume drillTimer');
+
+    // Also test Writing mode: 'translation' (transIdx: 1) stays in translation without jumping back
+    vW2.trainerState.writing.mode = 'translation';
+    vW2.trainerState.writing.transIdx = 1;
+    vW2.renderAll();
+    const vW3 = loadV19Harness({ initialStorage: Array.from(vW2.storageMap.entries()) });
+    assert.equal(vW3.trainerState.writing.mode, 'translation', 'F5 stays in Writing translation mode');
+    assert.equal(vW3.trainerState.writing.transIdx, 1, 'F5 preserves Writing transIdx');
+    assert.equal(vW3.drillTimer.pausedByReload, true);
+    assert.equal(vW3.drillTimer.running, false);
+    // Clicking #drill-timer-pill resumes countdown!
+    vW3.getEl('drill-timer-pill').click();
+    assert.equal(vW3.drillTimer.pausedByReload, false, 'Clicking timer pill must clear pausedByReload');
+    assert.equal(vW3.drillTimer.running, true, 'Clicking timer pill must resume drillTimer');
+  }
+
+  // 19c. Active Listening drill -> stays on exact curWord, zero auto-TTS ambush on F5, resumes on input
+  {
+    const vL1 = loadV19Harness();
+    vL1.navigateTo('listening', 'train', { skipLobby: true });
+    const lSt = vL1.trainerState.listening;
+    lSt.source = 'pack';
+    lSt.packId = 'PK-L-01';
+    lSt.showHintCn = true;
+    lSt.previewOpen = false;
+    lSt._isReadyLobby = false;
+    vL1.renderAll();
+    // Move to 'maintenance'
+    const mIdx = lSt.queue.findIndex(x => x.w === 'maintenance');
+    const [mItem] = lSt.queue.splice(mIdx, 1);
+    lSt.queue.unshift(mItem);
+    vL1.saveViewSnapshot();
+
+    const vL2 = loadV19Harness({ initialStorage: Array.from(vL1.storageMap.entries()) });
+    assert.equal(vL2.getCurrentModule(), 'listening');
+    assert.equal(vL2.getCurrentView(), 'train');
+    assert.equal(vL2.trainerState.listening.previewOpen, false);
+    assert.equal(vL2.trainerState.listening.showHintCn, true);
+    assert.equal(vL2.trainerState.listening.queue[0].w, 'maintenance', 'Listening F5 stays on exact curWord');
+    assert.equal(vL2.drillTimer.pausedByReload, true);
+    assert.equal(vL2.drillTimer.running, false);
+    assert.equal(vL2.getMockUtterances().length, 0, 'Listening F5 must NOT auto-play TTS while pausedByReload');
+    vL2.getEl('listen-spell-input').__fire('input', {});
+    assert.equal(vL2.drillTimer.pausedByReload, false);
+    assert.equal(vL2.drillTimer.running, true);
+  }
+
+  // 19d. Reading mode: 'match' & mode: 'blind' (blindIdx: 2) -> stay in exact sub-mode without jumping
+  {
+    const vR1 = loadV19Harness();
+    vR1.navigateTo('reading', 'train', { skipLobby: true });
+    vR1.trainerState.reading.mode = 'match';
+    vR1.trainerState.reading.previewOpen = false;
+    vR1.renderAll();
+
+    const vRMatch = loadV19Harness({ initialStorage: Array.from(vR1.storageMap.entries()) });
+    assert.equal(vRMatch.getCurrentModule(), 'reading');
+    assert.equal(vRMatch.getCurrentView(), 'train');
+    assert.equal(vRMatch.trainerState.reading.mode, 'match', 'F5 stays in Reading match mode');
+    assert.equal(vRMatch.trainerState.reading.previewOpen, false);
+    assert.equal(vRMatch.drillTimer.pausedByReload, true);
+    assert.equal(vRMatch.drillTimer.running, false);
+
+    vRMatch.trainerState.reading.mode = 'blind';
+    vRMatch.trainerState.reading.blindIdx = 2;
+    vRMatch.renderAll();
+
+    const vRBlind = loadV19Harness({ initialStorage: Array.from(vRMatch.storageMap.entries()) });
+    assert.equal(vRBlind.trainerState.reading.mode, 'blind', 'F5 stays in Reading blind mode');
+    assert.equal(vRBlind.trainerState.reading.blindIdx, 2, 'F5 preserves Reading blindIdx: 2');
+    assert.equal(vRBlind.trainerState.reading.previewOpen, false);
+    assert.equal(vRBlind.drillTimer.pausedByReload, true);
+    assert.equal(vRBlind.drillTimer.running, false);
+  }
+
+  // 19e. Speaking (activeCardId, qIdx: 1, practiceMode: 'blind', studyTab: 'idioms', studyDrawerOpen: true)
+  {
+    const vS1 = loadV19Harness();
+    vS1.navigateTo('speaking', 'train');
+    const sSt = vS1.trainerState.speaking;
+    sSt.activeCardId = 'S-002';
+    sSt.cardIdx = 1;
+    sSt.qIdx = 1;
+    sSt.practiceMode = 'blind';
+    sSt.blindListen = false;
+    sSt.studyTab = 'idioms';
+    sSt.studyDrawerOpen = true;
+    vS1.saveViewSnapshot();
+
+    const vS2 = loadV19Harness({ initialStorage: Array.from(vS1.storageMap.entries()) });
+    assert.equal(vS2.getCurrentModule(), 'speaking');
+    assert.equal(vS2.getCurrentView(), 'train');
+    assert.equal(vS2.trainerState.speaking.activeCardId, 'S-002', 'F5 preserves exact Speaking activeCardId');
+    assert.equal(vS2.trainerState.speaking.cardIdx, 1);
+    assert.equal(vS2.trainerState.speaking.qIdx, 1, 'F5 preserves Speaking qIdx: 1');
+    assert.equal(vS2.trainerState.speaking.practiceMode, 'blind', 'F5 preserves Speaking practiceMode');
+    assert.equal(vS2.trainerState.speaking.blindListen, false);
+    assert.equal(vS2.trainerState.speaking.studyTab, 'idioms', 'F5 preserves Speaking studyTab');
+    assert.equal(vS2.trainerState.speaking.studyDrawerOpen, true, 'F5 preserves Speaking studyDrawerOpen');
+  }
+
+  // 19f. Packs (tier, partId, partPage, hideMeaning: true, query), Notes filters, URL override & mock Exam Hall snapshot
+  {
+    const vP1 = loadV19Harness();
+    vP1.navigateTo('reading', 'packs');
+    Object.assign(vP1.packUiState.reading, {
+      tier: 'T2',
+      partId: 'PK-R-T2-01',
+      partPage: 1,
+      hideMeaning: true,
+      query: 'prolif',
+      manualTierLock: true,
+      _manualPartPick: true
+    });
+    vP1.getEl('search-input').value = 'syntax-q';
+    vP1.getEl('status-filter').value = 'todo';
+    vP1.getEl('tag-filter').value = 'syntax';
+    vP1.saveViewSnapshot();
+
+    const vP2 = loadV19Harness({ initialStorage: Array.from(vP1.storageMap.entries()) });
+    assert.equal(vP2.getCurrentModule(), 'reading');
+    assert.equal(vP2.getCurrentView(), 'packs');
+    assert.equal(vP2.packUiState.reading.tier, 'T2');
+    assert.equal(vP2.packUiState.reading.partId, 'PK-R-T2-01');
+    assert.equal(vP2.packUiState.reading.partPage, 1);
+    assert.equal(vP2.packUiState.reading.hideMeaning, true);
+    assert.equal(vP2.packUiState.reading.query, 'prolif');
+    assert.equal(vP2.packUiState.reading.manualTierLock, true);
+    assert.equal(vP2.packUiState.reading._manualPartPick, true);
+    assert.equal(vP2.getEl('search-input').value, 'syntax-q');
+    assert.equal(vP2.getEl('status-filter').value, 'todo');
+    assert.equal(vP2.getEl('tag-filter').value, 'syntax');
+
+    // URL query params (?tab=writing&view=kb) must take precedence over saved viewSnap!
+    const vUrl = loadV19Harness({
+      initialStorage: Array.from(vP1.storageMap.entries()),
+      search: '?tab=writing&view=kb'
+    });
+    assert.equal(vUrl.getCurrentModule(), 'writing', 'URL ?tab must take precedence over viewSnap');
+    assert.equal(vUrl.getCurrentView(), 'kb', 'URL ?view must take precedence over viewSnap');
+
+    // Mock CD-IELTS Exam Hall lobby filter + active paper snapshot roundtrip
+    const vM1 = loadV19Harness({ withBuiltinPaperIndex: true });
+    vM1.navigateTo('mock', 'notes');
+    vM1.restoreCdSnap({
+      lobbyMode: 'practice',
+      lobbyBookFilter: 'builtin',
+      activeSession: null
+    }, { restoreActiveSession: false });
+    vM1.saveViewSnapshot();
+    const savedMockSnap = vM1.loadViewSnapshot();
+    assert.equal(savedMockSnap.mod, 'mock');
+    assert.equal(savedMockSnap.mock.lobbyMode, 'practice');
+    assert.equal(savedMockSnap.mock.lobbyBookFilter, 'builtin');
+
+    // Restore mock lobby filters on F5 reload
+    const vM2 = loadV19Harness({
+      initialStorage: Array.from(vM1.storageMap.entries()),
+      withBuiltinPaperIndex: true
+    });
+    assert.equal(vM2.getCurrentModule(), 'mock');
+    assert.equal(vM2.getCdSnap().lobbyMode, 'practice', 'CD-IELTS lobbyMode must survive F5');
+    assert.equal(vM2.getCdSnap().lobbyBookFilter, 'builtin', 'CD-IELTS lobbyBookFilter must survive F5');
+
+    // Active CD-IELTS paper session restore (with answers draft & pausedByReload timer)
+    const activeMockSnap = vM2.loadViewSnapshot();
+    activeMockSnap.mock = {
+      lobbyMode: 'practice',
+      lobbyBookFilter: 'builtin',
+      activeSession: {
+        bookId: 'builtin',
+        testId: 'BUILTIN-01',
+        testNum: 1,
+        sectionMod: 'reading',
+        partIdx: 0,
+        activeQ: 4,
+        strictMode: false,
+        mode: 'practice',
+        answers: { '1': 'FALSE', '4': 'workshops' },
+        remainSec: 615
+      }
+    };
+    const activeMockStore = Array.from(vM2.storageMap.entries());
+    const snapEntryIdx = activeMockStore.findIndex(([k]) => k === vM2.VIEW_SNAP_KEY);
+    activeMockStore[snapEntryIdx] = [vM2.VIEW_SNAP_KEY, JSON.stringify(activeMockSnap)];
+    const vM3 = loadV19Harness({
+      initialStorage: activeMockStore,
+      withBuiltinPaperIndex: true
+    });
+    await new Promise(r => setImmediate(r));
+    const restoredCd = vM3.getCdSnap();
+    assert.ok(restoredCd.activeSession, 'Active CD-IELTS paper session must restore on F5');
+    assert.equal(restoredCd.activeSession.bookId, 'builtin');
+    assert.equal(restoredCd.activeSession.sectionMod, 'reading');
+    assert.equal(restoredCd.activeSession.answers['1'], 'FALSE');
+    assert.equal(restoredCd.activeSession.answers['4'], 'workshops');
+    assert.equal(restoredCd.activeSession.remainSec, 615);
+    assert.ok(vM3.getEl('cd-timer-el').textContent.includes('刷新已暂停'), 'Restored CD-IELTS paper timer must start paused on F5');
+  }
+
+  console.log('  [PASS] V19: viewSnap reload-stay-in-place across all 4 trainers, pausedByReload resume, pre-drill masked default, Packs, Notes & CD-IELTS Exam Hall');
+}
+
+// 20. V20: Workday/Weekend Budget & ~35% Weekend New-Word Scaling, Realistic 4-Bucket Schedule Health,
+//     Personal Velocity Calibration (±25%), 2-Attempt Mock Smoothing, Zero Phantom Debt & Post-Mock Advice
+{
+  const today = api.getTodayIso();
+  const makeBulkPack = (id, module, tier, count) => ({
+    id,
+    module,
+    tier,
+    part: 'Part 1',
+    title: `${module} ${tier}`,
+    items: Array.from({ length: count }, (_, i) => ({
+      w: `${module}_${tier}_w_${i + 1}`,
+      m: `n. 释义 ${i + 1}`,
+      k: 'word',
+      t: tier,
+      f: '高频'
+    }))
+  });
+
+  // Realistic personal-scale corpus: T1=1545, T2=3094 (T1+T2=4639), T3=1414 (T1-T3=6053), T4=527 (ALL=6580)
+  const personalScalePacks = [
+    makeBulkPack('PK-L-01', 'listening', 'T1', 321),
+    makeBulkPack('PK-L-02', 'listening', 'T2', 656),
+    makeBulkPack('PK-L-03', 'listening', 'T3', 137),
+    makeBulkPack('PK-R-01', 'reading', 'T1', 611),
+    makeBulkPack('PK-R-02', 'reading', 'T2', 1058),
+    makeBulkPack('PK-R-03', 'reading', 'T3', 705),
+    makeBulkPack('PK-R-04', 'reading', 'T4', 527),
+    makeBulkPack('PK-W-01', 'writing', 'T1', 395),
+    makeBulkPack('PK-W-02', 'writing', 'T2', 904),
+    makeBulkPack('PK-W-03', 'writing', 'T3', 470),
+    makeBulkPack('PK-S-01', 'speaking', 'T1', 218),
+    makeBulkPack('PK-S-02', 'speaking', 'T2', 476),
+    makeBulkPack('PK-S-03', 'speaking', 'T3', 102)
+  ];
+
+  const h20 = loadV10Harness({
+    files: [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js'
+    ],
+    baseData: {
+      meta: {
+        version: '3.0',
+        profile: 'demo',
+        notebookId: 'v20-pacing-nb',
+        lastUpdated: today,
+        stateUpdatedAt: `${today}T01:00:00Z`,
+        srs: {}
+      },
+      modules: {
+        writing: { name: '写作', shortName: '写', desc: '' },
+        speaking: { name: '口语', shortName: '说', desc: '' },
+        listening: { name: '听力', shortName: '听', desc: '' },
+        reading: { name: '阅读', shortName: '读', desc: '' }
+      },
+      notes: [],
+      knowledge: [],
+      packs: personalScalePacks
+    }
+  });
+  const v = h20.api;
+  const stageApi = v.stageApi;
+  assert.equal(typeof stageApi.computeScheduleHealth, 'function');
+  assert.equal(typeof stageApi.computePersonalVelocityFactors, 'function');
+  assert.equal(typeof stageApi.computePostMockPathAdvice, 'function');
+  assert.equal(typeof stageApi.recommendVocabScope, 'function');
+
+  // 20a. Schema normalization: weekday/weekend clamps, legacy fallback & weighted average sync
+  const normDefault = v.normalizeStudyPlanObj({});
+  assert.equal(normDefault.weekdayMinutes, 120);
+  assert.equal(normDefault.weekendMinutes, 240);
+  assert.equal(normDefault.dailyMinutesBudget, 154);
+
+  const normLegacy = v.normalizeStudyPlanObj({ dailyMinutesBudget: 100 });
+  assert.equal(normLegacy.weekdayMinutes, 100);
+  assert.equal(normLegacy.weekendMinutes, 135); // round(140/15)*15 = 135
+  assert.equal(normLegacy.dailyMinutesBudget, 100);
+
+  const normExplicit = v.normalizeStudyPlanObj({ weekdayMinutes: 150, weekendMinutes: 300 });
+  assert.equal(normExplicit.weekdayMinutes, 150);
+  assert.equal(normExplicit.weekendMinutes, 300);
+  assert.equal(normExplicit.dailyMinutesBudget, Math.round((150 * 5 + 300 * 2) / 7));
+
+  const normClamped = v.normalizeStudyPlanObj({ weekdayMinutes: 999, weekendMinutes: 999 });
+  assert.equal(normClamped.weekdayMinutes, 480);
+  assert.equal(normClamped.weekendMinutes, 600);
+  assert.ok(normClamped.dailyMinutesBudget <= 480, 'Synced dailyMinutesBudget must stay within validate.py <=480 bound');
+
+  // 20b. Workday vs Weekend budget & weekend ~35% new-word reduction (_forceWeekend)
+  const exam36 = v.addDaysIso(today, 36);
+  v.saveStudyPlan({
+    examDate: exam36,
+    targetOverall: 8.0,
+    targets: { listening: 8.5, reading: 8.5, writing: 7.5, speaking: 7.5 },
+    currentScores: { listening: 6.0, reading: 6.0, writing: 6.0, speaking: 6.0 },
+    vocabScope: 'T1',
+    weekdayMinutes: 150,
+    weekendMinutes: 300,
+    studyDaysPerWeek: 6,
+    sprintBufferDays: 10
+  });
+  const merged20 = v.getMergedData();
+  const snapWd = v.computeAdaptivePacingSnapshot(merged20, { ...merged20.studyPlan, _forceWeekend: false });
+  const snapWe = v.computeAdaptivePacingSnapshot(merged20, { ...merged20.studyPlan, _forceWeekend: true });
+
+  assert.equal(snapWd.dayType, 'weekday');
+  assert.equal(snapWd.dayTypeLabel, '工作日推进日');
+  assert.equal(snapWd.todayBudgetMinutes, 150);
+  assert.equal(snapWe.dayType, 'weekend');
+  assert.equal(snapWe.dayTypeLabel, '周末真题复盘日');
+  assert.equal(snapWe.todayBudgetMinutes, 300);
+  assert.equal(snapWe.weekdayMinutes, 150);
+  assert.equal(snapWe.weekendMinutes, 300);
+  assert.ok(snapWd.dailyNewQuota > 0 && snapWe.dailyNewQuota > 0);
+  const weRatio = snapWe.dailyNewQuota / snapWd.dailyNewQuota;
+  assert.ok(weRatio >= 0.28 && weRatio <= 0.42, `Weekend new-word ratio must be ~0.35x of weekday, got ${weRatio.toFixed(3)} (${snapWe.dailyNewQuota}/${snapWd.dailyNewQuota})`);
+  assert.ok(snapWe.examDrillMinutes > snapWd.examDrillMinutes, 'Weekend must reserve much larger Layer-3 time for mock + 1:1.3 review');
+
+  // 20c. Realistic 4-bucket computeScheduleHealth & recommendVocabScope (36 days + 4,639 words must NOT recommend T1-T3 as ok)
+  const draft36At240 = {
+    examDate: exam36,
+    targetOverall: 8.0,
+    targets: { listening: 8.5, reading: 8.5, writing: 7.5, speaking: 7.5 },
+    currentScores: { listening: 6.0, reading: 6.0, writing: 6.0, speaking: 6.0 },
+    vocabScope: 'T1-T3',
+    weekdayMinutes: 240,
+    weekendMinutes: 240,
+    studyDaysPerWeek: 6,
+    sprintBufferDays: 7
+  };
+  const rec240 = v.recommendVocabScope(draft36At240, merged20);
+  assert.equal(rec240.healthLevel, 'over', 'T1-T3 (6,053 words) in 36d @ 240m/d MUST be overloaded');
+  assert.equal(rec240.healthBadge, '🔴 负荷超载');
+  assert.notEqual(rec240.scope, 'T1-T3', '36d @ 240m/d must NEVER recommend T1-T3');
+  assert.notEqual(rec240.scope, 'T1+T2', '36d @ 240m/d with 4,639 T1+T2 words must NOT recommend full T1+T2');
+  assert.equal(rec240.scope, 'T1');
+  assert.ok(rec240.suggestedScopeOverrides && Object.keys(rec240.suggestedScopeOverrides).length === 1, 'Should recommend T1 + top-gap module T2 override when surplus fits');
+  assert.equal(rec240.buckets.newMin + rec240.buckets.srsMin + rec240.buckets.mockMin + rec240.buckets.drillMin, rec240.weeklyTotalMin);
+  assert.ok(rec240.buckets.mockMin >= 100 && rec240.buckets.drillMin > 0 && rec240.buckets.newMin > 0 && rec240.buckets.srsMin > 0);
+
+  // Verifier scenario: 36d, wd=150, we=300, sprint=10
+  const healthT1 = v.computeScheduleHealth({ ...merged20.studyPlan, vocabScope: 'T1' }, merged20);
+  const healthT1T2 = v.computeScheduleHealth({ ...merged20.studyPlan, vocabScope: 'T1+T2' }, merged20);
+  assert.equal(healthT1.weeklyTotalMin, 1200);
+  assert.equal(healthT1.selectedRemaining, 1545);
+  assert.equal(healthT1.healthLevel, 'ok');
+  assert.equal(healthT1.healthBadge, '🟢 负荷健康');
+  assert.equal(healthT1T2.selectedRemaining, 4639);
+  assert.equal(healthT1T2.healthLevel, 'over');
+  assert.ok(healthT1T2.loadRatio > 1.35);
+
+  // Long horizon (120d @ 120m wd / 240m we): T1+T2 fits comfortably
+  const health120 = v.computeScheduleHealth({ ...merged20.studyPlan, examDate: v.addDaysIso(today, 120), vocabScope: 'T1+T2', weekdayMinutes: 120, weekendMinutes: 240, sprintBufferDays: 7 }, merged20);
+  assert.equal(health120.healthLevel, 'ok', '120-day plan should comfortably fit T1+T2');
+
+  // 20d. Personal velocity calibration (<3 days neutral 1.0x; >=3 days & >=25 SRS bounded in [0.75, 1.25])
+  const velCold = v.computePersonalVelocityFactors({
+    dailyLog: { [today]: { done: 15 }, [v.addDaysIso(today, -1)]: { done: 12 } },
+    srs: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`w:reading:w${i}`, { mod: 'reading', level: 3, streak: 5, wrong: 0 }]))
+  });
+  assert.equal(velCold.calibrated, false, '<3 active days must remain uncalibrated');
+  assert.deepEqual(plain(velCold.factors), { listening: 1, reading: 1, writing: 1, speaking: 1 });
+
+  const fastSrs = {};
+  const slowSrs = {};
+  ['listening', 'reading', 'writing', 'speaking'].forEach(m => {
+    for (let i = 0; i < 10; i++) {
+      fastSrs[`w:${m}:f${i}`] = { mod: m, level: 4, streak: 6, wrong: 0 };
+      slowSrs[`w:${m}:s${i}`] = { mod: m, level: 1, streak: 0, wrong: 8 };
+    }
+  });
+  const active3Days = {
+    [today]: { done: 20 },
+    [v.addDaysIso(today, -1)]: { done: 18 },
+    [v.addDaysIso(today, -2)]: { done: 15 }
+  };
+  const velFast = v.computePersonalVelocityFactors({ dailyLog: active3Days, srs: fastSrs });
+  const velSlow = v.computePersonalVelocityFactors({ dailyLog: active3Days, srs: slowSrs });
+  assert.equal(velFast.calibrated, true);
+  assert.equal(velSlow.calibrated, true);
+  ['listening', 'reading', 'writing', 'speaking'].forEach(m => {
+    assert.ok(velFast.factors[m] >= 0.75 && velFast.factors[m] < 0.95, `Fast factor ${m} out of expected range: ${velFast.factors[m]}`);
+    assert.ok(velSlow.factors[m] > 1.1 && velSlow.factors[m] <= 1.25, `Slow factor ${m} out of expected range: ${velSlow.factors[m]}`);
+  });
+  const capFast = v.computeScheduleHealth(merged20.studyPlan, { ...merged20, dailyLog: active3Days, srs: fastSrs }).realisticCapacity;
+  const capSlow = v.computeScheduleHealth(merged20.studyPlan, { ...merged20, dailyLog: active3Days, srs: slowSrs }).realisticCapacity;
+  assert.ok(capFast > capSlow, `Fast learner capacity (${capFast}) must exceed high-friction learner capacity (${capSlow})`);
+
+  // 20e. saveStudyPlan re-anchoring on vocabScope change with SAME examDate -> ZERO phantom behind words!
+  const fifteenDaysAgo = v.addDaysIso(today, -15);
+  const yesterday = v.addDaysIso(today, -1);
+  // Seed 80 words touched yesterday in listening/reading T1, plus stale startTargets & old planStartDate
+  if (!v.getLocalState().srs) v.getLocalState().srs = {};
+  for (let i = 1; i <= 40; i++) {
+    v.getLocalState().srs[v.srsKey('listening', `listening_T1_w_${i}`)] = {
+      mod: 'listening', w: `listening_T1_w_${i}`, level: 2, due: v.addDaysIso(today, 3), streak: 1, wrong: 0, updated: yesterday, updatedAt: `${yesterday}T10:00:00Z`
+    };
+    v.getLocalState().srs[v.srsKey('reading', `reading_T1_w_${i}`)] = {
+      mod: 'reading', w: `reading_T1_w_${i}`, level: 2, due: v.addDaysIso(today, 3), streak: 1, wrong: 0, updated: yesterday, updatedAt: `${yesterday}T10:00:00Z`
+    };
+  }
+  v.getLocalState().dailyLog = { [today]: { done: 0, correct: 0, minutes: 0, startTargets: { listening: 99, reading: 99, writing: 99, speaking: 99 } } };
+  v.saveStudyPlan({
+    examDate: exam36,
+    planStartDate: fifteenDaysAgo,
+    vocabScope: 'T1',
+    weekdayMinutes: 150,
+    weekendMinutes: 300,
+    studyDaysPerWeek: 6,
+    sprintBufferDays: 10,
+    _keepStartDate: true
+  });
+  assert.equal(v.getMergedData().studyPlan.planStartDate, fifteenDaysAgo);
+
+  // Now edit vocabScope from 'T1' -> 'T1+T2' keeping the SAME examDate!
+  v.saveStudyPlan({
+    ...v.getMergedData().studyPlan,
+    examDate: exam36,
+    vocabScope: 'T1+T2'
+  });
+  const afterScopeEdit = v.getMergedData();
+  assert.equal(afterScopeEdit.studyPlan.planStartDate, today, 'Changing vocabScope with same examDate must re-anchor planStartDate = today');
+  assert.equal(afterScopeEdit.studyPlan.baselineTouched.listening?.T1, 40, 'baselineTouched must capture prior touched listening T1 words');
+  assert.equal(afterScopeEdit.studyPlan.baselineTouched.reading?.T1, 40, 'baselineTouched must capture prior touched reading T1 words');
+  assert.equal(afterScopeEdit.dailyLog[today]?.startTargets, undefined, 'Stale today startTargets must be cleared on plan edit');
+  const snapNoDebt = v.computeAdaptivePacingSnapshot(afterScopeEdit);
+  ['listening', 'reading', 'writing', 'speaking'].forEach(m => {
+    assert.notEqual(snapNoDebt.checkpoints[m].paceStatus, 'behind', `Module ${m} must have ZERO phantom behind debt right after plan scope edit`);
+  });
+
+  // 20f. Post-Mock 2-attempt 0.65 / 0.35 smoothing (6.0 then 7.5 -> 7.0; 6.5 then 8.5 -> 8.0) & _keepStartDate preservation
+  const startBeforeMock = v.getMergedData().studyPlan.planStartDate;
+  const mL1 = stageApi.applyMockScoreToStudyPlan(
+    { id: 'mk-v20-l1', testId: 'C20-T1', module: 'listening', mode: 'exam', date: yesterday, band: 6.0, durationSec: 1800 },
+    { syncScores: true, silent: true }
+  );
+  assert.equal(mL1.updatedPlan.currentScores.listening, 6.0, 'First listening mock sets score directly to 6.0');
+  const mL2 = stageApi.applyMockScoreToStudyPlan(
+    { id: 'mk-v20-l2', testId: 'C20-T2', module: 'listening', mode: 'exam', date: today, band: 7.5, durationSec: 1800 },
+    { syncScores: true, silent: true }
+  );
+  assert.equal(mL2.syncedBand, 7.0, '6.0 -> 7.5 smoothed (0.65*7.5 + 0.35*6.0 = 6.975) must round to 7.0, NOT abrupt 7.5');
+  assert.equal(mL2.updatedPlan.currentScores.listening, 7.0);
+  assert.equal(mL2.updatedPlan.planStartDate, startBeforeMock, 'Mock score sync must NOT reset planStartDate');
+
+  const mR1 = stageApi.applyMockScoreToStudyPlan(
+    { id: 'mk-v20-r1', testId: 'C20-T1', module: 'reading', mode: 'exam', date: yesterday, band: 6.5, durationSec: 3600 },
+    { syncScores: true, silent: true }
+  );
+  assert.equal(mR1.updatedPlan.currentScores.reading, 6.5);
+  const mR2 = stageApi.applyMockScoreToStudyPlan(
+    { id: 'mk-v20-r2', testId: 'C20-T2', module: 'reading', mode: 'exam', date: today, band: 8.5, durationSec: 3600 },
+    { syncScores: true, silent: true }
+  );
+  assert.equal(mR2.syncedBand, 8.0, '6.5 -> 8.5 smoothed (0.65*8.5 + 0.35*6.5 = 7.8) must round to 8.0');
+  assert.equal(mR2.updatedPlan.currentScores.reading, 8.0);
+
+  // 20g. postMockPathAdvice generation (Case b overload & Case a target met), dismissal & one-click patch application
+  const snapOverAdvice = mR2.newSnapshot;
+  assert.ok(snapOverAdvice.postMockPathAdvice, 'Overloaded T1+T2 plan after real mocks must emit postMockPathAdvice');
+  assert.ok(snapOverAdvice.postMockPathAdvice.id && snapOverAdvice.postMockPathAdvice.title && snapOverAdvice.postMockPathAdvice.actionLabel);
+  assert.equal(snapOverAdvice.postMockPathAdvice.patch.vocabScope, 'T1');
+
+  // Dismiss via uiMemory.dismissedAdviceSig suppresses the exact advice id
+  v.saveUiMemory({ dismissedAdviceSig: snapOverAdvice.postMockPathAdvice.id });
+  assert.equal(v.computeAdaptivePacingSnapshot(v.getMergedData()).postMockPathAdvice, null, 'Dismissed advice id must be suppressed');
+  v.saveUiMemory({ dismissedAdviceSig: '' });
+
+  // Apply one-click patch -> plan switches to recommended T1 (+ override) and overload advice clears!
+  const patchToApply = snapOverAdvice.postMockPathAdvice.patch;
+  v.saveStudyPlan({ ...v.getMergedData().studyPlan, ...patchToApply });
+  const snapAfterPatch = v.computeAdaptivePacingSnapshot(v.getMergedData());
+  assert.equal(snapAfterPatch.plan.vocabScope, 'T1');
+  assert.notEqual(snapAfterPatch.scheduleHealth.healthLevel, 'over', 'Applying postMockPathAdvice patch must relieve overload');
+
+  // Case (a): Reading reaches target 8.5 while carrying T1+T2 -> emits trim-to-T1 advice
+  v.saveStudyPlan({
+    ...v.getMergedData().studyPlan,
+    examDate: v.addDaysIso(today, 120),
+    vocabScope: 'T1+T2',
+    scopeOverrides: {},
+    targets: { listening: 8.5, reading: 8.0, writing: 7.5, speaking: 7.5 },
+    currentScores: { listening: 7.0, reading: 8.0, writing: 6.5, speaking: 6.5 }
+  });
+  const snapMetAdvice = v.computeAdaptivePacingSnapshot(v.getMergedData());
+  assert.ok(snapMetAdvice.postMockPathAdvice, 'Target-met module carrying T1+T2 must emit trim advice');
+  assert.equal(snapMetAdvice.postMockPathAdvice.patch.scopeOverrides.reading, 'T1');
+
+  console.log('  [PASS] V20: Workday/Weekend budget & ~35% weekend scaling, 4-bucket scheduleHealth, velocity calibration, 2-attempt mock smoothing, zero phantom debt & postMockPathAdvice');
+}
+
+// 21. V21: Offline Sharded Dictionary Lookup Engine, Inflection->Lemma, CN->EN, Phrase/Idiom,
+//     Internal Folio Enrichment, + Add-to-SRS Persistence, Alt+D & Strict-Exam Suppression
+{
+  const loadV21Harness = (opts = {}) => {
+    const storageMap = new Map();
+    const docListeners = Object.create(null);
+    const createdEls = [];
+    const timerCalls = { pause: 0, resume: 0 };
+    const mkEl = (id, tagName = 'DIV') => {
+      const listeners = Object.create(null);
+      const classes = new Set();
+      const attrs = Object.create(null);
+      const el = {
+        id: id || '',
+        tagName: tagName.toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        placeholder: '',
+        children: [],
+        parentNode: null,
+        offsetWidth: 80,
+        offsetHeight: 30,
+        isConnected: true,
+        classList: {
+          add(...cs) { cs.forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return attrs[k] || ''; },
+        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+        __fire(ev, eObj = {}) { (listeners[ev] || []).forEach(fn => fn(eObj)); },
+        appendChild(ch) { if (ch) { ch.parentNode = el; el.children.push(ch); } return ch; },
+        insertBefore(ch, ref) {
+          if (!ch) return ch;
+          ch.parentNode = el;
+          const i = el.children.indexOf(ref);
+          if (i >= 0) el.children.splice(i, 0, ch);
+          else el.children.push(ch);
+          return ch;
+        },
+        removeChild(ch) {
+          const i = el.children.indexOf(ch);
+          if (i >= 0) el.children.splice(i, 1);
+          if (ch) ch.parentNode = null;
+        },
+        querySelector(sel) {
+          if (sel === '[data-cmdp-scope="dict"]') return el.children.find(c => c.dataset && c.dataset.cmdpScope === 'dict') || null;
+          if (sel === '#btn-cmdp-dict-trigger') return el.children.find(c => c.id === 'btn-cmdp-dict-trigger') || null;
+          if (sel === '#cd-btn-submit') return opts.cdStrictDom ? { id: 'cd-btn-submit' } : null;
+          if (sel === '.cd-mode-tag:not(.is-practice)') return opts.cdStrictDom ? { className: 'cd-mode-tag' } : null;
+          return null;
+        },
+        querySelectorAll(sel) {
+          if (sel === '.cmdp-tab') return el.children.filter(c => c.classList && c.classList.contains('cmdp-tab'));
+          return [];
+        },
+        closest() { return null; },
+        insertAdjacentHTML(_pos, html) { el.innerHTML += html; },
+        focus() {},
+        select() {},
+        scrollIntoView() {}
+      };
+      return el;
+    };
+
+    const elMap = {
+      'cmdp-modal': mkEl('cmdp-modal'),
+      'cmdp-input': mkEl('cmdp-input', 'INPUT'),
+      'cmdp-tabs': mkEl('cmdp-tabs'),
+      'cmdp-results': mkEl('cmdp-results'),
+      'cmdp-stat': mkEl('cmdp-stat'),
+      'btn-close-cmdp': mkEl('btn-close-cmdp', 'BUTTON')
+    };
+    const headEl = mkEl('cmdp-head');
+    headEl.appendChild(elMap['btn-close-cmdp']);
+    const boxEl = mkEl('cmdp-box');
+    const bodyEl = mkEl('body', 'BODY');
+    const docHeadEl = mkEl('head', 'HEAD');
+    if (opts.failDictScripts) {
+      const origAppend = docHeadEl.appendChild.bind(docHeadEl);
+      docHeadEl.appendChild = ch => {
+        origAppend(ch);
+        if (ch && ch.tagName === 'SCRIPT' && typeof ch.onerror === 'function') {
+          ch.onerror(new Error('not found'));
+        }
+        return ch;
+      };
+    }
+    const today = api.getTodayIso();
+
+    let mockSelectionText = '';
+    let mockSelectionRect = { top: 180, bottom: 200, left: 220, width: 70, height: 20 };
+    let mockCdSnap = { lobbyMode: 'exam', lobbyBookFilter: 'all', activeSession: null };
+
+    const basePayload = {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: 'v21-dict-nb',
+        lastUpdated: today,
+        stateUpdatedAt: `${today}T01:00:00Z`,
+        srs: {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: [
+        {
+          id: 'PK-W-T1-01',
+          module: 'writing',
+          tier: 'T1',
+          part: 'Part 1',
+          title: 'Academic Verbs',
+          items: [
+            { w: 'mitigate', m: 'v. 缓解；减轻', k: 'word', t: 'T1', f: '高频' },
+            { w: 'alleviate', m: 'v. 缓和；缓解', k: 'word', t: 'T1', f: '高频' }
+          ]
+        }
+      ]
+    };
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: (fn, ms) => { if (!ms || ms < 500) fn(); return 1; },
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { fn(); return 1; },
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+      URLSearchParams,
+      Blob: class MockBlob { constructor(parts) { this.parts = parts; } },
+      location: { search: '', href: 'file:///dist/personal/ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      innerWidth: 1366,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      getSelection: () => {
+        if (!mockSelectionText) return { isCollapsed: true, rangeCount: 0, toString: () => '' };
+        return {
+          isCollapsed: false,
+          rangeCount: 1,
+          anchorNode: { nodeType: 3, parentElement: { tagName: 'P', isContentEditable: false, closest: () => null } },
+          focusNode: { nodeType: 3, parentElement: { tagName: 'P', isContentEditable: false, closest: () => null } },
+          toString: () => mockSelectionText,
+          getRangeAt: () => ({ getBoundingClientRect: () => mockSelectionRect })
+        };
+      },
+      getCdIeltsViewSnapshot: () => mockCdSnap,
+      pauseDrillTimerForModal: () => { timerCalls.pause++; },
+      resumeDrillTimerFromModal: () => { timerCalls.resume++; },
+      isAnyModalOpen: () => elMap['cmdp-modal'].classList.contains('open'),
+      renderAll: () => {},
+      renderSidebar: () => {},
+      showToast: () => {},
+      hideHighlightPopover: () => {},
+      examState: { active: false },
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: { clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false,
+        activeElement: null,
+        head: docHeadEl,
+        body: bodyEl,
+        documentElement: { getAttribute: () => '', setAttribute: () => {}, cloneNode: () => mkEl('clone') },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (id === 'dict-sel-pill') return bodyEl.children.find(c => c.id === 'dict-sel-pill') || null;
+          if (id === 'cd-exam-overlay') return opts.cdStrictDom ? mkEl('cd-exam-overlay') : null;
+          return elMap[id] || null;
+        },
+        querySelector: sel => {
+          if (sel === '#cmdp-modal .cmdp-head') return headEl;
+          if (sel === '#cmdp-modal .cmdp-box') return boxEl;
+          if (sel === '.cd-exam-root.is-strict') return opts.cdStrictRoot ? {} : null;
+          return null;
+        },
+        querySelectorAll: () => [],
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+        createElement: tag => {
+          const el = mkEl('', tag);
+          createdEls.push(el);
+          return el;
+        }
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+
+    const combined = [
+      readJs('00-constants.js'),
+      readJs('00-word-families.js'),
+      readJs('01-state-memory.js'),
+      readJs('03-utils-shell.js'),
+      readJs('09-command-palette.js'),
+      readJs('09-importer-prompts-init.js')
+    ].join('\n;\n');
+
+    const wrapper = `(function() {
+      ${combined}
+      globalThis.__V21 = {
+        dictApi: window.__IELTS_DICT_API__,
+        selApi: window.__IELTS_DICT_SEL_UI__,
+        cmdpState,
+        examState,
+        localState,
+        srsKey,
+        setSrsRating,
+        getMergedData,
+        openDictLookup,
+        closeCommandPalette,
+        renderCommandPaletteResults
+      };
+    })();`;
+
+    vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v21.js' });
+    return {
+      v: ctx.__V21,
+      win: sandbox,
+      elMap,
+      boxEl,
+      headEl,
+      timerCalls,
+      setSelection: txt => { mockSelectionText = txt; },
+      setCdSnap: s => { mockCdSnap = s; },
+      fireDocEvent: (ev, eObj) => { (docListeners[ev] || []).forEach(fn => fn(eObj)); }
+    };
+  };
+
+  // 21a. Sharded callbacks + EN exact & inflection->lemma (mitigated -> mitigate, children -> child, better -> good, studies -> study)
+  {
+    const h = loadV21Harness();
+    const { v, win, elMap, timerCalls } = h;
+    // Register sharded dictionary payloads exactly per V21 contract
+    win.__IELTS_DICT_MANIFEST__ = {
+      version: 'v21', totalEntries: 65000, totalPhrases: 1200,
+      letters: ['a', 'b', 'c', 'g', 'm', 's'], hasCn: true, builtAt: '2026-12-25'
+    };
+    win.__IELTS_DICT_LOAD__('m', {
+      mitigate: ['ˈmɪtɪɡeɪt', 'v. make less severe or painful ; v. lessen the gravity of an offense', 'vt. 缓解；减轻\nvi. 缓和', 'ox3,c4,ielts,gre', 'p:mitigated/d:mitigated/i:mitigating/3:mitigates'],
+      mitigated: ['ˈmɪtɪɡeɪtɪd', 'adj. made less severe', 'v. 缓解（mitigate的过去式和过去分词）', 'ielts', '0:mitigate/1:pd'],
+      mitigation: ['ˌmɪtɪˈɡeɪʃn', 'n. the action of reducing severity', 'n. 缓解；减轻', 'ielts', '']
+    });
+    win.__IELTS_DICT_LOAD__('a', {
+      alleviate: ['əˈliːvieɪt', 'v. make suffering less severe', 'vt. 减轻；缓和', 'ox3000,c3,ielts,toefl', 'p:alleviated/d:alleviated/i:alleviating/3:alleviates']
+    });
+    win.__IELTS_DICT_LOAD__('b', {
+      brush: ['brʌʃ', 'v. clean or touch lightly', 'v. 刷；轻拂', 'ox3000,c4', 'p:brushed/d:brushed/i:brushing/3:brushes']
+    });
+    win.__IELTS_DICT_LOAD__('c', {
+      child: ['tʃaɪld', 'n. a young human being', 'n. 儿童；孩子', 'ox3000,c5,zk,gk', 's:children']
+    });
+    win.__IELTS_DICT_LOAD__('g', {
+      good: ['ɡʊd', 'adj. of high quality', 'adj. 好的；优秀的', 'ox3000,c5,zk', 'r:better/t:best']
+    });
+    win.__IELTS_DICT_LOAD__('s', {
+      study: ['ˈstʌdi', 'v. devote time to learning', 'n. 学习；研究\nv. 学习', 'ox3000,c5,ielts', 'p:studied/d:studied/i:studying/3:studies/s:studies']
+    });
+    win.__IELTS_DICT_CN__({
+      '缓解': ['mitigate', 'alleviate'],
+      '孩子': ['child']
+    });
+    win.__IELTS_DICT_PHRASES__([
+      ['cut corners', 'Oxford Idioms', '偷工减料；走捷径省事', 'to do something in the easiest or cheapest way, often sacrificing quality', 'Contractors should never cut corners on building safety.', 'Oxford Idioms'],
+      ['brush up on', '生活场景', '复习；重温（技能/语言）', 'to improve your knowledge of something already learned', 'I need to brush up on my French before the trip.', 'Daily Life Speaking'],
+      ['get stuck in traffic', '生活场景', '遇上堵车；被困在车流中', 'to be unable to move because of heavy road traffic', 'Sorry I am late — I got stuck in traffic on the ring road.', 'Daily Life Speaking']
+    ]);
+
+    // Seed SRS L2 on internal Folio word 'mitigate' so Internal Folio Priority Banner triggers
+    v.setSrsRating('writing', 'mitigate', 'v. 缓解；减轻', 2, false);
+    const merged = v.getMergedData();
+
+    // Exact + 0:lemma promotion: 'mitigated' -> promotes 'mitigate' with matchedFrom='mitigated'
+    const resMit = await v.dictApi.searchOfflineDict('mitigated', merged);
+    assert.equal(resMit.mounted, true);
+    assert.equal(resMit.results[0].word, 'mitigate', 'mitigated must resolve to lemma mitigate');
+    assert.equal(resMit.results[0].matchedFrom, 'mitigated');
+    assert.equal(resMit.results[0].ipa, '/ˈmɪtɪɡeɪt/');
+    assert.ok(resMit.results[0].pills.some(p => p.label === 'Oxford 3000'), 'Must parse Oxford 3000 pill');
+    assert.ok(resMit.results[0].pills.some(p => p.label === 'Collins ★★★★'), 'Must parse Collins 4-star pill');
+    assert.ok(resMit.results[0].pills.some(p => p.label === 'IELTS'), 'Must parse IELTS pill');
+    assert.ok(resMit.results[0].exchange.forms.some(f => f.tag === '过去式' && f.form === 'mitigated'));
+    assert.equal(resMit.results[0].folioHits.length, 1, 'Must enrich with internal Folio hit');
+    assert.equal(resMit.results[0].folioHits[0].mod, 'writing');
+    assert.equal(resMit.results[0].folioHits[0].lv, 2);
+
+    // Irregular inflection -> lemma fallbacks (not present as direct keys in shards)
+    const resChild = await v.dictApi.searchOfflineDict('children', merged);
+    assert.equal(resChild.results[0].word, 'child', 'children must resolve to child');
+    const resBetter = await v.dictApi.searchOfflineDict('better', merged);
+    assert.equal(resBetter.results[0].word, 'good', 'better must resolve to good');
+    const resStudies = await v.dictApi.searchOfflineDict('studies', merged);
+    assert.equal(resStudies.results[0].word, 'study', 'studies must resolve to study');
+
+    // 21b. CN -> EN reverse lookup ('缓解' -> ['mitigate', 'alleviate']) hydrated with IPA & badges
+    const resCn = await v.dictApi.searchOfflineDict('缓解', merged);
+    assert.equal(resCn.queryType, 'cn');
+    const cnWords = resCn.results.map(r => r.word);
+    assert.ok(cnWords.includes('mitigate') && cnWords.includes('alleviate'), `CN reverse lookup must return mitigate & alleviate, got ${cnWords}`);
+    assert.equal(resCn.results[0].ipa, '/ˈmɪtɪɡeɪt/', 'CN lookup must hydrate IPA from letter shard');
+
+    // 21c. Phrase / idiom lookup ('cut corners', 'get stuck in traffic')
+    const resPhrase = await v.dictApi.searchOfflineDict('cut corners', merged);
+    assert.equal(resPhrase.queryType, 'phrase');
+    assert.equal(resPhrase.results[0].word, 'cut corners');
+    assert.ok(resPhrase.results[0].cnDef.includes('偷工减料'));
+    assert.ok(resPhrase.results[0].example.includes('building safety'));
+    assert.equal(resPhrase.results[0].source, 'Oxford Idioms');
+
+    const resTraffic = await v.dictApi.searchOfflineDict('get stuck in traffic', merged);
+    assert.equal(resTraffic.results[0].word, 'get stuck in traffic');
+    assert.ok(resTraffic.results[0].pills.some(p => p.label === '生活场景'));
+
+    // 21d. "+ 收进生词本" persistence without resetting anything or inflating todayStats.done
+    const doneBefore = (v.getMergedData().todayStats && v.getMergedData().todayStats.done) || 0;
+    const addRes = v.dictApi.addDictWordToNotebook({
+      mod: 'speaking',
+      word: 'cut corners',
+      meaning: '偷工减料；走捷径省事',
+      kind: 'phrase',
+      tip: 'Contractors should never cut corners on building safety.',
+      source: 'Oxford Idioms'
+    });
+    assert.equal(addRes.ok, true);
+    assert.equal(addRes.packId, 'PK-S-CUSTOM');
+    const afterAdd = v.getMergedData();
+    const customSp = afterAdd.packs.find(p => p.id === 'PK-S-CUSTOM');
+    assert.ok(customSp && customSp.items.some(it => it.w === 'cut corners'), 'cut corners must persist in PK-S-CUSTOM');
+    const srsRec = afterAdd.srs[v.srsKey('speaking', 'cut corners')];
+    assert.equal(srsRec && srsRec.level, 1, 'Added word must enter SRS L1 queue');
+    assert.equal(afterAdd.srs[v.srsKey('writing', 'mitigate')].level, 2, 'Existing SRS entries must NOT be reset');
+    assert.equal((afterAdd.todayStats && afterAdd.todayStats.done) || 0, doneBefore, 'Adding word to SRS (trackProgress=false) must NOT inflate todayStats.done');
+
+    // 21e. openDictLookup(initialQuery) pauses timer, opens dict scope, renders detail card, resumes timer on close
+    assert.equal(v.openDictLookup('mitigated'), true);
+    await new Promise(r => setImmediate(r));
+    assert.equal(v.cmdpState.open, true);
+    assert.equal(v.cmdpState.scope, 'dict');
+    assert.equal(timerCalls.pause, 1, 'openDictLookup must pause active drill timer');
+    assert.ok(elMap['cmdp-results'].innerHTML.includes('已在本库'), 'Detail card must render Internal Folio Priority Banner');
+    assert.ok(elMap['cmdp-results'].innerHTML.includes('Oxford 3000'), 'Detail card must render Oxford 3000 badge');
+    v.closeCommandPalette(true);
+    assert.equal(v.cmdpState.open, false);
+    assert.equal(timerCalls.resume, 1, 'closeCommandPalette must resume active drill timer');
+
+    // 21f. Alt+D shortcut & floating selection pill + STRICT EXAM suppression
+    // Normal mode: Alt+D with selected word opens dict lookup directly!
+    h.setSelection('cut corners');
+    let prevented = false;
+    h.fireDocEvent('keydown', { altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, key: 'd', code: 'KeyD', preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, true);
+    assert.equal(v.cmdpState.open, true);
+    assert.equal(v.cmdpState.scope, 'dict');
+    assert.equal(v.cmdpState.query, 'cut corners');
+    v.closeCommandPalette(true);
+
+    // Floating pill positioning & text validation
+    assert.equal(v.selApi.sanitizeSelectionTextForDict('  mitigated, '), 'mitigated');
+    assert.equal(v.selApi.sanitizeSelectionTextForDict('get stuck in traffic'), 'get stuck in traffic');
+    assert.equal(v.selApi.sanitizeSelectionTextForDict('one two three four five'), '', '>4 English words must be rejected');
+    assert.equal(v.selApi.sanitizeSelectionTextForDict('缓解压力'), '缓解压力');
+    assert.equal(v.selApi.sanitizeSelectionTextForDict('这是一段超过六个汉字的长句子'), '', '>6 Chinese chars must be rejected');
+    h.setSelection('alleviate');
+    assert.equal(v.selApi.positionDictSelectionPill(), true, 'Selection pill must appear in normal mode');
+
+    // Strict exam suppression (legacy examState.active)
+    v.examState.active = true;
+    assert.equal(v.dictApi.isStrictExamActive(), true);
+    assert.equal(v.openDictLookup('mitigate'), false, 'openDictLookup must be blocked in legacy strict exam');
+    assert.equal(v.selApi.positionDictSelectionPill(), false, 'Selection pill must be suppressed in legacy strict exam');
+    let preventedStrict1 = false;
+    h.fireDocEvent('keydown', { altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, key: 'd', code: 'KeyD', preventDefault: () => { preventedStrict1 = true; } });
+    assert.equal(preventedStrict1, false, 'Alt+D must NOT trigger in legacy strict exam');
+    assert.equal(v.cmdpState.open, false);
+    v.examState.active = false;
+
+    // Strict exam suppression (CD-IELTS activeSession strictMode: true vs practice mode: false)
+    h.setCdSnap({ lobbyMode: 'exam', activeSession: { strictMode: true, mode: 'exam', sectionMod: 'reading' } });
+    assert.equal(v.dictApi.isStrictExamActive(), true, 'CD-IELTS strict exam session must be detected');
+    assert.equal(v.openDictLookup('mitigate'), false, 'openDictLookup must be blocked in CD-IELTS strict exam');
+    assert.equal(v.selApi.positionDictSelectionPill(), false, 'Selection pill must be suppressed in CD-IELTS strict exam');
+
+    // Practice review mode (strictMode: false, mode: 'practice') -> ALLOWED!
+    h.setCdSnap({ lobbyMode: 'practice', activeSession: { strictMode: false, mode: 'practice', sectionMod: 'reading' } });
+    assert.equal(v.dictApi.isStrictExamActive(), false, 'CD-IELTS practice mode must allow dictionary');
+    assert.equal(v.openDictLookup('mitigate'), true, 'openDictLookup must work in CD-IELTS practice mode');
+    v.closeCommandPalette(true);
+  }
+
+  // 21g. Graceful fallback when ./dict/ is absent (Demo / standalone HTML without dict/ folder)
+  {
+    const hFail = loadV21Harness({ failDictScripts: true });
+    const { v, elMap } = hFail;
+    const resFallback = await v.dictApi.searchOfflineDict('mitigate', v.getMergedData());
+    assert.equal(resFallback.mounted, false);
+    assert.equal(resFallback.results.length, 1, 'Graceful fallback must still find internal Folio vocab');
+    assert.equal(resFallback.results[0].word, 'mitigate');
+    v.openDictLookup('mitigate');
+    await new Promise(r => setImmediate(r));
+    assert.ok(elMap['cmdp-results'].innerHTML.includes('本地分片大词典未挂载，当前仅检索本库词条'), 'Must show friendly unmounted fallback tip');
+  }
+
+  console.log('  [PASS] V21: Offline sharded dict callbacks, EN+inflection->lemma, CN->EN, phrase/idiom, Folio priority enrichment, +SRS persistence, Alt+D, selection pill & strict-exam suppression');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');
