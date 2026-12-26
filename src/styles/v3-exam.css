@@ -3,15 +3,11 @@
    3-Layer Memory, History & Reverse Pacing Styles
    ========================================================================== */
 
-/* Official CD-IELTS 3-Tier Font-Size Scale (A- / A Standard 16px / A+) */
+/* Official 3-Tier Font-Size Scale (A- / A Standard 16px / A+) */
 [data-font="sm"] { --exam-font-scale: 0.92; }
 [data-font="md"] { --exam-font-scale: 1; }
 [data-font="lg"] { --exam-font-scale: 1.15; }
 
-.exam-passage-body,
-.exam-q-text,
-.exam-writing-editor,
-.exam-writing-prompt,
 .ra-sentence,
 .ra-passage-body,
 .en-hero,
@@ -25,12 +21,8 @@
 }
 .tp-word,
 .pack-word,
-.word-title,
 .phrase-chip-en,
-.vocab-word,
 .spell-input,
-.cloze-input,
-.exam-gap-input,
 .dict-input {
   font-family: var(--font-en);
   font-size: calc(16px * var(--exam-font-scale, 1));
@@ -458,14 +450,6 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   display: block !important;
 }
 
-/* Wide Exam Canvas Mode */
-.app-shell.is-exam-mode .main {
-  max-width: 100%;
-  padding: 14px clamp(14px, 1.8vw, 28px) 84px;
-}
-.app-shell.is-exam-mode #demo-banner {
-  display: none !important;
-}
 .app-shell[data-sidebar="mini"] .main,
 .app-shell[data-sidebar="hidden"] .main {
   max-width: 100%;
@@ -541,479 +525,6 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 .pad-player-wrap audio {
   width: 100%;
   height: 36px;
-}
-
-/* ==========================================================================
-   3. Official CD-IELTS Exam Mode Chrome (Top Bar + Split Pane + Bottom Nav)
-   ========================================================================== */
-.exam-top-bar {
-  position: sticky;
-  top: 0;
-  z-index: 180;
-  background: var(--paper);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-sm);
-  padding: 10px 16px;
-  margin-bottom: 14px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  box-shadow: var(--shadow);
-}
-.exam-top-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding-left: 62px; /* room for floating reopen btn when hidden */
-}
-.app-shell:not([data-sidebar="hidden"]) .exam-top-left {
-  padding-left: 0;
-}
-.exam-badge {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 800;
-  padding: 2px 8px;
-  border-radius: 5px;
-  background: var(--accent-solid);
-  color: var(--ink-on-solid);
-  letter-spacing: 0.04em;
-}
-.exam-section-title {
-  font-size: calc(16px * var(--exam-font-scale, 1));
-  font-weight: 700;
-  line-height: 1.4;
-  color: var(--ink);
-}
-.exam-top-center {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.exam-timer-pill {
-  font-family: var(--font-mono);
-  font-size: 15px;
-  font-weight: 800;
-  padding: 5px 14px;
-  border-radius: 99px;
-  border: 1.5px solid var(--accent-border);
-  background: var(--accent-bg);
-  color: var(--accent-deep);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-variant-numeric: tabular-nums;
-  user-select: none;
-  transition: all 0.16s ease;
-}
-.exam-timer-pill.is-amber {
-  background: var(--ochre-bg);
-  border-color: var(--ochre);
-  color: var(--ochre);
-}
-.exam-timer-pill.is-red {
-  background: var(--clay-bg);
-  border-color: var(--clay);
-  color: var(--clay);
-  animation: folioPulse 1.2s ease-in-out infinite;
-}
-.exam-top-right {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-
-/* Draggable 2-Column Split-Screen (CD-IELTS Reading & Writing) */
-.exam-split {
-  display: grid;
-  grid-template-columns: var(--split-left, 50%) 10px 1fr;
-  gap: 0;
-  min-height: 62vh;
-  align-items: stretch;
-}
-.exam-pane {
-  background: var(--paper);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  padding: 20px 24px;
-  overflow-y: auto;
-  max-height: calc(100vh - 196px);
-  max-height: calc(100dvh - 196px);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.exam-divider {
-  cursor: col-resize;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  user-select: none;
-  touch-action: none;
-}
-.exam-divider::after {
-  content: "";
-  width: 4px;
-  height: 44px;
-  border-radius: 99px;
-  background: var(--line-strong);
-  transition: background 0.15s, height 0.15s;
-}
-.exam-divider:hover::after,
-.exam-divider.is-dragging::after {
-  background: var(--accent);
-  height: 68px;
-}
-
-/* Reading Passage Highlighter + Inline Notes */
-.exam-passage-body {
-  font-family: var(--font-en);
-  font-size: calc(16px * var(--exam-font-scale, 1));
-  line-height: 1.6;
-  color: var(--ink);
-  white-space: pre-wrap;
-  user-select: text;
-}
-.hl-mark {
-  background: rgba(245, 206, 66, 0.45);
-  border-bottom: 1.5px solid #c99712;
-  border-radius: 3px;
-  padding: 0 1px;
-  cursor: pointer;
-}
-[data-theme="dark"] .hl-mark {
-  background: rgba(235, 190, 62, 0.28);
-  border-bottom-color: #e6ba4c;
-  color: var(--ink);
-}
-.hl-note-dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-cn);
-  font-size: 11px;
-  font-weight: 700;
-  padding: 0 5px;
-  margin-left: 3px;
-  border-radius: 99px;
-  background: var(--ochre-solid);
-  color: var(--ink-on-solid);
-  vertical-align: super;
-  cursor: pointer;
-}
-.hl-popover {
-  position: fixed;
-  z-index: 950;
-  background: var(--ink);
-  color: var(--paper);
-  border-radius: 8px;
-  padding: 4px;
-  display: flex;
-  gap: 4px;
-  box-shadow: var(--shadow-lg);
-}
-.hl-pop-btn {
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 5px 9px;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.hl-pop-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-}
-.hl-notes-strip {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--line);
-}
-.hl-note-chip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 7px;
-  background: var(--ochre-bg);
-  border: 1px solid var(--ochre-border);
-  font-size: 12px;
-  color: var(--ink);
-}
-
-/* Reading / Listening Exam Question Cards */
-.exam-q-block {
-  padding: 14px 16px;
-  border-radius: var(--radius-sm);
-  background: var(--subtle);
-  border: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  scroll-margin-top: 80px;
-}
-.exam-q-block.is-current {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-wash);
-}
-.exam-q-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.exam-q-num {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 800;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: var(--paper);
-  border: 1px solid var(--line-strong);
-  color: var(--accent-deep);
-}
-.exam-flag-btn {
-  border: 1px solid var(--line);
-  background: var(--paper);
-  color: var(--ink-faint);
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 3px 9px;
-  border-radius: 99px;
-  cursor: pointer;
-}
-.exam-flag-btn.is-flagged {
-  background: var(--ochre-bg);
-  border-color: var(--ochre);
-  color: var(--ochre);
-}
-.exam-radio-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.exam-radio-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-  background: var(--paper);
-  cursor: pointer;
-  transition: all 0.14s ease;
-  font-family: var(--font-en);
-  font-size: calc(15px * var(--exam-font-scale, 1));
-  line-height: 1.5;
-}
-.exam-radio-row:hover { border-color: var(--accent-border); background: var(--accent-wash); }
-.exam-radio-row.is-selected {
-  border-color: var(--accent);
-  background: var(--accent-bg);
-  color: var(--accent-deep);
-  font-weight: 600;
-}
-.exam-radio-row.is-struck {
-  opacity: 0.45;
-  text-decoration: line-through;
-}
-.exam-radio-row.is-review-ok {
-  border-color: var(--accent);
-  background: var(--accent-bg);
-  color: var(--accent-deep);
-}
-.exam-radio-row.is-review-bad {
-  border-color: var(--clay);
-  background: var(--clay-bg);
-  color: var(--clay);
-}
-.word-limit-banner {
-  font-family: var(--font-en);
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  padding: 6px 12px;
-  border-radius: 7px;
-  background: var(--ochre-bg);
-  border: 1px solid var(--ochre-border);
-  color: var(--ochre);
-}
-.exam-gap-input {
-  width: 100%;
-  max-width: 340px;
-  padding: 9px 12px;
-  border-radius: 8px;
-  border: 1.5px solid var(--line-strong);
-  background: var(--paper);
-  color: var(--ink);
-  font-family: var(--font-en);
-  font-size: calc(16px * var(--exam-font-scale, 1));
-  font-weight: 700;
-  outline: none;
-}
-.exam-gap-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-wash); }
-.exam-gap-input.over-limit { border-color: var(--clay); background: var(--clay-bg); color: var(--clay); }
-.exam-gap-input.is-ok { border-color: var(--accent); background: var(--accent-bg); color: var(--accent-deep); }
-.exam-gap-input.is-bad { border-color: var(--clay); background: var(--clay-bg); color: var(--clay); }
-.word-limit-status {
-  font-size: 11.5px;
-  color: var(--ink-faint);
-  font-variant-numeric: tabular-nums;
-}
-.word-limit-status.is-over { color: var(--clay); font-weight: 700; }
-
-/* Listening Official Inline Numbered Completion */
-.cd-inline-num {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 800;
-  min-width: 22px;
-  height: 20px;
-  padding: 0 5px;
-  border-radius: 5px;
-  background: var(--accent-solid);
-  color: var(--ink-on-solid);
-  margin-right: 4px;
-  vertical-align: 1px;
-}
-
-/* Writing Exam Editor */
-.exam-writing-prompt {
-  padding: 16px 18px;
-  border-radius: var(--radius-sm);
-  background: var(--subtle);
-  border: 1.5px solid var(--line-strong);
-  font-family: var(--font-en);
-  font-size: calc(16px * var(--exam-font-scale, 1));
-  line-height: 1.6;
-  color: var(--ink);
-}
-.exam-writing-editor {
-  width: 100%;
-  min-height: 340px;
-  flex: 1;
-  padding: 16px 18px;
-  border-radius: var(--radius-sm);
-  border: 1.5px solid var(--line-strong);
-  background: var(--canvas);
-  color: var(--ink);
-  font-family: var(--font-en);
-  font-size: calc(16px * var(--exam-font-scale, 1));
-  line-height: 1.6;
-  resize: vertical;
-  outline: none;
-}
-.exam-writing-editor:focus {
-  border-color: var(--accent);
-  background: var(--paper);
-}
-.writing-meta-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--ink-muted);
-}
-.wc-pill {
-  font-family: var(--font-mono);
-  font-weight: 700;
-  padding: 3px 10px;
-  border-radius: 99px;
-  background: var(--subtle);
-  border: 1px solid var(--line);
-}
-.wc-pill.is-met {
-  background: var(--accent-bg);
-  border-color: var(--accent-border);
-  color: var(--accent-deep);
-}
-
-/* Sticky Bottom Official 1..N Question Navigator */
-.exam-bottom-nav {
-  position: fixed;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: 210;
-  background: var(--paper);
-  border-top: 1px solid var(--line-strong);
-  padding: 9px max(20px, env(safe-area-inset-right)) calc(9px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.06);
-}
-.exam-nav-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  align-items: center;
-}
-.exam-nav-num {
-  min-width: 30px;
-  height: 28px;
-  padding: 0 7px;
-  border-radius: 6px;
-  border: 1px solid var(--line-strong);
-  background: var(--subtle);
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  font-weight: 700;
-  cursor: pointer;
-  position: relative;
-  transition: all 0.14s ease;
-}
-.exam-nav-num.is-answered {
-  background: var(--accent-bg);
-  border-color: var(--accent-border);
-  color: var(--accent-deep);
-}
-.exam-nav-num.is-current {
-  background: var(--accent-solid);
-  border-color: var(--accent-solid);
-  color: var(--ink-on-solid);
-}
-.exam-nav-num.is-flagged::after {
-  content: "🚩";
-  position: absolute;
-  top: -7px;
-  right: -5px;
-  font-size: 11px;
-}
-.exam-nav-num.is-review-ok {
-  background: var(--accent-solid);
-  border-color: var(--accent-solid);
-  color: var(--ink-on-solid);
-}
-.exam-nav-num.is-review-bad {
-  background: var(--clay-solid);
-  border-color: var(--clay-solid);
-  color: var(--ink-on-solid);
-}
-.exam-nav-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 /* ==========================================================================
@@ -1220,13 +731,6 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
     padding: 12px 16px;
   }
   .sidebar-toggle-btn, .sidebar-reopen-btn { display: none !important; }
-  .exam-split {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-  .exam-divider { display: none; }
-  .exam-pane { max-height: none; }
-  .exam-top-left { padding-left: 0; }
   .diag-editor-row { grid-template-columns: 1fr 1fr; }
   .diag-editor-row input:nth-child(3) { grid-column: 1 / -1; }
 }
@@ -1415,9 +919,6 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   .sidebar-toggle-btn,
   .quota-banner,
   .persistent-audio-dock,
-  .exam-top-bar,
-  .exam-bottom-nav,
-  .hl-popover,
   .font-size-group,
   .accent-switcher-group,
   .audio-diag-trigger,
@@ -2214,10 +1715,6 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   font-size: 12.5px;
   white-space: nowrap;
 }
-.settings-action-full {
-  grid-column: 1 / -1;
-  justify-content: center;
-}
 .settings-storage-box {
   display: flex;
   flex-direction: column;
@@ -2786,17 +2283,6 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   font-size: 12.8px;
   line-height: 1.6;
   color: var(--ink);
-}
-.exam-pinned-drawer {
-  background: var(--ochre-bg);
-  border: 1px solid var(--ochre-border);
-  border-left: 3.5px solid var(--ochre);
-  border-radius: var(--radius-sm);
-  padding: 11px 14px;
-  margin-bottom: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 @media (max-width: 960px) {

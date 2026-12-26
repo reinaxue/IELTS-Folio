@@ -293,7 +293,6 @@
   }
 
   function isStrictExamActive() {
-    if (typeof examState !== 'undefined' && examState && examState.active) return true;
     if (typeof window !== 'undefined' && window.__CD_IELTS_STRICT_ACTIVE__) return true;
     try {
       if (typeof window !== 'undefined' && typeof window.getCdIeltsViewSnapshot === 'function') {
@@ -307,6 +306,9 @@
         }
       }
     } catch (e) {}
+    if (typeof examState !== 'undefined' && examState && examState.active && examState.mode !== 'practice' && examState.mode !== 'review') {
+      return true;
+    }
     if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
       const ov = typeof document.getElementById === 'function' ? document.getElementById('cd-exam-overlay') : null;
       const hasSubmitBtn = Boolean(
@@ -1009,7 +1011,7 @@
       }
     } else if (typeof setSrsRating === 'function') {
       // setSrsRating calls invalidateMergedCache() + markDirty() once
-      setSrsRating(mod, cleanW, cleanMShort, 1, false);
+      setSrsRating(mod, cleanW, cleanMShort, 1, false, undefined, undefined, { forceResetL1 });
     } else if (typeof markDirty === 'function') {
       markDirty();
     }
@@ -1487,21 +1489,22 @@
       {
         id: 'cmd-focus',
         icon: '🎯',
-        title: '进入今日待攻克作战板',
-        meta: '倒推节奏 · 每日清单 · SRS 待复习队列（Alt+0）',
-        keywords: 'focus today dashboard plan 今日 待攻克 首页 作战板 节奏 alt+0',
+        title: '进入今日学习节奏面板',
+        meta: '倒推节奏 · 每日学习清单 · SRS 待复习队列（Alt+0）',
+        keywords: 'focus today dashboard plan 今日 学习 待攻克 首页 作战板 节奏面板 节奏 alt+0',
         featured: true,
         run: () => navigateTo('focus', 'notes')
       },
       {
         id: 'cmd-cdielts-hall',
         icon: '🖥️',
-        title: '进入 1:1 剑雅真卷考场 (CD-IELTS)',
-        meta: 'Inspera 仿真分屏机考 · 剑雅真题库 · 考后自动归档与 AI 精批闭环',
-        keywords: 'cd-ielts cdielts mock exam cambridge hall 考场 真卷 剑雅 机考 模考 大厅',
+        title: '进入统一考场 · 剑雅真卷 / 笔记抽测 (CD-IELTS)',
+        meta: 'Inspera 1:1 仿真分屏机考 · 剑雅真题库 & 个人笔记抽测 · 考后归档闭环',
+        keywords: 'cd-ielts cdielts mock exam cambridge hall 考场 真卷 剑雅 机考 模考 大厅 笔记抽测',
         featured: true,
         run: () => {
           if (typeof openCdIeltsExamHall === 'function') openCdIeltsExamHall({});
+          else if (typeof openExamSession === 'function') openExamSession(MODULE_ORDER.includes(currentModule) ? currentModule : 'reading', 'bundle');
           else if (typeof navigateTo === 'function') navigateTo('mock', 'notes');
         }
       },
@@ -1681,6 +1684,19 @@
         keywords: 'ai prompt studio 提示词 工坊 大模型',
         featured: false,
         run: () => { if (typeof openPromptStudioModal === 'function') openPromptStudioModal(); }
+      },
+      {
+        id: 'cmd-exam-notes',
+        icon: '🎓',
+        title: '开启个人笔记抽测（统一考场）',
+        meta: '把当前模块的个人笔记一键转入 1:1 CD-IELTS 分屏考场演练',
+        keywords: 'exam note test mock 考场 笔记 抽测 模考 精析 统一考场',
+        featured: false,
+        run: () => {
+          const targetMod = MODULE_ORDER.includes(currentModule) ? currentModule : 'reading';
+          if (typeof openExamSession === 'function') openExamSession(targetMod, 'bundle');
+          else if (typeof openCdIeltsExamHall === 'function') openCdIeltsExamHall({ module: targetMod });
+        }
       }
     ];
   }
@@ -2206,9 +2222,9 @@
             flatItems.push({ type: 'vocab', payload: wObj });
             return renderCmdpVocabItemHtml(wObj, idx, idx === 0);
           }).join('');
-          pushGroup(`🔥 全局待攻坚生疏词 L1（${weakWords.length}）`, rows);
+          pushGroup(`📌 全局优先温习生疏词 L1（${weakWords.length}）`, rows);
         } else if (scope === 'vocab') {
-          htmlChunks.push(`<div class="cmdp-empty">✨ 当前没有 L1 生疏积压词！输入任意英文单词、派生词（如 <code>observation</code>）或中文释义即可全站秒查。</div>`);
+          htmlChunks.push(`<div class="cmdp-empty">✨ 当前 L1 生疏温习已全部完成！输入任意英文单词、派生词（如 <code>observation</code>）或中文释义即可全站秒查。</div>`);
         }
       }
 

@@ -317,6 +317,9 @@
 
   let _draftSaveTimer = null;
   let _draftSavePending = false;
+  let _uiSaveTimer = null;
+  let _uiSavePending = false;
+  let _uiSavePendingOpts = null;
 
   let _lastCustomWordsRef = null;
   let _lastCustomWordsLen = 0;
@@ -1292,7 +1295,7 @@
         if (parsed) {
           localState = parsed;
           invalidateMergedCache();
-          if (pruneRedundantLocalSrs()) saveLocalState({ uiOnly: true });
+          if (pruneRedundantLocalSrs()) saveLocalState({ uiOnly: true, immediate: true });
         }
         return;
       }
@@ -1336,7 +1339,7 @@
       if (parsed) {
         localState = parsed;
         invalidateMergedCache();
-        if (pruneRedundantLocalSrs()) saveLocalState({ uiOnly: true });
+        if (pruneRedundantLocalSrs()) saveLocalState({ uiOnly: true, immediate: true });
       }
     } catch (e) {}
   })();
@@ -1401,7 +1404,8 @@
     }
   }
 
-  function cleanLegacyStorageKeys() {
+  function cleanLegacyStorageKeys(opts) {
+    const silent = Boolean(opts && opts.silent);
     const removedKeys = [];
     let freedBytes = 0;
     try {
@@ -1426,12 +1430,12 @@
         }
       });
     } catch (e) {}
-    const savedOk = saveLocalState({ uiOnly: true });
-    if (typeof refreshSettingsStorageInfo === 'function') {
+    const savedOk = saveLocalState({ uiOnly: true, immediate: true });
+    if (!silent && typeof refreshSettingsStorageInfo === 'function') {
       try { refreshSettingsStorageInfo(); } catch (e) {}
     }
     const kbStr = (freedBytes / 1024).toFixed(1);
-    if (typeof showToast === 'function') {
+    if (!silent && typeof showToast === 'function') {
       if (removedKeys.length > 0) {
         showToast(`已清理 ${removedKeys.length} 个旧版缓存 Key，释放 ${kbStr} KB${savedOk ? '（本地存储已恢复正常）' : ''}`);
       } else {
@@ -1442,7 +1446,7 @@
   }
   if (typeof window !== 'undefined') window.cleanLegacyStorageKeys = cleanLegacyStorageKeys;
 
-  function saveLocalState(opts) {
+  function _writeLocalStateSync(opts) {
     if (_draftSaveTimer !== null) {
       clearTimeout(_draftSaveTimer);
       _draftSaveTimer = null;
@@ -1492,6 +1496,49 @@
     }
     return ok;
   }
+
+  function flushPendingUiSave() {
+    if (_uiSaveTimer !== null) {
+      clearTimeout(_uiSaveTimer);
+      _uiSaveTimer = null;
+    }
+    if (_uiSavePending) {
+      const runOpts = _uiSavePendingOpts || { uiOnly: true };
+      _uiSavePending = false;
+      _uiSavePendingOpts = null;
+      return _writeLocalStateSync({ ...runOpts, immediate: true });
+    }
+    return true;
+  }
+
+  function saveLocalState(opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    if (o.uiOnly && !o.immediate && !_applyingRemoteStorage && typeof setTimeout === 'function') {
+      checkAndBumpPacksRevFromLocalState(localState);
+      invalidateMergedCache();
+      _uiSavePending = true;
+      _uiSavePendingOpts = o;
+      if (_uiSaveTimer !== null) clearTimeout(_uiSaveTimer);
+      _uiSaveTimer = setTimeout(() => {
+        _uiSaveTimer = null;
+        if (_uiSavePending) {
+          const runOpts = _uiSavePendingOpts || { uiOnly: true };
+          _uiSavePending = false;
+          _uiSavePendingOpts = null;
+          _writeLocalStateSync({ ...runOpts, immediate: true });
+        }
+      }, 150);
+      return true;
+    }
+    if (_uiSaveTimer !== null) {
+      clearTimeout(_uiSaveTimer);
+      _uiSaveTimer = null;
+    }
+    _uiSavePending = false;
+    _uiSavePendingOpts = null;
+    return _writeLocalStateSync(o);
+  }
+  if (typeof window !== 'undefined') window.flushPendingUiSave = flushPendingUiSave;
 
   function applyCrossTabStorageEvent(ev) {
     if (!ev || ev.key !== STORAGE_KEY || !ev.newValue || _applyingRemoteStorage) return;
@@ -2186,6 +2233,8 @@
     if (_draftSavePending) {
       _draftSavePending = false;
       saveLocalState();
+    } else {
+      flushPendingUiSave();
     }
   }
 
@@ -2214,10 +2263,12 @@
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('pagehide', () => {
       flushActiveDrafts();
+      flushPendingUiSave();
       flushPendingIdbMirror();
     });
     window.addEventListener('beforeunload', () => {
       flushActiveDrafts();
+      flushPendingUiSave();
       flushPendingIdbMirror();
     });
   }
@@ -2550,7 +2601,7 @@
     return ((h >>> 0) % span) - range;
   }
 
-  function setSrsRating(mod, word, meaning, ratingChoice, trackProgress, explicitCorrect, typoStr) {
+  function setSrsRating(mod, word, meaning, ratingChoice, trackProgress, explicitCorrect, typoStr, opts) {
     const merged = getMergedData();
     if (localState.srs === null) localState.srs = {};
     const key = srsKey(mod, word);
@@ -2558,6 +2609,14 @@
     const prevLv = Number(prev.level) || 0;
     const today = getTodayIso();
     const prevUpdated = String(prev.updated || (prev.updatedAt ? isoTimestampToLocalDate(String(prev.updatedAt)) : ''));
+
+    let cleanTypoStr = typoStr;
+    let ratingOpts = (opts && typeof opts === 'object') ? opts : null;
+    if (typoStr && typeof typoStr === 'object' && !Array.isArray(typoStr) && !ratingOpts) {
+      ratingOpts = typoStr;
+      cleanTypoStr = '';
+    }
+    const forceResetL1 = Boolean(ratingOpts && ratingOpts.forceResetL1);
 
     // Track per-day credited vs untracked (e.g. exam/manual trackProgress=false) touches so:
     // (a) duplicate trainer clicks never inflate daily counters, and
@@ -2582,9 +2641,19 @@
     }
 
     let nextLevel = 1;
-    if (ratingChoice === 1) nextLevel = 1;
-    else if (ratingChoice === 2) nextLevel = 2;
-    else if (ratingChoice >= 3) {
+    let softDemoted = false;
+    if (ratingChoice === 1) {
+      // Anti-punishment soft demotion: mature L5/L6 words (streak >= 2) lapse to L2 (1d) on first miss
+      // instead of dropping straight to L1; a subsequent miss demotes normally to L1.
+      if (!forceResetL1 && prevLv >= 5 && (Number(prev.streak) || 0) >= 2) {
+        nextLevel = 2;
+        softDemoted = true;
+      } else {
+        nextLevel = 1;
+      }
+    } else if (ratingChoice === 2) {
+      nextLevel = 2;
+    } else if (ratingChoice >= 3) {
       // Anti-cheese: already-L3+ word re-rated on the same calendar day stays at prevLv
       nextLevel = prevLv >= 3
         ? (prevUpdated === today ? prevLv : Math.min(6, prevLv + 1))
@@ -2595,8 +2664,12 @@
     const nextStreak = nextLevel >= 3
       ? (sameDayL3ReRate ? Math.max(1, Number(prev.streak) || 1) : (Number(prev.streak) || 0) + 1)
       : 0;
-    const nextWrong = nextLevel === 1 ? (Number(prev.wrong) || 0) + 1 : (Number(prev.wrong) || 0);
-    const baseInterval = SRS_INTERVALS[nextLevel] !== undefined ? SRS_INTERVALS[nextLevel] : 4;
+    const nextWrong = (nextLevel === 1 || softDemoted) ? (Number(prev.wrong) || 0) + 1 : (Number(prev.wrong) || 0);
+    // First-pass consolidation window: prevLv === 0 -> L3 uses 2d base (+ fuzz {-1,0,+1} = 1/2/3d Ebbinghaus window)
+    let baseInterval = SRS_INTERVALS[nextLevel] !== undefined ? SRS_INTERVALS[nextLevel] : 4;
+    if (prevLv === 0 && nextLevel === 3) {
+      baseInterval = 2;
+    }
     const fuzzDays = computeEbbinghausFuzzDays(mod, word, nextLevel, today);
     const effectiveInterval = Math.max(0, baseInterval + fuzzDays);
     let dueDate = addDaysIso(today, effectiveInterval);
@@ -2606,8 +2679,8 @@
     }
 
     const recentTypos = Array.isArray(prev.recentTypos) ? [...prev.recentTypos] : [];
-    if (typoStr && String(typoStr).trim() && String(typoStr).trim().toLowerCase() !== String(word || '').trim().toLowerCase()) {
-      const cleanT = String(typoStr).trim();
+    if (cleanTypoStr && String(cleanTypoStr).trim() && String(cleanTypoStr).trim().toLowerCase() !== String(word || '').trim().toLowerCase()) {
+      const cleanT = String(cleanTypoStr).trim();
       const idx = recentTypos.indexOf(cleanT);
       if (idx >= 0) recentTypos.splice(idx, 1);
       recentTypos.unshift(cleanT);
@@ -2639,7 +2712,7 @@
         // Duplicate click / re-rating of the same word today must NEVER inflate daily new/review counters
         markDirty();
       } else {
-        const isOk = explicitCorrect !== undefined && explicitCorrect !== null ? Boolean(explicitCorrect) : nextLevel >= 2;
+        const isOk = explicitCorrect !== undefined && explicitCorrect !== null ? Boolean(explicitCorrect) : (!softDemoted && nextLevel >= 2);
         const isNewCredit = prevLv === 0;
         untrackedSet.delete(key);
         if (isNewCredit) creditedNewSet.add(key);
@@ -2670,6 +2743,223 @@
       markDirty();
     }
     return rec;
+  }
+
+  // =========================================================================
+  // Token-Aligned Typo Pattern Diagnostic Engine & Leech Marker (Pure, Zero Storage)
+  // =========================================================================
+  function isLeechSrsEntry(entry) {
+    return Boolean(entry && Number(entry.wrong) >= 2);
+  }
+
+  const TYPO_PATTERN_META = {
+    double_letter: '双写字母',
+    vowel_swap: '元音混淆',
+    suffix_form: '词尾/词形',
+    omitted_letter: '漏写/静音字母',
+    transposition: '相邻字母颠倒',
+    collocation_prep: '介词/搭配误用'
+  };
+  const TYPO_PREP_PARTICLE_SET = new Set([
+    'in', 'on', 'at', 'to', 'for', 'of', 'with', 'from', 'by', 'into', 'onto',
+    'over', 'under', 'about', 'against', 'through', 'between', 'among', 'upon',
+    'as', 'up', 'out', 'off', 'down', 'away', 'around', 'towards', 'toward',
+    'across', 'during', 'without', 'within', 'beyond', 'a', 'an', 'the'
+  ]);
+  const TYPO_SUFFIX_GROUPS = [
+    ['ance', 'ence'], ['ant', 'ent'], ['able', 'ible'],
+    ['tion', 'sion', 'cian'], ['ary', 'ery', 'ory'],
+    ['ar', 'er', 'or'], ['al', 'el', 'le'], ['ic', 'ical']
+  ];
+
+  function _typoEditDist(a, b) {
+    const m = a.length;
+    const n = b.length;
+    if (!m) return n;
+    if (!n) return m;
+    let prev = new Array(n + 1);
+    let cur = new Array(n + 1);
+    for (let j = 0; j <= n; j++) prev[j] = j;
+    for (let i = 1; i <= m; i++) {
+      cur[0] = i;
+      for (let j = 1; j <= n; j++) {
+        cur[j] = a[i - 1] === b[j - 1] ? prev[j - 1] : 1 + Math.min(prev[j - 1], prev[j], cur[j - 1]);
+      }
+      const tmp = prev; prev = cur; cur = tmp;
+    }
+    return prev[n];
+  }
+
+  function _typoIsSubseq(shorter, longer) {
+    let i = 0;
+    for (let j = 0; j < longer.length && i < shorter.length; j++) {
+      if (shorter[i] === longer[j]) i++;
+    }
+    return i === shorter.length;
+  }
+
+  function _classifySingleWordTypo(g, e) {
+    if (!g || !e || g === e) return null;
+    // 1. Adjacent letter transposition (e.g. recieve -> receive, freind -> friend)
+    if (g.length === e.length && g.length >= 2) {
+      let diff = 0;
+      while (diff < g.length && g[diff] === e[diff]) diff++;
+      if (diff + 1 < g.length && g[diff] === e[diff + 1] && g[diff + 1] === e[diff] && g.slice(diff + 2) === e.slice(diff + 2)) {
+        return 'transposition';
+      }
+    }
+    // 2. Double letter missing/extra/shifted (e.g. accomodation, dispposal, writting, sattelite)
+    if (g.replace(/(.)\1+/g, '$1') === e.replace(/(.)\1+/g, '$1')) return 'double_letter';
+    if (Math.abs(g.length - e.length) === 1) {
+      const longer = g.length > e.length ? g : e;
+      const shorter = g.length > e.length ? e : g;
+      let idx = 0;
+      while (idx < shorter.length && longer[idx] === shorter[idx]) idx++;
+      if (longer.slice(0, idx) + longer.slice(idx + 1) === shorter && (longer[idx] === longer[idx - 1] || longer[idx] === longer[idx + 1])) {
+        return 'double_letter';
+      }
+    }
+    // 3. Suffix / inflectional form confusion (e.g. maintenence, accessable, erotion, students/student)
+    for (let gi = 0; gi < TYPO_SUFFIX_GROUPS.length; gi++) {
+      const grp = TYPO_SUFFIX_GROUPS[gi];
+      for (let a = 0; a < grp.length; a++) {
+        if (!g.endsWith(grp[a]) || g.length - grp[a].length < 3) continue;
+        const gStem = g.slice(0, -grp[a].length);
+        for (let b = 0; b < grp.length; b++) {
+          if (a !== b && e.endsWith(grp[b]) && e.slice(0, -grp[b].length) === gStem) return 'suffix_form';
+        }
+      }
+    }
+    let lcp = 0;
+    while (lcp < g.length && lcp < e.length && g[lcp] === e[lcp]) lcp++;
+    let lcs = 0;
+    while (lcs < g.length - lcp && lcs < e.length - lcp && g[g.length - 1 - lcs] === e[e.length - 1 - lcs]) lcs++;
+    if (lcp >= 3 && lcp >= Math.floor(Math.min(g.length, e.length) * 0.55) && lcs <= 1) {
+      const gt = g.slice(lcp);
+      const et = e.slice(lcp);
+      const suffRe = /^(?:s|es|d|ed|ing|er|or|ly|ally|al|ic|ion|tion|sion|ment|ness|ity|ty|ive|ful|full|less|ous|able|ible|ance|ence|ant|ent|y|ies|ied|ier|ily|ys|yed|e)$/;
+      if ((!gt || suffRe.test(gt)) && (!et || suffRe.test(et))) return 'suffix_form';
+    }
+    // 4. Vowel swap (e.g. seperate -> separate, restorant -> restaurant, definately -> definitely)
+    const gCons = g.replace(/[aeiouy]/g, '');
+    const eCons = e.replace(/[aeiouy]/g, '');
+    if (gCons.length >= 1 && gCons === eCons) return 'vowel_swap';
+    if (g.length === e.length) {
+      let diffs = 0;
+      let allVowel = true;
+      for (let i = 0; i < g.length; i++) {
+        if (g[i] !== e[i]) {
+          diffs++;
+          if (!/[aeiouy]/.test(g[i]) || !/[aeiouy]/.test(e[i])) { allVowel = false; break; }
+        }
+      }
+      if (diffs >= 1 && diffs <= 2 && allVowel) return 'vowel_swap';
+    }
+    // 5. Omitted / silent letter (e.g. enviroment, goverment, exibition, labratory, receit, wensday)
+    if (g.length < e.length && (e.length - g.length) <= Math.max(2, Math.floor(e.length * 0.35))) {
+      if (_typoIsSubseq(g, e) || _typoEditDist(g, e) <= 2) return 'omitted_letter';
+    }
+    return null;
+  }
+
+  function _classifyTypoPair(typoRaw, targetRaw) {
+    const clean = s => String(s || '')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/\u2026|\.{2,}/g, ' ')
+      .replace(/\b(?:sb|sth)\.?\b/gi, ' ')
+      .toLowerCase()
+      .replace(/[^a-z0-9'\s/-]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const got = clean(typoRaw);
+    const rawTgt = String(targetRaw || '');
+    if (!got || !rawTgt) return null;
+    const cands = rawTgt.split(/\s+\/\s+/).map(clean).filter(Boolean);
+    if (!cands.length) return null;
+    let exp = cands[0];
+    if (cands.length > 1) {
+      let bestD = Infinity;
+      for (let i = 0; i < cands.length; i++) {
+        const d = _typoEditDist(got, cands[i]);
+        if (d < bestD) { bestD = d; exp = cands[i]; }
+      }
+    }
+    if (got === exp) return null;
+    const gToks = got.split(' ').filter(Boolean);
+    const eToks = exp.split(' ').filter(Boolean);
+    if (gToks.length === 1 && eToks.length === 1) {
+      return _classifySingleWordTypo(gToks[0], eToks[0]);
+    }
+    // Token-level alignment: strip matching prefix/suffix words so spelling errors inside
+    // multi-word phrases (e.g. "waste dispposal", "in writting") classify as spelling, not collocation!
+    let si = 0;
+    while (si < gToks.length && si < eToks.length && gToks[si] === eToks[si]) si++;
+    let ge = gToks.length;
+    let ee = eToks.length;
+    while (ge > si && ee > si && gToks[ge - 1] === eToks[ee - 1]) { ge--; ee--; }
+    const gRem = gToks.slice(si, ge);
+    const eRem = eToks.slice(si, ee);
+    if (!gRem.length && !eRem.length) return null;
+    if (gRem.length === 1 && eRem.length === 1) {
+      if (TYPO_PREP_PARTICLE_SET.has(gRem[0]) && TYPO_PREP_PARTICLE_SET.has(eRem[0])) return 'collocation_prep';
+      const sw = _classifySingleWordTypo(gRem[0], eRem[0]);
+      if (sw) return sw;
+      return 'collocation_prep';
+    }
+    if (gRem.length === eRem.length && gRem.length <= 3) {
+      let firstSpell = null;
+      let allSpell = true;
+      for (let i = 0; i < gRem.length; i++) {
+        if (gRem[i] === eRem[i]) continue;
+        if (TYPO_PREP_PARTICLE_SET.has(gRem[i]) || TYPO_PREP_PARTICLE_SET.has(eRem[i])) {
+          allSpell = false;
+          break;
+        }
+        const sw = _classifySingleWordTypo(gRem[i], eRem[i]);
+        if (!sw) { allSpell = false; break; }
+        if (!firstSpell) firstSpell = sw;
+      }
+      if (allSpell && firstSpell) return firstSpell;
+    }
+    return 'collocation_prep';
+  }
+
+  function classifyTypoPatterns(data, modFilter) {
+    const src = data || (typeof getMergedData === 'function' ? getMergedData() : null);
+    const srsMap = (src && src.srs && typeof src.srs === 'object')
+      ? src.srs
+      : ((src && typeof src === 'object' && !Array.isArray(src)) ? src : {});
+    const buckets = {};
+    Object.keys(TYPO_PATTERN_META).forEach(k => {
+      buckets[k] = { key: k, label: TYPO_PATTERN_META[k], count: 0, examples: [] };
+    });
+    let totalErrors = 0;
+    let leechCount = 0;
+    const keys = Object.keys(srsMap);
+    for (let i = 0; i < keys.length; i++) {
+      const entry = srsMap[keys[i]];
+      if (!entry || !entry.w) continue;
+      if (modFilter && entry.mod !== modFilter) continue;
+      if (isLeechSrsEntry(entry)) leechCount++;
+      if (!Array.isArray(entry.recentTypos) || !entry.recentTypos.length) continue;
+      for (let ti = 0; ti < entry.recentTypos.length; ti++) {
+        const typo = String(entry.recentTypos[ti] || '').trim();
+        if (!typo) continue;
+        const pat = _classifyTypoPair(typo, entry.w);
+        if (!pat || !buckets[pat]) continue;
+        totalErrors++;
+        buckets[pat].count++;
+        const ex = `${typo} → ${entry.w}`;
+        if (buckets[pat].examples.length < 3 && !buckets[pat].examples.includes(ex)) {
+          buckets[pat].examples.push(ex);
+        }
+      }
+    }
+    const topPatterns = Object.keys(buckets)
+      .map(k => buckets[k])
+      .filter(b => b.count > 0)
+      .sort((a, b) => b.count - a.count);
+    return { totalErrors, leechCount, topPatterns };
   }
 
   function countDueSrs(data, modFilter) {
@@ -3946,6 +4236,59 @@
       return keys.size;
     }
 
+    async function getStorageStats() {
+      const seenLogical = new Map();
+      try {
+        const db = await openDb();
+        if (!db) return { count: 0, totalBytes: 0 };
+        return await new Promise(resolve => {
+          try {
+            const tx = db.transaction(STORE, 'readonly');
+            const st = tx.objectStore(STORE);
+            const cursorReq = st.openCursor();
+            cursorReq.onsuccess = ev => {
+              const cursor = ev.target.result;
+              if (cursor) {
+                const rawKey = String(cursor.key || '');
+                let logical = '';
+                let isNamespaced = false;
+                if (KEY_PREFIX) {
+                  if (rawKey.startsWith(KEY_PREFIX)) {
+                    logical = rawKey.slice(KEY_PREFIX.length);
+                    isNamespaced = true;
+                  } else if (!rawKey.includes('::')) {
+                    logical = rawKey;
+                  }
+                } else if (!rawKey.includes('::')) {
+                  logical = rawKey;
+                  isNamespaced = true;
+                }
+                if (logical) {
+                  const val = cursor.value || {};
+                  const bytes = (val.blob && typeof val.blob.size === 'number') ? val.blob.size : 0;
+                  const prev = seenLogical.get(logical);
+                  if (!prev || (isNamespaced && !prev.isNamespaced)) {
+                    seenLogical.set(logical, { bytes, isNamespaced });
+                  }
+                }
+                cursor.continue();
+              }
+            };
+            tx.oncomplete = () => {
+              let totalBytes = 0;
+              seenLogical.forEach(item => { totalBytes += item.bytes; });
+              resolve({ count: seenLogical.size, totalBytes });
+            };
+            tx.onerror = () => resolve({ count: 0, totalBytes: 0 });
+          } catch (e) {
+            resolve({ count: 0, totalBytes: 0 });
+          }
+        });
+      } catch (e) {
+        return { count: 0, totalBytes: 0 };
+      }
+    }
+
     async function saveStateBackup(storageKey, stateObj) {
       if (!storageKey || !stateObj) return false;
       try {
@@ -4013,7 +4356,7 @@
       }
     }
 
-    return { saveLatest, loadLatest, deleteLatest, getAllTopicKeys, countEntries, saveStateBackup, loadStateBackup, deleteStateBackup };
+    return { saveLatest, loadLatest, deleteLatest, getAllTopicKeys, countEntries, getStorageStats, saveStateBackup, loadStateBackup, deleteStateBackup };
   })();
   if (typeof window !== 'undefined') window.speakingAudioDb = speakingAudioDb;
 
@@ -4169,7 +4512,7 @@
   // Safe Base85 + Native CompressionStream('deflate-raw') Export Codec
   // (100% bit-compatible with scripts/build.py SAFE_Z85_ALPHABET & __IF_INFLATE_B85__)
   // =========================================================================
-  const DATA_STORE_Z85_EXPORT_THRESHOLD = 150 * 1024;
+  const DATA_STORE_Z85_EXPORT_THRESHOLD = 32 * 1024;
   const SAFE_Z85_ALPHABET = (function buildSafeZ85Alphabet() {
     let s = '';
     for (let c = 33; c < 127; c++) {
@@ -4289,7 +4632,7 @@
     const contentArea = clone.querySelector('#content-area');
     if (contentArea) contentArea.style.display = 'block';
 
-    ['add-modal', 'paste-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal', 'cmdp-modal', 'lan-sync-modal', 'import-mode-modal'].forEach(mid => {
+    ['add-modal', 'paste-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal', 'cmdp-modal', 'lan-sync-modal', 'import-mode-modal', 'folio-confirm-modal'].forEach(mid => {
       const m = clone.querySelector('#' + mid);
       if (m) m.classList.remove('open');
     });
@@ -4308,6 +4651,13 @@
     });
     const accPop = clone.querySelector('#accent-popover-menu');
     if (accPop) accPop.classList.remove('open');
+    const qeMenu = clone.querySelector('#quick-entry-menu');
+    if (qeMenu) qeMenu.classList.remove('open');
+    const pwaUpdBanner = clone.querySelector('#pwa-update-banner');
+    if (pwaUpdBanner) {
+      pwaUpdBanner.style.display = 'none';
+      pwaUpdBanner.classList.remove('show');
+    }
     const shell = clone.querySelector('#app-shell');
     if (shell) {
       shell.classList.remove('is-exam-mode');
@@ -4494,7 +4844,7 @@
     localState.stateUpdatedAt = exportTs;
     localState.dirty = false;
     invalidateMergedCache();
-    saveLocalState({ uiOnly: true });
+    saveLocalState({ uiOnly: true, immediate: true });
     updateDirtyBadge();
   }
 
@@ -5091,7 +5441,8 @@
     papersProgressDone: 0,
     papersProgressTotal: 0,
     papersLastFailed: 0,
-    lastAppCacheRefreshAt: ''
+    lastAppCacheRefreshAt: '',
+    updateReady: false
   };
 
   function isNetworkOriginAvailable() {
@@ -5970,7 +6321,7 @@
       resetCompactedSrsCache();
       checkAndBumpPacksRevFromLocalState(localState);
       invalidateMergedCache();
-      saveLocalState({ uiOnly: true });
+      saveLocalState({ uiOnly: true, immediate: true });
       updateDirtyBadge();
     } finally {
       _applyingRemoteStorage = false;
@@ -6418,6 +6769,7 @@
 
   function flushLanSyncOnPageHide() {
     flushActiveDrafts();
+    flushPendingUiSave();
     flushPendingIdbMirror();
     if (lanSyncState.syncTimer !== null) {
       clearTimeout(lanSyncState.syncTimer);
@@ -6951,6 +7303,33 @@
     return true;
   }
 
+  let _pwaUpdateBannerBound = false;
+  function showPwaUpdateBanner() {
+    pwaState.updateReady = true;
+    if (typeof document === 'undefined') return false;
+    const banner = document.getElementById('pwa-update-banner');
+    if (!banner) return false;
+    banner.style.display = 'flex';
+    banner.classList.add('show');
+    if (!_pwaUpdateBannerBound) {
+      _pwaUpdateBannerBound = true;
+      const reloadBtn = document.getElementById('btn-pwa-reload') || banner.querySelector('[data-pwa-reload]');
+      if (reloadBtn && typeof reloadBtn.addEventListener === 'function') {
+        reloadBtn.addEventListener('click', () => {
+          try { window.location.reload(); } catch (e) {}
+        });
+      }
+      const dismissBtn = document.getElementById('btn-pwa-update-dismiss') || banner.querySelector('[data-pwa-dismiss]');
+      if (dismissBtn && typeof dismissBtn.addEventListener === 'function') {
+        dismissBtn.addEventListener('click', () => {
+          banner.style.display = 'none';
+          banner.classList.remove('show');
+        });
+      }
+    }
+    return true;
+  }
+
   let _pwaClientInited = false;
   function initPwaClient() {
     if (_pwaClientInited) return;
@@ -6970,13 +7349,60 @@
     if (!pwaState.secureContext || !pwaState.supported) return;
 
     try {
+      const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
+      let trackedController = navigator.serviceWorker.controller || null;
+      let firstInstallWorker = null;
+
+      const watchUpdateWorker = worker => {
+        if (!worker || worker === firstInstallWorker || typeof worker.addEventListener !== 'function') return;
+        worker.addEventListener('statechange', () => {
+          if (worker.state === 'installed' || worker.state === 'activated') {
+            showPwaUpdateBanner();
+          }
+        });
+      };
+
       if (typeof navigator.serviceWorker.addEventListener === 'function') {
         navigator.serviceWorker.addEventListener('message', handleSwMessage);
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          const curCtrl = navigator.serviceWorker.controller;
+          // Ignore the very first clients.claim() on a fresh profile with no prior controller
+          if (!hadControllerAtBoot && !trackedController) {
+            trackedController = curCtrl || { _initialClaimed: true };
+            return;
+          }
+          if (!curCtrl || curCtrl !== trackedController) {
+            trackedController = curCtrl || trackedController;
+            showPwaUpdateBanner();
+          }
+        });
       }
       navigator.serviceWorker.register('/sw.js').then(reg => {
         pwaState.swRegistered = true;
         pwaState.swError = '';
         if (reg && reg.active) pwaState.swActive = true;
+        if (!hadControllerAtBoot && !trackedController && reg && reg.installing) {
+          firstInstallWorker = reg.installing;
+        }
+        if (hadControllerAtBoot) {
+          if (reg && reg.waiting) {
+            showPwaUpdateBanner();
+          } else if (reg && reg.installing) {
+            watchUpdateWorker(reg.installing);
+          }
+        }
+        if (reg && typeof reg.addEventListener === 'function') {
+          reg.addEventListener('updatefound', () => {
+            const newWorker = reg.installing;
+            if (!newWorker) return;
+            const isRealUpdate = Boolean(hadControllerAtBoot || trackedController);
+            if (!isRealUpdate) {
+              firstInstallWorker = newWorker;
+              return;
+            }
+            watchUpdateWorker(newWorker);
+          });
+        }
         refreshPwaModalSectionUi();
       }).catch(err => {
         pwaState.swError = (err && err.message) ? String(err.message) : '注册失败';
@@ -7090,6 +7516,8 @@
   }
 
   if (typeof window !== 'undefined') {
+    window.isLeechSrsEntry = isLeechSrsEntry;
+    window.classifyTypoPatterns = classifyTypoPatterns;
     window.computeEbbinghausFuzzDays = computeEbbinghausFuzzDays;
     window.getDailyReviewCap = getDailyReviewCap;
     window.getDailyReviewPartition = getDailyReviewPartition;
@@ -7105,6 +7533,7 @@
     window.__IELTS_PWA__ = {
       getState: () => ({ ...pwaState }),
       init: initPwaClient,
+      showUpdateBanner: showPwaUpdateBanner,
       cacheAllDict: triggerPreCacheAllDict,
       cacheAllPapers: triggerPreCacheAllPapers,
       refreshAppCache: requestSwAppCacheRefresh,

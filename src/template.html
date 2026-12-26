@@ -81,7 +81,7 @@
     </div>
   </aside>
 
-  <main class="main" id="app-main">
+  <main class="main">
     <div class="quota-banner" id="quota-banner" style="display:none" role="alert">
       <div class="quota-banner-text">
         <strong>⚠️ 浏览器本地存储空间已满（QuotaExceededError）</strong>
@@ -111,12 +111,29 @@
         <div class="module-desc" id="module-desc"></div>
       </div>
       <div class="module-header-right header-action-bar" id="module-header-right">
-        <button type="button" class="btn btn-sm header-pill-btn mobile-dict-btn" id="btn-open-dict-global" data-open-dict data-dict-query="" title="打开离线双语词典（快捷键 Alt+D）">📖 词典</button>
+        <button type="button" class="btn btn-sm header-pill-btn mobile-dict-btn" data-open-dict data-dict-query="" title="打开离线双语词典（快捷键 Alt+D）">📖 词典</button>
         <button type="button" class="btn btn-sm header-pill-btn lan-sync-pill" id="lan-sync-pill" title="查看跨设备同步状态、局域网扫码联机与轻量同步包">💾 本地存储</button>
-        <button type="button" class="btn btn-accent-soft btn-sm header-pill-btn" id="btn-open-quick-note" title="3 秒随手记小技巧或专题笔记（快捷键 Alt+N）">💡 笔记</button>
-        <button type="button" class="btn btn-sm header-pill-btn" id="btn-open-quick-word" title="3 秒极速录词到当前模块自定义词袋">⚡ 录词</button>
-        <button type="button" class="btn btn-primary btn-sm header-pill-btn" id="btn-open-paste" title="智能多格式入库：JSON / Markdown / 清单 / 考官批改">📥 导入</button>
-        <button type="button" class="btn btn-sm header-pill-btn" id="btn-open-prompt-studio" title="内置 AI 提示词工坊">🤖 AI 工坊</button>
+        <div class="quick-entry-dropdown" id="quick-entry-wrap">
+          <button type="button" class="btn btn-sm header-pill-btn quick-entry-trigger" id="btn-quick-entry" aria-haspopup="true" aria-expanded="false" title="随手记笔记、极速录词、智能导入或生成 AI 提示词">
+            <span>+ 录入</span>
+            <span class="accent-caret" aria-hidden="true">▾</span>
+          </button>
+          <div class="quick-entry-menu" id="quick-entry-menu" role="menu" aria-label="快捷录入菜单">
+            <button type="button" class="quick-entry-item" id="btn-open-quick-note" role="menuitem" title="3 秒随手记小技巧或专题笔记（快捷键 Alt+N）">
+              <span class="qe-item-label">💡 随手记笔记</span>
+              <kbd>Alt+N</kbd>
+            </button>
+            <button type="button" class="quick-entry-item" id="btn-open-quick-word" role="menuitem" title="3 秒极速录词到当前模块自定义词袋">
+              <span class="qe-item-label">⚡ 极速录词</span>
+            </button>
+            <button type="button" class="quick-entry-item" id="btn-open-paste" role="menuitem" title="智能多格式入库：JSON / Markdown / 清单 / 考官批改">
+              <span class="qe-item-label">📥 智能导入</span>
+            </button>
+            <button type="button" class="quick-entry-item" id="btn-open-prompt-studio" role="menuitem" title="内置 AI 提示词工坊">
+              <span class="qe-item-label">🤖 生成 AI 提示词</span>
+            </button>
+          </div>
+        </div>
         <div class="accent-popover-wrap" id="accent-popover-wrap">
           <button type="button" class="btn btn-sm header-pill-btn accent-popover-trigger" id="btn-accent-popover" aria-haspopup="true" aria-expanded="false" title="切换英/美/澳离线发音口音与语音体检">
             <span id="accent-popover-label">🇬🇧 英</span>
@@ -144,16 +161,7 @@
         <button type="button" class="sub-tab-btn sub-tab-train" data-view="train">🎯 专项训练</button>
       </div>
       <div class="sub-tab-actions" id="sub-tab-actions">
-        <button class="btn btn-primary btn-sm" id="btn-start-module-exam" type="button" title="进入 CD-IELTS 官网仿真计时考场（支持多题连刷）">🎓 考场连刷 / 模考</button>
-        <button class="mode-pill" id="compact-toggle" type="button" title="将练习卡片折叠为紧凑单行目录，点击展开单条详情">
-          <span id="compact-toggle-text">紧凑目录：关</span>
-        </button>
-        <button class="mode-pill" id="reviews-toggle" type="button" title="一键展开或收起所有卡片中的我的作答与考官纠错">
-          <span id="reviews-toggle-text">展开全部纠错：关</span>
-        </button>
-        <button class="mode-pill" id="quiz-toggle" type="button" title="轻量速刷隐藏答案与解析；真实计时自测请点击「考场连刷 / 模考」">
-          <span id="quiz-toggle-text">👁 藏答案速刷：关</span>
-        </button>
+        <button class="btn btn-accent-soft btn-sm" id="btn-start-module-exam" type="button" title="进入 CD-IELTS 统一仿真考场（支持剑雅真卷模考与个人笔记抽测）">🖥️ 考场真卷 / 笔记抽测</button>
       </div>
     </div>
 
@@ -168,6 +176,17 @@
       <select class="filter-select" id="tag-filter">
         <option value="all">标签：全部</option>
       </select>
+      <div class="toolbar-toggles" id="notes-toolbar-toggles">
+        <button class="mode-pill" id="compact-toggle" type="button" title="将练习卡片折叠为紧凑单行目录，点击展开单条详情">
+          <span id="compact-toggle-text">紧凑目录：关</span>
+        </button>
+        <button class="mode-pill" id="reviews-toggle" type="button" title="一键展开或收起所有卡片中的我的作答与考官纠错">
+          <span id="reviews-toggle-text">展开全部纠错：关</span>
+        </button>
+        <button class="mode-pill" id="quiz-toggle" type="button" title="轻量速刷隐藏答案与解析；真实计时自测请点击「考场真卷 / 笔记抽测」">
+          <span id="quiz-toggle-text">👁 藏答案速刷：关</span>
+        </button>
+      </div>
     </div>
 
     <!-- Persistent Listening Audio Bar (never destroyed on content re-render) -->
@@ -197,86 +216,76 @@
       </div>
     </div>
 
-    <div id="exam-stage-root" style="display:none"></div>
     <div id="content-area"></div>
   </main>
 </div>
 
-<!-- Floating Reading Passage Highlighter / Note Popover -->
-<div class="hl-popover" id="hl-popover" style="display:none">
-  <button type="button" class="hl-pop-btn" id="hl-btn-highlight">🖍️ 荧光高亮</button>
-  <button type="button" class="hl-pop-btn" id="hl-btn-note">📝 高亮并批注</button>
-  <button type="button" class="hl-pop-btn" id="hl-btn-cancel">取消</button>
-</div>
-
-<!-- Smart Multi-Format Importer & Similarity Dedup Modal -->
+<!-- Smart Multi-Format Importer & Built-in AI Prompt Studio Modal (Dual-Tab) -->
 <div class="modal-backdrop" id="paste-modal">
   <div class="modal modal-wide">
     <div class="modal-head">
-      <strong style="font-size:15px;">📥 智能多格式入库 & 相似度去重体检</strong>
+      <strong style="font-size:15px;">📥 智能导入 &amp; AI 提示词工坊</strong>
       <button type="button" class="btn btn-sm" id="btn-close-paste">关闭</button>
     </div>
     <div class="modal-body">
-      <div style="font-size:12.5px;color:var(--ink-muted);line-height:1.65;">
-        支持粘贴任意大模型输出的 <strong>JSON</strong>（自动修复代码块围栏、尾逗号、弯引号与缺失字段）、<strong>Markdown 表格</strong>（自动转知识库或词库）、<strong>CSV/TSV 词单</strong> 或 <strong>口语/写作考官评语</strong>。写入前会自动执行同模块相似度比对，疑似重复默认跳过防止题目爆炸。
+      <div class="paste-modal-tabs" id="paste-modal-tabs" role="tablist" aria-label="导入与提示词切换">
+        <button type="button" class="paste-modal-tab active" data-paste-tab="import" role="tab" aria-selected="true">📥 粘贴入库</button>
+        <button type="button" class="paste-modal-tab" data-paste-tab="prompts" role="tab" aria-selected="false">🤖 生成 AI 提示词</button>
       </div>
-      <div class="form-row">
+
+      <div class="paste-modal-pane" id="paste-pane-import" data-paste-pane="import">
+        <div style="font-size:12.5px;color:var(--ink-muted);line-height:1.65;">
+          支持粘贴任意大模型输出的 <strong>JSON</strong>（自动修复代码块围栏、尾逗号、弯引号与缺失字段）、<strong>Markdown 表格</strong>（自动转知识库或词库）、<strong>CSV/TSV 词单</strong> 或 <strong>口语/写作考官评语</strong>。写入前会自动执行同模块相似度比对，疑似重复默认跳过防止题目爆炸。
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label>缺省所属模块（仅当文本未注明 module 时启用）</label>
+            <select class="form-control" id="paste-target-module">
+              <option value="auto">自动识别（优先按内容 / 当前模块）</option>
+              <option value="writing">写作 Writing</option>
+              <option value="speaking">口语 Speaking</option>
+              <option value="listening">听力 Listening</option>
+              <option value="reading">阅读 Reading</option>
+            </select>
+          </div>
+          <div class="form-group" style="display:flex;align-items:flex-end;gap:8px;">
+            <button type="button" class="btn btn-accent-soft btn-sm" id="btn-paste-analyze" style="height:36px;">🔍 先解析并体检去重</button>
+            <button type="button" class="btn btn-sm" id="btn-paste-copy-convert" style="height:36px;" title="若为复杂长文档，一键带着下方原文复制「文档转 JSON」提示词发给任意 AI">📋 带原文复制转 JSON 提示词</button>
+          </div>
+        </div>
         <div class="form-group">
-          <label>缺省所属模块（仅当文本未注明 module 时启用）</label>
-          <select class="form-control" id="paste-target-module">
-            <option value="auto">自动识别（优先按内容 / 当前模块）</option>
-            <option value="writing">写作 Writing</option>
-            <option value="speaking">口语 Speaking</option>
-            <option value="listening">听力 Listening</option>
-            <option value="reading">阅读 Reading</option>
-          </select>
+          <label>粘贴内容（JSON / Markdown 表格 / CSV 词单 / 考官批改反馈）</label>
+          <textarea class="form-control code-area" id="paste-json-input" placeholder='可直接粘贴：&#10;1) 任意 AI 生成的笔记/知识库/词库 JSON（可带 ```json 围栏）&#10;2) Markdown 表格：| 词条 | 释义 | 提示 |&#10;3) 每行一个词条：accommodation, 住宿, 双 c 双 m&#10;4) 第三方口语/写作批改反馈文本或 JSON'></textarea>
         </div>
-        <div class="form-group" style="display:flex;align-items:flex-end;gap:8px;">
-          <button type="button" class="btn btn-accent-soft btn-sm" id="btn-paste-analyze" style="height:36px;">🔍 先解析并体检去重</button>
-          <button type="button" class="btn btn-sm" id="btn-paste-copy-convert" style="height:36px;" title="若为复杂长文档，一键带着下方原文复制「文档转 JSON」提示词发给任意 AI">📋 带原文复制转 JSON 提示词</button>
+        <div class="paste-preview-box" id="paste-preview-box" style="display:none"></div>
+      </div>
+
+      <div class="paste-modal-pane" id="paste-pane-prompts" data-paste-pane="prompts" style="display:none">
+        <div style="font-size:12.5px;color:var(--ink-muted);line-height:1.6;">
+          选择目标模块与场景，填入你的原题或素材（可选），一键复制标准化 Prompt 发给 ChatGPT / Gemini / Claude / DeepSeek 等任意大模型，再切回「📥 粘贴入库」即可无损入库。
+        </div>
+        <div class="ps-module-tabs" id="ps-module-tabs"></div>
+        <div class="ps-scenario-bar" id="ps-scenario-bar"></div>
+        <div class="ps-cheatsheet" id="ps-cheatsheet"></div>
+        <div class="form-group">
+          <label id="ps-input-label">你的题目 / 原文素材（可选，将自动拼入 Prompt）</label>
+          <textarea class="form-control" id="ps-user-context" style="min-height:84px;" placeholder="粘贴你的题目、文章段落、听力句子或任意复习资料（也可留空直接复制模板）..."></textarea>
+        </div>
+        <div class="form-group" id="ps-attempt-wrap" style="display:none">
+          <label id="ps-attempt-label">你的原始作答（可选）</label>
+          <textarea class="form-control" id="ps-user-attempt" style="min-height:70px;" placeholder="粘贴你写的句子/作文或口语转写草稿..."></textarea>
+        </div>
+        <div class="form-group">
+          <label>实时组装完整 Prompt 预览</label>
+          <textarea class="form-control code-area" id="ps-preview" readonly style="min-height:170px;"></textarea>
         </div>
       </div>
-      <div class="form-group">
-        <label>粘贴内容（JSON / Markdown 表格 / CSV 词单 / 考官批改反馈）</label>
-        <textarea class="form-control code-area" id="paste-json-input" placeholder='可直接粘贴：&#10;1) 任意 AI 生成的笔记/知识库/词库 JSON（可带 ```json 围栏）&#10;2) Markdown 表格：| 词条 | 释义 | 提示 |&#10;3) 每行一个词条：accommodation, 住宿, 双 c 双 m&#10;4) 第三方口语/写作批改反馈文本或 JSON'></textarea>
-      </div>
-      <div class="paste-preview-box" id="paste-preview-box" style="display:none"></div>
     </div>
-    <div class="modal-foot">
+    <div class="modal-foot" id="paste-foot-import">
       <button type="button" class="btn" id="btn-cancel-paste">取消</button>
       <button type="button" class="btn btn-primary" id="btn-apply-paste">解析 / 确认写入笔记本</button>
     </div>
-  </div>
-</div>
-
-<!-- Built-in AI Prompt Studio Modal -->
-<div class="modal-backdrop" id="prompt-studio-modal">
-  <div class="modal modal-wide">
-    <div class="modal-head">
-      <strong style="font-size:15px;">🤖 AI 提示词工坊（适配任意大模型 · 单一契约源）</strong>
-      <button type="button" class="btn btn-sm" id="btn-close-prompt-studio">关闭</button>
-    </div>
-    <div class="modal-body">
-      <div style="font-size:12.5px;color:var(--ink-muted);line-height:1.6;">
-        选择目标模块与场景，填入你的原题或素材（可选），一键复制标准化 Prompt 发给 ChatGPT / Gemini / Claude / DeepSeek 等任意大模型，再将返回结果粘贴到「智能导入」即可无损入库。
-      </div>
-      <div class="ps-module-tabs" id="ps-module-tabs"></div>
-      <div class="ps-scenario-bar" id="ps-scenario-bar"></div>
-      <div class="ps-cheatsheet" id="ps-cheatsheet"></div>
-      <div class="form-group">
-        <label id="ps-input-label">你的题目 / 原文素材（可选，将自动拼入 Prompt）</label>
-        <textarea class="form-control" id="ps-user-context" style="min-height:84px;" placeholder="粘贴你的题目、文章段落、听力句子或任意复习资料（也可留空直接复制模板）..."></textarea>
-      </div>
-      <div class="form-group" id="ps-attempt-wrap" style="display:none">
-        <label id="ps-attempt-label">你的原始作答（可选）</label>
-        <textarea class="form-control" id="ps-user-attempt" style="min-height:70px;" placeholder="粘贴你写的句子/作文或口语转写草稿..."></textarea>
-      </div>
-      <div class="form-group">
-        <label>实时组装完整 Prompt 预览</label>
-        <textarea class="form-control code-area" id="ps-preview" readonly style="min-height:170px;"></textarea>
-      </div>
-    </div>
-    <div class="modal-foot">
+    <div class="modal-foot" id="paste-foot-prompts" style="display:none">
       <button type="button" class="btn" id="btn-cancel-prompt-studio">关闭</button>
       <button type="button" class="btn btn-primary" id="btn-ps-copy">📋 一键复制完整 Prompt</button>
     </div>
@@ -550,7 +559,7 @@
 
       <div class="form-row">
         <div class="form-group">
-          <label id="sp-scope-label">序贯词库攻克路径（按目标与考期智能推荐）</label>
+          <label>序贯词库攻克路径（按目标与考期智能推荐）</label>
           <select class="form-control" id="sp-vocab-scope">
             <option value="T1">仅 T1（单阶段冲 7.0 必稳盘）</option>
             <option value="T1+T2" selected>先 T1 → 再 T2（两阶段冲 7.5 核心盘）</option>
@@ -571,7 +580,7 @@
           <input type="number" min="1" max="7" class="form-control" id="sp-days-week" value="6">
         </div>
         <div class="form-group">
-          <label>考前冲刺缓冲天数（全真模考 & 错词清零）</label>
+          <label>考前冲刺缓冲天数（全真模考 & 错词收口）</label>
           <input type="number" min="0" max="30" class="form-control" id="sp-sprint-days" value="7">
         </div>
       </div>
@@ -582,7 +591,7 @@
           <input type="number" min="8" max="40" step="1" class="form-control" id="sp-daily-review-cap" value="16">
           <div style="font-size:11.5px;color:var(--ink-faint);margin-top:4px;line-height:1.45;">L1/L2 错词与模糊词永不跳过；超出软上限的 L3+ 稳固词自动归入温和缓冲池，不挤占新词预算。</div>
         </div>
-        <div class="form-group" id="sp-smooth-peaks-box" style="display:flex;flex-direction:column;justify-content:space-between;gap:6px;">
+        <div class="form-group" style="display:flex;flex-direction:column;justify-content:space-between;gap:6px;">
           <label>存量复习波峰智能平摊</label>
           <div id="sp-smooth-peaks-status" style="font-size:11.5px;color:var(--ink-muted);line-height:1.45;">检测未来 7 天四科到期分布中…</div>
           <div>
@@ -611,7 +620,7 @@
         把外部 AI（ChatGPT / Gemini / Claude / 批改软件）或外教的批改结果粘贴到下方（支持标准 JSON 或任意纯文本评语），将永久保存到本题并生成<strong>常驻考场参考提示卡</strong>。
       </div>
       <div class="form-group">
-        <label id="sf-scores-hint">四维评分（可选；粘贴含四维分数的 JSON/文本可自动解析，也可仅填分数保存）</label>
+        <label>四维评分（可选；粘贴含四维分数的 JSON/文本可自动解析，也可仅填分数保存）</label>
         <div class="plan-4col">
           <div><span class="mini-label" id="sf-label-1">FC 流利度</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-fc" placeholder="7.0"></div>
           <div><span class="mini-label" id="sf-label-2">LR 词汇</span><input type="number" step="0.5" min="4" max="9" class="form-control" id="sf-lr" placeholder="7.5"></div>
@@ -673,17 +682,15 @@
       <div class="settings-section">
         <div class="settings-section-title">数据管理与工具</div>
         <div class="settings-grid">
+          <button type="button" class="btn btn-accent-soft btn-sm settings-action-btn settings-lan-entry-btn" id="btn-open-lan-from-settings" title="打开跨设备实时同步、轻量同步包导出/无损合并与旧缓存清理">🔄 跨设备实时同步与缓存管理 →</button>
           <button type="button" class="btn btn-sm settings-action-btn" id="btn-open-add">📝 手动新增完整真题</button>
-          <button type="button" class="btn btn-sm settings-action-btn" id="btn-export-sync-json" title="仅导出学习进度、SRS、自定义词与笔记（约 20-150 KiB），适合 iPhone/iPad 隔空投送或网盘跨设备无损同步">⚡ 导出轻量同步包</button>
           <button type="button" class="btn btn-sm settings-action-btn" id="btn-export-json">📤 备份完整 JSON</button>
-          <button type="button" class="btn btn-sm settings-action-btn" id="btn-import-json">📥 导入 / 无损合并</button>
           <button type="button" class="btn btn-sm settings-action-btn" id="btn-export-blank" title="一键下载不含示例数据的空白个人离线笔记本，双击即可开始记录">📄 下载空白个人离线本</button>
           <button type="button" class="btn btn-sm settings-action-btn" id="btn-print-page">🖨️ 打印 / 导出 PDF</button>
         </div>
         <div class="settings-storage-box">
           <div class="settings-storage-info" id="settings-storage-info">本地缓存状态：检测中…</div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm" id="btn-clean-legacy-cache" title="安全清理旧版 v1 / 未绑定 notebookId 的冗余缓存 Key，释放 localStorage 配额">🧹 清理旧缓存 Key</button>
             <button type="button" class="btn btn-sm settings-reset-cache-btn" id="btn-reset-local-cache" title="清空浏览器 localStorage 中未固化的临时缓存并刷新页面，已固化在离线 HTML 内的数据完好保留">🧹 重置本地缓存（保留已固化数据）</button>
           </div>
         </div>
@@ -827,13 +834,13 @@
       <button type="button" class="btn btn-sm" id="btn-close-lan-sync">关闭</button>
     </div>
     <div class="modal-body">
-      <div class="settings-section" id="lan-sync-status-card">
+      <div class="settings-section">
         <div class="settings-section-title" id="lan-sync-status-title">💾 当前为离线本地存储模式</div>
         <div id="lan-sync-status-desc" style="font-size:12.5px;color:var(--ink-muted);line-height:1.6;">
           数据实时写入本机浏览器 localStorage，并自动在 IndexedDB 保留一份镜像兜底。
         </div>
         <div class="lan-compare-grid" id="lan-progress-compare" style="display:none">
-          <div class="lan-compare-box" id="lan-compare-local">
+          <div class="lan-compare-box">
             <div class="lan-compare-label">
               <span>📱 本机进度</span>
               <span class="lan-pending-dot" id="lan-local-pending-tag" style="display:none">待回传</span>
@@ -841,7 +848,7 @@
             <div class="lan-compare-val" id="lan-local-progress-val">0 词 · 0 天</div>
             <div class="lan-compare-sub" id="lan-local-progress-time">最新有效学习：暂无记录</div>
           </div>
-          <div class="lan-compare-box" id="lan-compare-disk">
+          <div class="lan-compare-box">
             <div class="lan-compare-label"><span>💽 电脑磁盘</span></div>
             <div class="lan-compare-val" id="lan-disk-progress-val">—</div>
             <div class="lan-compare-sub" id="lan-disk-progress-time">最新有效学习：未连接</div>
@@ -866,7 +873,7 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <button type="button" class="btn btn-primary" id="btn-lan-sync-now" style="flex:1;min-width:220px;">🔄 立即双向同步（出门前 / 回家后点这里）</button>
         </div>
-        <div id="lan-sync-now-hint" style="font-size:11.5px;color:var(--ink-faint);margin-top:6px;line-height:1.5;">
+        <div style="font-size:11.5px;color:var(--ink-faint);margin-top:6px;line-height:1.5;">
           先拉取电脑端最新进度无损合并，再把本机新刷进度推回磁盘，并自动更新手机本地离线壳。
         </div>
       </div>
@@ -889,7 +896,7 @@
             <button type="button" class="btn btn-accent-soft btn-sm" id="btn-pwa-cache-dict">📥 一键预缓存全套牛津词典（~3 MiB）</button>
             <button type="button" class="btn btn-sm" id="btn-pwa-cache-papers">📥 预缓存剑雅真卷文本 (~1.5 MiB，不含音频)</button>
           </div>
-          <div class="lan-pwa-dict-head" id="lan-pwa-papers-head" style="margin-top:8px;">
+          <div class="lan-pwa-dict-head" style="margin-top:8px;">
             <span id="lan-pwa-papers-count">剑雅真卷文本分片：未检测</span>
             <span id="lan-pwa-papers-badge" class="lan-pwa-ready-badge" style="display:none">✅ 剑雅真卷文本已全量离线就绪</span>
           </div>
@@ -944,9 +951,9 @@
         </div>
       </div>
 
-      <div class="settings-section" id="lan-offline-actions">
+      <div class="settings-section">
         <div class="settings-section-title">📦 跨设备轻量同步与存储维护</div>
-        <div id="lan-offline-hint" style="font-size:12px;color:var(--ink-muted);line-height:1.55;margin-bottom:8px;">
+        <div style="font-size:12px;color:var(--ink-muted);line-height:1.55;margin-bottom:8px;">
           电脑端运行 <code>start_ielts_exam.bat</code> 选模式 [3] 可开启 HTTPS + PWA 离线原生模式与扫码联机；纯离线环境下推荐使用下方轻量同步包（约 20–150 KiB），支持 AirDrop / iCloud / 微信无损合并。
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -995,6 +1002,32 @@
     <div class="modal-foot">
       <button type="button" class="btn btn-sm" id="btn-cancel-import-mode">取消</button>
     </div>
+  </div>
+</div>
+
+<!-- Lightweight Unified Confirmation Modal (Replaces native window.confirm) -->
+<div class="modal-backdrop" id="folio-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="folio-confirm-title">
+  <div class="modal modal-compact folio-confirm-box">
+    <div class="modal-head">
+      <strong class="folio-confirm-heading" id="folio-confirm-title">确认操作</strong>
+      <button type="button" class="btn btn-sm" id="btn-close-folio-confirm" aria-label="关闭">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div class="folio-confirm-message" id="folio-confirm-message"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-sm" id="btn-folio-confirm-cancel">取消</button>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-folio-confirm-ok">确认</button>
+    </div>
+  </div>
+</div>
+
+<!-- Gentle PWA Offline Update Ready Banner -->
+<div class="pwa-update-banner" id="pwa-update-banner" style="display:none" role="status" aria-live="polite">
+  <span class="pwa-update-text">✨ 新版离线应用已就绪，随时可刷新生效</span>
+  <div class="pwa-update-actions">
+    <button type="button" class="btn btn-primary btn-sm" id="btn-pwa-reload">点击刷新生效</button>
+    <button type="button" class="pwa-update-dismiss" id="btn-pwa-update-dismiss" title="稍后刷新" aria-label="稍后刷新">×</button>
   </div>
 </div>
 

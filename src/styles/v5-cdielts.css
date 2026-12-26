@@ -243,6 +243,15 @@
   --cd-hl: #fff176;
   --cd-hl-fg: #111827;
   --cd-input-bg: #ffffff;
+  --cd-err: #b91c1c;
+  --cd-err-bg: rgba(185, 28, 28, 0.08);
+  --cd-err-fg: #ffffff;
+  --cd-warn: #92400e;
+  --cd-warn-bg: rgba(180, 83, 9, 0.10);
+  --cd-warn-fg: #ffffff;
+  --cd-ok: #15803d;
+  --cd-ok-bg: rgba(21, 128, 61, 0.09);
+  --cd-ok-fg: #ffffff;
   --cd-font-size: 16px;
 
   position: fixed;
@@ -271,6 +280,15 @@
   --cd-hl: #7c6500;
   --cd-hl-fg: #ffffff;
   --cd-input-bg: #18181b;
+  --cd-err: #ff7b7b;
+  --cd-err-bg: rgba(255, 123, 123, 0.16);
+  --cd-err-fg: #000000;
+  --cd-warn: #fbbf24;
+  --cd-warn-bg: rgba(251, 191, 36, 0.16);
+  --cd-warn-fg: #000000;
+  --cd-ok: #4ade80;
+  --cd-ok-bg: rgba(74, 222, 128, 0.15);
+  --cd-ok-fg: #000000;
 }
 .cd-exam-overlay[data-cd-contrast="yellow"] {
   --cd-bg: #000000;
@@ -285,6 +303,15 @@
   --cd-hl: #1e40af;
   --cd-hl-fg: #ffef5c;
   --cd-input-bg: #141400;
+  --cd-err: #ff8a80;
+  --cd-err-bg: rgba(255, 138, 128, 0.18);
+  --cd-err-fg: #000000;
+  --cd-warn: #ffe066;
+  --cd-warn-bg: rgba(255, 224, 102, 0.18);
+  --cd-warn-fg: #000000;
+  --cd-ok: #86efac;
+  --cd-ok-bg: rgba(134, 239, 172, 0.16);
+  --cd-ok-fg: #000000;
 }
 .cd-exam-overlay[data-cd-font="std"] { --cd-font-size: 16px; }
 .cd-exam-overlay[data-cd-font="lg"]  { --cd-font-size: 19px; }
@@ -347,6 +374,8 @@
 .cd-timer.is-red { background: #b91c1c; color: #fff; animation: cdPulse 1s infinite; }
 .cd-timer.is-review { background: #0369a1; color: #fff; }
 .cd-timer.is-paused { background: #b45309; color: #fff; }
+.cd-timer.is-playing { background: #0f766e; color: #fff; font-size: 14px; }
+.cd-timer.is-ready { background: rgba(255,255,255,0.16); color: var(--cd-topbar-fg); font-size: 14px; }
 @keyframes cdPulse { 0%,100% { opacity: 1; } 50% { opacity: 0.65; } }
 
 .cd-tbtn {
@@ -601,9 +630,23 @@
   outline: 2px solid var(--cd-accent);
   border-color: var(--cd-accent);
 }
-.cd-gap-input.is-over { border-color: #dc2626; background: rgba(220,38,38,0.08); }
-.cd-gap-input.is-ok { border-color: #16a34a; background: rgba(22,163,74,0.1); }
-.cd-gap-input.is-bad { border-color: #dc2626; background: rgba(220,38,38,0.1); }
+.cd-gap-input.is-over { border-color: var(--cd-warn); background: var(--cd-warn-bg); }
+.cd-gap-input.is-ok { border-color: var(--cd-ok); background: var(--cd-ok-bg); }
+.cd-gap-input.is-bad { border-color: var(--cd-err); background: var(--cd-err-bg); }
+.cd-wl-tip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--cd-warn);
+  background: var(--cd-warn-bg);
+  border: 1px solid var(--cd-warn);
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin-left: 4px;
+  line-height: 1.35;
+}
 
 .cd-qitem {
   padding: 10px 10px;
@@ -686,8 +729,8 @@
   font-size: 12px;
   font-weight: 700;
 }
-.cd-instant-fb.ok { color: #16a34a; }
-.cd-instant-fb.bad { color: #dc2626; }
+.cd-instant-fb.ok { color: var(--cd-ok); }
+.cd-instant-fb.bad { color: var(--cd-err); }
 
 /* ---- Writing & Speaking ---- */
 .cd-writing-editor {
@@ -713,7 +756,7 @@
   font-size: 13.5px;
   font-weight: 600;
 }
-.cd-wc-ok { color: #16a34a; }
+.cd-wc-ok { color: var(--cd-ok); }
 .cd-scaffold-box {
   margin-top: 14px;
   border: 1px solid var(--cd-border);
@@ -762,8 +805,32 @@
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #dc2626;
+  background: var(--cd-err);
   animation: cdPulse 1s infinite;
+}
+.cd-btn-rec-stop {
+  background: var(--cd-err);
+  color: var(--cd-err-fg);
+  border-color: var(--cd-err);
+  font-weight: 700;
+}
+.cd-btn-rec-stop .cd-rec-dot {
+  background: var(--cd-err-fg);
+}
+.cd-audio-err {
+  margin: -8px 0 12px;
+  padding: 7px 11px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--cd-warn);
+  background: var(--cd-warn-bg);
+  border: 1px solid var(--cd-warn);
+}
+.cd-ai-err {
+  color: var(--cd-err);
+  font-size: 12.5px;
+  margin-top: 6px;
+  font-weight: 600;
 }
 
 /* ---- Electronic Scratchpad Drawer ---- */
@@ -1006,8 +1073,9 @@ mark.cd-hl {
   text-align: left;
 }
 .cd-diff-table th { background: var(--cd-panel); }
-.cd-diff-row-bad { background: rgba(220, 38, 38, 0.08); }
-.cd-diff-row-ok { background: rgba(22, 163, 74, 0.06); }
+.cd-diff-row-bad { background: var(--cd-err-bg); }
+.cd-diff-row-ok { background: var(--cd-ok-bg); }
+.cd-diff-table.is-only-wrong tbody tr.cd-diff-row-ok { display: none; }
 
 /* ---- Report AI Feedback Card, Missed Word Lookup & Mic Fallback ---- */
 .cd-ai-card {
@@ -1220,5 +1288,356 @@ mark.cd-hl {
     display: block;
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* ==========================================================================
+   V25 Enhancements: Dual-Tab Lobby, Transition Banner, Writing Progress,
+   Inline Note Popover, Pre-Submit Check Panel, Report Filter & Coarse Touch
+   ========================================================================== */
+.cd-lobby-tabs {
+  display: inline-flex;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 3px;
+  gap: 4px;
+  align-self: flex-start;
+}
+.cd-lobby-tab-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: calc(var(--radius-sm) - 3px);
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.cd-lobby-tab-btn.active {
+  background: var(--paper);
+  color: var(--accent-deep);
+  box-shadow: var(--shadow);
+  font-weight: 700;
+}
+.cd-notes-mod-section {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.cd-notes-mod-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.cd-note-exam-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 10px;
+}
+.cd-note-exam-card {
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cd-note-exam-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.4;
+}
+.cd-note-exam-meta {
+  font-size: 11.8px;
+  color: var(--ink-muted);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.cd-part-transition {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  margin-bottom: 12px;
+  border-radius: 6px;
+  background: var(--cd-panel);
+  border: 1px solid var(--cd-accent);
+  border-left: 4px solid var(--cd-accent);
+  color: var(--cd-fg);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Writing Soft Word Progress, Gentle Pace Hint & Touch Undo/Copy Tools */
+.cd-w-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.cd-w-pace-hint {
+  font-size: 12px;
+  color: var(--cd-muted);
+}
+.cd-w-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cd-w-tool-btn {
+  border: 1px solid var(--cd-border);
+  background: var(--cd-bg);
+  color: var(--cd-fg);
+  border-radius: 5px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cd-w-tool-btn:hover {
+  border-color: var(--cd-accent);
+}
+.cd-wc-progress-wrap {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cd-wc-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--cd-border);
+  overflow: hidden;
+}
+.cd-wc-progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--cd-accent);
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+.cd-wc-progress-fill.is-met {
+  background: var(--cd-ok);
+}
+.cd-custom-prompt-box {
+  border: 1px solid var(--cd-border);
+  background: var(--cd-panel);
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.cd-custom-prompt-box textarea {
+  width: 100%;
+  min-height: 110px;
+  padding: 8px 10px;
+  border: 1px solid var(--cd-border);
+  border-radius: 5px;
+  background: var(--cd-input-bg);
+  color: var(--cd-fg);
+  font-family: inherit;
+  font-size: 0.94em;
+  box-sizing: border-box;
+}
+
+/* Anchored Inline Highlight Note Popover (Zero window.prompt) */
+.cd-note-popover {
+  position: fixed;
+  z-index: 9750;
+  width: 300px;
+  max-width: calc(100vw - 24px);
+  background: var(--cd-bg);
+  color: var(--cd-fg);
+  border: 2px solid var(--cd-accent);
+  border-radius: 8px;
+  padding: 10px 12px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.34);
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.cd-note-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  font-size: 12.5px;
+}
+.cd-note-popover textarea {
+  width: 100%;
+  min-height: 62px;
+  padding: 6px 8px;
+  border: 1px solid var(--cd-border);
+  border-radius: 5px;
+  background: var(--cd-input-bg);
+  color: var(--cd-fg);
+  font-family: inherit;
+  font-size: 13px;
+  resize: vertical;
+  box-sizing: border-box;
+}
+.cd-note-popover-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+/* Pre-Submit & Exit Check Panel (Zero window.confirm) */
+.cd-presubmit-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+.cd-presubmit-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--cd-border);
+  background: var(--cd-panel);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+.cd-presubmit-pill.is-warn {
+  border-color: var(--cd-warn);
+  background: var(--cd-warn-bg);
+  color: var(--cd-warn);
+}
+.cd-presubmit-pill.is-ok {
+  border-color: var(--cd-ok);
+  background: var(--cd-ok-bg);
+  color: var(--cd-ok);
+}
+.cd-presubmit-section {
+  margin: 8px 0 12px;
+}
+.cd-presubmit-label {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--cd-muted);
+  margin-bottom: 6px;
+}
+.cd-presubmit-qlist {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+.cd-presubmit-qchip {
+  min-width: 34px;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--cd-border);
+  background: var(--cd-panel);
+  color: var(--cd-fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cd-presubmit-qchip:hover {
+  border-color: var(--cd-accent);
+  background: var(--cd-accent);
+  color: var(--cd-accent-fg);
+}
+.cd-presubmit-qchip.is-review {
+  border-color: var(--cd-warn);
+  color: var(--cd-warn);
+}
+.cd-presubmit-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+/* Report Filter Bar, Anatomy Review & Note Listening Tips */
+.cd-rep-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 0 8px;
+}
+.cd-rep-only-wrong-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 6px;
+  border: 1px solid var(--cd-border);
+  background: var(--cd-panel);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+}
+.cd-anatomy-review-box {
+  background: var(--cd-panel);
+  border: 1px solid var(--cd-border);
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-top: 14px;
+}
+.cd-note-tts-btn {
+  margin-left: 6px;
+  padding: 2px 7px;
+  font-size: 11.5px;
+}
+
+/* Coarse Pointer (Touch / iPad / iPhone) Ergonomic Hit Targets >= 40px */
+@media (pointer: coarse) {
+  .cd-qbtn {
+    min-width: 40px;
+    min-height: 40px;
+    height: 40px;
+    font-size: 13px;
+  }
+  .cd-tbtn,
+  .cd-part-tab,
+  .cd-seg-btn,
+  .cd-pill,
+  .cd-lobby-tab-btn,
+  .cd-hl-menu button,
+  .cd-presubmit-qchip,
+  .cd-w-tool-btn,
+  .cd-match-select,
+  .cd-rep-only-wrong-lbl {
+    min-height: 40px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cd-opt-lbl {
+    min-height: 42px;
+    align-items: center;
+    padding: 8px 12px;
+  }
+  .cd-gap-input {
+    min-height: 40px;
+    padding: 6px 10px;
   }
 }

@@ -35,25 +35,45 @@
     }));
   });
 
-  // Safe Prompt Studio Spec loader (injected via {{PROMPT_SPEC_JSON}} in #ielts-prompt-spec)
-  const PROMPT_SPEC = (function loadPromptSpec() {
+  // Lazy Prompt Studio Spec loader (injected via {{PROMPT_SPEC_JSON}} in #ielts-prompt-spec)
+  // Deferred until Prompt Studio / doc-convert is opened to avoid cold-start Z85 inflate.
+  let _promptSpecCache = null;
+  function getPromptSpec() {
+    if (_promptSpecCache !== null) return _promptSpecCache;
     const fallback = { version: '3.0', base: {}, templates: [] };
     try {
       const el = document.getElementById('ielts-prompt-spec');
-      if (!el) return fallback;
+      if (!el) {
+        _promptSpecCache = fallback;
+        return _promptSpecCache;
+      }
       const raw = String(el.textContent || '').trim();
-      if (!raw || raw === '{{PROMPT_SPEC_JSON}}') return fallback;
+      if (!raw || raw === '{{PROMPT_SPEC_JSON}}') {
+        _promptSpecCache = fallback;
+        return _promptSpecCache;
+      }
       const parsed = parseJsonOrZ85(raw);
-      if (!parsed || typeof parsed !== 'object') return fallback;
-      return {
+      if (!parsed || typeof parsed !== 'object') {
+        _promptSpecCache = fallback;
+        return _promptSpecCache;
+      }
+      _promptSpecCache = {
         version: parsed.version || '3.0',
         base: (parsed.base && typeof parsed.base === 'object') ? parsed.base : {},
         templates: Array.isArray(parsed.templates) ? parsed.templates : []
       };
+      return _promptSpecCache;
     } catch (e) {
-      return fallback;
+      _promptSpecCache = fallback;
+      return _promptSpecCache;
     }
-  })();
+  }
+  const PROMPT_SPEC = {
+    get version() { return getPromptSpec().version; },
+    get base() { return getPromptSpec().base; },
+    get templates() { return getPromptSpec().templates; }
+  };
+  if (typeof window !== 'undefined') window.getPromptSpec = getPromptSpec;
 
   const ACCENT_META = {
     'en-GB': { code: 'en-GB', short: '🇬🇧 英', label: '英式英语 (UK)', folderKeys: ['uk', 'gb', 'en-gb', 'en_gb', 'british'] },
@@ -80,10 +100,10 @@
   };
 
   // Upgraded 6-Tier Adaptive Ebbinghaus SRS Schedule (days)
-  const SRS_INTERVALS = { 1: 0, 2: 2, 3: 4, 4: 7, 5: 15, 6: 30 };
+  const SRS_INTERVALS = { 1: 0, 2: 1, 3: 4, 4: 7, 5: 15, 6: 30 };
   const SRS_TIER_LABELS = {
     1: 'L1 生疏 (0天)',
-    2: 'L2 模糊 (2天)',
+    2: 'L2 模糊 (1天)',
     3: 'L3 初牢 (4天)',
     4: 'L4 稳固 (7天)',
     5: 'L5 熟练 (15天)',

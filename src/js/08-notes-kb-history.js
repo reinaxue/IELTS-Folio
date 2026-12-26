@@ -17,6 +17,18 @@
     }
   }
 
+  function confirmActionSafe(message, opts, onConfirmed) {
+    if (typeof window !== 'undefined' && typeof window.showConfirmDialog === 'function') {
+      Promise.resolve(window.showConfirmDialog(message, opts || {})).then(ok => {
+        if (ok && typeof onConfirmed === 'function') onConfirmed();
+      });
+      return;
+    }
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      if (window.confirm(message) && typeof onConfirmed === 'function') onConfirmed();
+    }
+  }
+
   const NOTES_PAGE_SIZE = 20;
   const notesPaginationState = {
     module: '',
@@ -201,12 +213,12 @@
         <div class="ra-bar">
           <div class="ra-legend">
             ${itemQType ? `<span class="ra-qtype-badge">${escapeHtml(itemQType)}</span>` : ''}
-            <span><span class="ra-dot" style="background:#3d6b52"></span>主语/核心</span>
-            <span><span class="ra-dot" style="background:#3d6073"></span>谓语/动作</span>
-            <span><span class="ra-dot" style="background:#745686"></span>宾语/表语</span>
-            <span><span class="ra-dot" style="background:#b08a52"></span>定语/插入(先跳)</span>
-            <span><span class="ra-dot" style="background:#8f9b92"></span>状语补充(先跳)</span>
-            <span><span class="ra-dot" style="background:#9b4d45"></span>考点/干扰</span>
+            <span><span class="ra-dot ra-dot-subj"></span>主语/核心</span>
+            <span><span class="ra-dot ra-dot-verb"></span>谓语/动作</span>
+            <span><span class="ra-dot ra-dot-obj"></span>宾语/表语</span>
+            <span><span class="ra-dot ra-dot-mod"></span>定语/插入(先跳)</span>
+            <span><span class="ra-dot ra-dot-purp"></span>状语补充(先跳)</span>
+            <span><span class="ra-dot ra-dot-conflict"></span>考点/干扰</span>
           </div>
           <button type="button" class="btn btn-sm" data-skeleton-btn="${escapeHtml(boxKey)}">一键隐去修饰，只看主干</button>
         </div>
@@ -1439,15 +1451,20 @@
             showToast('请至少勾选 2 条便签再合并');
             return;
           }
-          if (!window.confirm(`确认将勾选的 ${orderedSelected.length} 条便签按当前顺序合并为 1 条完整多行便签吗？（原标签与置顶状态保留）`)) return;
-          if (typeof mergeQuickTips === 'function') {
-            const res = mergeQuickTips(mod, orderedSelected);
-            if (res) {
-              resetKbMergeState();
-              renderAll();
-              showToast(`已将选中的 ${res.count} 条便签合并为 1 条完整便签！`);
+          confirmActionSafe(
+            `确认将勾选的 ${orderedSelected.length} 条便签按当前顺序合并为 1 条完整多行便签吗？（原标签与置顶状态保留）`,
+            { title: '合并已选便签', confirmText: '确认合并' },
+            () => {
+              if (typeof mergeQuickTips === 'function') {
+                const res = mergeQuickTips(mod, orderedSelected);
+                if (res) {
+                  resetKbMergeState();
+                  renderAll();
+                  showToast(`已将选中的 ${res.count} 条便签合并为 1 条完整便签！`);
+                }
+              }
             }
-          }
+          );
         });
       }
     }
@@ -1533,10 +1550,15 @@
     container.querySelectorAll('[data-kb-delete]').forEach(btn => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.kbDelete;
-        if (!window.confirm(`确认删除知识卡片 ${id} 吗？（导出最新 HTML 后将永久固化删除）`)) return;
-        if (typeof deleteKbCard === 'function') deleteKbCard(id);
-        renderAll();
-        showToast(`已删除知识卡片 ${id}`);
+        confirmActionSafe(
+          `确认删除知识卡片 ${id} 吗？（导出最新 HTML 后将永久固化删除）`,
+          { title: '删除知识卡片', confirmText: '确认删除', danger: true },
+          () => {
+            if (typeof deleteKbCard === 'function') deleteKbCard(id);
+            renderAll();
+            showToast(`已删除知识卡片 ${id}`);
+          }
+        );
       });
     });
     container.querySelectorAll('[data-kb-bookmark]').forEach(btn => {
@@ -1882,24 +1904,29 @@
     const partLabel = cp.activePartLabel || (cp.activePart && cp.activePart.part) || '';
     const ctaTargetText = partLabel ? `${cp.activeTier} ${partLabel}` : cp.activeTier;
     const expandBtnHtml = (cp.scopeConqueredEarly && cp.nextExpandScope)
-      ? `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-mod-cp-expand" data-next-scope="${escapeHtml(cp.nextExpandScope)}" title="仅将本模块词库拓展至 ${escapeHtml(cp.nextExpandScope)}，其余科目保持原计划">➕ 拓展本科至 ${escapeHtml(cp.nextExpandScope)}</button>`
+      ? `<button type="button" class="btn btn-sm" id="btn-mod-cp-expand" data-next-scope="${escapeHtml(cp.nextExpandScope)}" title="仅将本模块词库拓展至 ${escapeHtml(cp.nextExpandScope)}，其余科目保持原计划">➕ 拓展 ${escapeHtml(cp.nextExpandScope)}</button>`
       : '';
 
     return `
-      <div class="mod-checkpoint-strip ${toneCls}" data-cp-mod="${escapeHtml(mod)}">
+      <div class="mod-checkpoint-strip is-slim ${toneCls}" data-cp-mod="${escapeHtml(mod)}">
         <div class="mcs-left">
-          <span class="mcs-stage-pill t-${escapeHtml(cp.activeTier)}">🧭 ${escapeHtml(stageMain)}${escapeHtml(deadlineText)}</span>
+          <div class="mcs-stage-wrap" id="mcs-stage-wrap">
+            <button type="button" class="mcs-stage-pill mcs-stage-btn t-${escapeHtml(cp.activeTier)}" id="btn-mod-cp-stage-toggle" aria-haspopup="true" aria-expanded="false" title="点击切换本模块攻克阶段（跟随计划自动或手动指定词库分级）">
+              <span>🧭 ${escapeHtml(stageMain)}${escapeHtml(deadlineText)}</span>
+              <span class="mcs-stage-caret" aria-hidden="true">▾</span>
+            </button>
+            <div class="mcs-stage-popover" id="mcs-stage-popover" role="menu" aria-label="切换本模块攻克阶段">
+              <button type="button" class="mcs-stage-opt ${selVal === 'auto' ? 'active' : ''}" data-mcs-set-stage="auto" role="menuitem">跟随计划（自动）</button>
+              ${tierOpts.map(t => `<button type="button" class="mcs-stage-opt ${selVal === t ? 'active' : ''}" data-mcs-set-stage="${t}" role="menuitem">${t}${TIER_META[t] ? ' · ' + escapeHtml(TIER_META[t].short.replace(/^T\d\s*/, '')) : ''}</button>`).join('')}
+            </div>
+          </div>
           <span class="intensity-pill is-${escapeHtml(cp.tierId || 'balanced')}" title="L1 复习 ${cp.layer1Minutes || 0}m + L2 新词 ${cp.layer2Minutes || 0}m + L3 实战 ${cp.layer3Minutes || 0}m">${escapeHtml(intensityText)}</span>
           <span class="mcs-status ${toneCls}">${escapeHtml(statusText)}</span>
-          <select class="mcs-stage-sel" id="mod-cp-stage-select" title="切换本模块攻克阶段（跟随计划自动推进，或手动指定词库分级）" aria-label="本模块阶段选择">
-            <option value="auto" ${selVal === 'auto' ? 'selected' : ''}>跟随计划(自动)</option>
-            ${tierOpts.map(t => `<option value="${t}" ${selVal === t ? 'selected' : ''}>${t}${TIER_META[t] ? ' · ' + escapeHtml(TIER_META[t].short.replace(/^T\d\s*/, '')) : ''}</option>`).join('')}
-          </select>
         </div>
         <div class="mcs-right">
           ${expandBtnHtml}
-          <button type="button" class="btn btn-primary btn-sm" id="btn-mod-cp-cta" title="锁定本模块今日计划节奏点并立即开启训练">▶ 直达今日节奏点（${escapeHtml(ctaTargetText)}）</button>
-          <button type="button" class="btn btn-sm" id="btn-mod-cp-packs" title="在分级词库中直接定位到本组词表">📦 看本组词表</button>
+          <button type="button" class="btn btn-accent-soft btn-sm" id="btn-mod-cp-cta" title="锁定本模块今日计划节奏点并立即开启训练">▶ ${escapeHtml(ctaTargetText)}</button>
+          <button type="button" class="btn btn-sm" id="btn-mod-cp-packs" title="在分级词库中直接定位到本组词表">📦 词表</button>
         </div>
       </div>
     `;
@@ -1911,13 +1938,36 @@
     return `<div id="mod-checkpoint-strip-slot">${inner}</div>`;
   }
 
+  if (typeof document !== 'undefined' && !window.__mcsStagePopoverDocBound) {
+    window.__mcsStagePopoverDocBound = true;
+    document.addEventListener('click', e => {
+      const pop = document.getElementById('mcs-stage-popover');
+      const wrap = document.getElementById('mcs-stage-wrap');
+      const btn = document.getElementById('btn-mod-cp-stage-toggle');
+      if (!pop || !pop.classList.contains('open')) return;
+      if (wrap && wrap.contains(e.target)) return;
+      pop.classList.remove('open');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    });
+  }
+
   function bindModuleCheckpointStrip(mod) {
-    const stageSel = document.getElementById('mod-cp-stage-select');
-    if (stageSel) {
-      stageSel.addEventListener('change', () => {
-        if (typeof setModuleStageOverride === 'function') {
-          setModuleStageOverride(mod, stageSel.value);
-        }
+    const stageToggleBtn = document.getElementById('btn-mod-cp-stage-toggle');
+    const stagePopover = document.getElementById('mcs-stage-popover');
+    if (stageToggleBtn && stagePopover) {
+      stageToggleBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        const isOpen = stagePopover.classList.toggle('open');
+        stageToggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      });
+      stagePopover.querySelectorAll('[data-mcs-set-stage]').forEach(optBtn => {
+        optBtn.addEventListener('click', () => {
+          stagePopover.classList.remove('open');
+          stageToggleBtn.setAttribute('aria-expanded', 'false');
+          if (typeof setModuleStageOverride === 'function') {
+            setModuleStageOverride(mod, optBtn.dataset.mcsSetStage);
+          }
+        });
       });
     }
     const ctaBtn = document.getElementById('btn-mod-cp-cta');
@@ -2001,19 +2051,9 @@
     const notesToolbar = document.getElementById('notes-toolbar');
     const container = document.getElementById('content-area');
 
-    if (examState.active) {
-      document.body.classList.remove('is-trainer-focus');
-      if (modHeader) modHeader.style.display = 'none';
-      if (subTabsBar) subTabsBar.style.display = 'none';
-      if (notesToolbar) notesToolbar.style.display = 'none';
-      if (container) container.style.display = 'none';
-      renderExamShell(data);
-      return;
-    }
-
     document.body.classList.toggle('is-trainer-focus', isTrainerFocusView);
 
-    renderExamShell(data); // hides #exam-stage-root
+    if (typeof renderExamShell === 'function') renderExamShell(data);
     if (modHeader) modHeader.style.display = isTrainerFocusView ? 'none' : 'flex';
     if (container) container.style.display = 'block';
 
@@ -2025,8 +2065,8 @@
       lastRenderedView = currentView;
       const fPlan = getStudyPlan(data);
       const fTarget = calcIeltsOverall(fPlan.targets) || fPlan.targetOverall || 8.0;
-      document.getElementById('module-title').textContent = `🎯 今日待攻克 · 倒推节奏与 Band ${fTarget.toFixed(1)} 作战板`;
-      document.getElementById('module-desc').textContent = '按目标考试日期与真实分差自动调节四科强度、SRS 稳态复习与仿真模考，坚持轨迹一目了然。';
+      document.getElementById('module-title').textContent = `今日学习 · Band ${fTarget.toFixed(1)} 节奏面板`;
+      document.getElementById('module-desc').textContent = '按目标考期与单科分差自动平衡四科节奏、SRS 温习与仿真模考，学习轨迹清晰可见。';
       if (subTabsBar) subTabsBar.style.display = 'none';
       if (notesToolbar) notesToolbar.style.display = 'none';
       container.innerHTML = renderFocusDashboard(data);
@@ -2079,6 +2119,8 @@
       const el = document.getElementById(id);
       if (el) el.style.display = isNotesOnly ? 'inline-flex' : 'none';
     });
+    const tbToggles = document.getElementById('notes-toolbar-toggles');
+    if (tbToggles) tbToggles.style.display = isNotesOnly ? 'inline-flex' : 'none';
     if (notesToolbar) notesToolbar.style.display = (isNotesOnly || isKbOnly) ? 'flex' : 'none';
     const statusSel = document.getElementById('status-filter');
     const tagSel = document.getElementById('tag-filter');
@@ -2505,13 +2547,18 @@
         btn.addEventListener('click', e => {
           e.stopPropagation();
           const id = btn.dataset.deleteId;
-          if (!window.confirm(`确认删除笔记 ${id} 吗？（将同步隐藏该笔记，导出最新 HTML 后永久固化）`)) return;
-          if (!localState.deletedNoteIds.includes(id)) localState.deletedNoteIds.push(id);
-          localState.addedNotes = (localState.addedNotes || []).filter(n => n.id !== id);
-          delete localState.editedNotes[id];
-          markDirty();
-          renderAll();
-          showToast(`已删除笔记 ${id}`);
+          confirmActionSafe(
+            `确认删除笔记 ${id} 吗？（将同步隐藏该笔记，导出最新 HTML 后永久固化）`,
+            { title: '删除笔记', confirmText: '确认删除', danger: true },
+            () => {
+              if (!localState.deletedNoteIds.includes(id)) localState.deletedNoteIds.push(id);
+              localState.addedNotes = (localState.addedNotes || []).filter(n => n.id !== id);
+              delete localState.editedNotes[id];
+              markDirty();
+              renderAll();
+              showToast(`已删除笔记 ${id}`);
+            }
+          );
         });
       });
     };

@@ -7,6 +7,7 @@ import gzip
 import http.client
 import json
 from pathlib import Path
+import os
 import py_compile
 import re
 import shutil
@@ -297,26 +298,43 @@ def test_build_deflate_safe_z85_roundtrip() -> None:
         dec = build_mod.decompress_z85_text(enc)
         assert dec == s, f"Deflate+SafeZ85 roundtrip mismatch for len={len(s)}"
 
-    # Verify serialize_data_json wraps >150 KiB payloads in {"__z85": "..."} and sync_state unpacks losslessly
-    big_payload = {
-        "meta": {"version": "3.0", "profile": "personal", "notebookId": "z85_big"},
+    # Verify DATA_STORE_Z85_THRESHOLD lowered to 32 KiB in V25:
+    # payloads >32 KiB (including Demo ~90 KiB) must use {"__z85": "..."} and unpack losslessly,
+    # while tiny payloads (<32 KiB) stay plain JSON.
+    assert build_mod.DATA_STORE_Z85_THRESHOLD == 32 * 1024, (
+        f"Expected V25 DATA_STORE_Z85_THRESHOLD == 32 KiB, got {build_mod.DATA_STORE_Z85_THRESHOLD}"
+    )
+    tiny_payload = {
+        "meta": {"version": "3.0", "profile": "demo", "notebookId": "z85_tiny"},
+        "notes": [],
+        "knowledge": [],
+        "packs": [],
+    }
+    tiny_packed = json.loads(build_mod.serialize_data_json(tiny_payload, compress_packs=True, compress_z85=True))
+    assert "__z85" not in tiny_packed, "Payload <32 KiB must remain plain JSON"
+
+    demo_sized_payload = {
+        "meta": {"version": "3.0", "profile": "demo", "notebookId": "z85_demo_90k"},
         "notes": [
             {
                 "id": f"W-{i:03d}",
                 "module": "writing",
-                "title": f"Big Note {i}",
+                "title": f"Demo Note {i}",
                 "date": "2026-12-26",
                 "tags": ["T2"],
-                "prompt": "Repeated academic essay prompt text for compression test. " * 12,
+                "prompt": "Repeated academic essay prompt text for V25 32 KiB threshold compression test. " * 10,
             }
-            for i in range(1, 320)
+            for i in range(1, 95)
         ],
         "knowledge": [],
         "packs": [],
     }
-    packed_str = build_mod.serialize_data_json(big_payload, compress_packs=True, compress_z85=True)
+    raw_demo_sized_len = len(json.dumps(demo_sized_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    assert 32 * 1024 < raw_demo_sized_len < 150 * 1024, f"Expected demo-sized payload in (32 KiB, 150 KiB), got {raw_demo_sized_len}"
+    packed_str = build_mod.serialize_data_json(demo_sized_payload, compress_packs=True, compress_z85=True)
     packed_obj = json.loads(packed_str)
-    assert set(packed_obj.keys()) == {"__z85"}, "Payload >150 KiB must use __z85 wrapper"
+    assert set(packed_obj.keys()) == {"__z85"}, "Payload >32 KiB (incl. Demo ~90 KiB) must use __z85 wrapper"
+    assert len(packed_str.encode("utf-8")) < raw_demo_sized_len, "__z85 payload must be smaller than raw JSON"
     with tempfile.TemporaryDirectory() as tmp:
         fake_html = Path(tmp) / "z85_test.html"
         fake_html.write_text(
@@ -325,8 +343,24 @@ def test_build_deflate_safe_z85_roundtrip() -> None:
         )
         parsed, err = sync_mod._load_backup_payload(fake_html)
         assert err is None, f"_load_backup_payload failed on __z85: {err}"
-        assert parsed == big_payload, "__z85 HTML backup roundtrip mismatch"
-    print("  [PASS] build.py Deflate+SafeZ85 roundtrip & >150 KiB __z85 HTML store")
+        assert parsed == demo_sized_payload, "__z85 HTML backup roundtrip mismatch"
+
+    # If dist/demo/index.html is built, verify its actual embedded store uses __z85 and unpacks losslessly
+    demo_html = ROOT / "dist" / "demo" / "index.html"
+    if demo_html.is_file():
+        demo_txt = demo_html.read_text(encoding="utf-8")
+        m_store = re.search(
+            r'<script id="ielts-data-store" type="application/json">\s*([\s\S]*?)\s*</script>',
+            demo_txt,
+        )
+        assert m_store, "Missing #ielts-data-store in dist/demo/index.html"
+        demo_store_obj = json.loads(m_store.group(1))
+        assert set(demo_store_obj.keys()) == {"__z85"}, "Built dist/demo/index.html data store must use __z85 compression"
+        demo_unpacked, demo_err = sync_mod._load_backup_payload(demo_html)
+        assert demo_err is None and isinstance(demo_unpacked, dict), f"Demo __z85 unpack failed: {demo_err}"
+        assert demo_unpacked.get("meta", {}).get("profile") == "demo"
+        assert len(demo_unpacked.get("notes") or []) >= 1 and len(demo_unpacked.get("packs") or []) >= 1
+    print("  [PASS] build.py Deflate+SafeZ85 roundtrip & V25 >32 KiB Demo __z85 lossless store")
 
 
 def test_sync_state_v23_features() -> None:
@@ -933,6 +967,90 @@ def test_v24_daily_review_cap_validation_and_merge() -> None:
     print("  [PASS] V24 studyPlan.dailyReviewCap: schema, validate.py [8..40] guard & sync_state lossless merge")
 
 
+def test_v25_dynamic_sw_fingerprint() -> None:
+    """Verify V25 /sw.js dynamic APP_CACHE fingerprint refreshes immediately on entry HTML (mtime_ns, size) change."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        data_root = tmp_root / "data"
+        serve_dir = tmp_root / "dist" / "personal"
+        serve_dir.mkdir(parents=True, exist_ok=True)
+        _create_temp_profile(data_root, "personal")
+
+        entry_path = serve_dir / "ielts-notes.html"
+        entry_path.write_text("<!DOCTYPE html><html><body>v1</body></html>", encoding="utf-8")
+
+        ver1, sig1 = srv_mod.compute_app_cache_version(entry_path)
+        assert re.fullmatch(r"[0-9a-f]{8}", ver1), f"Expected 8-hex SW fingerprint, got {ver1!r}"
+        assert sig1[1] == entry_path.stat().st_size
+
+        port = srv_mod.find_free_port("127.0.0.1", 18890)
+        cfg = srv_mod.FolioServerConfig(
+            serve_dir=serve_dir,
+            entry_file="ielts-notes.html",
+            profile="personal",
+            data_dir=data_root,
+            host="127.0.0.1",
+            port=port,
+            lan_enabled=False,
+            pair_code="",
+            https_enabled=False,
+        )
+
+        def handler_factory(*h_args, **h_kwargs):
+            return srv_mod.RangeExamRequestHandler(*h_args, directory=str(serve_dir), **h_kwargs)
+
+        httpd = srv_mod.FolioHTTPServer(("127.0.0.1", port), handler_factory, config=cfg)
+        thr = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        thr.start()
+
+        def fetch_sw():
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("GET", "/sw.js")
+            resp = conn.getresponse()
+            body = resp.read().decode("utf-8")
+            hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            status = resp.status
+            conn.close()
+            return status, hdrs, body
+
+        try:
+            st1, hdrs1, sw1 = fetch_sw()
+            assert st1 == 200
+            assert "no-cache" in hdrs1.get("cache-control", "").lower()
+            assert f'const APP_CACHE = "ielts-folio-app-{ver1}"' in sw1, f"Missing ver1 {ver1} in /sw.js"
+            assert "const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE])" in sw1
+
+            # Unchanged entry HTML returns exact cached /sw.js bytes
+            st1b, _hdrs1b, sw1b = fetch_sw()
+            assert st1b == 200 and sw1b == sw1
+
+            # 1) Mutate entry HTML size (simulating /api/rebuild writing updated HTML)
+            entry_path.write_text(
+                "<!DOCTYPE html><html><body>v2 rebuilt with extra bytes</body></html>",
+                encoding="utf-8",
+            )
+            ver2, sig2 = srv_mod.compute_app_cache_version(entry_path)
+            assert ver2 != ver1 and sig2 != sig1
+            st2, _hdrs2, sw2 = fetch_sw()
+            assert st2 == 200 and sw2 != sw1
+            assert f'const APP_CACHE = "ielts-folio-app-{ver2}"' in sw2
+
+            # 2) Mutate ONLY mtime while keeping identical byte size
+            cur_st = entry_path.stat()
+            os.utime(str(entry_path), ns=(cur_st.st_atime_ns, cur_st.st_mtime_ns + 5_000_000_000))
+            ver3, sig3 = srv_mod.compute_app_cache_version(entry_path)
+            assert sig3[1] == sig2[1], "Size must stay equal for mtime-only test"
+            assert sig3[0] != sig2[0] and ver3 != ver2, "mtime_ns bump must produce a fresh fingerprint"
+            st3, _hdrs3, sw3 = fetch_sw()
+            assert st3 == 200 and sw3 != sw2
+            assert f'const APP_CACHE = "ielts-folio-app-{ver3}"' in sw3
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    print("  [PASS] V25 /sw.js dynamic APP_CACHE fingerprint refreshes immediately on HTML (mtime_ns, size) change")
+
+
 def main() -> int:
     print("Running IELTS Folio Python regression checks...")
     test_py_compile()
@@ -945,6 +1063,7 @@ def main() -> int:
     test_sync_state_v23_features()
     test_server_crypto_qr_mdns_pwa_and_http_security()
     test_v24_daily_review_cap_validation_and_merge()
+    test_v25_dynamic_sw_fingerprint()
     print("ALL PYTHON REGRESSION CHECKS PASSED.")
     return 0
 

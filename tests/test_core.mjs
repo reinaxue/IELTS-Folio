@@ -2965,7 +2965,7 @@ function loadV10Harness(opts = {}) {
   };
   const rec240 = v.recommendVocabScope(draft36At240, merged20);
   assert.equal(rec240.healthLevel, 'over', 'T1-T3 (6,053 words) in 36d @ 240m/d MUST be overloaded');
-  assert.equal(rec240.healthBadge, '🔴 负荷超载');
+  assert.equal(rec240.healthBadge, '🧭 建议减负（当前偏紧）');
   assert.notEqual(rec240.scope, 'T1-T3', '36d @ 240m/d must NEVER recommend T1-T3');
   assert.notEqual(rec240.scope, 'T1+T2', '36d @ 240m/d with 4,639 T1+T2 words must NOT recommend full T1+T2');
   assert.equal(rec240.scope, 'T1');
@@ -7035,6 +7035,894 @@ function loadV10Harness(opts = {}) {
   }
 
   console.log('  [PASS] V24: Ebbinghaus fuzz spread, daily review soft-cap partition, peak smoothing, Speaking dual-track + F5 viewSnap & 4-module 8-word due chunks + sidebar badge');
+}
+
+// 27. V25: SRS Calibration, Token-Aligned Typo Classifier & Leech Tag, UK/US singleWordMatches,
+//     Unified CD-IELTS Engine (Word Limit, Listening Real Clock & review2m, Zero-Redraw In-Place,
+//     4-Module noteToCdSectionAdapter + noteMemory Writeback, examState Proxy & 4 Preserved Helpers),
+//     SLA Closed Loops, renderTrainerStageOnly Hot Path & Core UX Flow (Focus Enter, Dual-Tab Paste,
+//     showConfirmDialog, Lazy PROMPT_SPEC)
+{
+  const makeV25Env = (opts = {}) => {
+    const storageMap = new Map(opts.initialStorage ? Object.entries(opts.initialStorage) : []);
+    const elements = new Map();
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const spoken = [];
+    const intervalFns = [];
+    let promptSpecReads = 0;
+
+    const addL = (map, ev, fn) => {
+      if (!map.has(ev)) map.set(ev, []);
+      map.get(ev).push(fn);
+    };
+
+    const mkEl = (id = '', tag = 'DIV') => {
+      const cls = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      let _innerHTML = '';
+      let _innerHTMLSetCount = 0;
+      const el = {
+        id,
+        nodeType: 1,
+        tagName: String(tag || 'DIV').toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        title: '',
+        open: false,
+        checked: false,
+        disabled: false,
+        selectionStart: 0,
+        selectionEnd: 0,
+        parentNode: null,
+        isConnected: true,
+        children,
+        get childNodes() { return children; },
+        get innerHTML() { return _innerHTML; },
+        set innerHTML(v) { _innerHTMLSetCount++; _innerHTML = String(v ?? ''); },
+        get _innerHTMLSetCount() { return _innerHTMLSetCount; },
+        _resetInnerHTMLSetCount() { _innerHTMLSetCount = 0; },
+        classList: {
+          add(...ks) { ks.forEach(k => cls.add(k)); },
+          remove(...ks) { ks.forEach(k => cls.delete(k)); },
+          toggle(k, force) {
+            const on = force === undefined ? !cls.has(k) : Boolean(force);
+            if (on) cls.add(k); else cls.delete(k);
+            return on;
+          },
+          contains: k => cls.has(k)
+        },
+        get className() { return Array.from(cls).join(' '); },
+        set className(v) { cls.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(k => cls.add(k)); },
+        setAttribute(k, v) { attrs.set(String(k), String(v)); },
+        getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+        removeAttribute(k) { attrs.delete(String(k)); },
+        addEventListener(ev, fn) { addL(listeners, ev, fn); },
+        removeEventListener(ev, fn) {
+          const arr = listeners.get(ev);
+          if (arr) {
+            const idx = arr.indexOf(fn);
+            if (idx >= 0) arr.splice(idx, 1);
+          }
+        },
+        dispatchEvent(evObj) {
+          const ev = typeof evObj === 'string' ? { type: evObj, target: el, preventDefault() {}, stopPropagation() {} } : evObj;
+          if (!ev.target) ev.target = el;
+          (listeners.get(ev.type) || []).forEach(fn => fn(ev));
+        },
+        click() {
+          el.dispatchEvent({ type: 'click', target: el, preventDefault() {}, stopPropagation() {} });
+        },
+        appendChild(ch) {
+          if (ch) {
+            ch.parentNode = el;
+            children.push(ch);
+            if (ch.id) elements.set(ch.id, ch);
+          }
+          return ch;
+        },
+        removeChild(ch) {
+          const idx = children.indexOf(ch);
+          if (idx >= 0) children.splice(idx, 1);
+          if (ch) {
+            ch.parentNode = null;
+            if (ch.id && elements.get(ch.id) === ch) elements.delete(ch.id);
+          }
+          return ch;
+        },
+        remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+        querySelector(sel) {
+          if (!sel) return null;
+          if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+          const attrMatch = sel.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+          if (attrMatch) {
+            const [, attrName, attrVal] = attrMatch;
+            const found = el.querySelectorAll(sel);
+            return found[0] || null;
+          }
+          return null;
+        },
+        querySelectorAll(sel) {
+          if (!sel) return [];
+          const out = [];
+          const attrMatch = sel.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+          const walk = node => {
+            for (const ch of (node.children || [])) {
+              if (attrMatch) {
+                const [, attrName, attrVal] = attrMatch;
+                const dsKey = attrName.startsWith('data-')
+                  ? attrName.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+                  : null;
+                const actual = ch.getAttribute(attrName) ?? (dsKey && ch.dataset ? ch.dataset[dsKey] : null);
+                if (actual !== null && actual !== undefined && (attrVal === undefined || String(actual) === attrVal)) {
+                  out.push(ch);
+                }
+              }
+              walk(ch);
+            }
+          };
+          walk(el);
+          return out;
+        },
+        closest: () => null,
+        contains(node) {
+          let cur = node;
+          while (cur) {
+            if (cur === el) return true;
+            cur = cur.parentNode;
+          }
+          return false;
+        },
+        focus() { sandbox.document.activeElement = el; },
+        select() {},
+        scrollIntoView() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const bodyEl = mkEl('mock-body', 'BODY');
+    const docEl = mkEl('mock-html', 'HTML');
+    const contentArea = mkEl('content-area', 'DIV');
+    const sidebarNav = mkEl('sidebar-nav', 'NAV');
+    const sidebarCountdown = mkEl('sidebar-countdown', 'DIV');
+    const pasteModalEl = mkEl('paste-modal', 'DIV');
+    const tabImport = mkEl('tab-paste-import', 'BUTTON');
+    tabImport.dataset.pasteTab = 'import';
+    tabImport.setAttribute('data-paste-tab', 'import');
+    const tabPrompts = mkEl('tab-paste-prompts', 'BUTTON');
+    tabPrompts.dataset.pasteTab = 'prompts';
+    tabPrompts.setAttribute('data-paste-tab', 'prompts');
+    const paneImport = mkEl('paste-pane-import', 'DIV');
+    const panePrompts = mkEl('paste-pane-prompts', 'DIV');
+    panePrompts.style.display = 'none';
+    const footImport = mkEl('paste-foot-import', 'DIV');
+    const footPrompts = mkEl('paste-foot-prompts', 'DIV');
+    footPrompts.style.display = 'none';
+    pasteModalEl.appendChild(tabImport);
+    pasteModalEl.appendChild(tabPrompts);
+    pasteModalEl.appendChild(paneImport);
+    pasteModalEl.appendChild(panePrompts);
+    pasteModalEl.appendChild(footImport);
+    pasteModalEl.appendChild(footPrompts);
+
+    const confirmModal = mkEl('folio-confirm-modal', 'DIV');
+    const confirmTitle = mkEl('folio-confirm-title', 'H3');
+    const confirmMsg = mkEl('folio-confirm-message', 'P');
+    const confirmOk = mkEl('btn-folio-confirm-ok', 'BUTTON');
+    const confirmCancel = mkEl('btn-folio-confirm-cancel', 'BUTTON');
+    const confirmClose = mkEl('btn-close-folio-confirm', 'BUTTON');
+    confirmModal.appendChild(confirmTitle);
+    confirmModal.appendChild(confirmMsg);
+    confirmModal.appendChild(confirmOk);
+    confirmModal.appendChild(confirmCancel);
+    confirmModal.appendChild(confirmClose);
+
+    bodyEl.appendChild(contentArea);
+    bodyEl.appendChild(sidebarNav);
+    bodyEl.appendChild(sidebarCountdown);
+    bodyEl.appendChild(pasteModalEl);
+    bodyEl.appendChild(confirmModal);
+
+    const defaultPacks = opts.packs || [
+      {
+        id: 'PK-L-01', module: 'listening', tier: 'T1', tierLabel: '核心词袋', part: 'P1', title: 'Listening Core',
+        items: [
+          { w: 'mitigate', m: 'v. 缓解', k: 'word', t: 'T1', f: '高频' },
+          ...Array.from({ length: 12 }, (_, i) => ({ w: `listen_v25_${i + 1}`, m: `听力词${i + 1}`, k: 'word', t: 'T1', f: '高频' }))
+        ]
+      },
+      {
+        id: 'PK-R-01', module: 'reading', tier: 'T1', tierLabel: '核心词袋', part: 'P1', title: 'Reading Core',
+        items: [
+          { w: 'mitigate', m: 'v. 缓解，减轻', k: 'word', t: 'T1', f: '高频' },
+          ...Array.from({ length: 12 }, (_, i) => ({ w: `read_v25_${i + 1}`, m: `阅读词${i + 1}`, k: 'word', t: 'T1', f: '高频' }))
+        ]
+      },
+      {
+        id: 'PK-W-01', module: 'writing', tier: 'T1', tierLabel: '核心词袋', part: 'Task 2', title: 'Writing Core',
+        items: [
+          { w: 'mitigate climate risks', m: '缓解气候风险', k: 'phrase', t: 'T1', f: '高频' },
+          ...Array.from({ length: 12 }, (_, i) => ({ w: `write_colloc_${i + 1}`, m: `写作搭配${i + 1}`, k: 'phrase', t: 'T1', f: '高频' }))
+        ]
+      },
+      {
+        id: 'PK-S-01', module: 'speaking', tier: 'T1', tierLabel: '核心词袋', part: 'Part 1', title: 'Speaking Core',
+        items: Array.from({ length: 12 }, (_, i) => ({ w: `speak_phrase_${i + 1}`, m: `口语搭配${i + 1}`, k: 'phrase', t: 'T1', f: '高频' }))
+      }
+    ];
+
+    const basePayload = opts.baseData || {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: 'v25-nb-test',
+        lastUpdated: '2026-12-26',
+        stateUpdatedAt: '2026-12-26T00:00:00Z',
+        srs: opts.srs || {},
+        dailyLog: opts.dailyLog || {},
+        studyPlan: opts.studyPlan || {
+          examDate: '2027-02-20',
+          planStartDate: '2026-12-20',
+          targetOverall: 7.5,
+          targets: { listening: 8.0, reading: 8.0, writing: 7.0, speaking: 7.0 },
+          vocabScope: 'T1+T2',
+          weekdayMinutes: 120,
+          weekendMinutes: 240,
+          studyDaysPerWeek: 7,
+          sprintBufferDays: 7,
+          dailyReviewCap: 16
+        },
+        noteMemory: opts.noteMemory || {},
+        kbMemory: {},
+        uiMemory: opts.uiMemory || {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: opts.notes || [],
+      knowledge: opts.knowledge || [],
+      packs: defaultPacks
+    };
+
+    const promptSpecRaw = opts.promptSpecRaw || JSON.stringify({
+      version: '3.0',
+      base: { role: 'IELTS Coach' },
+      templates: [
+        { id: 'writing', module: 'writing', name: '写作批改', prompt: 'Grade essay' },
+        { id: 'speaking', module: 'speaking', name: '口语批改', prompt: 'Grade speaking' }
+      ]
+    });
+    const promptSpecEl = {
+      id: 'ielts-prompt-spec',
+      get textContent() {
+        promptSpecReads++;
+        return promptSpecRaw;
+      }
+    };
+
+    class MockUtterance {
+      constructor(text) {
+        this.text = text;
+        this.lang = '';
+        this.rate = 1;
+        this.voice = null;
+      }
+    }
+
+    const NO_AUTO_CREATE_IDS = new Set(['cd-exam-overlay', 'trainer-exit-bar', 'cd-note-popover', 'cd-presubmit-modal']);
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer,
+      parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+      Event: class MockEvent { constructor(type) { this.type = type; } },
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      setInterval: fn => { intervalFns.push(fn); return intervalFns.length; },
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:v25', revokeObjectURL: () => {} },
+      URLSearchParams,
+      Blob: class MockBlob { constructor(parts) { this.parts = parts || []; } },
+      SpeechSynthesisUtterance: MockUtterance,
+      speechSynthesis: {
+        getVoices: () => [{ name: 'UK Local', lang: 'en-GB', voiceURI: 'uk-local', localService: true }],
+        speak: u => { spoken.push(String(u && u.text || '')); },
+        cancel: () => {}
+      },
+      fetch: async () => ({ ok: false, status: 404, headers: { get: () => 'text/plain' }, json: async () => ({}), text: async () => '' }),
+      location: { protocol: 'file:', origin: 'null', host: '', hostname: '', pathname: '/ielts-notes.html', search: '', href: 'file:///ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: (ev, fn) => addL(winListeners, ev, fn),
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false,
+        readyState: 'complete',
+        activeElement: bodyEl,
+        documentElement: docEl,
+        head: mkEl('mock-head', 'HEAD'),
+        body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return promptSpecEl;
+          if (elements.has(id)) return elements.get(id);
+          if (NO_AUTO_CREATE_IDS.has(id)) return null;
+          return mkEl(id, 'DIV');
+        },
+        querySelector: sel => {
+          if (!sel) return null;
+          if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+          return bodyEl.querySelector(sel);
+        },
+        querySelectorAll: sel => bodyEl.querySelectorAll(sel),
+        addEventListener: (ev, fn) => addL(docListeners, ev, fn),
+        removeEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const files = opts.files || [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js',
+      '05-exam-shell.js',
+      '06-packs.js',
+      '07-trainers.js',
+      '08-notes-kb-history.js',
+      '09-command-palette.js',
+      '09-importer-prompts-init.js',
+      '10-cdielts-exam.js'
+    ];
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(`(function(){
+      ${files.map(readJs).join('\n;\n')}
+      globalThis.__V25 = {
+        SRS_INTERVALS: typeof SRS_INTERVALS !== 'undefined' ? SRS_INTERVALS : null,
+        SRS_TIER_LABELS: typeof SRS_TIER_LABELS !== 'undefined' ? SRS_TIER_LABELS : null,
+        PROMPT_SPEC: typeof PROMPT_SPEC !== 'undefined' ? PROMPT_SPEC : null,
+        getPromptSpec: typeof getPromptSpec === 'function' ? getPromptSpec : null,
+        getTodayIso: typeof getTodayIso === 'function' ? getTodayIso : null,
+        addDaysIso: typeof addDaysIso === 'function' ? addDaysIso : null,
+        srsKey: typeof srsKey === 'function' ? srsKey : null,
+        getMergedData: typeof getMergedData === 'function' ? getMergedData : null,
+        setSrsRating: typeof setSrsRating === 'function' ? setSrsRating : null,
+        isLeechSrsEntry: typeof isLeechSrsEntry === 'function' ? isLeechSrsEntry : null,
+        classifyTypoPatterns: typeof classifyTypoPatterns === 'function' ? classifyTypoPatterns : null,
+        singleWordMatches: typeof singleWordMatches === 'function' ? singleWordMatches : null,
+        showConfirmDialog: typeof showConfirmDialog === 'function' ? showConfirmDialog : null,
+        switchPasteModalTab: typeof switchPasteModalTab === 'function' ? switchPasteModalTab : null,
+        openPromptStudioModal: typeof openPromptStudioModal === 'function' ? openPromptStudioModal : null,
+        openExamSession: typeof openExamSession === 'function' ? openExamSession : null,
+        examState: typeof examState !== 'undefined' ? examState : null,
+        trainerState: typeof trainerState !== 'undefined' ? trainerState : null,
+        renderTrainerStageOnly: typeof renderTrainerStageOnly === 'function' ? renderTrainerStageOnly : null,
+        renderSlaTransferChipHtml: typeof renderSlaTransferChipHtml === 'function' ? renderSlaTransferChipHtml : null,
+        renderWritingTrainer: typeof renderWritingTrainer === 'function' ? renderWritingTrainer : null,
+        renderReadingTrainer: typeof renderReadingTrainer === 'function' ? renderReadingTrainer : null,
+        renderSpeakingTrainer: typeof renderSpeakingTrainer === 'function' ? renderSpeakingTrainer : null,
+        initSpeakingFlashQueue: typeof initSpeakingFlashQueue === 'function' ? initSpeakingFlashQueue : null,
+        initWritingCollocations: typeof initWritingCollocations === 'function' ? initWritingCollocations : null,
+        handoffWritingChunkToTranslation: typeof handoffWritingChunkToTranslation === 'function' ? handoffWritingChunkToTranslation : null,
+        findNextUnfinishedModule: typeof findNextUnfinishedModule === 'function' ? findNextUnfinishedModule : null,
+        saveViewSnapshot: typeof saveViewSnapshot === 'function' ? saveViewSnapshot : null,
+        setModView(m, vw) { currentModule = m; currentView = vw; },
+        getRenderAllCalls() { return globalThis.__v25RenderAllCalls || 0; },
+        spyRenderAll() {
+          globalThis.__v25RenderAllCalls = 0;
+          const orig = renderAll;
+          renderAll = function () {
+            globalThis.__v25RenderAllCalls++;
+            return orig.apply(this, arguments);
+          };
+        }
+      };
+    })();`, ctx);
+
+    const fireDocKey = ev => {
+      const e = {
+        key: '', code: '', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, isComposing: false,
+        target: bodyEl, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {},
+        ...ev
+      };
+      (docListeners.get('keydown') || []).forEach(fn => fn(e));
+    };
+
+    return {
+      v: sandbox.__V25,
+      win: sandbox,
+      elements,
+      mkEl,
+      bodyEl,
+      pasteModalEl,
+      paneImport,
+      panePrompts,
+      footImport,
+      footPrompts,
+      confirmModal,
+      confirmTitle,
+      confirmMsg,
+      confirmOk,
+      confirmCancel,
+      intervalFns,
+      spoken,
+      storageMap,
+      fireDocKey,
+      getPromptSpecReads: () => promptSpecReads
+    };
+  };
+
+  // 27a. SRS calibration: first-pass L3 -> 1/2/3d spread, L2 -> 1d, L5 soft demotion -> L2 -> L1 & forceResetL1 -> L1
+  {
+    const env = makeV25Env();
+    const { v } = env;
+    const today = v.getTodayIso();
+    const diffDays = (isoA, isoB) => Math.round((new Date(isoB + 'T00:00:00Z') - new Date(isoA + 'T00:00:00Z')) / 86400000);
+
+    assert.equal(v.SRS_INTERVALS[2], 1, 'V25 SRS_INTERVALS[2] must be 1 day');
+    assert.ok(String(v.SRS_TIER_LABELS[2]).includes('1天'), 'V25 SRS_TIER_LABELS[2] must reflect 1天');
+
+    // First-pass prevLv===0 -> rating 3 => base 2d + fuzz {-1, 0, +1} => exact {1, 2, 3}d spread
+    const firstPassBuckets = new Set();
+    for (let i = 1; i <= 40; i++) {
+      const w = `first_pass_v25_${i}`;
+      v.setSrsRating('reading', w, `释义${i}`, 3, false);
+      const rec = v.getMergedData().srs[v.srsKey('reading', w)];
+      assert.equal(rec.level, 3, 'First-pass rating 3 must reach L3');
+      const d = diffDays(today, rec.due);
+      assert.ok(d >= 1 && d <= 3, `First-pass L3 due must be in [1..3]d, got ${d}d for ${w}`);
+      firstPassBuckets.add(d);
+    }
+    assert.deepEqual(Array.from(firstPassBuckets).sort((a, b) => a - b), [1, 2, 3], 'First-pass L3 words must spread across all 3 buckets (1d, 2d, 3d)');
+
+    // L2 interval = 1d
+    v.setSrsRating('writing', 'l2_word_v25', '模糊词', 2, false);
+    const recL2 = v.getMergedData().srs[v.srsKey('writing', 'l2_word_v25')];
+    assert.equal(recL2.level, 2);
+    assert.equal(diffDays(today, recL2.due), 1, 'L2 interval must be 1 day');
+
+    // L5 (streak >= 2) single miss -> soft demotes to L2 (1d, streak=0, wrong+1); second miss -> L1 (0d)
+    const envSoft = makeV25Env({
+      srs: {
+        'w:listening:mature_l5': { level: 5, due: today, streak: 3, wrong: 0, mod: 'listening', w: 'mature_l5', updated: v.addDaysIso(today, -15) },
+        'w:listening:force_l5': { level: 5, due: today, streak: 3, wrong: 0, mod: 'listening', w: 'force_l5', updated: v.addDaysIso(today, -15) }
+      }
+    });
+    envSoft.v.setSrsRating('listening', 'mature_l5', '成熟词', 1, false);
+    const afterMiss1 = envSoft.v.getMergedData().srs['w:listening:mature_l5'];
+    assert.equal(afterMiss1.level, 2, 'L5 (streak>=2) single miss must soft-demote to L2');
+    assert.equal(afterMiss1.streak, 0, 'Soft demotion must reset streak to 0');
+    assert.equal(afterMiss1.wrong, 1, 'Soft demotion must increment wrong count');
+    assert.equal(diffDays(today, afterMiss1.due), 1, 'Soft-demoted L2 must be due in 1 day');
+
+    envSoft.v.setSrsRating('listening', 'mature_l5', '成熟词', 1, false);
+    const afterMiss2 = envSoft.v.getMergedData().srs['w:listening:mature_l5'];
+    assert.equal(afterMiss2.level, 1, 'Subsequent miss after L5->L2 soft demotion must drop to L1');
+    assert.equal(afterMiss2.wrong, 2);
+    assert.equal(afterMiss2.due, today, 'L1 due must be today (0d)');
+
+    // forceResetL1: true bypasses soft demotion and resets L5 directly to L1
+    envSoft.v.setSrsRating('listening', 'force_l5', '强置词', 1, false, false, '', { forceResetL1: true });
+    const afterForce = envSoft.v.getMergedData().srs['w:listening:force_l5'];
+    assert.equal(afterForce.level, 1, 'forceResetL1: true must drop L5 directly to L1');
+    assert.equal(afterForce.due, today);
+  }
+
+  // 27b. classifyTypoPatterns() 6-class token-aligned engine & isLeechSrsEntry(wrong >= 2)
+  {
+    const env = makeV25Env();
+    const { v } = env;
+
+    assert.equal(v.isLeechSrsEntry(null), false);
+    assert.equal(v.isLeechSrsEntry({ wrong: 0 }), false);
+    assert.equal(v.isLeechSrsEntry({ wrong: 1 }), false);
+    assert.equal(v.isLeechSrsEntry({ wrong: 2 }), true);
+    assert.equal(v.isLeechSrsEntry({ wrong: 5 }), true);
+
+    const mockSrsData = {
+      srs: {
+        'w:listening:accommodation': { mod: 'listening', w: 'accommodation', wrong: 2, recentTypos: ['accomodation'] },
+        'w:listening:waste disposal': { mod: 'listening', w: 'waste disposal', wrong: 3, recentTypos: ['waste dispposal'] },
+        'w:writing:in writing': { mod: 'writing', w: 'in writing', wrong: 1, recentTypos: ['in writting'] },
+        'w:writing:separate': { mod: 'writing', w: 'separate', wrong: 2, recentTypos: ['seperate'] },
+        'w:writing:maintenance': { mod: 'writing', w: 'maintenance', wrong: 1, recentTypos: ['maintenence'] },
+        'w:listening:environment': { mod: 'listening', w: 'environment', wrong: 1, recentTypos: ['enviroment'] },
+        'w:reading:receive': { mod: 'reading', w: 'receive', wrong: 0, recentTypos: ['recieve'] },
+        'w:writing:focus on': { mod: 'writing', w: 'focus on', wrong: 2, recentTypos: ['focus in'] }
+      }
+    };
+
+    const allRep = v.classifyTypoPatterns(mockSrsData);
+    assert.equal(allRep.totalErrors, 8, 'Must classify all 8 typos across 6 pattern classes');
+    assert.equal(allRep.leechCount, 4, 'Must count exact 4 leech entries (wrong >= 2)');
+    const byKey = Object.fromEntries(allRep.topPatterns.map(p => [p.key, p]));
+    assert.equal(byKey.double_letter.count, 3, 'accomodation + multi-word waste dispposal + in writting must all classify as double_letter');
+    assert.equal(byKey.vowel_swap.count, 1, 'seperate -> separate must classify as vowel_swap');
+    assert.equal(byKey.suffix_form.count, 1, 'maintenence -> maintenance must classify as suffix_form');
+    assert.equal(byKey.omitted_letter.count, 1, 'enviroment -> environment must classify as omitted_letter');
+    assert.equal(byKey.transposition.count, 1, 'recieve -> receive must classify as transposition');
+    assert.equal(byKey.collocation_prep.count, 1, 'focus in -> focus on must classify as collocation_prep');
+    assert.equal(allRep.topPatterns[0].key, 'double_letter');
+
+    const listenOnly = v.classifyTypoPatterns(mockSrsData, 'listening');
+    assert.equal(listenOnly.totalErrors, 3, 'modFilter="listening" must isolate listening typos only');
+    assert.equal(listenOnly.topPatterns[0].key, 'double_letter');
+    assert.equal(listenOnly.topPatterns[0].count, 2, 'Listening double_letter must capture accommodation + waste dispposal');
+  }
+
+  // 27c. singleWordMatches() integrated with wfGetSpellingVariants()
+  {
+    const env = makeV25Env();
+    const { v } = env;
+
+    for (const [uk, us] of [['behavioural', 'behavioral'], ['enrolment', 'enrollment'], ['organise', 'organize']]) {
+      const m1 = v.singleWordMatches(uk, us);
+      const m2 = v.singleWordMatches(us, uk);
+      assert.equal(m1.ok, true, `${uk} must match ${us}`);
+      assert.equal(m1.ukUs, true, `${uk} vs ${us} must flag ukUs=true`);
+      assert.equal(m2.ok, true, `${us} must match ${uk}`);
+      assert.equal(m2.ukUs, true, `${us} vs ${uk} must flag ukUs=true`);
+    }
+    assert.equal(v.singleWordMatches('organise', 'organic').ok, false, 'Distinct words must NOT match');
+  }
+
+  // 27d. CD-IELTS Unified Engine: checkIeltsWordLimit, Listening real clock + review2m + listenPhase F5,
+  //      Zero-Redraw in-place switching, 4-module noteToCdSectionAdapter + noteMemory writeback,
+  //      examState compat proxy & 4 preserved functions
+  {
+    const sampleNotes = [
+      {
+        id: 'R-V25-01', module: 'reading', title: 'Urban Parks (TRUE 陷阱)', date: '2026-12-26', tags: ['T1'],
+        readingAnatomy: {
+          passage: 'Urban parks improve mental health and reduce heat islands in large cities.',
+          question: 'Urban parks help improve citizens’ mental health.',
+          questionType: 'TFNG',
+          answer: 'TRUE',
+          evidence: 'Urban parks improve mental health'
+        }
+      },
+      {
+        id: 'W-V25-01', module: 'writing', title: 'Remote Work Essay', date: '2026-12-26', tags: ['T2'],
+        taskType: 'Task 2', wordTarget: 250, prompt: 'Some people believe remote work improves productivity. Discuss both views.'
+      },
+      {
+        id: 'L-V25-01', module: 'listening', title: 'Library Orientation', date: '2026-12-26', tags: ['P1'],
+        listeningCard: {
+          dictationItems: [{ sentence: 'The library opens at ___.', blanks: ['8:30'], phoneticTip: 'time' }],
+          mcqItems: [{ question: 'Where is the quiet zone?', options: ['A. Floor 1', 'B. Floor 2', 'C. Floor 3'], answer: 'B' }]
+        }
+      },
+      {
+        id: 'S-V25-01', module: 'speaking', title: 'Public Transport', date: '2026-12-26', tags: ['P1'],
+        prompt: 'How often do you use public transport?',
+        speakingCard: { part: 'Part 1', questions: ['How often do you use public transport?'], modelAnswer: 'I take the metro almost every day.' }
+      }
+    ];
+    const env = makeV25Env({ notes: sampleNotes });
+    const { v, win, elements, mkEl, intervalFns } = env;
+    const cd = win.__CD_IELTS_TEST_API__;
+    assert.ok(cd, '__CD_IELTS_TEST_API__ must be exposed');
+
+    // (1) checkIeltsWordLimit
+    const wl1a = cd.checkIeltsWordLimit('green park', 'ONE WORD AND/OR A NUMBER');
+    assert.equal(wl1a.over, true, 'ONE WORD AND/OR A NUMBER must flag "green park" (2 words)');
+    const wl1b = cd.checkIeltsWordLimit('15 October', 'ONE WORD AND/OR A NUMBER');
+    assert.equal(wl1b.over, false, 'ONE WORD AND/OR A NUMBER must allow "15 October" (1 word + 1 number)');
+    const wl1c = cd.checkIeltsWordLimit('15', 'ONE WORD AND/OR A NUMBER');
+    assert.equal(wl1c.over, false, 'ONE WORD AND/OR A NUMBER must allow pure number "15"');
+    const wl2a = cd.checkIeltsWordLimit('25 green parks', 'NO MORE THAN TWO WORDS AND/OR A NUMBER');
+    assert.equal(wl2a.over, false, 'NO MORE THAN TWO WORDS AND/OR A NUMBER must allow "25 green parks"');
+    const wl2b = cd.checkIeltsWordLimit('25 big green parks', 'NO MORE THAN TWO WORDS AND/OR A NUMBER');
+    assert.equal(wl2b.over, true, 'NO MORE THAN TWO WORDS AND/OR A NUMBER must flag 3 words + 1 number');
+    const wlOnly = cd.checkIeltsWordLimit('green park', 'ONE WORD ONLY');
+    assert.equal(wlOnly.over, true, 'ONE WORD ONLY must flag "green park"');
+
+    // (2) Listening real clock paused during ready/playing + review2m 2:00 + listenPhase F5 restore
+    intervalFns.length = 0;
+    const mockListenTest = {
+      id: 'V25-L-TEST', bookId: 'v25', testNum: 1, title: 'V25 Listening Test',
+      listening: {
+        totalTimeSec: 1800,
+        reviewTimeSec: 120,
+        parts: [{ partNum: 1, title: 'Part 1', groups: [{ type: 'gap', range: [1, 1], wordLimit: 'ONE WORD ONLY', items: [{ q: 1, text: 'Name: ____' }] }] }],
+        answers: { 1: ['Smith'] }
+      }
+    };
+    cd.openCdExamSession(mockListenTest, 'listening', 'exam');
+    assert.equal(intervalFns.length, 0, 'Listening exam in ready phase must pause main countdown (0 intervals)');
+    const snapReady = cd.getCdIeltsViewSnapshot();
+    assert.equal(snapReady.activeSession.listenPhase, 'ready', 'Snapshot must persist listenPhase="ready"');
+
+    // Restoring listenPhase="playing" must keep main countdown paused
+    intervalFns.length = 0;
+    cd.openCdExamSession(mockListenTest, 'listening', 'exam', null, { listenPhase: 'playing', remainSec: 1800, _skipReloadPause: true });
+    assert.equal(intervalFns.length, 0, 'Listening exam in playing phase must keep main countdown paused');
+
+    // Restoring listenPhase="review2m" starts the 2:00 (120s) review countdown and survives F5 snapshot roundtrip
+    intervalFns.length = 0;
+    cd.openCdExamSession(mockListenTest, 'listening', 'exam', null, { listenPhase: 'review2m', remainSec: 120, _skipReloadPause: true });
+    assert.ok(intervalFns.length >= 1, 'Listening review2m phase must start the 02:00 review countdown');
+    const snapRev2m = cd.getCdIeltsViewSnapshot();
+    assert.equal(snapRev2m.activeSession.listenPhase, 'review2m', 'Snapshot must preserve listenPhase="review2m" across F5');
+    assert.equal(snapRev2m.activeSession.remainSec, 120, 'Snapshot must preserve review2m 120s remainSec');
+    cd.closeExamOverlay();
+
+    // (3) Zero-redraw in-place switching in CD-IELTS Writing (contrast, fontSize, scaffold toggle)
+    const persistentTa = mkEl('cd-writing-ta', 'TEXTAREA');
+    persistentTa.value = 'My IELTS Task 2 draft text.';
+    const persistentScaffoldBody = mkEl('cd-scaffold-body', 'DIV');
+    persistentScaffoldBody.style.display = 'block';
+    const persistentScaffoldBtn = mkEl('cd-btn-toggle-scaffold', 'BUTTON');
+    const contrastBlackBtn = mkEl('cd-btn-c-black', 'BUTTON');
+    contrastBlackBtn.dataset.cdContrast = 'black';
+    const contrastYellowBtn = mkEl('cd-btn-c-yellow', 'BUTTON');
+    contrastYellowBtn.dataset.cdContrast = 'yellow';
+    const fontLgBtn = mkEl('cd-btn-f-lg', 'BUTTON');
+    fontLgBtn.dataset.cdFont = 'lg';
+
+    const origCreateEl = win.document.createElement;
+    let writingOvRef = null;
+    win.document.createElement = tag => {
+      const el = origCreateEl(tag);
+      const origQ = el.querySelector.bind(el);
+      const origQA = el.querySelectorAll.bind(el);
+      el.querySelector = sel => {
+        if (el.id === 'cd-exam-overlay') {
+          writingOvRef = el;
+          if (sel === '#cd-writing-ta') return persistentTa;
+          if (sel === '#cd-scaffold-body') return persistentScaffoldBody;
+          if (sel === '#cd-btn-toggle-scaffold') return persistentScaffoldBtn;
+        }
+        return origQ(sel);
+      };
+      el.querySelectorAll = sel => {
+        if (el.id === 'cd-exam-overlay') {
+          if (sel === '[data-cd-contrast]') return [contrastBlackBtn, contrastYellowBtn];
+          if (sel === '[data-cd-font]') return [fontLgBtn];
+        }
+        return origQA(sel);
+      };
+      return el;
+    };
+
+    const mockWritingTest = {
+      id: 'V25-W-TEST', bookId: 'v25', testNum: 1, title: 'V25 Writing Test',
+      writing: {
+        totalTimeSec: 3600,
+        task1: { prompt: 'Describe the chart.', minWords: 150 },
+        task2: { prompt: 'Discuss remote work.', minWords: 250 }
+      }
+    };
+    cd.openCdExamSession(mockWritingTest, 'writing', 'exam');
+    win.document.createElement = origCreateEl;
+    const ovWriting = elements.get('cd-exam-overlay') || writingOvRef;
+    assert.ok(ovWriting, 'CD-IELTS writing overlay must exist');
+    ovWriting._resetInnerHTMLSetCount();
+
+    contrastBlackBtn.click();
+    assert.equal(ovWriting.getAttribute('data-cd-contrast'), 'black');
+    contrastYellowBtn.click();
+    assert.equal(ovWriting.getAttribute('data-cd-contrast'), 'yellow');
+    fontLgBtn.click();
+    assert.equal(ovWriting.getAttribute('data-cd-font'), 'lg');
+    persistentScaffoldBtn.click();
+    assert.equal(persistentScaffoldBody.style.display, 'none', 'First scaffold toggle from foundation-open must collapse #cd-scaffold-body in place');
+    persistentScaffoldBtn.click();
+    assert.equal(persistentScaffoldBody.style.display, 'block', 'Second scaffold toggle must expand #cd-scaffold-body in place');
+    assert.equal(ovWriting._innerHTMLSetCount, 0, 'Contrast / font / scaffold switches MUST NOT redraw overlay innerHTML (0 sets)');
+    assert.equal(elements.get('cd-writing-ta'), persistentTa, '#cd-writing-ta DOM node identity must remain unchanged');
+    assert.equal(persistentTa.value, 'My IELTS Task 2 draft text.', '#cd-writing-ta content must survive all in-place switches');
+    cd.closeExamOverlay();
+
+    // (4) noteToCdSectionAdapter across all 4 modules + noteMemory writeback + examState proxy + 4 preserved helpers
+    const rAdap = cd.noteToCdSectionAdapter('reading', sampleNotes[0]);
+    const wAdap = cd.noteToCdSectionAdapter('writing', sampleNotes[1]);
+    const lAdap = cd.noteToCdSectionAdapter('listening', sampleNotes[2]);
+    const sAdap = cd.noteToCdSectionAdapter('speaking', sampleNotes[3]);
+    assert.equal(rAdap.isNoteExam, true);
+    assert.ok(rAdap.reading && rAdap.reading.passages.length >= 1 && Object.keys(rAdap.reading.answers).length >= 1, 'Reading note adapter must emit passages & answers');
+    assert.ok(!rAdap.title.includes('TRUE 陷阱'), 'Reading note adapter must strip title spoilers');
+    assert.equal(wAdap.isNoteExam, true);
+    assert.ok(wAdap.writing && (wAdap.writing.task1 || wAdap.writing.task2), 'Writing note adapter must emit task prompt');
+    assert.equal(lAdap.isNoteExam, true);
+    assert.ok(lAdap.listening && lAdap.listening.parts.length >= 1 && Object.keys(lAdap.listening.answers).length >= 2, 'Listening note adapter must convert dictationItems + mcqItems');
+    assert.equal(sAdap.isNoteExam, true);
+    assert.ok(sAdap.speaking && sAdap.speaking.part1, 'Speaking note adapter must emit speaking sections');
+
+    // Open personal Reading note exam via unified openExamSession -> verify examState proxy & submit -> noteMemory writeback
+    let submitBtnClick = null;
+    const origCreate2 = win.document.createElement;
+    win.document.createElement = tag => {
+      const el = origCreate2(tag);
+      const origQ = el.querySelector.bind(el);
+      el.querySelector = sel => {
+        if (sel === '#cd-btn-submit') {
+          return { addEventListener: (ev, fn) => { if (ev === 'click') submitBtnClick = fn; } };
+        }
+        return origQ(sel);
+      };
+      return el;
+    };
+    v.openExamSession('reading', 'single', 'R-V25-01');
+    win.document.createElement = origCreate2;
+
+    assert.equal(v.examState.active, true, 'examState.active compat proxy must reflect active CD-IELTS session');
+    assert.equal(v.examState.module, 'reading', 'examState.module compat proxy must reflect active CD-IELTS module');
+    assert.equal(typeof v.examState.mode, 'string');
+
+    // Verify 4 preserved functions in 05-exam-shell.js + hideHighlightPopover
+    assert.equal(typeof win.isDrillSubQuestionSafe, 'function');
+    assert.equal(typeof win.preloadSpeakingTopicAudio, 'function');
+    assert.equal(typeof win.launchListeningWrongWordsDrill, 'function');
+    assert.equal(typeof win.stripReadingTitleSpoiler, 'function');
+    assert.equal(typeof win.hideHighlightPopover, 'function');
+    assert.equal(win.stripReadingTitleSpoiler('Solar Power (TRUE 陷阱)'), 'Solar Power');
+
+    // Verify examState.active = false closes CD-IELTS overlay cleanly via proxy setter
+    v.examState.active = false;
+    assert.equal(v.examState.active, false, 'Setting examState.active = false must close unified CD-IELTS session');
+
+    // Verify noteMemory writeback on personal note submission via inline Pre-Submit panel
+    let confirmSubmitHandler = null;
+    const mockBackdrop = mkEl('cd-confirm-backdrop', 'DIV');
+    const mockDlg = mkEl('cd-confirm-dialog', 'DIV');
+    mockBackdrop.querySelector = sel => (sel === '#cd-confirm-dialog' ? mockDlg : null);
+    mockDlg.querySelector = sel => {
+      if (sel === '#cd-confirm-ok') {
+        return { addEventListener: (ev, fn) => { if (ev === 'click') confirmSubmitHandler = fn; } };
+      }
+      return null;
+    };
+    const origCreate3 = win.document.createElement;
+    win.document.createElement = tag => {
+      const el = origCreate3(tag);
+      const origQ = el.querySelector.bind(el);
+      el.querySelector = sel => {
+        if (sel === '#cd-btn-submit') {
+          return { addEventListener: (ev, fn) => { if (ev === 'click') submitBtnClick = fn; } };
+        }
+        if (sel === '#cd-confirm-backdrop') return mockBackdrop;
+        if (sel === '#cd-confirm-dialog') return mockDlg;
+        return origQ(sel);
+      };
+      return el;
+    };
+    v.openExamSession('reading', 'single', 'R-V25-01');
+    assert.equal(typeof submitBtnClick, 'function', 'Submit button handler must be wired');
+    submitBtnClick(); // opens inline Pre-Submit inspection panel (no window.confirm!)
+    win.document.createElement = origCreate3;
+    assert.ok(mockDlg.innerHTML.includes('交卷前检查'), 'Pre-Submit dialog must render inspection panel HTML');
+    assert.equal(typeof confirmSubmitHandler, 'function', 'Pre-Submit panel must wire #cd-confirm-ok handler');
+    confirmSubmitHandler();
+    const nm = v.getMergedData().noteMemory['R-V25-01'];
+    assert.ok(nm && nm.reviewCount >= 1 && nm.lastAttempt, 'Submitting personal note exam must write back to noteMemory');
+    cd.closeExamOverlay();
+  }
+
+  // 27e. SLA Trainers (renderTrainerStageOnly 0x renderAll, L/R->W/S transfer chip, Writing 8-word->trans ammo,
+  //      cross-module next-unfinished CTA) & Core UX Flow (Focus Enter, #paste-modal dual tab, showConfirmDialog, lazy PROMPT_SPEC)
+  {
+    const env = makeV25Env();
+    const {
+      v, win, mkEl, elements, fireDocKey,
+      paneImport, panePrompts, footImport, footPrompts,
+      confirmModal, confirmTitle, confirmMsg, confirmOk, confirmCancel,
+      getPromptSpecReads
+    } = env;
+
+    // (1) Lazy PROMPT_SPEC: 0 reads at cold start, 1 read on first access, cached thereafter
+    assert.equal(getPromptSpecReads(), 0, 'Cold start must NOT read or unpack #ielts-prompt-spec (0 reads)');
+    const tpls = v.PROMPT_SPEC.templates;
+    assert.equal(getPromptSpecReads(), 1, 'First access to PROMPT_SPEC.templates must unpack #ielts-prompt-spec once');
+    assert.equal(tpls.length, 2);
+    const verAgain = v.PROMPT_SPEC.version;
+    assert.equal(verAgain, '3.0');
+    assert.equal(getPromptSpecReads(), 1, 'Subsequent PROMPT_SPEC accesses must reuse cache (still 1 read)');
+
+    // (2) renderTrainerStageOnly hot path: 0 renderAll calls on speaking flash flip & rate
+    v.setModView('speaking', 'train');
+    v.renderSpeakingTrainer(v.getMergedData());
+    const stageHost = mkEl('trainer-stage-host', 'DIV');
+    stageHost.dataset.trainerMod = 'speaking';
+    v.trainerState.speaking.flashPreviewOpen = false;
+    v.spyRenderAll();
+    assert.equal(v.getRenderAllCalls(), 0);
+    fireDocKey({ key: ' ', code: 'Space' }); // reveal card -> renderTrainerStageOnly('speaking')
+    assert.equal(v.trainerState.speaking.flashRevealed, true);
+    assert.equal(v.getRenderAllCalls(), 0, 'Speaking flash reveal must use renderTrainerStageOnly (0 renderAll calls)');
+    assert.ok(stageHost.innerHTML.includes('sp-flash-en'), '#trainer-stage-host must be updated locally');
+    fireDocKey({ key: '3', code: 'Digit3' }); // rate card -> renderTrainerStageOnly('speaking')
+    assert.equal(v.trainerState.speaking.flashIdx, 1);
+    assert.equal(v.getRenderAllCalls(), 0, 'Speaking flash rating must use renderTrainerStageOnly (0 renderAll calls)');
+
+    // (3) L/R -> W/S transfer micro-hint (.sla-transfer-chip)
+    const chipHtml = v.renderSlaTransferChipHtml(v.getMergedData(), 'reading', 'mitigate', 3);
+    assert.ok(chipHtml.includes('class="sla-transfer-chip"') && chipHtml.includes('mitigate climate risks'), 'L/R L3+ word matching W/S collocation must render .sla-transfer-chip');
+    assert.equal(v.renderSlaTransferChipHtml(v.getMergedData(), 'reading', 'mitigate', 2), '', 'Below L3 must NOT render transfer chip');
+
+    // (4) Writing 8-word chunk -> translation ammo handoff (#btn-write-handoff-trans & #write-trans-ammo-bar)
+    v.setModView('writing', 'train');
+    const stW = v.trainerState.writing;
+    stW.mode = 'collocation';
+    stW.chunkSize = 8;
+    stW.previewOpen = false;
+    v.initWritingCollocations(v.getMergedData(), { preservePreview: true });
+    assert.equal(stW.items.length, 8, 'Writing chunk must contain 8 items');
+    stW.roundDone = true;
+    const wDoneHtml = v.renderWritingTrainer(v.getMergedData());
+    assert.ok(wDoneHtml.includes('id="btn-write-handoff-trans"') && wDoneHtml.includes('带本块 8 词进中译英造句'), 'Writing chunk completion card must show 8-word translation handoff CTA');
+    v.handoffWritingChunkToTranslation(v.getMergedData());
+    assert.equal(stW.mode, 'translation', 'Handoff must switch writing trainer to translation mode');
+    assert.equal(stW.transAmmoPhrases.length, 8, 'Handoff must carry 8 chunk phrases as transAmmoPhrases');
+    const wTransHtml = v.renderWritingTrainer(v.getMergedData());
+    const ammoIdx = wTransHtml.indexOf('id="write-trans-ammo-bar"');
+    const inputIdx = wTransHtml.indexOf('id="write-trans-input"');
+    assert.ok(ammoIdx >= 0 && inputIdx > ammoIdx, '#write-trans-ammo-bar must render above #write-trans-input');
+
+    // (5) Cross-module next-unfinished-module CTA (findNextUnfinishedModule)
+    const today = v.getTodayIso();
+    const readingDoneSrs = {};
+    for (let i = 1; i <= 12; i++) {
+      readingDoneSrs[`w:reading:read_v25_${i}`] = { level: 3, due: v.addDaysIso(today, 3), streak: 1, wrong: 0, mod: 'reading', w: `read_v25_${i}`, updated: today };
+    }
+    readingDoneSrs['w:reading:mitigate'] = { level: 3, due: v.addDaysIso(today, 3), streak: 1, wrong: 0, mod: 'reading', w: 'mitigate', updated: today };
+    const envCross = makeV25Env({ srs: readingDoneSrs });
+    const nextModInfo = envCross.v.findNextUnfinishedModule(envCross.v.getMergedData(), 'reading');
+    assert.ok(nextModInfo && nextModInfo.nextMod && nextModInfo.nextMod !== 'reading' && nextModInfo.remainingWords > 0, 'When reading is met and other modules remain unfinished, findNextUnfinishedModule must return next unfinished module');
+
+    // (6) Focus homepage Enter -> clicks #btn-fqr-resume
+    v.setModView('focus', 'notes');
+    let heroClicked = 0;
+    const heroBtn = mkEl('btn-fqr-resume', 'BUTTON');
+    heroBtn.addEventListener('click', () => { heroClicked++; });
+    fireDocKey({ key: 'Enter', code: 'Enter' });
+    assert.equal(heroClicked, 1, 'Pressing Enter on Focus homepage must click #btn-fqr-resume');
+
+    // (7) #paste-modal dual Tab switching + openPromptStudioModal()
+    v.openPromptStudioModal('writing');
+    assert.equal(panePrompts.style.display, '', 'openPromptStudioModal must show #paste-pane-prompts');
+    assert.equal(paneImport.style.display, 'none', 'openPromptStudioModal must hide #paste-pane-import');
+    assert.equal(footPrompts.style.display, '', 'openPromptStudioModal must show #paste-foot-prompts');
+    assert.equal(footImport.style.display, 'none', 'openPromptStudioModal must hide #paste-foot-import');
+    v.switchPasteModalTab('import');
+    assert.equal(paneImport.style.display, '', 'switchPasteModalTab("import") must show import pane');
+    assert.equal(panePrompts.style.display, 'none', 'switchPasteModalTab("import") must hide prompts pane');
+
+    // (8) showConfirmDialog drives #folio-confirm-modal
+    let okCb = 0;
+    let cancelCb = 0;
+    const pOk = v.showConfirmDialog('确定执行此操作？', { title: 'V25 确认', okText: '确认执行', onConfirm: () => { okCb++; } });
+    assert.ok(confirmModal.classList.contains('open'), 'showConfirmDialog must open #folio-confirm-modal');
+    assert.equal(confirmTitle.textContent, 'V25 确认');
+    assert.equal(confirmMsg.textContent, '确定执行此操作？');
+    confirmOk.click();
+    assert.equal(await pOk, true, 'Clicking OK must resolve showConfirmDialog to true');
+    assert.equal(okCb, 1, 'onConfirm callback must fire once');
+    assert.equal(confirmModal.classList.contains('open'), false, 'Confirm modal must close after OK');
+
+    const pCancel = v.showConfirmDialog('取消测试', { onCancel: () => { cancelCb++; } });
+    confirmCancel.click();
+    assert.equal(await pCancel, false, 'Clicking Cancel must resolve showConfirmDialog to false');
+    assert.equal(cancelCb, 1, 'onCancel callback must fire once');
+  }
+
+  console.log('  [PASS] V25: SRS calibration, 6-class typo classifier & leech, UK/US singleWordMatches, unified CD-IELTS engine, SLA loops, local stage render & core UX flow');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

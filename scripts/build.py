@@ -59,7 +59,7 @@ EXTERNAL_URL_RE = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
 CLOSE_SCRIPT_RE = re.compile(r"</(script)", re.IGNORECASE)
 REQUIRED_PLACEHOLDERS = ("{{TITLE}}", "{{STYLES}}", "{{DATA_JSON}}", "{{SCRIPT}}")
 COMPACT_PACK_ITEM_THRESHOLD = 400
-DATA_STORE_Z85_THRESHOLD = 150 * 1024
+DATA_STORE_Z85_THRESHOLD = 32 * 1024
 FORBIDDEN_TERM_TINGXIE = "\u542c\u5199"
 
 # Keywords after which `/` begins a regex literal rather than a division operator.

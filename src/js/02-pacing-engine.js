@@ -89,7 +89,7 @@
     const isSprint = phaseId === 'sprint';
     const map = {
       listening: {
-        intense: isSprint ? '1 套全真机考填空 + 错拼回炉清零' : '1 组编号精听填空 + 高频易错盲拼攻坚',
+        intense: isSprint ? '1 套全真机考填空 + 错拼回炉收口' : '1 组编号精听填空 + 高频易错盲拼攻坚',
         focus: isSprint ? '1 套计时精听 + 错拼攻坚' : '1 组精听填空 + 盲拼训练',
         steady: '盲拼巩固 + 1 组音频精听',
         maintain: '轻量易错盲拼保持拼写手感',
@@ -136,14 +136,14 @@
 
     if (ctx.activeStageConquered) {
       if (dueCnt > 0) {
-        return `${ctx.modScope} 词库已通关 · 清零 ${dueCnt} 个到期复习词 + ${l3}m ${modExamPhrase}`;
+        return `${ctx.modScope} 词库已通关 · 完成 ${dueCnt} 个到期复习词 + ${l3}m ${modExamPhrase}`;
       }
       return `${ctx.modScope} 词库已通关（0 新词）· ${l3}m 专注${modExamPhrase}${pendingN > 0 ? `（待精析 ${pendingN} 篇）` : ''}`;
     }
 
     if (ctx.isSprint) {
       if (dueCnt > 0) {
-        return `冲刺聚焦：清零 ${dueCnt} 个薄弱/到期词 + ${l3}m 全真${modExamPhrase}`;
+        return `冲刺聚焦：收口 ${dueCnt} 个薄弱/到期词 + ${l3}m 全真${modExamPhrase}`;
       }
       return `冲刺全真模式：${l3}m 计时${modExamPhrase}，稳定考场节奏`;
     }
@@ -151,7 +151,7 @@
     if (ctx.isAheadWaived) {
       const stretchCue = stretch > 0 ? `（可选加练 +${stretch} 词）` : '';
       if (dueCnt > 0) {
-        return `新词超前豁免 · 先清 ${dueCnt} 个 SRS 复习 + ${l3}m ${modExamPhrase}${stretchCue}`;
+        return `新词超前豁免 · 先复 ${dueCnt} 个 SRS 温习 + ${l3}m ${modExamPhrase}${stretchCue}`;
       }
       if (ctx.donatedMinutes) {
         return `已达标且词库超前（0 新词）· ${l3}m 轻量保手感，已将富余时长支援短板科目${stretchCue}`;
@@ -160,7 +160,7 @@
     }
 
     if (ctx.isPass2Consolidation) {
-      return `L1 生疏词清零期：攻克 ${dueCnt} 个薄弱词达 85% 解锁下一阶段 + ${l3}m ${modExamPhrase}`;
+      return `L1 生疏词巩固期：温习 ${dueCnt} 个薄弱词达 85% 解锁下一阶段 + ${l3}m ${modExamPhrase}`;
     }
 
     const parts = [];
@@ -546,7 +546,7 @@
     let healthBadge = '🟢 负荷健康';
     if (loadRatio > 1.35) {
       healthLevel = 'over';
-      healthBadge = '🔴 负荷超载';
+      healthBadge = '🧭 建议减负（当前偏紧）';
     } else if (loadRatio > 1.0) {
       healthLevel = 'warn';
       healthBadge = '🟡 节奏偏紧';
@@ -1429,7 +1429,7 @@
       tier: 'SPRINT',
       stageIdx: stageSeq.length + 1,
       label: '考前冲刺',
-      subtitle: '全真模考 · 错词清零',
+      subtitle: '全真模考 · 错词收口',
       dot: '🏁',
       isSprint: true,
       isExtendedTier: false,
@@ -1688,7 +1688,7 @@
       } else if (roadmap.inSprint) {
         phaseId = 'sprint';
         phaseLabel = '冲刺模考期';
-        phaseDesc = '暂停扩张拓展生词，全力清零薄弱错词与全真 CD-IELTS 计时连刷，稳定考场手感。';
+        phaseDesc = '暂停扩张拓展生词，专注收口薄弱错词与全真 CD-IELTS 计时连刷，稳定考场手感。';
         phaseExamFloor = 55;
       } else if (daysLeft <= 28) {
         phaseId = 'intensive';
@@ -1698,7 +1698,7 @@
       } else {
         phaseId = 'foundation';
         phaseLabel = '基础夯实期';
-        phaseDesc = '稳步推进核心词库清零与四科精析积累，超前科目自动均衡释放时长补短板。';
+        phaseDesc = '稳步推进核心词库学习与四科精析积累，超前科目自动均衡释放时长补短板。';
         phaseExamFloor = 25;
       }
     }
@@ -2273,18 +2273,18 @@
         paceLabel = `✓ ${md.activeTier} 本阶段已通关`;
       } else if (md.isPass2Consolidation) {
         if (md.paceStatus === 'behind') {
-          paceLabel = `🔁 L1 错词清零期 · 待巩固 ${md.l1InStage} 词（还需 ${md.needNonWeakToUnlock} 词达 85% 解锁下一阶段）`;
+          paceLabel = `🔁 L1 错词巩固期 · 待温习 ${md.l1InStage} 词（还需 ${md.needNonWeakToUnlock} 词达 85% 解锁下一阶段）`;
         } else {
-          paceLabel = `🔁 L1 巩固回炉中（已触达 100% · 待清零 ${md.l1InStage} 词，达 85% 自动晋级）`;
+          paceLabel = `🔁 L1 巩固回炉中（已触达 100% · 待巩固 ${md.l1InStage} 词，达 85% 自动晋级）`;
         }
       } else if (md.paceStatus === 'sprint_focus') {
         paceLabel = md.sprintArchivedStretch
-          ? `🏁 冲刺期已暂存 ${md.activeTier} 拓展词（${md.unseenInStage} 词）· 聚焦错词清零与模考`
-          : '🏁 冲刺模考期 · 专注错词清零与全真计时';
+          ? `🏁 冲刺期已暂存 ${md.activeTier} 拓展词（${md.unseenInStage} 词）· 聚焦错词收口与模考`
+          : '🏁 冲刺模考期 · 专注错词收口与全真计时';
       } else if (md.paceStatus === 'sprint_t1_choice') {
         paceLabel = md.unseenInStage > 0
           ? `🏁 冲刺期：T1 尚余 ${md.unseenInStage} 个核心词未触达（可缩减冲刺期补完，或专注错词与模考）`
-          : `🏁 冲刺期：T1 有 ${md.l1InStage} 个生疏词待清零`;
+          : `🏁 冲刺期：T1 有 ${md.l1InStage} 个生疏词待巩固`;
       } else if (md.isAheadCovered) {
         paceLabel = md.isManualOverride || md.stageIdx <= roadmap.calendarStageIdx
           ? `✓ 超前已覆盖（超前 +${Math.max(1, Math.abs(md.deltaWords))} 词 · 今日免强制新词）`
@@ -2305,8 +2305,8 @@
         const gapWords = Math.max(1, Math.abs(md.deltaWords));
         const slipTxt = md.projectedSlipDays > 0 ? ` · 预计顺延 +${md.projectedSlipDays} 天` : '';
         paceLabel = md.totalStageParts
-          ? `计划应达 ${fmtP(md.expectedPartIdx)} · 当前 ${fmtP(md.activePartIdx)} · 差 ${gapWords} 词${slipTxt}`
-          : `落后约 ${gapWords} 词${slipTxt}`;
+          ? `计划应达 ${fmtP(md.expectedPartIdx)} · 当前 ${fmtP(md.activePartIdx)} · 距本段目标差 ${gapWords} 词${slipTxt}`
+          : `距本段目标差 ${gapWords} 词${slipTxt}`;
       } else if (md.isScopeExtendedTier && md.paceStatus === 'ontrack') {
         const remTxt = daysToSprint !== null ? ` · 距冲刺 ${daysToSprint} 天` : '';
         paceLabel = md.totalStageParts
@@ -2591,7 +2591,7 @@
       } else {
         const behindDays = Math.max(1, Math.round((1 - ratio) * forecastWindowDays));
         forecastStatus = 'behind';
-        forecastLabel = `落后约 ${behindDays} 天（${windowTag}日均 ${rollingDailyAvg} 项 vs 折算目标 ${Math.round(expectedCalDailyAvg * 10) / 10} 项）`;
+        forecastLabel = `距计划节奏差约 ${behindDays} 天（${windowTag}日均 ${rollingDailyAvg} 项 vs 折算目标 ${Math.round(expectedCalDailyAvg * 10) / 10} 项）`;
       }
     }
 
@@ -2943,7 +2943,7 @@
       scaffoldLevel: 'none',
       recommendedMode: 'exam',
       actions: {
-        listening: '1:1 严格 1x 限播全套模考 + 错词回炉清零',
+        listening: '1:1 严格 1x 限播全套模考 + 错词回炉收口',
         reading: '60m 无查找全真套卷 + 考场配速稳分',
         writing: '60m 盲写无模板全真机考 + AI 四维精批',
         speaking: '无提示全真盲说模考 + 稳定流利度与节奏'

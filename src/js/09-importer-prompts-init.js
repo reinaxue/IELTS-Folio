@@ -1083,6 +1083,35 @@
   const btnApplyPaste = document.getElementById('btn-apply-paste');
 
   let importPreviewState = null;
+  let pasteModalActiveTab = 'import';
+
+  function switchPasteModalTab(tabName) {
+    const target = tabName === 'prompts' ? 'prompts' : 'import';
+    pasteModalActiveTab = target;
+    if (!pasteModal) return;
+    pasteModal.querySelectorAll('[data-paste-tab]').forEach(btn => {
+      const active = btn.dataset.pasteTab === target;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    const paneImport = document.getElementById('paste-pane-import') || pasteModal.querySelector('[data-paste-pane="import"]');
+    const panePrompts = document.getElementById('paste-pane-prompts') || pasteModal.querySelector('[data-paste-pane="prompts"]');
+    const footImport = document.getElementById('paste-foot-import');
+    const footPrompts = document.getElementById('paste-foot-prompts');
+    if (paneImport) paneImport.style.display = target === 'import' ? '' : 'none';
+    if (panePrompts) panePrompts.style.display = target === 'prompts' ? '' : 'none';
+    if (footImport) footImport.style.display = target === 'import' ? '' : 'none';
+    if (footPrompts) footPrompts.style.display = target === 'prompts' ? '' : 'none';
+    if (!footImport && !footPrompts) {
+      if (btnApplyPaste) btnApplyPaste.style.display = target === 'import' ? '' : 'none';
+      const btnCopyPs = document.getElementById('btn-ps-copy');
+      if (btnCopyPs) btnCopyPs.style.display = target === 'prompts' ? '' : 'none';
+    }
+    if (target === 'prompts' && typeof renderPromptStudio === 'function') {
+      renderPromptStudio();
+    }
+  }
+  if (typeof window !== 'undefined') window.switchPasteModalTab = switchPasteModalTab;
 
   function resetImportPreview() {
     importPreviewState = null;
@@ -1096,17 +1125,23 @@
     }
   }
 
-  function openPasteModal(prefillText) {
+  function openPasteModal(prefillText, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const targetTab = o.tab === 'prompts' ? 'prompts' : 'import';
     resetImportPreview();
+    if (typeof closeQuickEntryMenu === 'function') closeQuickEntryMenu();
     if (pasteModSel) {
       pasteModSel.value = 'auto';
     }
     if (typeof prefillText === 'string' && pasteInput) {
       pasteInput.value = prefillText;
     }
+    switchPasteModalTab(targetTab);
     if (pasteModal) pasteModal.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
-    setTimeout(() => { try { if (pasteInput) pasteInput.focus(); } catch (e) {} }, 25);
+    if (targetTab === 'import') {
+      setTimeout(() => { try { if (pasteInput) pasteInput.focus(); } catch (e) {} }, 25);
+    }
   }
 
   function closePasteModal() {
@@ -1884,7 +1919,14 @@
     if (btnOpen) btnOpen.addEventListener('click', () => { closeMobileMenu(); openPasteModal(); });
     if (btnClose) btnClose.addEventListener('click', closePasteModal);
     if (btnCancel) btnCancel.addEventListener('click', closePasteModal);
-    if (pasteModal) pasteModal.addEventListener('click', e => { if (e.target === pasteModal) closePasteModal(); });
+    if (pasteModal) {
+      pasteModal.addEventListener('click', e => { if (e.target === pasteModal) closePasteModal(); });
+      pasteModal.querySelectorAll('[data-paste-tab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          switchPasteModalTab(btn.dataset.pasteTab);
+        });
+      });
+    }
 
     if (pasteInput) {
       pasteInput.addEventListener('input', () => {
@@ -1942,8 +1984,11 @@
   // 9D. Built-in 「🤖 AI 提示词工坊」 Modal (Single Source: #ielts-prompt-spec)
   // =========================================================================
   function getActivePromptSpec() {
-    if (typeof PROMPT_SPEC !== 'undefined' && PROMPT_SPEC && Array.isArray(PROMPT_SPEC.templates) && PROMPT_SPEC.templates.length) {
-      return PROMPT_SPEC;
+    const spec = (typeof getPromptSpec === 'function')
+      ? getPromptSpec()
+      : (typeof PROMPT_SPEC !== 'undefined' ? PROMPT_SPEC : null);
+    if (spec && Array.isArray(spec.templates) && spec.templates.length) {
+      return spec;
     }
     return { version: 'fallback', modules: {}, base: { preamble: '' }, templates: [] };
   }
@@ -2205,6 +2250,17 @@
     const match = templates.find(t => t.id === targetMod || t.module === targetMod);
     psState.tplId = match ? match.id : (templates[0] ? templates[0].id : 'writing');
     psState.scenarioId = '';
+    if (typeof closeQuickEntryMenu === 'function') closeQuickEntryMenu();
+    const hasMergedPromptsTab = Boolean(
+      pasteModal &&
+      (document.getElementById('paste-pane-prompts') || pasteModal.querySelector('[data-paste-tab="prompts"]'))
+    );
+    if (hasMergedPromptsTab) {
+      switchPasteModalTab('prompts');
+      pasteModal.classList.add('open');
+      if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
+      return;
+    }
     renderPromptStudio();
     if (promptStudioModal) promptStudioModal.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
@@ -2212,6 +2268,9 @@
 
   function closePromptStudioModal() {
     if (promptStudioModal) promptStudioModal.classList.remove('open');
+    if (pasteModal && pasteModal.classList.contains('open') && pasteModalActiveTab === 'prompts') {
+      pasteModal.classList.remove('open');
+    }
     if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
   }
 
@@ -3653,8 +3712,10 @@
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
 
     if (e.key === 'Escape') {
+      if (e.__folioEscHandled) return;
       const hadModal = typeof isAnyModalOpen === 'function' ? isAnyModalOpen() : false;
       const popOpen = Boolean(document.getElementById('accent-popover-menu') && document.getElementById('accent-popover-menu').classList.contains('open'));
+      const qeOpen = Boolean(document.getElementById('quick-entry-menu') && document.getElementById('quick-entry-menu').classList.contains('open'));
       const hlOpen = Boolean(document.getElementById('hl-popover') && document.getElementById('hl-popover').style.display !== 'none');
       hideDictSelectionPill();
       if (typeof closeCommandPalette === 'function') closeCommandPalette();
@@ -3665,13 +3726,15 @@
       closeQuickNoteModal();
       closeSpeakingFeedbackModal();
       if (typeof closeSettingsModal === 'function') closeSettingsModal();
+      if (typeof closeQuickEntryMenu === 'function') closeQuickEntryMenu();
       if (typeof closeAccentPopover === 'function') closeAccentPopover();
       if (typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
       if (typeof closeAudioDiagModal === 'function') closeAudioDiagModal();
       if (typeof closeLanSyncModal === 'function') closeLanSyncModal();
       if (typeof closeImportModeModal === 'function') closeImportModeModal();
-      hideHighlightPopover();
-      if (!hadModal && !popOpen && !hlOpen && !examState.active && currentView === 'train' && MODULE_ORDER.includes(currentModule)) {
+      if (typeof hideHighlightPopover === 'function') hideHighlightPopover();
+      const anyExamOnEsc = typeof isAnyExamActive === 'function' ? isAnyExamActive() : Boolean(examState && examState.active);
+      if (!hadModal && !popOpen && !qeOpen && !hlOpen && !anyExamOnEsc && currentView === 'train' && MODULE_ORDER.includes(currentModule)) {
         const st = trainerState && trainerState[currentModule];
         if (st && st.exitConfirmOpen) {
           e.preventDefault();
@@ -3735,7 +3798,30 @@
     const cdOverlayOpen = typeof isCdExamOverlayOpen === 'function'
       ? isCdExamOverlayOpen()
       : Boolean(document.getElementById('cd-exam-overlay'));
-    if (e.isComposing || isTyping || (typeof isAnyModalOpen === 'function' && isAnyModalOpen()) || examState.active || cdOverlayOpen) return;
+    const anyExam = typeof isAnyExamActive === 'function'
+      ? isAnyExamActive()
+      : Boolean((typeof examState !== 'undefined' && examState && examState.active) || cdOverlayOpen);
+    if (e.isComposing || isTyping || (typeof isAnyModalOpen === 'function' && isAnyModalOpen()) || anyExam) return;
+
+    // Focus homepage Enter shortcut -> launch Hero primary recommended practice
+    if (
+      currentModule === 'focus' &&
+      e.key === 'Enter' &&
+      !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+    ) {
+      const ae = document.activeElement;
+      const aeTag = ae && ae.tagName ? ae.tagName.toUpperCase() : '';
+      const onOtherInteractive = (aeTag === 'BUTTON' || aeTag === 'A' || aeTag === 'SUMMARY') &&
+        !(ae.classList && ae.classList.contains('nav-btn-focus'));
+      if (!onOtherInteractive) {
+        const heroBtn = document.getElementById('btn-fqr-resume');
+        if (heroBtn && !heroBtn.disabled && typeof heroBtn.click === 'function') {
+          e.preventDefault();
+          heroBtn.click();
+          return;
+        }
+      }
+    }
 
     // Alt+N opens Quick Note / Tips modal anywhere (outside inputs & exam)
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === 'n' || e.code === 'KeyN')) {
@@ -4243,12 +4329,15 @@
     }
 
     // 6. Restore CD-IELTS Exam Hall snapshot (immediately if loaded, else deferred for 10-cdielts-exam.js)
+    const hasMockActiveSession = Boolean(snap.mock && typeof snap.mock === 'object' && snap.mock.activeSession);
     if (snap.mock && typeof snap.mock === 'object') {
       if (typeof window !== 'undefined') window._pendingCdIeltsViewSnap = snap.mock;
       if (typeof window !== 'undefined' && typeof window.restoreCdIeltsViewSnapshot === 'function') {
         const toApply = window._pendingCdIeltsViewSnap;
         window._pendingCdIeltsViewSnap = null;
-        window.restoreCdIeltsViewSnapshot(toApply, { restoreActiveSession: currentModule === 'mock' });
+        window.restoreCdIeltsViewSnapshot(toApply, {
+          restoreActiveSession: currentModule === 'mock' || Boolean(toApply && toApply.activeSession && toApply.activeSession.isNoteExam)
+        });
       }
     }
 
@@ -4257,8 +4346,8 @@
       lastRenderedModule = currentModule;
     }
 
-    // 8. Legacy Exam Mode restoration (only if no explicit URL override)
-    if ((ignoreUrl || (!paramTab && !paramView)) && snap.legacyExam && snap.legacyExam.active && typeof openExamSession === 'function') {
+    // 8. Legacy Exam Mode restoration (only if no explicit URL override and no unified CD-IELTS activeSession)
+    if (!hasMockActiveSession && (ignoreUrl || (!paramTab && !paramView)) && snap.legacyExam && snap.legacyExam.active && typeof openExamSession === 'function') {
       openExamSession(snap.legacyExam.module, snap.legacyExam.scope || 'bundle', snap.legacyExam.noteId || undefined);
       if (typeof stopExamTimer === 'function') stopExamTimer();
     }
@@ -4275,7 +4364,7 @@
     const _baseRenderAll = renderAll;
     renderAll = function renderAllWithMockRouting() {
       let res;
-      if (currentModule === 'mock' && !(typeof examState !== 'undefined' && examState.active)) {
+      if (currentModule === 'mock') {
         res = mountCdIeltsExamHallView(getMergedData());
       } else {
         res = _baseRenderAll();
@@ -4296,7 +4385,7 @@
   // Case B (refreshed inside an active drill) -> stay in exact screen/question with pausedByReload = true
   if (currentView === 'train' && ['listening', 'reading', 'writing'].includes(currentModule)) {
     if (typeof setTrainerReturnTarget === 'function') {
-      setTrainerReturnTarget({ mod: 'focus', view: 'notes', label: '今日待攻克' });
+      setTrainerReturnTarget({ mod: 'focus', view: 'notes', label: '今日学习' });
     }
     if (bootRestoreInfo.activeDrillReloaded) {
       if (typeof drillTimer !== 'undefined' && drillTimer) {

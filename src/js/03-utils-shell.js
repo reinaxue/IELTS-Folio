@@ -944,27 +944,38 @@
     return Array.from(out).filter(Boolean);
   }
 
-  const WRITING_SYNONYM_INDEX = (function buildSynonymIndex() {
+  let _writingSynonymIndexCache = null;
+  function getWritingSynonymIndex() {
+    if (_writingSynonymIndexCache !== null) return _writingSynonymIndexCache;
     const map = new Map();
-    if (typeof WRITING_SYNONYM_CLUSTERS === 'undefined' || !Array.isArray(WRITING_SYNONYM_CLUSTERS)) return map;
-    WRITING_SYNONYM_CLUSTERS.forEach((cluster, cid) => {
-      if (!Array.isArray(cluster)) return;
-      cluster.forEach(expr => {
-        const key = String(expr || '').trim().toLowerCase().replace(/\s+/g, ' ');
-        if (!key) return;
-        const forms = new Set([key]);
-        if (key.startsWith('be ')) forms.add(key.slice(3));
-        if (key.startsWith('a ') || key.startsWith('an ')) forms.add(key.replace(/^an?\s+/, ''));
-        forms.forEach(f => {
-          if (!map.has(f)) map.set(f, new Set());
-          map.get(f).add(cid);
+    if (typeof WRITING_SYNONYM_CLUSTERS !== 'undefined' && Array.isArray(WRITING_SYNONYM_CLUSTERS)) {
+      WRITING_SYNONYM_CLUSTERS.forEach((cluster, cid) => {
+        if (!Array.isArray(cluster)) return;
+        cluster.forEach(expr => {
+          const key = String(expr || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          if (!key) return;
+          const forms = new Set([key]);
+          if (key.startsWith('be ')) forms.add(key.slice(3));
+          if (key.startsWith('a ') || key.startsWith('an ')) forms.add(key.replace(/^an?\s+/, ''));
+          forms.forEach(f => {
+            if (!map.has(f)) map.set(f, new Set());
+            map.get(f).add(cid);
+          });
         });
       });
-    });
+    }
+    _writingSynonymIndexCache = map;
     return map;
-  })();
+  }
+  const WRITING_SYNONYM_INDEX = {
+    get: k => getWritingSynonymIndex().get(k),
+    has: k => getWritingSynonymIndex().has(k),
+    get size() { return getWritingSynonymIndex().size; }
+  };
 
-  const WRITING_SINGLE_WORD_SYN_INDEX = (function buildSingleWordSynIndex() {
+  let _writingSingleWordSynIndexCache = null;
+  function getWritingSingleWordSynIndex() {
+    if (_writingSingleWordSynIndexCache !== null) return _writingSingleWordSynIndexCache;
     const clusters = [
       ['crucial', 'vital', 'key', 'pivotal', 'critical', 'essential', 'central', 'major', 'important', 'significant', 'fundamental', 'indispensable', 'paramount'],
       ['major', 'significant', 'profound', 'substantial', 'considerable', 'dramatic', 'huge', 'enormous', 'far-reaching', 'marked', 'notable', 'tremendous', 'great'],
@@ -1022,23 +1033,30 @@
         }
       });
     }
+    _writingSingleWordSynIndexCache = map;
     return map;
-  })();
+  }
+  const WRITING_SINGLE_WORD_SYN_INDEX = {
+    get: k => getWritingSingleWordSynIndex().get(k),
+    has: k => getWritingSingleWordSynIndex().has(k),
+    get size() { return getWritingSingleWordSynIndex().size; }
+  };
 
   function areWritingFrameWordsSynonyms(w1, w2) {
     const a = String(w1 || '').trim().toLowerCase();
     const b = String(w2 || '').trim().toLowerCase();
     if (!a || !b || a === b) return false;
+    const singleIdx = getWritingSingleWordSynIndex();
     const formsA = new Set([a, lemmatizeSingleWord(a), UK_US_EQUIV[a] || ''].filter(Boolean));
     const formsB = new Set([b, lemmatizeSingleWord(b), UK_US_EQUIV[b] || ''].filter(Boolean));
     const cidsA = new Set();
     formsA.forEach(f => {
-      const s = WRITING_SINGLE_WORD_SYN_INDEX.get(f);
+      const s = singleIdx.get(f);
       if (s) s.forEach(id => cidsA.add(id));
     });
     if (!cidsA.size) return false;
     for (const f of formsB) {
-      const s = WRITING_SINGLE_WORD_SYN_INDEX.get(f);
+      const s = singleIdx.get(f);
       if (s) {
         for (const id of s) {
           if (cidsA.has(id)) return true;
@@ -1129,14 +1147,15 @@
     }
 
     // 2A. Curated IELTS Academic Synonym Cluster check (soft prompt — NOT marked wrong!)
+    const synIdx = getWritingSynonymIndex();
     const targetClusters = new Set();
     targetForms.forEach(tf => {
-      const cids = WRITING_SYNONYM_INDEX.get(tf);
+      const cids = synIdx.get(tf);
       if (cids) cids.forEach(c => targetClusters.add(c));
     });
     if (targetClusters.size > 0) {
       for (let i = 0; i < gotForms.length; i++) {
-        const cids = WRITING_SYNONYM_INDEX.get(gotForms[i]);
+        const cids = synIdx.get(gotForms[i]);
         if (cids) {
           for (const cid of cids) {
             if (targetClusters.has(cid)) {
@@ -1733,11 +1752,16 @@
   function singleWordMatches(expTok, gotTok) {
     if (expTok === gotTok) return { ok: true, ukUs: false };
     if (UK_US_EQUIV[expTok] && UK_US_EQUIV[expTok] === gotTok) return { ok: true, ukUs: true };
+    if (typeof wfGetSpellingVariants === 'function') {
+      const variants = wfGetSpellingVariants(expTok);
+      if (Array.isArray(variants) && variants.includes(gotTok)) return { ok: true, ukUs: true };
+    }
     if ((expTok === "sb's" || expTok === "sb.'s") && ["sb's", "sb.'s", "somebody's", "someone's", "one's"].includes(gotTok)) {
       return { ok: true, ukUs: false };
     }
     return { ok: false, ukUs: false };
   }
+  if (typeof window !== 'undefined') window.singleWordMatches = singleWordMatches;
 
   function matchTokenSequenceWithSlots(gotTokens, expTokens) {
     const hasSlot = expTokens.some(isTemplateSlotToken);
@@ -2881,7 +2905,7 @@
             ? window.getCdIeltsViewSnapshot()
             : (typeof window !== 'undefined' && window._pendingCdIeltsViewSnap ? window._pendingCdIeltsViewSnap : null));
 
-      const legacyExamSnap = (typeof examState !== 'undefined' && examState && examState.active)
+      const legacyExamSnap = (!(mockSnap && mockSnap.activeSession) && typeof examState !== 'undefined' && examState && examState.active)
         ? {
             active: true,
             module: examState.module,
@@ -3086,15 +3110,265 @@
     );
   }
 
-  // Global Sidebar Collapse Shortcuts: '[' (outside inputs/modals) & 'Ctrl+\' (anytime!) + Esc for core modals
+  function isAnyExamActive() {
+    return Boolean((typeof examState !== 'undefined' && examState && examState.active) || isCdExamOverlayOpen());
+  }
+
+  // =========================================================================
+  // Lightweight Modal Focus Trap + Focus Restore & Unified Confirm Dialog
+  // =========================================================================
+  const MODAL_FOCUSABLE_SELECTOR = 'button:not([disabled]), a[href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])';
+  const _modalFocusStack = [];
+
+  function _isElemVisibleForFocus(el) {
+    if (!el || el.disabled) return false;
+    if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) return false;
+    if (typeof el.closest === 'function' && el.closest('[hidden], [style*="display:none"], [style*="display: none"]')) {
+      return false;
+    }
+    if (typeof HTMLElement !== 'undefined' && el instanceof HTMLElement) {
+      if (el.offsetParent === null && el !== document.activeElement) return false;
+    }
+    return true;
+  }
+
+  function getModalFocusableElements(modalEl) {
+    if (!modalEl || typeof modalEl.querySelectorAll !== 'function') return [];
+    const list = Array.from(modalEl.querySelectorAll(MODAL_FOCUSABLE_SELECTOR));
+    return list.filter(_isElemVisibleForFocus);
+  }
+
+  function getTopOpenModal() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+    const confirmEl = document.getElementById('folio-confirm-modal');
+    if (confirmEl && confirmEl.classList && confirmEl.classList.contains('open')) return confirmEl;
+    const openList = Array.from(document.querySelectorAll('.modal-backdrop.open'));
+    return openList.length ? openList[openList.length - 1] : null;
+  }
+
+  function _onModalOpenedFocus(modalEl, preferredEl) {
+    if (!modalEl) return;
+    const prev = (typeof document !== 'undefined' && document.activeElement && !modalEl.contains(document.activeElement))
+      ? document.activeElement
+      : null;
+    const existingIdx = _modalFocusStack.findIndex(x => x.modalEl === modalEl);
+    if (existingIdx >= 0) {
+      _modalFocusStack.splice(existingIdx, 1);
+    }
+    _modalFocusStack.push({ modalEl, returnEl: prev });
+    const applyFocus = () => {
+      if (!modalEl.classList || !modalEl.classList.contains('open')) return;
+      if (preferredEl && modalEl.contains(preferredEl) && _isElemVisibleForFocus(preferredEl)) {
+        try { preferredEl.focus(); } catch (e) {}
+        return;
+      }
+      if (typeof document !== 'undefined' && document.activeElement && modalEl.contains(document.activeElement) && document.activeElement !== modalEl) {
+        return;
+      }
+      const focusables = getModalFocusableElements(modalEl);
+      if (focusables.length) {
+        try { focusables[0].focus(); } catch (e) {}
+      }
+    };
+    if (typeof setTimeout === 'function') setTimeout(applyFocus, 20);
+    else applyFocus();
+  }
+
+  function _onModalClosedFocus(modalEl) {
+    if (!modalEl) return;
+    const idx = _modalFocusStack.findIndex(x => x.modalEl === modalEl);
+    if (idx < 0) return;
+    const entry = _modalFocusStack.splice(idx, 1)[0];
+    const stillOpen = getTopOpenModal();
+    if (stillOpen) return;
+    const target = entry && entry.returnEl;
+    if (target && typeof target.focus === 'function' && (target.isConnected !== false)) {
+      try { target.focus(); } catch (e) {}
+    }
+  }
+
+  (function attachModalFocusObserverOnce() {
+    if (typeof document === 'undefined' || typeof MutationObserver !== 'function') return;
+    if (typeof document.querySelectorAll !== 'function') return;
+    const modals = document.querySelectorAll('.modal-backdrop');
+    if (!modals || !modals.length) return;
+    const prevOpenMap = new WeakMap();
+    modals.forEach(m => {
+      prevOpenMap.set(m, Boolean(m.classList && m.classList.contains('open')));
+      const mo = new MutationObserver(() => {
+        const nowOpen = Boolean(m.classList && m.classList.contains('open'));
+        const wasOpen = Boolean(prevOpenMap.get(m));
+        if (nowOpen === wasOpen) return;
+        prevOpenMap.set(m, nowOpen);
+        if (nowOpen) _onModalOpenedFocus(m, null);
+        else _onModalClosedFocus(m);
+      });
+      mo.observe(m, { attributes: true, attributeFilter: ['class'] });
+    });
+  })();
+
+  if (typeof window !== 'undefined') {
+    window.folioFocusTrap = {
+      getFocusable: getModalFocusableElements,
+      getTopOpenModal,
+      activate: _onModalOpenedFocus,
+      deactivate: _onModalClosedFocus
+    };
+  }
+
+  // Unified Non-Exam Confirm Modal (#folio-confirm-modal)
+  let _confirmDialogPending = null;
+  let _confirmDialogBound = false;
+
+  function closeConfirmDialog(confirmed) {
+    const pending = _confirmDialogPending;
+    _confirmDialogPending = null;
+    const modal = typeof document !== 'undefined' ? document.getElementById('folio-confirm-modal') : null;
+    if (modal && modal.classList) modal.classList.remove('open');
+    _onModalClosedFocus(modal);
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
+    if (pending) {
+      const ok = Boolean(confirmed);
+      try {
+        if (ok && typeof pending.onConfirm === 'function') pending.onConfirm();
+        else if (!ok && typeof pending.onCancel === 'function') pending.onCancel();
+      } catch (e) {}
+      pending.resolve(ok);
+    }
+  }
+
+  function showConfirmDialog(message, opts) {
+    const o = typeof opts === 'function' ? { onConfirm: opts } : ((opts && typeof opts === 'object') ? opts : {});
+    const msg = String(message || '');
+    const modal = typeof document !== 'undefined' ? document.getElementById('folio-confirm-modal') : null;
+    if (!modal) {
+      const ok = (typeof window !== 'undefined' && typeof window.confirm === 'function') ? Boolean(window.confirm(msg)) : true;
+      try {
+        if (ok && typeof o.onConfirm === 'function') o.onConfirm();
+        else if (!ok && typeof o.onCancel === 'function') o.onCancel();
+      } catch (e) {}
+      return Promise.resolve(ok);
+    }
+    if (_confirmDialogPending) {
+      closeConfirmDialog(false);
+    }
+    const titleEl = document.getElementById('folio-confirm-title');
+    const msgEl = document.getElementById('folio-confirm-message');
+    const okBtn = document.getElementById('btn-folio-confirm-ok');
+    const cancelBtn = document.getElementById('btn-folio-confirm-cancel');
+    const closeBtn = document.getElementById('btn-close-folio-confirm');
+    if (titleEl) titleEl.textContent = o.title || '确认操作';
+    if (msgEl) msgEl.textContent = msg;
+    if (okBtn) {
+      okBtn.textContent = o.confirmText || '确认';
+      if (okBtn.classList) {
+        okBtn.classList.toggle('btn-danger', Boolean(o.danger));
+        okBtn.classList.toggle('btn-primary', !o.danger);
+      }
+    }
+    if (cancelBtn) cancelBtn.textContent = o.cancelText || '取消';
+
+    if (!_confirmDialogBound) {
+      _confirmDialogBound = true;
+      if (okBtn) okBtn.addEventListener('click', () => closeConfirmDialog(true));
+      if (cancelBtn) cancelBtn.addEventListener('click', () => closeConfirmDialog(false));
+      if (closeBtn) closeBtn.addEventListener('click', () => closeConfirmDialog(false));
+      modal.addEventListener('click', e => {
+        if (e.target === modal) closeConfirmDialog(false);
+      });
+    }
+
+    return new Promise(resolve => {
+      _confirmDialogPending = {
+        resolve,
+        onConfirm: o.onConfirm,
+        onCancel: o.onCancel
+      };
+      modal.classList.add('open');
+      if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
+      _onModalOpenedFocus(modal, o.danger && cancelBtn ? cancelBtn : (okBtn || cancelBtn));
+    });
+  }
+  if (typeof window !== 'undefined') {
+    window.showConfirmDialog = showConfirmDialog;
+    window.closeConfirmDialog = closeConfirmDialog;
+  }
+
+  // Global Sidebar Collapse Shortcuts ('[' / 'Ctrl+\'), Modal Tab Focus Loop & Topmost Esc
   document.addEventListener('keydown', e => {
+    if (e.key === 'Tab') {
+      const topModal = getTopOpenModal();
+      if (topModal) {
+        const focusables = getModalFocusableElements(topModal);
+        if (!focusables.length) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (!topModal.contains(active)) {
+          e.preventDefault();
+          try { (e.shiftKey ? last : first).focus(); } catch (err) {}
+          return;
+        }
+        if (e.shiftKey && active === first) {
+          e.preventDefault();
+          try { last.focus(); } catch (err) {}
+          return;
+        }
+        if (!e.shiftKey && active === last) {
+          e.preventDefault();
+          try { first.focus(); } catch (err) {}
+          return;
+        }
+      }
+      return;
+    }
+
     if (e.key === 'Escape') {
-      closeAccentPopover();
-      closeSettingsModal();
-      closeAudioDiagModal();
-      if (typeof closeLanSyncModal === 'function') closeLanSyncModal();
-      if (typeof closeImportModeModal === 'function') closeImportModeModal();
-      if (typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
+      const confirmModalEl = document.getElementById('folio-confirm-modal');
+      if (confirmModalEl && confirmModalEl.classList.contains('open')) {
+        e.preventDefault();
+        e.__folioEscHandled = true;
+        closeConfirmDialog(false);
+        return;
+      }
+      let handled = false;
+      if (quickEntryMenu && quickEntryMenu.classList.contains('open')) {
+        closeQuickEntryMenu();
+        handled = true;
+      }
+      if (accentPopoverMenu && accentPopoverMenu.classList.contains('open')) {
+        closeAccentPopover();
+        handled = true;
+      }
+      if (settingsModal && settingsModal.classList.contains('open')) {
+        closeSettingsModal();
+        handled = true;
+      }
+      if (audioDiagModal && audioDiagModal.classList.contains('open')) {
+        closeAudioDiagModal();
+        handled = true;
+      }
+      const lanModalEl = document.getElementById('lan-sync-modal');
+      if (lanModalEl && lanModalEl.classList.contains('open') && typeof closeLanSyncModal === 'function') {
+        closeLanSyncModal();
+        handled = true;
+      }
+      const impModalEl = document.getElementById('import-mode-modal');
+      if (impModalEl && impModalEl.classList.contains('open') && typeof closeImportModeModal === 'function') {
+        closeImportModeModal();
+        handled = true;
+      }
+      const planModalEl = document.getElementById('study-plan-modal');
+      if (planModalEl && planModalEl.classList.contains('open') && typeof closeStudyPlanModal === 'function') {
+        closeStudyPlanModal();
+        handled = true;
+      }
+      if (handled) {
+        e.__folioEscHandled = true;
+      }
       return;
     }
     if (isCdExamOverlayOpen()) return;
@@ -3130,13 +3404,54 @@
     btn.addEventListener('click', () => applyFontSize(btn.dataset.setFont, true));
   });
 
-  // Bind Accent Popover, Accent Switcher & Audio Diagnostics Modal
+  // Bind Topbar Quick-Entry Dropdown (+ 录入 ▾), Accent Popover, Accent Switcher & Audio Diagnostics Modal
+  const quickEntryWrap = document.getElementById('quick-entry-wrap');
+  const quickEntryBtn = document.getElementById('btn-quick-entry');
+  const quickEntryMenu = document.getElementById('quick-entry-menu');
+
+  function openQuickEntryMenu() {
+    if (!quickEntryMenu) return;
+    closeAccentPopover();
+    quickEntryMenu.classList.add('open');
+    if (quickEntryBtn) quickEntryBtn.setAttribute('aria-expanded', 'true');
+  }
+  function closeQuickEntryMenu() {
+    if (!quickEntryMenu) return;
+    quickEntryMenu.classList.remove('open');
+    if (quickEntryBtn) quickEntryBtn.setAttribute('aria-expanded', 'false');
+  }
+  function toggleQuickEntryMenu() {
+    if (!quickEntryMenu) return;
+    if (quickEntryMenu.classList.contains('open')) closeQuickEntryMenu();
+    else openQuickEntryMenu();
+  }
+
+  if (quickEntryBtn) {
+    quickEntryBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleQuickEntryMenu();
+    });
+  }
+  if (quickEntryMenu) {
+    quickEntryMenu.addEventListener('click', e => {
+      if (e && e.target && typeof e.target.closest === 'function' && e.target.closest('button')) {
+        closeQuickEntryMenu();
+      }
+    });
+  }
+  document.addEventListener('click', e => {
+    if (!quickEntryMenu || !quickEntryMenu.classList.contains('open')) return;
+    if (quickEntryWrap && quickEntryWrap.contains(e.target)) return;
+    closeQuickEntryMenu();
+  });
+
   const accentPopoverWrap = document.getElementById('accent-popover-wrap');
   const accentPopoverBtn = document.getElementById('btn-accent-popover');
   const accentPopoverMenu = document.getElementById('accent-popover-menu');
 
   function openAccentPopover() {
     if (!accentPopoverMenu) return;
+    closeQuickEntryMenu();
     accentPopoverMenu.classList.add('open');
     if (accentPopoverBtn) accentPopoverBtn.setAttribute('aria-expanded', 'true');
   }
@@ -3324,6 +3639,71 @@
 
   // Unified Settings & Data Modal Controller
   const settingsModal = document.getElementById('settings-modal');
+
+  function formatStorageBytes(bytes) {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n < 1024) return `${Math.round(n)} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  async function clearNonCoreOfflineCaches() {
+    let deletedCacheBuckets = 0;
+    let deletedCacheEntries = 0;
+    try {
+      if (typeof caches !== 'undefined' && caches && typeof caches.keys === 'function') {
+        const names = await caches.keys();
+        const appCaches = names.filter(n => /^ielts-folio-app-/i.test(n));
+        // Keep the newest active app shell cache if present; clear dict, papers & stale app caches
+        const keepApp = appCaches.length ? appCaches[appCaches.length - 1] : '';
+        for (let i = 0; i < names.length; i++) {
+          const name = names[i];
+          if (name === keepApp) continue;
+          try {
+            const c = await caches.open(name);
+            const ks = await c.keys();
+            deletedCacheEntries += Array.isArray(ks) ? ks.length : 0;
+          } catch (e) {}
+          try {
+            const removed = await caches.delete(name);
+            if (removed) deletedCacheBuckets++;
+          } catch (e) {}
+        }
+      }
+    } catch (e) {}
+
+    let legacyCleaned = { removedKeys: [], freedBytes: 0 };
+    if (typeof cleanLegacyStorageKeys === 'function') {
+      try { legacyCleaned = cleanLegacyStorageKeys({ silent: true }) || legacyCleaned; } catch (e) {}
+    }
+
+    if (typeof pwaState !== 'undefined' && pwaState) {
+      pwaState.dictCachedCount = 0;
+      pwaState.papersCachedCount = 0;
+      if (typeof refreshPwaModalSectionUi === 'function') {
+        try { refreshPwaModalSectionUi(); } catch (e) {}
+      }
+    }
+    refreshSettingsStorageInfo();
+
+    const parts = [];
+    if (deletedCacheBuckets > 0 || deletedCacheEntries > 0) {
+      parts.push(`清理 ${deletedCacheBuckets} 个离线资源缓存桶（${deletedCacheEntries} 条）`);
+    }
+    if (legacyCleaned.removedKeys && legacyCleaned.removedKeys.length > 0) {
+      parts.push(`释放 ${legacyCleaned.removedKeys.length} 个旧缓存 Key（${formatStorageBytes(legacyCleaned.freedBytes)}）`);
+    }
+    if (typeof showToast === 'function') {
+      if (parts.length) {
+        showToast(`已完成：${parts.join('，')}；学习进度与口语录音完好保留`);
+      } else {
+        showToast('暂无可清理的非核心离线缓存（学习进度与口语录音完好保留）');
+      }
+    }
+    return { deletedCacheBuckets, deletedCacheEntries, legacyCleaned };
+  }
+  if (typeof window !== 'undefined') window.clearNonCoreOfflineCaches = clearNonCoreOfflineCaches;
+
   function refreshSettingsStorageInfo() {
     const infoEl = document.getElementById('settings-storage-info');
     if (!infoEl) return;
@@ -3340,20 +3720,86 @@
     } catch (e) {}
     const curKb = (curBytes / 1024).toFixed(1);
     const totalKb = (totalBytes / 1024).toFixed(1);
-    infoEl.textContent = `localStorage 缓存：当前本 ${curKb} KB（总计 ${totalKb} KB）· IndexedDB 口语录音：读取中…`;
-    if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb && typeof speakingAudioDb.countEntries === 'function') {
-      speakingAudioDb.countEntries().then(cnt => {
-        if (infoEl) {
-          infoEl.textContent = `localStorage 缓存：当前本 ${curKb} KB（总计 ${totalKb} KB）· IndexedDB 口语录音：${cnt} 条`;
+
+    const renderInfo = (idbStats, cacheStats, quotaStats) => {
+      const targetEl = document.getElementById('settings-storage-info');
+      if (!targetEl) return;
+      const recLine = idbStats
+        ? `IndexedDB 口语录音：${idbStats.count} 条（${formatStorageBytes(idbStats.totalBytes)}）`
+        : 'IndexedDB 口语录音：检测中…';
+      const cacheLine = cacheStats
+        ? `Cache API 离线缓存：${cacheStats.entries} 条（${cacheStats.buckets} 个缓存桶）`
+        : 'Cache API 离线缓存：检测中…';
+      const quotaLine = quotaStats && quotaStats.quota > 0
+        ? `浏览器配额占比：已用 ${formatStorageBytes(quotaStats.usage)} / ${formatStorageBytes(quotaStats.quota)}（${((quotaStats.usage / quotaStats.quota) * 100).toFixed(2)}%）`
+        : '';
+      targetEl.innerHTML = `
+        <div class="storage-telemetry-lines" style="display:flex;flex-direction:column;gap:4px;line-height:1.55;">
+          <div>localStorage 缓存：当前本 <strong>${escapeHtml(curKb)} KB</strong>（总计 ${escapeHtml(totalKb)} KB）</div>
+          <div>${escapeHtml(recLine)} · ${escapeHtml(cacheLine)}</div>
+          ${quotaLine ? `<div>${escapeHtml(quotaLine)}</div>` : ''}
+        </div>
+        <div style="margin-top:8px;">
+          <button type="button" class="btn btn-sm" id="btn-clean-noncore-cache" title="仅清理可重新拉取的离线词典/真卷 Cache API 与旧版冗余 Key，绝不触碰学习进度与口语录音">🧹 一键清理非核心离线缓存（不动学习进度）</button>
+        </div>
+      `;
+      const cleanBtn = document.getElementById('btn-clean-noncore-cache');
+      if (cleanBtn) {
+        cleanBtn.addEventListener('click', () => {
+          cleanBtn.disabled = true;
+          clearNonCoreOfflineCaches().finally(() => {
+            const b = document.getElementById('btn-clean-noncore-cache');
+            if (b) b.disabled = false;
+          });
+        });
+      }
+    };
+
+    renderInfo(null, null, null);
+
+    const idbPromise = (typeof speakingAudioDb !== 'undefined' && speakingAudioDb)
+      ? (typeof speakingAudioDb.getStorageStats === 'function'
+          ? speakingAudioDb.getStorageStats().catch(() => ({ count: 0, totalBytes: 0 }))
+          : (typeof speakingAudioDb.countEntries === 'function'
+              ? speakingAudioDb.countEntries().then(cnt => ({ count: cnt, totalBytes: 0 })).catch(() => ({ count: 0, totalBytes: 0 }))
+              : Promise.resolve({ count: 0, totalBytes: 0 })))
+      : Promise.resolve({ count: 0, totalBytes: 0 });
+
+    const cachePromise = (async () => {
+      try {
+        if (typeof caches === 'undefined' || !caches || typeof caches.keys !== 'function') {
+          return { buckets: 0, entries: 0 };
         }
-      }).catch(() => {
-        if (infoEl) {
-          infoEl.textContent = `localStorage 缓存：当前本 ${curKb} KB（总计 ${totalKb} KB）· IndexedDB 口语录音：0 条`;
+        const names = await caches.keys();
+        let entries = 0;
+        for (let i = 0; i < names.length; i++) {
+          try {
+            const c = await caches.open(names[i]);
+            const ks = await c.keys();
+            entries += Array.isArray(ks) ? ks.length : 0;
+          } catch (e) {}
         }
-      });
-    } else {
-      infoEl.textContent = `localStorage 缓存：当前本 ${curKb} KB（总计 ${totalKb} KB）· IndexedDB 口语录音：0 条`;
-    }
+        return { buckets: names.length, entries };
+      } catch (e) {
+        return { buckets: 0, entries: 0 };
+      }
+    })();
+
+    const quotaPromise = (async () => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.estimate === 'function') {
+          const est = await navigator.storage.estimate();
+          if (est && typeof est.quota === 'number' && est.quota > 0) {
+            return { usage: Number(est.usage) || 0, quota: Number(est.quota) || 0 };
+          }
+        }
+      } catch (e) {}
+      return null;
+    })();
+
+    Promise.all([idbPromise, cachePromise, quotaPromise]).then(([idbStats, cacheStats, quotaStats]) => {
+      renderInfo(idbStats, cacheStats, quotaStats);
+    }).catch(() => {});
   }
   function renderSettingsSyncHealthCard() {
     if (!settingsModal || typeof getDataSyncHealthReport !== 'function') return;
@@ -3482,20 +3928,34 @@
     if (btnResetCache) {
       btnResetCache.addEventListener('click', () => {
         const msg = '确认重置本机浏览器缓存吗？\n\n• 将清空当前笔记本尚未导出的本地临时修改（localStorage 缓存）并重新加载页面；\n• 已固化在离线 HTML 文件内的所有笔记、知识库、词库与记忆完全保留。\n\n如需保留当前未导出修改，请先取消并点击「💾 保存离线本」。';
-        if (!window.confirm(msg)) return;
-        try {
-          suppressViewSnapOnUnload = true;
-          localStorage.removeItem(STORAGE_KEY);
-          localStorage.removeItem(VIEW_SNAP_KEY);
-          if (bakedNotebookId) {
-            localStorage.setItem(MIGRATION_FLAG_KEY, '1');
-          } else {
-            localStorage.removeItem(LEGACY_STORAGE_KEY);
-          }
-          if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
-        } catch (e) {}
+        showConfirmDialog(msg, {
+          title: '重置本地缓存',
+          confirmText: '确认重置',
+          cancelText: '取消',
+          danger: true
+        }).then(ok => {
+          if (!ok) return;
+          try {
+            suppressViewSnapOnUnload = true;
+            localStorage.removeItem(STORAGE_KEY);
+            localStorage.removeItem(VIEW_SNAP_KEY);
+            if (bakedNotebookId) {
+              localStorage.setItem(MIGRATION_FLAG_KEY, '1');
+            } else {
+              localStorage.removeItem(LEGACY_STORAGE_KEY);
+            }
+            if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+          } catch (e) {}
+          closeSettingsModal();
+          window.location.reload();
+        });
+      });
+    }
+    const btnOpenLanFromSettings = document.getElementById('btn-open-lan-from-settings');
+    if (btnOpenLanFromSettings) {
+      btnOpenLanFromSettings.addEventListener('click', () => {
         closeSettingsModal();
-        window.location.reload();
+        if (typeof openLanSyncModal === 'function') openLanSyncModal();
       });
     }
     ['btn-open-add', 'btn-export-sync-json', 'btn-export-json', 'btn-import-json', 'btn-export-blank'].forEach(aid => {
@@ -3514,9 +3974,10 @@
   function syncPersistentAudioDock() {
     const dock = document.getElementById('persistent-audio-dock');
     if (!dock) return;
-    const showInExam = examState.active && examState.module === 'listening';
-    const showInTrain = !examState.active && currentModule === 'listening' && currentView === 'train';
-    const showInNotes = !examState.active && currentModule === 'listening' && Boolean(persistentAudioState.url);
+    const cdOpen = isCdExamOverlayOpen();
+    const showInExam = examState.active && !cdOpen && examState.module === 'listening';
+    const showInTrain = !examState.active && !cdOpen && currentModule === 'listening' && currentView === 'train';
+    const showInNotes = !examState.active && !cdOpen && currentModule === 'listening' && Boolean(persistentAudioState.url);
     dock.style.display = (showInExam || showInTrain || showInNotes) ? 'flex' : 'none';
 
     const audioEl = document.getElementById('persistent-listen-audio');
@@ -3749,19 +4210,6 @@
       examLaunchBtn.addEventListener('click', () => {
         if (typeof openExamSession === 'function') openExamSession(currentModule, 'bundle');
       });
-      if (!document.getElementById('btn-open-cdielts-hall') && examLaunchBtn.parentNode) {
-        const hallBtn = document.createElement('button');
-        hallBtn.type = 'button';
-        hallBtn.id = 'btn-open-cdielts-hall';
-        hallBtn.className = 'btn btn-accent-soft btn-sm';
-        hallBtn.title = '直达 1:1 剑桥真卷仿真机考大厅（自动定位当前科目）';
-        hallBtn.textContent = '🖥️ 进入 1:1 剑桥真卷考场 →';
-        hallBtn.addEventListener('click', () => {
-          const targetMod = MODULE_ORDER.includes(currentModule) ? currentModule : 'listening';
-          openCdIeltsExamHall({ module: targetMod });
-        });
-        examLaunchBtn.parentNode.insertBefore(hallBtn, examLaunchBtn.nextSibling);
-      }
     }
 
     const compBtn = document.getElementById('compact-toggle');
@@ -3862,11 +4310,13 @@
         importInput.click();
       };
     }
-    if (btnImpJson && importInput) {
-      btnImpJson.addEventListener('click', () => {
-        pendingImportForcedMode = null;
-        importInput.click();
-      });
+    if (importInput) {
+      if (btnImpJson) {
+        btnImpJson.addEventListener('click', () => {
+          pendingImportForcedMode = null;
+          importInput.click();
+        });
+      }
       importInput.addEventListener('change', e => {
         const f = e.target.files && e.target.files[0];
         const modeToUse = pendingImportForcedMode;
@@ -4107,10 +4557,10 @@
     const mockIconSvg = (typeof NAV_ICONS !== 'undefined' && NAV_ICONS.mock)
       || '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.5" width="12.4" height="8.5" rx="1.4"/><line x1="5.5" y1="13.5" x2="10.5" y2="13.5"/><line x1="8" y1="11" x2="8" y2="13.5"/></svg>';
     const focusBtnHtml = `
-      <button type="button" class="nav-btn nav-btn-focus ${currentModule === 'focus' ? 'active' : ''}" data-mod="focus" title="今日待攻克 · ${focusBadgeTitle}">
+      <button type="button" class="nav-btn nav-btn-focus ${currentModule === 'focus' ? 'active' : ''}" data-mod="focus" title="今日学习 · ${focusBadgeTitle}">
         <span class="nav-btn-left">
           <span class="nav-svg-icon">${NAV_ICONS.focus}</span>
-          <span class="nav-text-label">今日待攻克</span>
+          <span class="nav-text-label">今日学习</span>
         </span>
         <span class="nav-due-pill" title="${focusBadgeTitle}">${focusBadgeText}</span>
       </button>
