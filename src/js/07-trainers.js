@@ -837,13 +837,6 @@
     `;
   }
 
-  function renderSpeakingPhraseMorphHtml(ph, phKind) {
-    if (typeof renderWordMorphologyStrip !== 'function' || !ph || !ph.w) return '';
-    const raw = String(ph.w || '').trim();
-    if (!raw || raw.includes(' ') || phKind === 'phrase') return '';
-    return renderWordMorphologyStrip(raw, ph.m || '', 'word', { compact: true, maxDerivs: 3 });
-  }
-
   function advanceTrainerToPack(data, mod, targetPack) {
     if (!targetPack) return false;
     const st = trainerState[mod];
@@ -1087,16 +1080,17 @@
       const pkAttr = ` data-tp-peek="${idx}" title="点此收起"`;
       const kindPillHtml = `<span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>`;
       const ttsBtnHtml = (supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn tp-tts" data-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>` : '';
+      const dictBtnHtml = `<button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>`;
       if (isOut && hideCn) {
         const ansHtml = isMask
           ? `<div class="tp-en-ans"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">${wc > 1 ? `👁 英文 · ${wc}词` : '👁 英文'}</button></div>`
-          : `<div class="tp-en-ans"><span class="tp-en-reveal"${pkAttr}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</span></div>`;
+          : `<div class="tp-en-ans"><span class="tp-en-reveal"${pkAttr}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</span>${dictBtnHtml}</div>`;
         return `<div class="tp-item${isMask ? ' is-masked' : ' is-peeked'}" data-tp-word="${escapeHtml(it.w)}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><div class="tp-mean tp-prompt-cn">${meanHtml}</div>${ttsBtnHtml}</div>${ansHtml}</div>`;
       }
       const meanBoxHtml = (!isOut && isMask)
         ? `<div class="tp-mean"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">👁 释义</button></div>`
         : `<div class="tp-mean"${!isOut && isPk ? pkAttr : ''}>${meanHtml}</div>`;
-      return `<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}" data-tp-word="${escapeHtml(it.w)}"><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}${ttsBtnHtml}</div>${meanBoxHtml}</div>`;
+      return `<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}" data-tp-word="${escapeHtml(it.w)}"><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}${ttsBtnHtml}${dictBtnHtml}</div>${meanBoxHtml}</div>`;
     }).join('');
     const badgeBits = [`共 ${list.length} 条`];
     if (unseenCnt) badgeBits.push(`未学 ${unseenCnt}`);
@@ -1175,7 +1169,7 @@
       }
       const card = e.target && e.target.closest && e.target.closest('.tp-item');
       if (!card) return;
-      if (e.target.closest('button, a, input, select, textarea, summary, [data-tp-peek], [data-speak], [data-speak-text], [data-wf-more], .wf-strip')) return;
+      if (e.target.closest('button, a, input, select, textarea, summary, [data-tp-peek], [data-open-dict], [data-speak], [data-speak-text], [data-wf-more], .wf-strip')) return;
       if (window.getSelection && window.getSelection().toString().trim().length > 0) return;
       if (card.hasAttribute('data-tp-en-hidden')) return;
       const w = card.dataset.tpWord || '';
@@ -1448,9 +1442,10 @@
         const ref = packLookup.get(String(e.w || '').trim().toLowerCase()) || null;
         const typoNote = (e.recentTypos && e.recentTypos.length) ? `历史误拼：${e.recentTypos.join(' / ')}` : '';
         const combinedTip = [typoNote, ref && ref.tip].filter(Boolean).join(' · ') || '来自 6 档艾宾浩斯待攻克队列';
+        const resolvedM = e.m || (ref && ref.m) || (typeof resolveWordMeaningQuick === 'function' ? resolveWordMeaningQuick('listening', e.w, { asyncBackfill: true, merged: data }) : '');
         return {
           w: e.w,
-          m: e.m || (ref && ref.m) || '听力待攻克词',
+          m: resolvedM,
           k: e.k || (ref && ref.k) || (String(e.w || '').includes(' ') ? 'phrase' : 'word'),
           t: (ref && (ref.t || ref._packTier)) || 'T2',
           tip: combinedTip,
@@ -1643,6 +1638,7 @@
             <div class="diff-chars">${diffMarkup}</div>
             <div class="listen-std-row">
               <strong>标准拼写：</strong><span class="good-chip">${escapeHtml(rItem.w)}</span>
+              <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(rItem.w)}" title="查牛津离线词典">📖</button>
               <span class="listen-std-meaning">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(rItem.m, 'inline', { w: rItem.w, tip: rItem.tip, k: rItem.k, showCountability: true }) : escapeHtml(rItem.m)}</span>
             </div>
             ${typeof renderVocabUsageStrip === 'function' ? renderVocabUsageStrip(rItem.w, rItem.m, rItem.tip, rItem.k, false) : ''}
@@ -1714,6 +1710,7 @@
             <div class="diff-chars">${diffMarkup}</div>
             <div class="listen-std-row">
               <strong>标准拼写：</strong><span class="good-chip">${escapeHtml(cur.w)}</span>
+              <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
               <span class="listen-std-meaning">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(cur.m, 'inline', { w: cur.w, tip: cur.tip, k: cur.k, showCountability: true }) : escapeHtml(cur.m)}</span>
             </div>
             ${typeof renderVocabUsageStrip === 'function' ? renderVocabUsageStrip(cur.w, cur.m, cur.tip, cur.k, false) : ''}
@@ -2153,9 +2150,10 @@
       }));
       list = getDueSrsList(data, 'reading').map(e => {
         const ref = packLookup.get(String(e.w || '').trim().toLowerCase()) || null;
+        const resolvedM = e.m || (ref && ref.m) || (typeof resolveWordMeaningQuick === 'function' ? resolveWordMeaningQuick('reading', e.w, { asyncBackfill: true, merged: data }) : '');
         return {
           w: e.w,
-          m: e.m || (ref && ref.m) || '阅读待攻克词',
+          m: resolvedM,
           t: (ref && (ref.t || ref._packTier)) || 'T2',
           k: e.k || (ref && ref.k) || (String(e.w || '').includes(' ') ? 'phrase' : 'word'),
           tip: (ref && ref.tip) || '',
@@ -2401,7 +2399,10 @@
               <span class="fa-auto-srs">${mcqAutoSrsText}</span>
             </div>
             <div class="fa-meaning-block">
-              <div class="fa-section-label">完整释义</div>
+              <div class="fa-section-label" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span>完整释义</span>
+                <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
+              </div>
               <div class="fa-meaning-val">${fullMeaningHtml}</div>
             </div>
             ${usageStripHtml}
@@ -2424,7 +2425,10 @@
               </div>
             ` : ''}
             <div class="fa-meaning-block">
-              <div class="fa-section-label">完整释义</div>
+              <div class="fa-section-label" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span>完整释义</span>
+                <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
+              </div>
               <div class="fa-meaning-val">${fullMeaningHtml}</div>
             </div>
             ${usageStripHtml}
@@ -3225,9 +3229,10 @@
       }));
       list = getDueSrsList(data, 'writing').map(e => {
         const ref = packLookup.get(String(e.w || '').trim().toLowerCase()) || null;
+        const resolvedM = e.m || (ref && ref.m) || (typeof resolveWordMeaningQuick === 'function' ? resolveWordMeaningQuick('writing', e.w, { asyncBackfill: true, merged: data }) : '');
         return {
           w: e.w,
-          m: e.m || (ref && ref.m) || '写作待攻克搭配',
+          m: resolvedM,
           k: e.k || (ref && ref.k) || (String(e.w || '').includes(' ') ? 'phrase' : 'word'),
           tip: (ref && ref.tip) || '',
           usage: (ref && ref.usage) || null
@@ -3350,6 +3355,7 @@
           <span class="wcr-mean" title="${escapeHtml(it.m || '')}">${meanHtml}</span>
           <div class="wcr-right">
             ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn wcr-tts" data-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>` : ''}
+            <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>
             <span class="wcr-badge ${isWrong ? 'is-bad' : 'is-ok'}">${isWrong ? '✗ 错词' : (entry.wrongCleared ? '🔁 2/2 通关' : (isRetriedOk ? '🔁 复测过关' : '✓ 过关'))}</span>
           </div>
         </div>
@@ -3722,6 +3728,7 @@
                       <strong>标准高分表达：</strong><span class="good-chip">${escapeHtml(cur.w)}</span>
                       <span class="kind-pill ${curKind === 'phrase' ? 'k-phrase' : ''}">${curKind === 'phrase' ? '词组' : '单词'}</span>
                       ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(cur.w)}">🔊 朗读</button>` : ''}
+                      <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
                       <span class="listen-std-meaning">${feedbackMeaningHtml}</span>
                     </div>
                     ${usageStripHtml}
@@ -4334,7 +4341,45 @@
     const activeCard = cardArg || cards[st.cardIdx] || cards[0] || null;
     const cardIdioms = (activeCard && Array.isArray(activeCard.idioms)) ? activeCard.idioms.filter(x => x && x.phrase) : [];
 
-    // Topic-aware default: active topic's matched idioms first (1-click toggleable to SRS Pack Chunks)
+    // Unified SRS 'due' review queue mode for Speaking
+    if (st.phraseSource === 'due') {
+      const packLookup = new Map();
+      modPacks.forEach(pk => (pk.items || []).forEach(it => {
+        const key = String(it.w || '').trim().toLowerCase();
+        if (key && !packLookup.has(key)) packLookup.set(key, it);
+      }));
+      const dueRaw = getDueSrsList(data, 'speaking');
+      const dueItems = [];
+      const seenDue = new Set();
+      dueRaw.forEach(e => {
+        const key = String(e && e.w || '').trim().toLowerCase();
+        if (!key || seenDue.has(key)) return;
+        seenDue.add(key);
+        const ref = packLookup.get(key) || null;
+        const resolvedM = e.m || (ref && ref.m) || (typeof resolveWordMeaningQuick === 'function' ? resolveWordMeaningQuick('speaking', e.w, { asyncBackfill: true, merged: data }) : '');
+        dueItems.push({
+          w: e.w,
+          m: resolvedM,
+          k: e.k || (ref && ref.k) || (String(e.w || '').includes(' ') ? 'phrase' : 'word'),
+          tip: (ref && ref.tip) || '',
+          isDueSrs: true
+        });
+      });
+      const prevDrawnSet = new Set((st.activePhrases || []).map(p => String(p && p.w || '').trim().toLowerCase()));
+      const freshDue = dueItems.filter(it => !prevDrawnSet.has(String(it.w || '').trim().toLowerCase()));
+      const seenBeforeDue = dueItems.filter(it => prevDrawnSet.has(String(it.w || '').trim().toLowerCase()));
+      const orderedDue = [...freshDue, ...seenBeforeDue];
+      st._dueTotalCount = dueItems.length;
+      st.activePhrases = dueItems.length ? prependSpeakingPendingRetries(orderedDue, st, 6) : [];
+      st._phrasesCardId = activeCard ? activeCard.id : null;
+      st._phrasesSourceActual = 'due';
+      st.resumeInfo = null;
+      st.usedPhrases = new Set();
+      if (!(st.sessionAwardedPhrases instanceof Set)) st.sessionAwardedPhrases = new Set();
+      return;
+    }
+
+    // Topic-aware default: active topic's matched idioms first (1-click toggleable to SRS Pack Chunks or Due Queue)
     if (st.phraseSource !== 'pack' && cardIdioms.length) {
       const picked = [];
       const seenTopic = new Set();
@@ -4456,6 +4501,8 @@
     if (st.activeCardId !== card.id) {
       applySpeakingCardDefaults(card);
       drawSpeakingPhrases(data, card);
+    } else if (st.phraseSource === 'due') {
+      if (st._phrasesSourceActual !== 'due') drawSpeakingPhrases(data, card);
     } else if (!st.activePhrases.length || (st.phraseSource !== 'pack' && st._phrasesCardId !== card.id)) {
       drawSpeakingPhrases(data, card);
     }
@@ -4468,6 +4515,8 @@
     if (st.recAudioTopicId !== slotKey && st._preloadedSlotKey !== slotKey) preloadSpeakingTopicAudio(slotKey);
 
     const usedCnt = st.activePhrases.filter(p => st.usedPhrases.has(p.w)).length;
+    const spDueList = getDueSrsList(data, 'speaking');
+    const spDueCount = spDueList.length;
     const hasUserCards = data.notes.some(n => n.module === 'speaking');
     const hasCardIdioms = Boolean(card.idioms && card.idioms.length);
     const refHintHtml = renderSpeakingRefHintCard(card.id, data, false);
@@ -4522,6 +4571,10 @@
         </div>
 
         ${st.previewOpen ? (() => {
+          if (st._phrasesSourceActual === 'due') {
+            const duePreviewItems = spDueList.length ? spDueList.map(e => ({ w: e.w, m: e.m || '', k: e.k || (String(e.w || '').includes(' ') ? 'phrase' : 'word'), tip: '' })) : st.activePhrases;
+            return renderTrainerGroupPreviewPanel('speaking', duePreviewItems, st, `口语待攻克 SRS 队列（共 ${duePreviewItems.length} 条）`);
+          }
           const spPackObj = modPacks.find(p => p.id === st.packId) || null;
           const spItems = (spPackObj && Array.isArray(spPackObj.items) && spPackObj.items.length) ? spPackObj.items : st.activePhrases;
           const spLbl = spPackObj ? `${spPackObj.tier} · ${spPackObj.part} · ${spPackObj.title}` : `口语话题词块（${card.title}）`;
@@ -4534,13 +4587,25 @@
 
             <div class="cue-card-box" id="sp-phrases-box" style="background:var(--paper);">
               <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;">
-                <strong style="font-size:12.8px;">🎯 本题可用词块（<span id="sp-used-count">${usedCnt}</span>/${st.activePhrases.length}）</strong>
+                <strong style="font-size:12.8px;">${st._phrasesSourceActual === 'due' ? '🔁 本轮待攻克口语弹药库' : '🎯 本题可用词块'}（<span id="sp-used-count">${usedCnt}</span>/${st.activePhrases.length}）</strong>
                 <div style="display:flex;gap:4px;flex-wrap:wrap;">
-                  ${hasCardIdioms ? `<button type="button" class="mode-pill ${st._phrasesSourceActual === 'topic' ? 'active' : ''}" id="btn-speak-phrase-src" style="padding:2px 8px;font-size:11px;">${st._phrasesSourceActual === 'topic' ? '🎯 本题表达' : '📦 SRS词库'}</button>` : ''}
+                  ${hasCardIdioms ? `<button type="button" class="mode-pill ${st._phrasesSourceActual === 'topic' ? 'active' : ''}" id="btn-speak-phrase-src" data-sp-phrase-src="topic" style="padding:2px 8px;font-size:11px;">🎯 本题表达</button>` : ''}
+                  <button type="button" class="mode-pill ${st._phrasesSourceActual === 'pack' ? 'active' : ''}" data-sp-phrase-src="pack" style="padding:2px 8px;font-size:11px;">📦 SRS词库</button>
+                  <button type="button" class="mode-pill ${st._phrasesSourceActual === 'due' ? 'active' : ''}" data-sp-phrase-src="due" style="padding:2px 8px;font-size:11px;" title="拉取口语待攻克 SRS 队列作为本轮必用弹药库">🔁 待攻克 (${spDueCount})</button>
                   <button type="button" class="btn btn-sm" id="btn-speak-toggle-cn" style="padding:2px 7px;font-size:11px;">${st.showPhraseCn ? '隐中文' : '显中文'}</button>
                   <button type="button" class="btn btn-sm" id="btn-speak-draw" style="padding:2px 7px;font-size:11px;">换一批</button>
                 </div>
               </div>
+              ${(st._phrasesSourceActual === 'due' && !st.activePhrases.length) ? `
+                <div class="empty-state" style="padding:14px 12px;margin:4px 0;">
+                  <div style="font-weight:700;color:var(--accent-deep);margin-bottom:4px;">🎉 口语待攻克 SRS 队列已清零！</div>
+                  <div style="font-size:12px;color:var(--ink-muted);margin-bottom:8px;">当前暂无到期或生疏的口语词块，可以切回本题地道表达或分级词包继续开口练习。</div>
+                  <div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;">
+                    ${hasCardIdioms ? '<button type="button" class="btn btn-primary btn-sm" data-sp-phrase-src="topic">🎯 切回当前话题表达</button>' : ''}
+                    <button type="button" class="btn ${hasCardIdioms ? '' : 'btn-primary '}btn-sm" data-sp-phrase-src="pack">📦 切回口语词包</button>
+                  </div>
+                </div>
+              ` : `
               <div class="phrase-chip-grid" id="sp-phrase-chip-grid">
                 ${st.activePhrases.map(ph => {
                   const used = st.usedPhrases.has(ph.w);
@@ -4555,6 +4620,7 @@
                         <span class="phrase-chip-en">${used ? '✓ ' : '○ '}${escapeHtml(ph.w)}</span>
                         <span class="phrase-chip-acts">
                           ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="phrase-chip-tts" data-speak="${escapeHtml(ph.w)}" title="朗读词块">🔊</button>` : ''}
+                          <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(ph.w)}" title="查牛津离线词典">📖</button>
                           <button type="button" class="phrase-chip-miss" data-miss-phrase="${escapeHtml(ph.w)}" data-miss-m="${escapeHtml(ph.m || '')}" data-miss-tip="${escapeHtml(ph.tip || '')}" title="标错/卡壳：自动入队，需连续成功用对 2 次通关">✗</button>
                         </span>
                       </div>
@@ -4564,6 +4630,7 @@
                   `;
                 }).join('')}
               </div>
+              `}
             </div>
           </div>
 
@@ -4629,11 +4696,17 @@
       renderAll();
     });
     const onClick = onClickId;
-    onClick('btn-speak-phrase-src', () => {
-      if (st.isRecording) { showToast('录音进行中，停止后再切换词块源'); return; }
-      st.phraseSource = st._phrasesSourceActual === 'topic' ? 'pack' : 'topic';
-      drawSpeakingPhrases(typeof getMergedData === 'function' ? getMergedData() : data, card);
-      renderAll();
+    container.querySelectorAll('[data-sp-phrase-src]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (st.isRecording) { showToast('录音进行中，停止后再切换词块源'); return; }
+        const nextSrc = btn.dataset.spPhraseSrc;
+        if (nextSrc === 'topic' || nextSrc === 'pack' || nextSrc === 'due') {
+          st.phraseSource = nextSrc;
+          if (nextSrc === 'due') st.manualSourceLock = true;
+          drawSpeakingPhrases(typeof getMergedData === 'function' ? getMergedData() : data, card);
+          renderAll();
+        }
+      });
     });
     onClick('btn-speak-draw', () => {
       if (st.isRecording) { showToast('录音进行中，停止后再换词块'); return; }
@@ -4792,7 +4865,7 @@
       });
     });
     container.querySelectorAll('[data-use-phrase]').forEach(btn => {
-      btn.addEventListener('click', e => { if (!e.target || !e.target.closest('[data-speak], [data-miss-phrase], [data-wf-more], .wf-strip')) toggleSpeakingPhraseChip(btn); });
+      btn.addEventListener('click', e => { if (!e.target || !e.target.closest('[data-speak], [data-miss-phrase], [data-open-dict], [data-wf-more], .wf-strip')) toggleSpeakingPhraseChip(btn); });
       btn.addEventListener('keydown', e => { if (e.target === btn && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleSpeakingPhraseChip(btn); } });
     });
 

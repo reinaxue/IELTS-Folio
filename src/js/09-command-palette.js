@@ -44,59 +44,65 @@
     failed: Object.create(null)
   };
 
-  const DICT_IRREG_LEMMAS = {
-    children: 'child', men: 'man', women: 'woman', feet: 'foot', teeth: 'tooth',
-    mice: 'mouse', geese: 'goose', people: 'person', oxen: 'ox', lice: 'louse',
-    better: 'good', best: 'good', worse: 'bad', worst: 'bad',
-    more: 'much', most: 'much', less: 'little', least: 'little',
-    further: 'far', furthest: 'far', farther: 'far', farthest: 'far',
-    elder: 'old', eldest: 'old',
-    went: 'go', gone: 'go', was: 'be', were: 'be', been: 'be', am: 'be', is: 'be', are: 'be',
-    did: 'do', done: 'do', does: 'do', had: 'have', has: 'have',
-    said: 'say', made: 'make', knew: 'know', known: 'know', thought: 'think',
-    took: 'take', taken: 'take', saw: 'see', seen: 'see', came: 'come',
-    gave: 'give', given: 'give', found: 'find', told: 'tell', became: 'become',
-    left: 'leave', felt: 'feel', brought: 'bring', began: 'begin', begun: 'begin',
-    kept: 'keep', held: 'hold', wrote: 'write', written: 'write', stood: 'stand',
-    heard: 'hear', meant: 'mean', met: 'meet', ran: 'run', paid: 'pay', sat: 'sit',
-    spoke: 'speak', spoken: 'speak', lay: 'lie', lain: 'lie', led: 'lead',
-    grew: 'grow', grown: 'grow', lost: 'lose', fell: 'fall', fallen: 'fall',
-    sent: 'send', built: 'build', understood: 'understand', drew: 'draw', drawn: 'draw',
-    broke: 'break', broken: 'break', spent: 'spend', rose: 'rise', risen: 'rise',
-    drove: 'drive', driven: 'drive', bought: 'buy', wore: 'wear', worn: 'wear',
-    chose: 'choose', chosen: 'choose', taught: 'teach', caught: 'catch', fought: 'fight',
-    sought: 'seek', shook: 'shake', shaken: 'shake', struck: 'strike',
-    forbade: 'forbid', forbidden: 'forbid', forgave: 'forgive', forgiven: 'forgive',
-    forgot: 'forget', forgotten: 'forget', froze: 'freeze', frozen: 'freeze',
-    stole: 'steal', stolen: 'steal', tore: 'tear', torn: 'tear',
-    swore: 'swear', sworn: 'swear', threw: 'throw', thrown: 'throw',
-    blew: 'blow', blown: 'blow', flew: 'fly', flown: 'fly',
-    shrank: 'shrink', shrunk: 'shrink', sank: 'sink', sunk: 'sink',
-    sprang: 'spring', sprung: 'spring', swam: 'swim', swum: 'swim',
-    sang: 'sing', sung: 'sing', drank: 'drink', drunk: 'drink',
-    rang: 'ring', rung: 'ring', won: 'win', hung: 'hang', dug: 'dig',
-    stuck: 'stick', clung: 'cling', swung: 'swing', spun: 'spin',
-    lit: 'light', slid: 'slide', bit: 'bite', bitten: 'bite',
-    hid: 'hide', hidden: 'hide', rode: 'ride', ridden: 'ride',
-    woke: 'wake', woken: 'wake', wove: 'weave', woven: 'weave',
-    arose: 'arise', arisen: 'arise', bore: 'bear', borne: 'bear',
-    beaten: 'beat', bent: 'bend', bound: 'bind', bled: 'bleed', bred: 'breed',
-    dealt: 'deal', fed: 'feed', fled: 'flee', lent: 'lend', shone: 'shine',
-    shot: 'shoot', slept: 'sleep', swept: 'sweep', wept: 'weep',
-    crept: 'creep', knelt: 'kneel', leapt: 'leap', burnt: 'burn',
-    learnt: 'learn', dreamt: 'dream', spelt: 'spell', spilt: 'spill',
-    spoilt: 'spoil', smelt: 'smell',
-    criteria: 'criterion', phenomena: 'phenomenon', analyses: 'analysis',
-    crises: 'crisis', theses: 'thesis', hypotheses: 'hypothesis',
-    indices: 'index', matrices: 'matrix', vertices: 'vertex', appendices: 'appendix',
-    stimuli: 'stimulus', fungi: 'fungus', alumni: 'alumnus', cacti: 'cactus',
-    nuclei: 'nucleus', radii: 'radius', curricula: 'curriculum', media: 'medium',
-    bacteria: 'bacterium', strata: 'stratum', foci: 'focus', oases: 'oasis',
-    axes: 'axis', bases: 'basis', diagnoses: 'diagnosis', syntheses: 'synthesis',
-    leaves: 'leaf', lives: 'life', knives: 'knife', wives: 'wife', wolves: 'wolf',
-    halves: 'half', shelves: 'shelf', thieves: 'thief', calves: 'calf', loaves: 'loaf',
-    scarves: 'scarf', selves: 'self', studies: 'study', studied: 'study'
+  const DICT_IRREG_LEMMAS_EXTRAS = {
+    am: 'be',
+    is: 'be',
+    are: 'be',
+    does: 'do',
+    has: 'have',
+    studies: 'study',
+    studied: 'study'
   };
+
+  let _dictIrregLemmasCache = null;
+
+  function getDictIrregLemmas() {
+    if (_dictIrregLemmasCache) return _dictIrregLemmasCache;
+    const map = Object.create(null);
+    const add = (form, base) => {
+      const f = String(form || '').trim().toLowerCase();
+      const b = String(base || '').trim().toLowerCase();
+      if (f && b && f !== b && /^[a-z]+$/.test(f) && !map[f]) {
+        map[f] = b;
+      }
+    };
+
+    if (typeof WF_ADJ_IRREG !== 'undefined' && WF_ADJ_IRREG && typeof WF_ADJ_IRREG === 'object') {
+      Object.keys(WF_ADJ_IRREG).forEach(base => {
+        if (base === 'well' || base === 'ill' || base === 'many') return;
+        String(WF_ADJ_IRREG[base] || '').split(/[·/]/).forEach(f => add(f, base));
+      });
+    }
+
+    const pluralMaps = [
+      typeof VOCAB_IRREG_PL !== 'undefined' ? VOCAB_IRREG_PL : null,
+      typeof WF_NOUN_IRREG_PL !== 'undefined' ? WF_NOUN_IRREG_PL : null
+    ];
+    for (let mi = 0; mi < pluralMaps.length; mi++) {
+      const pMap = pluralMaps[mi];
+      if (!pMap || typeof pMap !== 'object') continue;
+      Object.keys(pMap).forEach(base => {
+        String(pMap[base] || '').split('/').forEach(f => add(f, base));
+      });
+    }
+
+    if (typeof WF_IRREG_VERBS_RAW === 'string' && WF_IRREG_VERBS_RAW) {
+      const rows = WF_IRREG_VERBS_RAW.split('|');
+      for (let i = 0; i < rows.length; i++) {
+        const seg = rows[i].split(':');
+        if (seg.length !== 3) continue;
+        const base = seg[0];
+        String(seg[1] || '').split('/').forEach(f => add(f, base));
+        String(seg[2] || '').split('/').forEach(f => add(f, base));
+      }
+    }
+
+    Object.keys(DICT_IRREG_LEMMAS_EXTRAS).forEach(k => {
+      map[k] = DICT_IRREG_LEMMAS_EXTRAS[k];
+    });
+    _dictIrregLemmasCache = map;
+    return map;
+  }
 
   const DICT_EXCHANGE_LABELS = {
     p: '过去式',
@@ -379,14 +385,15 @@
       if (s && s !== w && /^[a-z][a-z'-]*$/.test(s) && !cands.includes(s)) cands.push(s);
     };
     if (!w) return cands;
-    if (DICT_IRREG_LEMMAS[w]) add(DICT_IRREG_LEMMAS[w]);
+    const irregMap = getDictIrregLemmas();
+    if (irregMap[w]) add(irregMap[w]);
     if (typeof UK_US_EQUIV !== 'undefined' && UK_US_EQUIV && UK_US_EQUIV[w]) add(UK_US_EQUIV[w]);
     if (typeof lemmatizeSingleWord === 'function') {
       const lem = lemmatizeSingleWord(w);
       if (lem && lem !== w) {
         add(lem);
         if (!lem.endsWith('e')) add(lem + 'e');
-        if (DICT_IRREG_LEMMAS[lem]) add(DICT_IRREG_LEMMAS[lem]);
+        if (irregMap[lem]) add(irregMap[lem]);
       }
     }
     if (w.length >= 5 && w.endsWith('ies')) add(w.slice(0, -3) + 'y');
@@ -923,11 +930,18 @@
     const cleanW = typeof sanitizeTerms === 'function' ? sanitizeTerms(String(payload.word).trim()) : String(payload.word).trim();
     const rawM = String(payload.meaning || '').replace(/\r?\n+/g, '；').trim();
     const cleanM = (typeof sanitizeTerms === 'function' ? sanitizeTerms(rawM) : rawM) || '（离线词典收录）';
+    const cleanMShort = cleanM.slice(0, 220);
     const rawTip = String(payload.tip || '').trim();
     const cleanTip = typeof sanitizeTerms === 'function' ? sanitizeTerms(rawTip) : rawTip;
     const k = payload.kind === 'phrase' || cleanW.includes(' ') ? 'phrase' : 'word';
     const low = cleanW.toLowerCase();
     const today = typeof getTodayIso === 'function' ? getTodayIso() : new Date().toISOString().slice(0, 10);
+    const forceResetL1 = Boolean(payload.forceResetL1);
+
+    const mergedBefore = typeof getMergedData === 'function' ? getMergedData() : null;
+    const sKey = typeof srsKey === 'function' ? srsKey(mod, cleanW) : `w:${mod}:${low}`;
+    const prevSrs = (mergedBefore && mergedBefore.srs && mergedBefore.srs[sKey]) || null;
+    const prevLv = prevSrs ? (Number(prevSrs.level) || 0) : 0;
 
     if (typeof localState !== 'undefined' && localState) {
       localState.customWords = (localState.customWords || []).filter(
@@ -937,7 +951,7 @@
         mod,
         tier: 'T1',
         w: cleanW,
-        m: cleanM.slice(0, 220),
+        m: cleanMShort,
         k,
         tip: cleanTip.slice(0, 240),
         src: payload.source || '离线词典收录',
@@ -956,20 +970,58 @@
       if (typeof baseData !== 'undefined' && baseData && baseData.meta) {
         baseData.meta.lastUpdated = today;
       }
+      if (typeof registerWordMeta === 'function') registerWordMeta(mod, cleanW, cleanMShort);
       if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
-      if (typeof markDirty === 'function') markDirty();
     }
 
-    if (typeof setSrsRating === 'function') {
-      setSrsRating(mod, cleanW, cleanM.slice(0, 220), 1, false);
+    let preservedLevel = 0;
+    if (prevLv >= 1 && !forceResetL1) {
+      // Preserve existing SRS level / wrong / due — only backfill missing meaning!
+      preservedLevel = prevLv;
+      if (typeof localState !== 'undefined' && localState) {
+        if (localState.srs === null || typeof localState.srs !== 'object') localState.srs = {};
+        const curRec = localState.srs[sKey] ? { ...localState.srs[sKey] } : { ...prevSrs };
+        if (!curRec.m && cleanMShort && (typeof packMeaningIndex === 'undefined' || !packMeaningIndex.has(sKey))) {
+          curRec.m = cleanMShort;
+          curRec.updatedAt = typeof getNowIso === 'function' ? getNowIso() : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+          localState.srs[sKey] = curRec;
+        }
+        if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+        if (typeof markDirty === 'function') markDirty();
+      }
+    } else if (typeof setSrsRating === 'function') {
+      // setSrsRating calls invalidateMergedCache() + markDirty() once
+      setSrsRating(mod, cleanW, cleanMShort, 1, false);
+    } else if (typeof markDirty === 'function') {
+      markDirty();
     }
 
     // Invalidate command palette vocab cache so internal Folio banner updates immediately
     cmdpState.vocabCacheSig = '';
     cmdpState.vocabCache = [];
 
-    if (typeof renderSidebar === 'function' && typeof getMergedData === 'function') {
-      try { renderSidebar(getMergedData()); } catch (_) {}
+    // Lightweight background UI refresh (never closes palette or navigates away!)
+    const freshData = typeof getMergedData === 'function' ? getMergedData() : null;
+    if (freshData) {
+      if (typeof renderSidebar === 'function') {
+        try { renderSidebar(freshData); } catch (_) {}
+      }
+      try {
+        const curMod = typeof currentModule !== 'undefined' ? currentModule : '';
+        const curView = typeof currentView !== 'undefined' ? currentView : '';
+        if (curMod === 'focus' && typeof renderFocusDashboard === 'function' && typeof bindFocusDashboard === 'function') {
+          const areaEl = typeof document !== 'undefined' ? document.getElementById('content-area') : null;
+          if (areaEl) {
+            areaEl.innerHTML = renderFocusDashboard(freshData);
+            bindFocusDashboard(areaEl);
+          }
+        } else if (curView === 'packs' && curMod === mod && typeof refreshPackDynamicRegion === 'function') {
+          refreshPackDynamicRegion(mod, freshData);
+          if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip(mod, freshData);
+        } else if (curView === 'train' && MODULE_ORDER.includes(curMod) && typeof refreshModuleCheckpointStrip === 'function') {
+          refreshModuleCheckpointStrip(curMod, freshData);
+        }
+      } catch (_) {}
     }
 
     const prefix = (typeof MODULE_PREFIX !== 'undefined' && MODULE_PREFIX[mod]) ? MODULE_PREFIX[mod] : mod.toUpperCase();
@@ -977,7 +1029,9 @@
       ok: true,
       mod,
       packId: `PK-${prefix}-CUSTOM`,
-      word: cleanW
+      word: cleanW,
+      preservedLevel,
+      resetToL1: forceResetL1
     };
   }
 
@@ -1043,7 +1097,9 @@
     const activeMod = MODULE_ORDER.includes(cmdpState.dictSelectedMod)
       ? cmdpState.dictSelectedMod
       : inferSmartDictTargetMod(entry);
-    const alreadyInSelectedMod = folioHits.some(h => h.mod === activeMod && h.lv >= 1);
+    const activeSrsRec = (data && data.srs && typeof srsKey === 'function') ? data.srs[srsKey(activeMod, entry.word)] : null;
+    const activeSrsLv = activeSrsRec ? (Number(activeSrsRec.level) || 0) : 0;
+    const alreadyInSelectedMod = activeSrsLv >= 1 || folioHits.some(h => h.mod === activeMod && h.lv >= 1);
     const modBtns = [
       { id: 'listening', label: '🎧 听' },
       { id: 'reading', label: '📖 读' },
@@ -1053,8 +1109,13 @@
       `<button type="button" class="dict-mod-pill ${activeMod === m.id ? 'active' : ''}" data-dict-pick-mod="${m.id}">${m.label}</button>`
     ).join('');
 
-    const saveBtnLabel = alreadyInSelectedMod ? '✓ 已收入生词本' : '+ 收入生词本';
+    const saveBtnLabel = alreadyInSelectedMod
+      ? `✓ 已收入生词本${activeSrsLv >= 1 ? ` (Lv.${activeSrsLv})` : ''}`
+      : '+ 收入生词本';
     const saveBtnCls = alreadyInSelectedMod ? 'btn btn-sm dict-add-srs-btn is-saved' : 'btn btn-primary btn-sm dict-add-srs-btn';
+    const resetL1BtnHtml = activeSrsLv >= 1
+      ? `<button type="button" class="btn btn-sm dict-reset-srs-btn" id="btn-dict-reset-srs" data-dict-reset-srs="1" title="手动将该词重置为 L1 生疏并排入今日复习">↺ 重置为 L1 今日复习</button>`
+      : '';
 
     return `
       <div class="dict-detail-card" data-dict-word="${escapeHtml(entry.word)}">
@@ -1080,7 +1141,10 @@
         </div>
         <div class="dict-card-foot">
           <div class="dict-mod-group" role="group" aria-label="选择收录模块">${modBtns}</div>
-          <button type="button" class="${saveBtnCls}" id="btn-dict-add-srs" data-dict-add-srs="1">${saveBtnLabel}</button>
+          <div class="dict-foot-actions" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            ${resetL1BtnHtml}
+            <button type="button" class="${saveBtnCls}" id="btn-dict-add-srs" data-dict-add-srs="1">${saveBtnLabel}</button>
+          </div>
         </div>
       </div>
     `;
@@ -1108,11 +1172,46 @@
     `;
   }
 
+  const DICT_HISTORY_MAX = 30;
+
+  function loadDictHistoryFromMemory() {
+    try {
+      const merged = typeof getMergedData === 'function' ? getMergedData() : null;
+      const raw = (merged && merged.uiMemory && Array.isArray(merged.uiMemory.dictHistory))
+        ? merged.uiMemory.dictHistory
+        : ((typeof localState !== 'undefined' && localState && localState.uiMemory && Array.isArray(localState.uiMemory.dictHistory))
+          ? localState.uiMemory.dictHistory
+          : []);
+      const seen = new Set();
+      const out = [];
+      for (let i = 0; i < raw.length && out.length < DICT_HISTORY_MAX; i++) {
+        const s = String(raw[i] || '').trim();
+        const low = s.toLowerCase();
+        if (s && s.length <= 48 && !seen.has(low)) {
+          seen.add(low);
+          out.push(s);
+        }
+      }
+      if (out.length || !cmdpState.dictHistory.length) {
+        cmdpState.dictHistory = out;
+      }
+    } catch (e) {}
+    return cmdpState.dictHistory;
+  }
+
   function pushDictHistory(q) {
     const clean = String(q || '').trim();
-    if (!clean || clean.length > 42) return;
-    cmdpState.dictHistory = [clean, ...cmdpState.dictHistory.filter(x => x.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
+    if (!clean || clean.length > 48) return;
+    const base = cmdpState.dictHistory.length ? cmdpState.dictHistory : loadDictHistoryFromMemory();
+    cmdpState.dictHistory = [clean, ...base.filter(x => x.toLowerCase() !== clean.toLowerCase())].slice(0, DICT_HISTORY_MAX);
+    if (typeof saveUiMemory === 'function') {
+      try { saveUiMemory({ dictHistory: cmdpState.dictHistory.slice() }); } catch (e) {}
+    } else if (typeof localState !== 'undefined' && localState) {
+      if (!localState.uiMemory || typeof localState.uiMemory !== 'object') localState.uiMemory = {};
+      localState.uiMemory.dictHistory = cmdpState.dictHistory.slice();
+    }
   }
+  loadDictHistoryFromMemory();
 
   function buildCmdpVocabCacheSignature(data) {
     const packsRev = typeof _packsRev !== 'undefined' ? _packsRev : 0;
@@ -1914,8 +2013,9 @@
     const sampleChips = samples.map(s =>
       `<button type="button" class="dict-quick-chip" data-dict-quick-q="${escapeHtml(s)}">${escapeHtml(s)}</button>`
     ).join('');
-    const histChips = cmdpState.dictHistory.length
-      ? `<div class="dict-quick-row"><span class="dict-quick-label">最近查词：</span>${cmdpState.dictHistory.map(h =>
+    const histList = loadDictHistoryFromMemory().slice(0, 15);
+    const histChips = histList.length
+      ? `<div class="dict-quick-row"><span class="dict-quick-label">最近查词：</span>${histList.map(h =>
         `<button type="button" class="dict-quick-chip" data-dict-quick-q="${escapeHtml(h)}">${escapeHtml(h)}</button>`
       ).join('')}</div>`
       : '';
@@ -2228,7 +2328,7 @@
       const act = actionOverride || (v.isWeakDefault ? 'train' : (v.packId ? 'pack' : 'train'));
       closeCommandPalette(false);
       if (act === 'train') {
-        if (v.isWeakDefault && v.mod !== 'speaking' && typeof launchWeakReviewForModule === 'function') {
+        if (v.isWeakDefault && typeof launchWeakReviewForModule === 'function') {
           launchWeakReviewForModule(v.mod);
         } else if (v.packId && typeof launchTrainerForPack === 'function') {
           launchTrainerForPack(v.mod, v.packId);
@@ -2314,6 +2414,7 @@
     cmdpState.scope = ['all', 'vocab', 'notes', 'commands', 'dict'].includes(reqScope) ? reqScope : 'all';
     cmdpState.query = typeof initialQuery === 'string' ? initialQuery.trim() : '';
     cmdpState.dictSelectedMod = '';
+    loadDictHistoryFromMemory();
 
     if (inputEl) inputEl.value = cmdpState.query;
     syncCmdpScopeTabs();
@@ -2412,6 +2513,7 @@
       const dictTrigger = e.target && e.target.closest ? e.target.closest('[data-open-dict]') : null;
       if (dictTrigger) {
         e.preventDefault();
+        e.stopPropagation();
         if (typeof closeMobileMenu === 'function') closeMobileMenu();
         openDictLookup(dictTrigger.dataset.dictQuery || '');
         return;
@@ -2542,7 +2644,7 @@
           }
           return;
         }
-        // 5. One-click "+ 收入生词本" (Add to custom pack + SRS L1)
+        // 5. One-click "+ 收入生词本" (non-destructive if already in SRS) & explicit "重置为 L1 今日复习"
         const addBtn = e.target && e.target.closest ? e.target.closest('[data-dict-add-srs]') : null;
         if (addBtn) {
           e.stopPropagation();
@@ -2566,7 +2668,40 @@
             paintDictScopeView(resultsEl, document.getElementById('cmdp-stat'), (cmdpState.query || '').trim(), 0);
             if (typeof showToast === 'function') {
               const mm = CMDP_MOD_META[targetMod] || { short: targetMod };
-              showToast(`已将「${curEntry.word}」收入 ${mm.short} 生词本并加入 SRS 复习队列！`);
+              if (res.preservedLevel >= 1) {
+                showToast(`已将「${curEntry.word}」收入 ${mm.short} 生词本（保留 Lv.${res.preservedLevel} 进度）`);
+              } else {
+                showToast(`已将「${curEntry.word}」收入 ${mm.short} 生词本并加入 SRS 复习队列！`);
+              }
+            }
+          }
+          return;
+        }
+        const resetSrsBtn = e.target && e.target.closest ? e.target.closest('[data-dict-reset-srs]') : null;
+        if (resetSrsBtn) {
+          e.stopPropagation();
+          const curEntry = cmdpState.dictResults[cmdpState.dictActiveIdx || 0];
+          if (!curEntry) return;
+          const targetMod = MODULE_ORDER.includes(cmdpState.dictSelectedMod)
+            ? cmdpState.dictSelectedMod
+            : inferSmartDictTargetMod(curEntry);
+          const res = addDictWordToNotebook({
+            mod: targetMod,
+            word: curEntry.word,
+            meaning: curEntry.cnDef || curEntry.enDef,
+            kind: curEntry.kind,
+            tip: curEntry.example || curEntry.enDef || '',
+            source: curEntry.source || '离线词典收录',
+            forceResetL1: true
+          });
+          if (res.ok) {
+            const refreshedData = getMergedData();
+            cmdpState.dictResults = enrichDictResultsWithFolio(cmdpState.dictResults, refreshedData);
+            cmdpState.dictSelectedMod = targetMod;
+            paintDictScopeView(resultsEl, document.getElementById('cmdp-stat'), (cmdpState.query || '').trim(), 0);
+            if (typeof showToast === 'function') {
+              const mm = CMDP_MOD_META[targetMod] || { short: targetMod };
+              showToast(`已将「${curEntry.word}」在 ${mm.short} 重置为 L1 今日复习！`);
             }
           }
           return;

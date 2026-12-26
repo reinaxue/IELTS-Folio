@@ -213,12 +213,16 @@
         <div style="font-family:var(--font-hero);font-size:14.5px;font-weight:600;color:var(--ink);">${escapeHtml(sq.question)}</div>
         ${(sq.keywords && sq.keywords.length) ? `
           <div class="ra-kw-grid">
-            ${sq.keywords.map(kw => `
+            ${sq.keywords.map(kw => {
+              const kwClean = String(kw.word || '').trim();
+              const hasEn = /[a-zA-Z]{2,}/.test(kwClean) && !/[\u4e00-\u9fa5]/.test(kwClean);
+              return `
               <div class="ra-kw-card">
-                <div><span class="good-chip">${escapeHtml(kw.word)}</span> <span style="color:var(--ink-faint);">→</span> <span style="font-family:var(--font-en);font-weight:600;color:var(--ochre);">${escapeHtml(kw.match)}</span></div>
+                <div><span class="good-chip">${escapeHtml(kw.word)}</span>${hasEn ? ` <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(kwClean)}" title="查牛津离线词典">📖</button>` : ''} <span style="color:var(--ink-faint);">→</span> <span style="font-family:var(--font-en);font-weight:600;color:var(--ochre);">${escapeHtml(kw.match)}</span></div>
                 ${kw.role ? `<span class="ra-kw-role">${escapeHtml(kw.role)}</span>` : ''}
               </div>
-            `).join('')}
+            `;
+            }).join('')}
           </div>
         ` : ''}
       </div>
@@ -444,7 +448,7 @@
           <div class="idiom-grid">
             ${sc.idioms.map(id => `
               <div class="idiom-item">
-                <div><span class="idiom-phrase">${escapeHtml(id.phrase)}</span><span class="idiom-meaning">${escapeHtml(id.meaning)}</span></div>
+                <div><span class="idiom-phrase">${escapeHtml(id.phrase)}</span> <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(id.phrase)}" title="查牛津离线词典">📖</button><span class="idiom-meaning">${escapeHtml(id.meaning)}</span></div>
                 ${id.example ? `<div class="idiom-ex">${escapeHtml(id.example)}</div>` : ''}
               </div>
             `).join('')}
@@ -532,7 +536,7 @@
                 ${(supportsTTS || typeof speakText === 'function') ? `<button type="button" class="tts-btn" data-speak-sentence="${escapeHtml(fullSentence)}" data-speak-note-id="${escapeHtml(n.id)}" title="朗读完整句子（自动替换空格为标准词，优先匹配挂载本地音频）">🔊 朗读</button>` : ''}
               </div>
               <div class="dict-answer-hint">
-                <div><strong>标准答案：</strong>${(item.blanks || []).map(b => `<span class="good-chip">${escapeHtml(b)}</span>`).join(' ')}</div>
+                <div><strong>标准答案：</strong>${(item.blanks || []).map(b => `<span class="good-chip">${escapeHtml(b)}</span><button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(b)}" title="查牛津离线词典">📖</button>`).join(' ')}</div>
                 ${item.phoneticTip ? `<div style="margin-top:4px;"><strong>连读 / 听辨要点：</strong>${formatRich(item.phoneticTip)}</div>` : ''}
                 ${item.trap ? `<div style="margin-top:3px;color:var(--ink-faint);font-size:12px;"><strong>易错陷阱：</strong>${formatRich(item.trap)}</div>` : ''}
               </div>
@@ -855,7 +859,20 @@
         <div style="overflow-x:auto;">
           <table class="data-table">
             <thead><tr>${headers.map((h, i) => `<th class="${colCls(i)}">${escapeHtml(h)}</th>`).join('')}</tr></thead>
-            <tbody>${rows.map(r => `<tr>${(Array.isArray(r) ? r : []).map((c, i) => `<td class="${colCls(i)}">${formatRich(c)}</td>`).join('')}</tr>`).join('')}</tbody>
+            <tbody>${rows.map(r => `<tr>${(Array.isArray(r) ? r : []).map((c, i) => {
+              let dictBtn = '';
+              if (i === 0 && typeof c === 'string') {
+                const plain = (typeof stripRich === 'function' ? stripRich(c) : c)
+                  .replace(/\b(v|vt|vi|n|adj|adv|prep|conj|phr)\.\s*/gi, '')
+                  .replace(/[（(][^）)]*[）)]/g, '')
+                  .split(/[/,;；]/)[0]
+                  .trim();
+                if (/^[a-zA-Z][a-zA-Z\s'-]{1,40}$/.test(plain) && plain.split(/\s+/).length <= 5) {
+                  dictBtn = ` <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(plain)}" title="查牛津离线词典">📖</button>`;
+                }
+              }
+              return `<td class="${colCls(i)}">${formatRich(c)}${dictBtn}</td>`;
+            }).join('')}</tr>`).join('')}</tbody>
           </table>
         </div>
       `;
@@ -1428,8 +1445,18 @@
       btn.addEventListener('click', () => {
         const id = btn.dataset.kbMaster;
         const cur = (getMergedData().kbMemory && getMergedData().kbMemory[id]) || {};
-        updateKbMemory(id, { mastered: !cur.mastered, _incReview: true });
+        const nextMastered = !cur.mastered;
+        const today = typeof getTodayIso === 'function' ? getTodayIso() : '';
+        const patch = { mastered: nextMastered, _incReview: true };
+        if (nextMastered && today) patch.lastMasteredDate = today;
+        updateKbMemory(id, patch);
+        if (nextMastered && today && cur.lastMasteredDate !== today && typeof recordTodayActivity === 'function') {
+          recordTodayActivity(true, mod, 0.5, { noteDone: true });
+        }
         renderAll();
+        if (typeof showToast === 'function') {
+          showToast(nextMastered ? '✓ 已标记熟记并计入今日学习活跃记录' : '已取消熟记标记');
+        }
       });
     });
 
@@ -2258,7 +2285,13 @@
           inp.classList.toggle('is-wrong', !res.ok);
           if (res.ok) ok++;
           else typos.push({ expected, got: inp.value.trim() || '(未填)' });
-          setSrsRating('listening', expected, getWordMeaning('listening', expected) || '精听填空词', res.ok ? 3 : 1, false, res.ok, res.ok ? '' : inp.value.trim());
+          const resolvedM = typeof resolveWordMeaningQuick === 'function'
+            ? resolveWordMeaningQuick('listening', expected, { asyncBackfill: true })
+            : (getWordMeaning('listening', expected) || '');
+          if (!res.ok && typeof ensureMissedWordInCustomPack === 'function') {
+            ensureMissedWordInCustomPack('listening', expected, resolvedM, '精听错词收录');
+          }
+          setSrsRating('listening', expected, resolvedM, res.ok ? 3 : 1, false, res.ok, res.ok ? '' : inp.value.trim());
         });
         box.querySelectorAll('.dict-answer-hint').forEach(h => h.classList.add('visible'));
         revealMcqScope(box);

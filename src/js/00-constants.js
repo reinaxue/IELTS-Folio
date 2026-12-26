@@ -1,9 +1,39 @@
+  function parseJsonOrZ85(rawText) {
+    const parsed = JSON.parse(rawText);
+    if (
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
+      typeof parsed.__z85 === 'string' && Object.keys(parsed).length === 1
+    ) {
+      if (typeof window === 'undefined' || typeof window.__IF_INFLATE_B85__ !== 'function') {
+        throw new Error('Missing window.__IF_INFLATE_B85__ unpacker');
+      }
+      return JSON.parse(window.__IF_INFLATE_B85__(parsed.__z85));
+    }
+    return parsed;
+  }
+
+  function deriveShadowText(marked) {
+    return String(marked || '')
+      .replace(/\*/g, '')
+      .replace(/\s*\/\s*/g, ' ')
+      .replace(/—\s+/g, '—')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   const storeEl = document.getElementById('ielts-data-store');
-  let baseData = JSON.parse(storeEl.textContent);
+  let baseData = parseJsonOrZ85(storeEl.textContent);
   if (!Array.isArray(baseData.notes)) baseData.notes = [];
   if (!Array.isArray(baseData.knowledge)) baseData.knowledge = [];
   if (!Array.isArray(baseData.packs)) baseData.packs = [];
   if (!baseData.meta || typeof baseData.meta !== 'object') baseData.meta = { version: '3.0', lastUpdated: '' };
+  baseData.notes.forEach(n => {
+    const ss = n && n.speakingCard && Array.isArray(n.speakingCard.shadowScripts) ? n.speakingCard.shadowScripts : null;
+    if (!ss) return;
+    ss.forEach(g => (g && Array.isArray(g.stances) ? g.stances : []).forEach(st => {
+      if (st && !st.text && st.marked) st.text = deriveShadowText(st.marked);
+    }));
+  });
 
   // Safe Prompt Studio Spec loader (injected via {{PROMPT_SPEC_JSON}} in #ielts-prompt-spec)
   const PROMPT_SPEC = (function loadPromptSpec() {
@@ -13,7 +43,7 @@
       if (!el) return fallback;
       const raw = String(el.textContent || '').trim();
       if (!raw || raw === '{{PROMPT_SPEC_JSON}}') return fallback;
-      const parsed = JSON.parse(raw);
+      const parsed = parseJsonOrZ85(raw);
       if (!parsed || typeof parsed !== 'object') return fallback;
       return {
         version: parsed.version || '3.0',
@@ -445,7 +475,7 @@
     versions: [{ tag: ver[0], text: ver[1], note: ver[2] }],
     idioms: idiomsStr.split('|').map(s => { const [phrase, meaning] = s.split(':'); return { phrase, meaning }; }),
     pronunciationTips,
-    ...(shRaw ? { shadowScripts: shRaw.map(([qIdx, stList]) => ({ qIdx, stances: stList.map(([label, marked, cn, cl]) => ({ label, band: '7.0–7.5', marked, text: marked.replace(/\*/g, '').replace(/\s*\/\s*/g, ' ').replace(/\s+/g, ' ').trim(), cn, cloze: cl.split('|') })) })) } : {})
+    ...(shRaw ? { shadowScripts: shRaw.map(([qIdx, stList]) => ({ qIdx, stances: stList.map(([label, marked, cn, cl]) => ({ label, band: '7.0–7.5', marked, text: deriveShadowText(marked), cn, cloze: cl.split('|') })) })) } : {})
   }));
 
   const SPEAKING_STARTER_CHUNKS = SPEAKING_STARTER_CARDS.flatMap(c => (c.idioms || []).map(x => ({ w: x.phrase, m: x.meaning }))).slice(0, 12);

@@ -2357,7 +2357,23 @@
       }
     };
 
-    const res = dispatchTts(0, false, synthWasBusy ? 40 : 0);
+    const isIosOrTouchGestureStrict = () => {
+      try {
+        if (typeof navigator !== 'undefined') {
+          const ua = navigator.userAgent || '';
+          if (/iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1)) {
+            return true;
+          }
+        }
+        if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    };
+
+    const initialDelayMs = (synthWasBusy && !isIosOrTouchGestureStrict()) ? 40 : 0;
+    const res = dispatchTts(0, false, initialDelayMs);
     return res && res.ok
       ? { ok: true, source: 'tts', voiceName: (firstVoice && firstVoice.name) || res.voiceName || '', localService: Boolean(firstVoice && firstVoice.localService) }
       : res;
@@ -2684,7 +2700,15 @@
     lastSubmittedResult: null
   };
 
+  let _viewSnapTimer = null;
+  let _viewSnapPending = false;
+
   function saveViewSnapshot() {
+    if (_viewSnapTimer !== null) {
+      clearTimeout(_viewSnapTimer);
+      _viewSnapTimer = null;
+    }
+    _viewSnapPending = false;
     if (suppressViewSnapOnUnload) return null;
     try {
       const searchEl = typeof document !== 'undefined' ? document.getElementById('search-input') : null;
@@ -2820,6 +2844,36 @@
   }
   if (typeof window !== 'undefined') window.saveViewSnapshot = saveViewSnapshot;
 
+  function scheduleViewSnapshot(delayMs) {
+    if (suppressViewSnapOnUnload) return;
+    const wait = (typeof delayMs === 'number' && isFinite(delayMs) && delayMs >= 0) ? delayMs : 400;
+    _viewSnapPending = true;
+    if (_viewSnapTimer !== null) clearTimeout(_viewSnapTimer);
+    _viewSnapTimer = setTimeout(() => {
+      _viewSnapTimer = null;
+      if (_viewSnapPending) {
+        _viewSnapPending = false;
+        saveViewSnapshot();
+      }
+    }, wait);
+  }
+  if (typeof window !== 'undefined') window.scheduleViewSnapshot = scheduleViewSnapshot;
+
+  function flushScheduledViewSnapshot() {
+    if (_viewSnapTimer !== null) {
+      clearTimeout(_viewSnapTimer);
+      _viewSnapTimer = null;
+    }
+    if (_viewSnapPending) {
+      _viewSnapPending = false;
+      saveViewSnapshot();
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('pagehide', flushScheduledViewSnapshot);
+    window.addEventListener('beforeunload', flushScheduledViewSnapshot);
+  }
+
   function stopSpeakingTelemetry(sp) {
     const s = sp || trainerState.speaking;
     if (!s) return;
@@ -2947,6 +3001,8 @@
       closeAccentPopover();
       closeSettingsModal();
       closeAudioDiagModal();
+      if (typeof closeLanSyncModal === 'function') closeLanSyncModal();
+      if (typeof closeImportModeModal === 'function') closeImportModeModal();
       if (typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
       return;
     }
@@ -3350,10 +3406,16 @@
         window.location.reload();
       });
     }
-    ['btn-open-add', 'btn-export-json', 'btn-import-json', 'btn-export-blank'].forEach(aid => {
+    ['btn-open-add', 'btn-export-sync-json', 'btn-export-json', 'btn-import-json', 'btn-export-blank'].forEach(aid => {
       const el = document.getElementById(aid);
       if (el) el.addEventListener('click', closeSettingsModal);
     });
+    const btnCleanLegacy = document.getElementById('btn-clean-legacy-cache');
+    if (btnCleanLegacy) {
+      btnCleanLegacy.addEventListener('click', () => {
+        if (typeof cleanLegacyStorageKeys === 'function') cleanLegacyStorageKeys();
+      });
+    }
   })();
 
   // Persistent Listening Audio Dock (Mounted once, never torn down on re-render)
@@ -3681,19 +3743,164 @@
     if (btnExportBlank) btnExportBlank.addEventListener('click', downloadBlankFolio);
     if (btnBannerExportBlank) btnBannerExportBlank.addEventListener('click', downloadBlankFolio);
 
+    const btnExpSyncJson = document.getElementById('btn-export-sync-json');
+    if (btnExpSyncJson) {
+      btnExpSyncJson.addEventListener('click', () => {
+        if (typeof exportStateSyncJson === 'function') exportStateSyncJson();
+      });
+    }
+
     const btnExpJson = document.getElementById('btn-export-json');
     if (btnExpJson) btnExpJson.addEventListener('click', exportBackupJson);
     const btnQuotaJson = document.getElementById('btn-quota-export-json');
     if (btnQuotaJson) btnQuotaJson.addEventListener('click', exportBackupJson);
+    const btnQuotaCleanLegacy = document.getElementById('btn-quota-clean-legacy');
+    if (btnQuotaCleanLegacy) {
+      btnQuotaCleanLegacy.addEventListener('click', () => {
+        if (typeof cleanLegacyStorageKeys === 'function') cleanLegacyStorageKeys();
+      });
+    }
 
     const importInput = document.getElementById('import-file-input');
     const btnImpJson = document.getElementById('btn-import-json');
+    let pendingImportForcedMode = null;
+    if (importInput && typeof window !== 'undefined') {
+      window.openSyncPackImportPicker = (modeOpt) => {
+        pendingImportForcedMode = (modeOpt === 'merge' || modeOpt === 'overwrite') ? modeOpt : null;
+        importInput.click();
+      };
+    }
     if (btnImpJson && importInput) {
-      btnImpJson.addEventListener('click', () => importInput.click());
+      btnImpJson.addEventListener('click', () => {
+        pendingImportForcedMode = null;
+        importInput.click();
+      });
       importInput.addEventListener('change', e => {
         const f = e.target.files && e.target.files[0];
-        if (f) importBackupJsonFile(f);
+        const modeToUse = pendingImportForcedMode;
+        pendingImportForcedMode = null;
+        if (f) importBackupJsonFile(f, modeToUse || undefined);
         importInput.value = '';
+      });
+    }
+
+    // Bind Dual-Mode JSON Import Choice Modal (#import-mode-modal)
+    const impModeModal = document.getElementById('import-mode-modal');
+    const btnCloseImpMode = document.getElementById('btn-close-import-mode');
+    const btnCancelImpMode = document.getElementById('btn-cancel-import-mode');
+    const btnImpMerge = document.getElementById('btn-imp-mode-merge');
+    const btnImpOverwrite = document.getElementById('btn-imp-mode-overwrite');
+    if (btnCloseImpMode) btnCloseImpMode.addEventListener('click', () => { if (typeof closeImportModeModal === 'function') closeImportModeModal(); });
+    if (btnCancelImpMode) btnCancelImpMode.addEventListener('click', () => { if (typeof closeImportModeModal === 'function') closeImportModeModal(); });
+    if (impModeModal) impModeModal.addEventListener('click', e => { if (e.target === impModeModal && typeof closeImportModeModal === 'function') closeImportModeModal(); });
+    if (btnImpMerge) btnImpMerge.addEventListener('click', () => { if (typeof confirmImportModeChoice === 'function') confirmImportModeChoice('merge'); });
+    if (btnImpOverwrite) btnImpOverwrite.addEventListener('click', () => { if (typeof confirmImportModeChoice === 'function') confirmImportModeChoice('overwrite'); });
+
+    // Bind LAN Sync Pill & Hub Modal (#lan-sync-pill / #lan-sync-modal)
+    const lanSyncPill = document.getElementById('lan-sync-pill');
+    const lanSyncModal = document.getElementById('lan-sync-modal');
+    const btnCloseLan = document.getElementById('btn-close-lan-sync');
+    const btnDoneLan = document.getElementById('btn-done-lan-sync');
+    const btnLanPairSubmit = document.getElementById('btn-lan-pair-submit');
+    const lanPairInput = document.getElementById('lan-pair-code-input');
+    const btnLanCopyUrl = document.getElementById('btn-lan-copy-url');
+    const btnLanCopyIpUrl = document.getElementById('btn-lan-copy-ip-url');
+    const btnLanCopyCaUrl = document.getElementById('btn-lan-copy-ca-url');
+    const btnLanSyncNow = document.getElementById('btn-lan-sync-now');
+    const btnLanRebuild = document.getElementById('btn-lan-rebuild');
+    const btnPwaCacheDict = document.getElementById('btn-pwa-cache-dict');
+    const btnLanExpSync = document.getElementById('btn-lan-export-sync');
+    const btnLanImpMerge = document.getElementById('btn-lan-import-merge');
+    const btnLanCleanLegacy = document.getElementById('btn-lan-clean-legacy');
+
+    const copyTextWithToast = (txt, okMsg, fallbackMsg) => {
+      const clean = String(txt || '').trim();
+      if (!clean) return;
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(clean).then(() => showToast(okMsg)).catch(() => showToast(fallbackMsg));
+      } else {
+        showToast(fallbackMsg);
+      }
+    };
+
+    if (lanSyncPill) {
+      lanSyncPill.addEventListener('click', () => {
+        closeMobileMenu();
+        if (typeof openLanSyncModal === 'function') openLanSyncModal();
+      });
+    }
+    if (btnCloseLan) btnCloseLan.addEventListener('click', () => { if (typeof closeLanSyncModal === 'function') closeLanSyncModal(); });
+    if (btnDoneLan) btnDoneLan.addEventListener('click', () => { if (typeof closeLanSyncModal === 'function') closeLanSyncModal(); });
+    if (lanSyncModal) lanSyncModal.addEventListener('click', e => { if (e.target === lanSyncModal && typeof closeLanSyncModal === 'function') closeLanSyncModal(); });
+    if (btnLanPairSubmit) {
+      btnLanPairSubmit.addEventListener('click', () => {
+        if (typeof verifyLanPairCode === 'function') {
+          verifyLanPairCode(lanPairInput ? lanPairInput.value : '');
+        }
+      });
+    }
+    if (lanPairInput) {
+      lanPairInput.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          if (typeof verifyLanPairCode === 'function') verifyLanPairCode(lanPairInput.value);
+        }
+      });
+    }
+    if (btnLanCopyUrl) {
+      btnLanCopyUrl.addEventListener('click', () => {
+        const urlEl = document.getElementById('lan-url-text');
+        copyTextWithToast(urlEl ? urlEl.textContent : '', '已复制局域网主访问地址', '请长按或手动复制上方访问地址');
+      });
+    }
+    if (btnLanCopyIpUrl) {
+      btnLanCopyIpUrl.addEventListener('click', () => {
+        const ipEl = document.getElementById('lan-ip-url-text');
+        copyTextWithToast(ipEl ? ipEl.textContent : '', '已复制 IP 备选直连地址', '请长按或手动复制上方 IP 地址');
+      });
+    }
+    if (btnLanCopyCaUrl) {
+      btnLanCopyCaUrl.addEventListener('click', () => {
+        const caEl = document.getElementById('lan-ca-url-text');
+        copyTextWithToast(caEl ? caEl.textContent : '', '已复制私有证书安装地址', '请长按或手动复制上方证书地址');
+      });
+    }
+    if (btnLanSyncNow) {
+      btnLanSyncNow.addEventListener('click', () => {
+        if (typeof bidirectionalSyncNow === 'function') {
+          bidirectionalSyncNow();
+        } else if (typeof pullServerState === 'function') {
+          pullServerState({ force: true }).then(() => {
+            if (typeof pushServerSync === 'function') pushServerSync({ includeContent: true });
+          });
+        }
+      });
+    }
+    if (btnPwaCacheDict) {
+      btnPwaCacheDict.addEventListener('click', () => {
+        if (typeof triggerPreCacheAllDict === 'function') triggerPreCacheAllDict();
+      });
+    }
+    if (btnLanRebuild) {
+      btnLanRebuild.addEventListener('click', () => {
+        if (typeof triggerServerRebuild === 'function') triggerServerRebuild();
+      });
+    }
+    if (btnLanExpSync) {
+      btnLanExpSync.addEventListener('click', () => {
+        if (typeof exportStateSyncJson === 'function') exportStateSyncJson();
+      });
+    }
+    if (btnLanImpMerge && importInput) {
+      btnLanImpMerge.addEventListener('click', () => {
+        if (typeof closeLanSyncModal === 'function') closeLanSyncModal();
+        pendingImportForcedMode = 'merge';
+        importInput.click();
+      });
+    }
+    if (btnLanCleanLegacy) {
+      btnLanCleanLegacy.addEventListener('click', () => {
+        if (typeof cleanLegacyStorageKeys === 'function') cleanLegacyStorageKeys();
       });
     }
 

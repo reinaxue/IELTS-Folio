@@ -25,10 +25,13 @@ from __future__ import annotations
 import argparse
 import copy
 from datetime import date, datetime, timezone
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from typing import Any
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -48,6 +51,18 @@ DATA_STORE_RE = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _RICH_SYNTAX_RE = re.compile(r"(==|~~|\*\*|`)")
+_ISO_FRAC_RE = re.compile(r"\.(\d+)(?=[+-]\d{2}:?\d{2}|Z|z|$)")
+_MEANINGFUL_META_KEYS = (
+    "srs",
+    "dailyLog",
+    "studyPlan",
+    "mockHistory",
+    "noteMemory",
+    "kbMemory",
+    "masteredIds",
+)
+_MODULE_CUSTOM_PACK_CACHE: dict[str, tuple[int, int, list[tuple[str, tuple[str, ...]]]]] = {}
+_HTML_STATS_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
 
 
 def _utc_now_iso() -> str:
@@ -74,24 +89,74 @@ def _iso_date_to_day_epoch(iso_str: str) -> int:
         return 0
 
 
-def _iso_to_epoch_sec(val: Any) -> int:
-    if isinstance(val, int) and not isinstance(val, bool) and val > 0:
-        return val
+def _iso_to_epoch_float(val: Any) -> float:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+        return float(val)
     if not isinstance(val, str) or not val.strip():
-        return 0
+        return 0.0
     s = val.strip()
     try:
         if len(s) == 10:
             dt = datetime.strptime(s, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-            return int(dt.timestamp())
-        if s.endswith("Z"):
+            return float(dt.timestamp())
+        if s.endswith(("Z", "z")):
             s = s[:-1] + "+00:00"
+        # Python 3.10 fromisoformat accepts 0, 3, or 6 fractional digits; normalize any length to 6.
+        m = _ISO_FRAC_RE.search(s)
+        if m:
+            frac = (m.group(1)[:6]).ljust(6, "0")
+            s = s[: m.start()] + "." + frac + s[m.end() :]
         dt = datetime.fromisoformat(s)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        return int(dt.timestamp())
+        return float(dt.timestamp())
     except ValueError:
+        return 0.0
+
+
+def _iso_to_epoch_sec(val: Any) -> int:
+    return int(_iso_to_epoch_float(val))
+
+
+def _valid_iso_ts(val: Any) -> str:
+    if not isinstance(val, str):
+        return ""
+    s = val.strip()
+    if not s:
+        return ""
+    return s if _iso_to_epoch_float(s) > 0.0 else ""
+
+
+def _max_iso_ts(*values: Any) -> str:
+    best = ""
+    best_ep = 0.0
+    for val in values:
+        s = _valid_iso_ts(val)
+        if not s:
+            continue
+        ep = _iso_to_epoch_float(s)
+        if not best or (ep, s) > (best_ep, best):
+            best = s
+            best_ep = ep
+    return best
+
+
+def _iso_compare(a: Any, b: Any) -> int:
+    sa = _valid_iso_ts(a)
+    sb = _valid_iso_ts(b)
+    if not sa and not sb:
         return 0
+    if sa and not sb:
+        return 1
+    if not sa and sb:
+        return -1
+    ka = (_iso_to_epoch_float(sa), sa)
+    kb = (_iso_to_epoch_float(sb), sb)
+    if ka > kb:
+        return 1
+    if ka < kb:
+        return -1
+    return 0
 
 
 def _load_backup_payload(path: Path) -> tuple[dict[str, Any] | None, str | None]:
@@ -117,6 +182,19 @@ def _load_backup_payload(path: Path) -> tuple[dict[str, Any] | None, str | None]
 
     if not isinstance(parsed, dict):
         return None, f"Backup payload in {path} must be a JSON object"
+
+    # Transparently inflate V22 raw-deflate + safe-Base85 wrapped payloads `{"__z85": "..."}`
+    if set(parsed.keys()) == {"__z85"} and isinstance(parsed.get("__z85"), str):
+        try:
+            inflated = build_mod.decompress_z85_text(parsed["__z85"])
+            parsed = json.loads(inflated)
+        except Exception as exc:
+            return None, f"Failed to decode __z85 payload in {path}: {exc}"
+        if not isinstance(parsed, dict):
+            return None, f"Decoded __z85 payload in {path} must be a JSON object"
+
+    # Restore any build-elided speakingCard.shadowScripts[].stances[].text from marked
+    build_mod.hydrate_shadow_scripts_in_payload(parsed)
     return parsed, None
 
 
@@ -500,7 +578,8 @@ def _merge_study_plan(
     if not isinstance(incoming, dict):
         return copy.deepcopy(existing) if isinstance(existing, dict) else {}
     if not isinstance(existing, dict):
-        return copy.deepcopy(incoming)
+        existing = {}
+        inc_is_newer = True
 
     winner = copy.deepcopy(incoming) if inc_is_newer else copy.deepcopy(existing)
     loser = existing if inc_is_newer else incoming
@@ -639,6 +718,35 @@ def _merge_mock_history(
             return raw_id
         return f"{item.get('date','')}|{item.get('testId','')}|{item.get('module','')}|{item.get('mode','')}|{item.get('rawScore','')}|{item.get('band','')}"
 
+    def _merge_mock_pair(older_rec: dict[str, Any], newer_rec: dict[str, Any]) -> dict[str, Any]:
+        merged = copy.deepcopy(older_rec)
+        merged.update(copy.deepcopy(newer_rec))
+        if older_rec.get("syncedToPlan") is True or newer_rec.get("syncedToPlan") is True:
+            merged["syncedToPlan"] = True
+        for dict_k in ("writingDrafts", "speakingTranscripts"):
+            o_d = older_rec.get(dict_k)
+            n_d = newer_rec.get(dict_k)
+            if isinstance(o_d, dict) and o_d and isinstance(n_d, dict) and n_d:
+                comb = copy.deepcopy(o_d)
+                for k, v in n_d.items():
+                    if v or k not in comb:
+                        comb[k] = copy.deepcopy(v)
+                merged[dict_k] = comb
+            elif not merged.get(dict_k) and o_d:
+                merged[dict_k] = copy.deepcopy(o_d)
+        if not (isinstance(merged.get("speakingPrepNote"), str) and merged["speakingPrepNote"].strip()):
+            if isinstance(older_rec.get("speakingPrepNote"), str) and older_rec["speakingPrepNote"].strip():
+                merged["speakingPrepNote"] = older_rec["speakingPrepNote"]
+        if (
+            (not isinstance(merged.get("missedItems"), list) or not merged["missedItems"])
+            and isinstance(older_rec.get("missedItems"), list)
+            and older_rec["missedItems"]
+        ):
+            merged["missedItems"] = copy.deepcopy(older_rec["missedItems"])
+        if not merged.get("aiFeedback") and older_rec.get("aiFeedback"):
+            merged["aiFeedback"] = copy.deepcopy(older_rec["aiFeedback"])
+        return merged
+
     def _absorb(src: Any, is_inc: bool) -> None:
         nonlocal seq
         if not isinstance(src, list):
@@ -657,7 +765,9 @@ def _merge_mock_history(
                 r_ts = _ts_str(raw, "updatedAt", "date")
                 take_new = (r_ts > c_ts) or (r_ts == c_ts and (is_inc if inc_is_newer else not is_inc))
                 if take_new:
-                    entries[key] = (copy.deepcopy(raw), c_seq)
+                    entries[key] = (_merge_mock_pair(c_obj, raw), c_seq)
+                else:
+                    entries[key] = (_merge_mock_pair(raw, c_obj), c_seq)
 
     _absorb(existing, is_inc=False)
     _absorb(incoming, is_inc=True)
@@ -733,6 +843,27 @@ def _merge_ui_memory(
         base["srsTodayTrack"] = copy.deepcopy(i_tr)
     elif c_tr:
         base["srsTodayTrack"] = copy.deepcopy(c_tr)
+    # Deep-merge dictHistory (case-insensitive dedup, newer side first, capped at 30)
+    c_dh = cur.get("dictHistory") if isinstance(cur.get("dictHistory"), list) else []
+    i_dh = inc.get("dictHistory") if isinstance(inc.get("dictHistory"), list) else []
+    if c_dh or i_dh:
+        ordered_dh = (i_dh + c_dh) if inc_is_newer else (c_dh + i_dh)
+        seen_dh: set[str] = set()
+        merged_dh: list[str] = []
+        for item in ordered_dh:
+            if not isinstance(item, str):
+                continue
+            s = item.strip()
+            if not s:
+                continue
+            lk = s.lower()
+            if lk in seen_dh:
+                continue
+            seen_dh.add(lk)
+            merged_dh.append(s)
+            if len(merged_dh) >= 30:
+                break
+        base["dictHistory"] = merged_dh
     return base
 
 
@@ -955,9 +1086,828 @@ def _merge_tips_card(
 
 
 def _write_json_file(path: Path, data: Any) -> None:
+    """Atomically write JSON via a same-directory temp file + `os.replace()`."""
     text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
-    with path.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            fh.write(text)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+_MODULE_PREFIX_MAP = {
+    "writing": "W",
+    "speaking": "S",
+    "listening": "L",
+    "reading": "R",
+}
+
+
+def _clean_meta_view(meta_raw: dict[str, Any]) -> dict[str, Any]:
+    """Return client-facing meta dict without static `modules` registry."""
+    return {k: v for k, v in meta_raw.items() if k != "modules"}
+
+
+def _meta_semantic_view(meta_obj: dict[str, Any]) -> dict[str, Any]:
+    """Return meta copy excluding volatile timestamp fields for semantic change detection."""
+    return {k: v for k, v in meta_obj.items() if k not in ("stateUpdatedAt", "lastUpdated")}
+
+
+def _meaningful_meta_view(meta_obj: dict[str, Any]) -> dict[str, Any]:
+    """Return learning-semantic meta subset whose mutation advances `lastMeaningfulEditAt`."""
+    return {k: meta_obj.get(k) for k in _MEANINGFUL_META_KEYS}
+
+
+def _meta_summary_stats(clean_meta: dict[str, Any], custom_word_count: int) -> dict[str, Any]:
+    srs = clean_meta.get("srs")
+    daily_log = clean_meta.get("dailyLog")
+    return {
+        "lastMeaningfulEditAt": _valid_iso_ts(clean_meta.get("lastMeaningfulEditAt")),
+        "srsCount": len(srs) if isinstance(srs, dict) else 0,
+        "dailyDays": len(daily_log) if isinstance(daily_log, dict) else 0,
+        "customWordCount": int(custom_word_count),
+    }
+
+
+def _get_module_custom_pack_words(mod_path: Path) -> list[tuple[str, tuple[str, ...]]]:
+    """Return cached `[(pack_id, (word_lower, ...))]` for PK-*-CUSTOM packs in a module file."""
+    try:
+        st = mod_path.stat()
+    except OSError:
+        return []
+    key = str(mod_path.resolve())
+    cached = _MODULE_CUSTOM_PACK_CACHE.get(key)
+    if cached is not None and cached[0] == st.st_size and cached[1] == st.st_mtime_ns:
+        return cached[2]
+
+    packs_summary: list[tuple[str, tuple[str, ...]]] = []
+    try:
+        mod_data = _load_json_dict(mod_path)
+        for raw_pk in mod_data.get("packs") or []:
+            if not isinstance(raw_pk, dict):
+                continue
+            pid = str(raw_pk.get("id") or "").strip()
+            if not pid.endswith("-CUSTOM"):
+                continue
+            pk = build_mod.expand_pack_v3_tuple(raw_pk)
+            words: list[str] = []
+            for it in pk.get("items") or []:
+                if isinstance(it, dict) and isinstance(it.get("w"), str) and it["w"].strip():
+                    words.append(it["w"].strip().lower())
+            packs_summary.append((pid, tuple(words)))
+    except Exception:
+        return []
+
+    if len(_MODULE_CUSTOM_PACK_CACHE) >= 64:
+        _MODULE_CUSTOM_PACK_CACHE.clear()
+    _MODULE_CUSTOM_PACK_CACHE[key] = (st.st_size, st.st_mtime_ns, packs_summary)
+    return packs_summary
+
+
+def _count_active_custom_words(profile_dir: Path, clean_meta: dict[str, Any]) -> int:
+    """Fast mtime-cached count of active non-deleted custom words across all 4 modules."""
+    del_cw_set = _extract_deleted_custom_keys(clean_meta.get("deletedCustomWords"))
+    cleared_pack_set = {
+        str(x).strip()
+        for x in (clean_meta.get("clearedCustomPackIds") or [])
+        if isinstance(x, str) and x.strip()
+    }
+    seen: set[tuple[str, str]] = set()
+    for mod_name in validate_mod.MODULES:
+        mod_path = profile_dir / f"{mod_name}.json"
+        for pid, words in _get_module_custom_pack_words(mod_path):
+            if pid in cleared_pack_set:
+                continue
+            for wk in words:
+                sig = (mod_name, wk)
+                if sig not in del_cw_set:
+                    seen.add(sig)
+    return len(seen)
+
+
+def inspect_offline_html_stats(html_path: str | Path, *, use_cache: bool = True) -> dict[str, Any]:
+    """Quickly inspect baked offline HTML (`dist/<profile>/ielts-notes.html`) meta progress.
+
+    Supports both plaintext JSON and V22 `{"__z85":"..."}` compressed data stores.
+    Never raises; returns safe empty stats on missing or unparseable files.
+    """
+    empty: dict[str, Any] = {
+        "exists": False,
+        "sizeBytes": 0,
+        "srsCount": 0,
+        "dailyDays": 0,
+        "lastMeaningfulEditAt": "",
+        "stateUpdatedAt": "",
+    }
+    if not html_path:
+        return empty
+    try:
+        p = Path(html_path)
+        if not p.is_file():
+            return empty
+        st = p.stat()
+        size_bytes = int(st.st_size)
+        mtime_ns = int(st.st_mtime_ns)
+        cache_key = (str(p.resolve()), mtime_ns, size_bytes)
+    except OSError:
+        return empty
+
+    if use_cache:
+        cached = _HTML_STATS_CACHE.get(cache_key)
+        if cached is not None:
+            return dict(cached)
+
+    fallback_existing: dict[str, Any] = {
+        "exists": True,
+        "sizeBytes": size_bytes,
+        "srsCount": 0,
+        "dailyDays": 0,
+        "lastMeaningfulEditAt": "",
+        "stateUpdatedAt": "",
+    }
+    try:
+        raw = p.read_text(encoding="utf-8-sig", errors="replace")
+        match = DATA_STORE_RE.search(raw)
+        if not match:
+            return fallback_existing
+        parsed = json.loads(match.group(1).strip())
+        if not isinstance(parsed, dict):
+            return fallback_existing
+        if set(parsed.keys()) == {"__z85"} and isinstance(parsed.get("__z85"), str):
+            inflated = build_mod.decompress_z85_text(parsed["__z85"])
+            parsed = json.loads(inflated)
+        if not isinstance(parsed, dict):
+            return fallback_existing
+        meta = parsed.get("meta") if isinstance(parsed.get("meta"), dict) else {}
+        srs = meta.get("srs") if isinstance(meta.get("srs"), dict) else {}
+        daily_log = meta.get("dailyLog") if isinstance(meta.get("dailyLog"), dict) else {}
+        result: dict[str, Any] = {
+            "exists": True,
+            "sizeBytes": size_bytes,
+            "srsCount": len(srs),
+            "dailyDays": len(daily_log),
+            "lastMeaningfulEditAt": _valid_iso_ts(meta.get("lastMeaningfulEditAt")),
+            "stateUpdatedAt": _ts_str(meta, "stateUpdatedAt", "lastUpdated"),
+        }
+        if len(_HTML_STATS_CACHE) >= 16:
+            _HTML_STATS_CACHE.clear()
+        _HTML_STATS_CACHE[cache_key] = dict(result)
+        return result
+    except Exception:
+        return fallback_existing
+
+
+def _compute_profile_etag(profile_dir: Path, clean_meta: dict[str, Any]) -> str:
+    """Compute a stable, fast 16-hex SHA-256 content ETag shared across snapshot & sync APIs."""
+    h = hashlib.sha256()
+    h.update(json.dumps(clean_meta, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    for mod_name in validate_mod.MODULES:
+        mod_path = profile_dir / f"{mod_name}.json"
+        try:
+            st = mod_path.stat()
+            h.update(f"|{mod_name}:{st.st_size}:{st.st_mtime_ns}".encode("ascii"))
+        except OSError:
+            h.update(f"|{mod_name}:0:0".encode("ascii"))
+    return h.hexdigest()[:16]
+
+
+def _load_json_dict(path: Path) -> dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object in {path}")
+    return data
+
+
+def _merge_meta_fields(
+    existing_meta: dict[str, Any],
+    inc_meta: dict[str, Any],
+    *,
+    re_present_note_ids: set[str] | None = None,
+    re_present_kb_ids: set[str] | None = None,
+    re_present_tip_ids: set[str] | None = None,
+    re_added_cw_keys: set[tuple[str, str]] | None = None,
+    re_present_custom_pack_ids: set[str] | None = None,
+    profile_override: str | None = None,
+) -> tuple[dict[str, Any], bool, str, str]:
+    """Deep-merge all V3–V22 meta fields into a copy of `existing_meta`.
+
+    Returns `(updated_meta, inc_is_newer, cur_ts, inc_ts)` without bumping `stateUpdatedAt` yet.
+    """
+    updated_meta = copy.deepcopy(existing_meta)
+    inc = inc_meta if isinstance(inc_meta, dict) else {}
+
+    cur_ts = _ts_str(updated_meta, "stateUpdatedAt", "lastUpdated")
+    inc_ts = _ts_str(inc, "stateUpdatedAt", "lastUpdated")
+    if not cur_ts or not inc_ts:
+        inc_is_newer = True
+    elif len(inc_ts) == 10 and len(cur_ts) > 10 and inc_ts == cur_ts[:10]:
+        inc_is_newer = True
+    else:
+        inc_is_newer = inc_ts >= cur_ts
+
+    if "masteredIds" in inc and isinstance(inc["masteredIds"], list):
+        cur_m = updated_meta.get("masteredIds") if isinstance(updated_meta.get("masteredIds"), list) else []
+        if inc_is_newer:
+            updated_meta["masteredIds"] = list(dict.fromkeys(str(x) for x in inc["masteredIds"]))
+        else:
+            updated_meta["masteredIds"] = list(
+                dict.fromkeys([str(x) for x in cur_m] + [str(x) for x in inc["masteredIds"]])
+            )
+
+    if isinstance(inc.get("srs"), dict):
+        updated_meta["srs"] = _merge_srs(
+            updated_meta.get("srs") or {}, inc["srs"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc.get("dailyLog"), dict):
+        updated_meta["dailyLog"] = _merge_daily_log(
+            updated_meta.get("dailyLog") or {}, inc["dailyLog"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc.get("noteMemory"), dict):
+        updated_meta["noteMemory"] = _merge_note_memory(
+            updated_meta.get("noteMemory") or {}, inc["noteMemory"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc.get("speakingFeedback"), dict):
+        nm = updated_meta.setdefault("noteMemory", {})
+        for tid, fb in inc["speakingFeedback"].items():
+            if not isinstance(fb, dict):
+                continue
+            entry = nm.setdefault(tid, {})
+            entry["examinerFeedback"] = _merge_examiner_feedback_obj(
+                entry.get("examinerFeedback"), fb, inc_is_newer
+            )
+
+    if isinstance(inc.get("kbMemory"), dict):
+        updated_meta["kbMemory"] = _merge_timestamped_map(
+            updated_meta.get("kbMemory") or {}, inc["kbMemory"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc.get("studyPlan"), dict):
+        updated_meta["studyPlan"] = _merge_study_plan(
+            updated_meta.get("studyPlan"), inc["studyPlan"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc.get("mockHistory"), list):
+        updated_meta["mockHistory"] = _merge_mock_history(
+            updated_meta.get("mockHistory"), inc["mockHistory"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc.get("uiMemory"), dict):
+        updated_meta["uiMemory"] = _merge_ui_memory(
+            updated_meta.get("uiMemory") or {}, inc["uiMemory"], inc_is_newer=inc_is_newer
+        )
+
+    if isinstance(inc.get("todayStats"), dict):
+        cur_ts_obj = updated_meta.get("todayStats") if isinstance(updated_meta.get("todayStats"), dict) else {}
+        inc_ts_obj = inc["todayStats"]
+        if str(inc_ts_obj.get("date") or "") > str(cur_ts_obj.get("date") or ""):
+            updated_meta["todayStats"] = copy.deepcopy(inc_ts_obj)
+        elif str(inc_ts_obj.get("date") or "") == str(cur_ts_obj.get("date") or ""):
+            updated_meta["todayStats"] = {
+                "date": inc_ts_obj.get("date") or cur_ts_obj.get("date") or date.today().isoformat(),
+                "done": max(int(cur_ts_obj.get("done") or 0), int(inc_ts_obj.get("done") or 0)),
+                "correct": max(int(cur_ts_obj.get("correct") or 0), int(inc_ts_obj.get("correct") or 0)),
+                "goal": int(inc_ts_obj.get("goal") or cur_ts_obj.get("goal") or 25),
+            }
+
+    merged_del_notes = _merge_id_tombstones(
+        updated_meta.get("deletedNoteIds"),
+        inc.get("deletedNoteIds"),
+        re_present_ids=re_present_note_ids if inc_is_newer else set(),
+    )
+    if merged_del_notes:
+        updated_meta["deletedNoteIds"] = merged_del_notes
+    else:
+        updated_meta.pop("deletedNoteIds", None)
+
+    merged_del_kb = _merge_deleted_knowledge_ids(
+        updated_meta.get("deletedKnowledgeIds"),
+        inc.get("deletedKnowledgeIds"),
+        re_present_ids=re_present_kb_ids if inc_is_newer else set(),
+    )
+    if merged_del_kb:
+        updated_meta["deletedKnowledgeIds"] = merged_del_kb
+    else:
+        updated_meta.pop("deletedKnowledgeIds", None)
+
+    merged_del_tips = _merge_id_tombstones(
+        updated_meta.get("deletedTipIds"),
+        inc.get("deletedTipIds"),
+        re_present_ids=re_present_tip_ids if inc_is_newer else set(),
+    )
+    if merged_del_tips:
+        updated_meta["deletedTipIds"] = merged_del_tips
+    else:
+        updated_meta.pop("deletedTipIds", None)
+
+    merged_del_cw = _merge_deleted_custom(
+        updated_meta.get("deletedCustomWords"),
+        inc.get("deletedCustomWords"),
+        re_added_keys=re_added_cw_keys if inc_is_newer else set(),
+    )
+    if merged_del_cw:
+        updated_meta["deletedCustomWords"] = merged_del_cw
+    else:
+        updated_meta.pop("deletedCustomWords", None)
+
+    merged_cleared_packs = _merge_id_tombstones(
+        updated_meta.get("clearedCustomPackIds"),
+        inc.get("clearedCustomPackIds"),
+        re_present_ids=re_present_custom_pack_ids if inc_is_newer else set(),
+    )
+    if merged_cleared_packs:
+        updated_meta["clearedCustomPackIds"] = merged_cleared_packs
+    else:
+        updated_meta.pop("clearedCustomPackIds", None)
+
+    if isinstance(inc.get("notebookId"), str) and inc["notebookId"].strip():
+        updated_meta.setdefault("notebookId", inc["notebookId"].strip())
+    if isinstance(inc.get("defaultTheme"), str) and inc["defaultTheme"] in validate_mod.VALID_THEMES:
+        if inc_is_newer:
+            updated_meta["defaultTheme"] = inc["defaultTheme"]
+
+    # Merge `lastMeaningfulEditAt`: take max of valid non-empty timestamps from both sides;
+    # only backfill when empty AND an actual learning-semantic mutation occurred.
+    # Pure empty pings or no-op heartbeats NEVER advance `lastMeaningfulEditAt`.
+    merged_lme = _max_iso_ts(existing_meta.get("lastMeaningfulEditAt"), inc.get("lastMeaningfulEditAt"))
+    meaningful_meta_changed = _meaningful_meta_view(updated_meta) != _meaningful_meta_view(existing_meta)
+    if not merged_lme and meaningful_meta_changed:
+        merged_lme = _max_iso_ts(inc.get("stateUpdatedAt"), existing_meta.get("stateUpdatedAt")) or _utc_now_iso()
+    if merged_lme:
+        updated_meta["lastMeaningfulEditAt"] = merged_lme
+    else:
+        updated_meta.pop("lastMeaningfulEditAt", None)
+
+    updated_meta["version"] = "3.0"
+    if profile_override:
+        updated_meta["profile"] = profile_override
+    return updated_meta, inc_is_newer, cur_ts, inc_ts
+
+
+def _custom_words_to_packs(custom_words: list[Any]) -> list[dict[str, Any]]:
+    """Convert flat client `customWords` items `[{mod, w, m, ...}]` into `PK-*-CUSTOM` pack dicts."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for raw in custom_words:
+        if not isinstance(raw, dict):
+            continue
+        mod = str(raw.get("mod") or raw.get("module") or "").strip().lower()
+        w = str(raw.get("w") or "").strip()
+        if mod not in validate_mod.MODULES or not w:
+            continue
+        item: dict[str, Any] = {
+            "w": w,
+            "m": str(raw.get("m") or ""),
+            "k": str(raw.get("k") or ("phrase" if " " in w else "word")),
+            "t": str(raw.get("t") or "T1"),
+        }
+        for opt_k in ("f", "src", "tip"):
+            val = raw.get(opt_k)
+            if isinstance(val, str) and val.strip():
+                item[opt_k] = val
+        if isinstance(raw.get("usage"), dict) and raw["usage"]:
+            item["usage"] = copy.deepcopy(raw["usage"])
+        grouped.setdefault(mod, []).append(item)
+
+    packs: list[dict[str, Any]] = []
+    for mod, items in grouped.items():
+        prefix = _MODULE_PREFIX_MAP[mod]
+        packs.append(
+            {
+                "id": f"PK-{prefix}-CUSTOM",
+                "module": mod,
+                "tier": "T1",
+                "tierLabel": "自定义词袋",
+                "part": "自定义词袋",
+                "title": "自定义生词本",
+                "items": items,
+            }
+        )
+    return packs
+
+
+def get_profile_state_snapshot(profile_dir: str | Path) -> dict[str, Any]:
+    """Read and return authoritative merged client state snapshot + stable content ETag."""
+    pdir = Path(profile_dir)
+    meta_path = pdir / "meta.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"Profile meta.json not found: {meta_path}")
+
+    meta_raw = _load_json_dict(meta_path)
+    clean_meta = _clean_meta_view(meta_raw)
+    del_cw_set = _extract_deleted_custom_keys(clean_meta.get("deletedCustomWords"))
+    cleared_pack_set = {
+        str(x).strip()
+        for x in (clean_meta.get("clearedCustomPackIds") or [])
+        if isinstance(x, str) and x.strip()
+    }
+
+    custom_words: list[dict[str, Any]] = []
+    seen_cw: set[tuple[str, str]] = set()
+    notes_meta: list[dict[str, Any]] = []
+
+    for mod_name in validate_mod.MODULES:
+        mod_path = pdir / f"{mod_name}.json"
+        if not mod_path.is_file():
+            continue
+        mod_data = _load_json_dict(mod_path)
+        for note in mod_data.get("notes") or []:
+            if not isinstance(note, dict) or not note.get("id"):
+                continue
+            notes_meta.append(
+                {
+                    "id": str(note["id"]),
+                    "module": str(note.get("module") or mod_name),
+                    "title": str(note.get("title") or ""),
+                    "date": str(note.get("date") or ""),
+                    "updatedAt": str(note.get("updatedAt") or note.get("date") or ""),
+                }
+            )
+        for raw_pk in mod_data.get("packs") or []:
+            if not isinstance(raw_pk, dict):
+                continue
+            pid = str(raw_pk.get("id") or "").strip()
+            if not pid.endswith("-CUSTOM") or pid in cleared_pack_set:
+                continue
+            pk = build_mod.expand_pack_v3_tuple(raw_pk)
+            for it in pk.get("items") or []:
+                if not isinstance(it, dict) or not it.get("w"):
+                    continue
+                w = str(it["w"]).strip()
+                sig = (mod_name, w.lower())
+                if not w or sig in del_cw_set or sig in seen_cw:
+                    continue
+                seen_cw.add(sig)
+                entry: dict[str, Any] = {
+                    "mod": mod_name,
+                    "w": w,
+                    "m": str(it.get("m") or ""),
+                    "k": str(it.get("k") or ("phrase" if " " in w else "word")),
+                    "t": str(it.get("t") or "T1"),
+                }
+                for opt_k in ("f", "src", "tip"):
+                    if isinstance(it.get(opt_k), str) and it[opt_k]:
+                        entry[opt_k] = it[opt_k]
+                if isinstance(it.get("usage"), dict) and it["usage"]:
+                    entry["usage"] = copy.deepcopy(it["usage"])
+                custom_words.append(entry)
+
+    summary = _meta_summary_stats(clean_meta, len(custom_words))
+    return {
+        "meta": clean_meta,
+        "customWords": custom_words,
+        "notesMeta": notes_meta,
+        "stateUpdatedAt": _ts_str(clean_meta, "stateUpdatedAt", "lastUpdated"),
+        "notebookId": str(clean_meta.get("notebookId") or ""),
+        "etag": _compute_profile_etag(pdir, clean_meta),
+        **summary,
+    }
+
+
+def sync_meta_fast_path(profile_dir: str | Path, incoming_meta: dict[str, Any]) -> dict[str, Any]:
+    """Meta-only fast path (<10ms): reads/deep-merges/atomically writes ONLY `meta.json`."""
+    pdir = Path(profile_dir)
+    meta_path = pdir / "meta.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"Profile meta.json not found: {meta_path}")
+
+    existing_meta = _load_json_dict(meta_path)
+    inc = incoming_meta if isinstance(incoming_meta, dict) else {}
+    if isinstance(inc.get("meta"), dict) and set(inc.keys()) <= {"meta", "token"}:
+        inc = inc["meta"]
+
+    updated_meta, _inc_is_newer, cur_ts, inc_ts = _merge_meta_fields(existing_meta, inc)
+    changed = _meta_semantic_view(updated_meta) != _meta_semantic_view(existing_meta)
+    if changed:
+        updated_meta["lastUpdated"] = max(
+            str(existing_meta.get("lastUpdated") or ""),
+            str(inc.get("lastUpdated") or ""),
+            date.today().isoformat(),
+        )
+        updated_meta["stateUpdatedAt"] = max(cur_ts, inc_ts, _utc_now_iso())
+        _write_json_file(meta_path, updated_meta)
+        final_meta = updated_meta
+    else:
+        final_meta = existing_meta
+
+    clean_meta = _clean_meta_view(final_meta)
+    summary = _meta_summary_stats(clean_meta, _count_active_custom_words(pdir, clean_meta))
+    return {
+        "meta": clean_meta,
+        "stateUpdatedAt": _ts_str(clean_meta, "stateUpdatedAt", "lastUpdated"),
+        "etag": _compute_profile_etag(pdir, clean_meta),
+        "changed": changed,
+        **summary,
+    }
+
+
+def sync_content_and_meta(profile_dir: str | Path, payload: dict[str, Any]) -> dict[str, Any]:
+    """Deep-merge meta + selectively atomically update only changed module JSON files."""
+    pdir = Path(profile_dir)
+    meta_path = pdir / "meta.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"Profile meta.json not found: {meta_path}")
+
+    existing_meta = _load_json_dict(meta_path)
+    data = payload if isinstance(payload, dict) else {}
+    inc_meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
+    inc_notes_list = data.get("notes") if isinstance(data.get("notes"), list) else []
+    inc_kb_list = data.get("knowledge") if isinstance(data.get("knowledge"), list) else []
+    inc_packs_raw = list(data.get("packs") if isinstance(data.get("packs"), list) else [])
+    inc_custom_words = data.get("customWords") if isinstance(data.get("customWords"), list) else []
+    if inc_custom_words:
+        inc_packs_raw.extend(_custom_words_to_packs(inc_custom_words))
+
+    inc_note_ids = {
+        str(n["id"]).strip()
+        for n in inc_notes_list
+        if isinstance(n, dict) and isinstance(n.get("id"), str) and n["id"].strip()
+    }
+    inc_del_note_set = {
+        x.strip() for x in (inc_meta.get("deletedNoteIds") or []) if isinstance(x, str) and x.strip()
+    }
+    inc_kb_ids = {
+        str(c["id"]).strip()
+        for c in inc_kb_list
+        if isinstance(c, dict) and isinstance(c.get("id"), str) and c["id"].strip()
+    }
+    inc_del_kb_set = {
+        x.strip() for x in (inc_meta.get("deletedKnowledgeIds") or []) if isinstance(x, str) and x.strip()
+    }
+    inc_tip_ids: set[str] = set()
+    for card in inc_kb_list:
+        if isinstance(card, dict) and card.get("type") == "tips" and isinstance(card.get("items"), list):
+            for it in card["items"]:
+                if isinstance(it, dict) and isinstance(it.get("id"), str) and it["id"].strip():
+                    inc_tip_ids.add(it["id"].strip())
+    inc_del_tip_set = {
+        x.strip() for x in (inc_meta.get("deletedTipIds") or []) if isinstance(x, str) and x.strip()
+    }
+
+    expanded_inc_custom_packs: list[dict[str, Any]] = []
+    inc_custom_word_keys: set[tuple[str, str]] = set()
+    inc_nonempty_custom_pack_ids: set[str] = set()
+    for raw_pk in inc_packs_raw:
+        if not isinstance(raw_pk, dict):
+            continue
+        pk = build_mod.expand_pack_v3_tuple(raw_pk)
+        pid = str(pk.get("id") or "").strip()
+        mod = pk.get("module")
+        if not pid.endswith("-CUSTOM") or mod not in validate_mod.MODULES:
+            continue
+        expanded_inc_custom_packs.append(pk)
+        valid_w_count = 0
+        for it in pk.get("items") or []:
+            if isinstance(it, dict) and isinstance(it.get("w"), str) and it["w"].strip():
+                inc_custom_word_keys.add((mod, it["w"].strip().lower()))
+                valid_w_count += 1
+        if valid_w_count > 0:
+            inc_nonempty_custom_pack_ids.add(pid)
+
+    inc_del_cw_keys = _extract_deleted_custom_keys(inc_meta.get("deletedCustomWords"))
+    inc_cleared_pack_set = {
+        x.strip() for x in (inc_meta.get("clearedCustomPackIds") or []) if isinstance(x, str) and x.strip()
+    }
+
+    updated_meta, inc_is_newer, cur_ts, inc_ts = _merge_meta_fields(
+        existing_meta,
+        inc_meta,
+        re_present_note_ids=(inc_note_ids - inc_del_note_set),
+        re_present_kb_ids=(inc_kb_ids - inc_del_kb_set),
+        re_present_tip_ids=(inc_tip_ids - inc_del_tip_set),
+        re_added_cw_keys=(inc_custom_word_keys - inc_del_cw_keys),
+        re_present_custom_pack_ids=(inc_nonempty_custom_pack_ids - inc_cleared_pack_set),
+    )
+
+    candidate_mods: set[str] = set()
+    for n in inc_notes_list:
+        if isinstance(n, dict) and n.get("module") in validate_mod.MODULES:
+            candidate_mods.add(n["module"])
+    for c in inc_kb_list:
+        if isinstance(c, dict) and c.get("module") in validate_mod.MODULES:
+            candidate_mods.add(c["module"])
+    for pk in expanded_inc_custom_packs:
+        if pk.get("module") in validate_mod.MODULES:
+            candidate_mods.add(pk["module"])
+
+    del_note_set = set(updated_meta.get("deletedNoteIds") or [])
+    del_kb_set = set(updated_meta.get("deletedKnowledgeIds") or [])
+    del_tip_set = set(updated_meta.get("deletedTipIds") or [])
+    del_cw_set = _extract_deleted_custom_keys(updated_meta.get("deletedCustomWords"))
+    cleared_pack_set = set(updated_meta.get("clearedCustomPackIds") or [])
+
+    if (
+        inc_del_note_set
+        or inc_del_kb_set
+        or inc_del_tip_set
+        or inc_del_cw_keys
+        or inc_cleared_pack_set
+        or del_note_set != set(existing_meta.get("deletedNoteIds") or [])
+        or del_kb_set != set(existing_meta.get("deletedKnowledgeIds") or [])
+        or del_tip_set != set(existing_meta.get("deletedTipIds") or [])
+        or del_cw_set != _extract_deleted_custom_keys(existing_meta.get("deletedCustomWords"))
+        or cleared_pack_set != set(existing_meta.get("clearedCustomPackIds") or [])
+    ):
+        candidate_mods.update(validate_mod.MODULES)
+
+    changed_modules: list[str] = []
+    updated_mod_payloads: dict[str, dict[str, Any]] = {}
+
+    for mod_name in sorted(candidate_mods):
+        mod_path = pdir / f"{mod_name}.json"
+        orig_mod = _load_json_dict(mod_path) if mod_path.is_file() else {"notes": [], "knowledge": [], "packs": []}
+        cur_mod = copy.deepcopy(orig_mod)
+
+        # Notes deletions + additions/updates
+        if del_note_set and isinstance(cur_mod.get("notes"), list):
+            cur_mod["notes"] = [
+                n
+                for n in cur_mod["notes"]
+                if not (isinstance(n, dict) and str(n.get("id") or "").strip() in del_note_set)
+            ]
+        for note in inc_notes_list:
+            if not isinstance(note, dict) or note.get("module") != mod_name:
+                continue
+            nid = str(note.get("id") or "").strip()
+            if not nid or nid in del_note_set:
+                continue
+            mod_notes = cur_mod.setdefault("notes", [])
+            existing_idx = next((i for i, x in enumerate(mod_notes) if isinstance(x, dict) and x.get("id") == nid), -1)
+            if existing_idx < 0:
+                mod_notes.append(copy.deepcopy(note))
+            elif inc_is_newer and mod_notes[existing_idx] != note:
+                mod_notes[existing_idx] = copy.deepcopy(note)
+
+        # Knowledge & tips deletions + merges
+        if del_kb_set and isinstance(cur_mod.get("knowledge"), list):
+            cur_mod["knowledge"] = [
+                c for c in cur_mod["knowledge"] if not (isinstance(c, dict) and c.get("id") in del_kb_set)
+            ]
+        if del_tip_set and isinstance(cur_mod.get("knowledge"), list):
+            for card in cur_mod["knowledge"]:
+                if isinstance(card, dict) and card.get("type") == "tips" and isinstance(card.get("items"), list):
+                    card["items"] = [
+                        it
+                        for it in card["items"]
+                        if not (isinstance(it, dict) and str(it.get("id") or "").strip() in del_tip_set)
+                    ]
+        for card in inc_kb_list:
+            if not isinstance(card, dict) or card.get("module") != mod_name:
+                continue
+            kid = str(card.get("id") or "").strip()
+            if not kid or kid in del_kb_set:
+                continue
+            mod_kb = cur_mod.setdefault("knowledge", [])
+            existing_idx = next((i for i, x in enumerate(mod_kb) if isinstance(x, dict) and x.get("id") == kid), -1)
+            if existing_idx < 0:
+                new_card = copy.deepcopy(card)
+                if new_card.get("type") == "tips" and isinstance(new_card.get("items"), list) and del_tip_set:
+                    new_card["items"] = [
+                        it
+                        for it in new_card["items"]
+                        if not (isinstance(it, dict) and str(it.get("id") or "").strip() in del_tip_set)
+                    ]
+                mod_kb.append(new_card)
+            else:
+                cur_card = mod_kb[existing_idx]
+                if cur_card.get("type") == "tips" and card.get("type") == "tips":
+                    merged_tips = _merge_tips_card(
+                        cur_card, card, inc_is_newer=inc_is_newer, deleted_tip_ids=del_tip_set
+                    )
+                    if merged_tips != cur_card:
+                        mod_kb[existing_idx] = merged_tips
+                else:
+                    c_sec = _iso_to_epoch_sec(cur_card.get("updatedAt"))
+                    i_sec = _iso_to_epoch_sec(card.get("updatedAt"))
+                    c_str = _ts_str(cur_card, "updatedAt")
+                    i_str = _ts_str(card, "updatedAt")
+                    if c_sec != i_sec:
+                        card_inc_wins = i_sec > c_sec
+                    elif c_str != i_str:
+                        card_inc_wins = i_str > c_str
+                    else:
+                        card_inc_wins = inc_is_newer
+                    if card_inc_wins and cur_card != card:
+                        mod_kb[existing_idx] = copy.deepcopy(card)
+
+        # Custom pack deletions & merges
+        if (del_cw_set or cleared_pack_set) and isinstance(cur_mod.get("packs"), list):
+            new_packs: list[dict[str, Any]] = []
+            for pk in cur_mod["packs"]:
+                if not isinstance(pk, dict):
+                    new_packs.append(pk)
+                    continue
+                pid = str(pk.get("id") or "").strip()
+                if not pid.endswith("-CUSTOM"):
+                    new_packs.append(pk)
+                    continue
+                if pid in cleared_pack_set and pid not in inc_nonempty_custom_pack_ids:
+                    continue
+                kept_items = [
+                    it
+                    for it in (pk.get("items") or [])
+                    if isinstance(it, dict)
+                    and it.get("w")
+                    and (mod_name, str(it["w"]).strip().lower()) not in del_cw_set
+                ]
+                if kept_items:
+                    pk["items"] = kept_items
+                    new_packs.append(pk)
+            cur_mod["packs"] = new_packs
+
+        for pk in expanded_inc_custom_packs:
+            if pk.get("module") != mod_name:
+                continue
+            pid = str(pk.get("id") or "").strip()
+            mod_packs = cur_mod.setdefault("packs", [])
+            cur_pk = next((p for p in mod_packs if isinstance(p, dict) and p.get("id") == pid), None)
+            inc_items = [
+                copy.deepcopy(it)
+                for it in (pk.get("items") or [])
+                if isinstance(it, dict)
+                and it.get("w")
+                and (mod_name, str(it["w"]).strip().lower()) not in del_cw_set
+            ]
+            if cur_pk is None:
+                if inc_items:
+                    new_pk = copy.deepcopy(pk)
+                    new_pk["items"] = inc_items
+                    mod_packs.insert(0, new_pk)
+            else:
+                merged_items: list[dict[str, Any]] = []
+                seen_w: set[str] = set()
+                for it in inc_items + (cur_pk.get("items") or []):
+                    if not isinstance(it, dict) or not it.get("w"):
+                        continue
+                    wk = str(it["w"]).strip().lower()
+                    if (mod_name, wk) in del_cw_set or wk in seen_w:
+                        continue
+                    seen_w.add(wk)
+                    merged_items.append(copy.deepcopy(it))
+                if merged_items:
+                    cur_pk["items"] = merged_items
+                else:
+                    cur_mod["packs"] = [p for p in mod_packs if p.get("id") != pid]
+
+        if cur_mod != orig_mod:
+            changed_modules.append(mod_name)
+            updated_mod_payloads[mod_name] = cur_mod
+
+    if changed_modules and not _valid_iso_ts(updated_meta.get("lastMeaningfulEditAt")):
+        updated_meta["lastMeaningfulEditAt"] = (
+            _max_iso_ts(inc_meta.get("stateUpdatedAt"), existing_meta.get("stateUpdatedAt"))
+            or _utc_now_iso()
+        )
+
+    meta_changed = _meta_semantic_view(updated_meta) != _meta_semantic_view(existing_meta)
+    for mod_name in changed_modules:
+        _write_json_file(pdir / f"{mod_name}.json", updated_mod_payloads[mod_name])
+
+    if meta_changed or changed_modules:
+        updated_meta["lastUpdated"] = max(
+            str(existing_meta.get("lastUpdated") or ""),
+            str(inc_meta.get("lastUpdated") or ""),
+            date.today().isoformat(),
+        )
+        updated_meta["stateUpdatedAt"] = max(cur_ts, inc_ts, _utc_now_iso())
+        _write_json_file(meta_path, updated_meta)
+        final_meta = updated_meta
+    else:
+        final_meta = existing_meta
+
+    clean_meta = _clean_meta_view(final_meta)
+    summary = _meta_summary_stats(clean_meta, _count_active_custom_words(pdir, clean_meta))
+    return {
+        "meta": clean_meta,
+        "stateUpdatedAt": _ts_str(clean_meta, "stateUpdatedAt", "lastUpdated"),
+        "etag": _compute_profile_etag(pdir, clean_meta),
+        "changedModules": changed_modules,
+        "changed": bool(meta_changed or changed_modules),
+        **summary,
+    }
 
 
 def sync_state(
@@ -1410,6 +2360,18 @@ def sync_state(
                     custom_packs_removed += 1
                 custom_words_merged += len(inc_items)
                 touched_modules.add(mod)
+
+    merged_lme = _max_iso_ts(meta_raw.get("lastMeaningfulEditAt"), inc_meta.get("lastMeaningfulEditAt"))
+    meaningful_changed = (
+        _meaningful_meta_view(updated_meta) != _meaningful_meta_view(meta_raw)
+        or bool(touched_modules)
+    )
+    if not merged_lme and meaningful_changed:
+        merged_lme = _max_iso_ts(inc_meta.get("stateUpdatedAt"), meta_raw.get("stateUpdatedAt")) or _utc_now_iso()
+    if merged_lme:
+        updated_meta["lastMeaningfulEditAt"] = merged_lme
+    else:
+        updated_meta.pop("lastMeaningfulEditAt", None)
 
     val_errors, stats = validate_mod.validate_profile_data(
         updated_meta,

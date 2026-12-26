@@ -2665,6 +2665,13 @@
       const el = document.getElementById(id);
       if (el) el.value = '';
     });
+    const srsChk = document.getElementById('qw-add-srs');
+    if (srsChk) srsChk.checked = true;
+    const fillBtn = document.getElementById('btn-qw-dict-fill');
+    if (fillBtn) {
+      fillBtn.disabled = false;
+      fillBtn.textContent = '🔍 查词典自动填释义';
+    }
     if (quickWordModal) quickWordModal.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
     setTimeout(() => { try { const el = document.getElementById('qw-word'); if (el) el.focus(); } catch (e) {} }, 25);
@@ -2672,6 +2679,54 @@
   function closeQuickWordModal() {
     if (quickWordModal) quickWordModal.classList.remove('open');
     if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
+  }
+
+  async function autoFillQuickWordMeaningFromDict() {
+    const wordEl = document.getElementById('qw-word');
+    const meaningEl = document.getElementById('qw-meaning');
+    const modEl = document.getElementById('qw-module');
+    const fillBtn = document.getElementById('btn-qw-dict-fill');
+    const word = String((wordEl && wordEl.value) || '').trim();
+    const mod = (modEl && modEl.value) || 'listening';
+    if (!word) {
+      showToast('请先输入英文单词或搭配');
+      if (wordEl) wordEl.focus();
+      return;
+    }
+
+    let found = '';
+    if (typeof window !== 'undefined' && typeof window.resolveWordMeaningQuick === 'function') {
+      found = String(window.resolveWordMeaningQuick(mod, word, { asyncBackfill: false }) || '').trim();
+    }
+    if (!found && typeof window !== 'undefined' && window.__IELTS_DICT_API__ && typeof window.__IELTS_DICT_API__.searchOfflineDict === 'function') {
+      if (fillBtn) {
+        fillBtn.disabled = true;
+        fillBtn.textContent = '⏳ 查词中…';
+      }
+      try {
+        const res = await window.__IELTS_DICT_API__.searchOfflineDict(word, getMergedData(), { limit: 4 });
+        const list = (res && Array.isArray(res.results)) ? res.results : [];
+        const low = word.toLowerCase();
+        const best = list.find(r => r && String(r.wordLow || r.word || '').toLowerCase() === low) || list[0];
+        if (best) {
+          found = String(best.cnDef || best.enDef || '').replace(/\s*\n+\s*/g, '; ').trim();
+        }
+      } catch (e) {
+      } finally {
+        if (fillBtn) {
+          fillBtn.disabled = false;
+          fillBtn.textContent = '🔍 查词典自动填释义';
+        }
+      }
+    }
+
+    if (found) {
+      if (meaningEl) meaningEl.value = found.slice(0, 220);
+      showToast(`已自动填充释义：${found.slice(0, 40)}${found.length > 40 ? '…' : ''}`);
+    } else {
+      showToast('离线词典未命中该词条，请手动填写中文释义');
+      if (meaningEl) meaningEl.focus();
+    }
   }
 
   function saveQuickWord() {
@@ -2682,6 +2737,8 @@
     const m = sanitizeTerms((document.getElementById('qw-meaning') && document.getElementById('qw-meaning').value || '').trim());
     const kindSel = (document.getElementById('qw-kind') && document.getElementById('qw-kind').value) || 'auto';
     const tip = sanitizeTerms((document.getElementById('qw-tip') && document.getElementById('qw-tip').value || '').trim());
+    const srsChk = document.getElementById('qw-add-srs');
+    const shouldAddSrs = srsChk ? Boolean(srsChk.checked) : true;
 
     if (!w || !m) { showToast('请填写英文词条与中文释义'); return; }
     const k = kindSel === 'auto' ? (w.includes(' ') ? 'phrase' : 'word') : kindSel;
@@ -2702,6 +2759,21 @@
     localState.customWords.push({ mod, tier, w, m, k, tip, createdAt: getTodayIso() });
     // Clear tombstone if user intentionally re-adds a previously deleted custom word
     localState.deletedCustomWords = (localState.deletedCustomWords || []).filter(d => !isDeletedCustomWordEntryMatch(d, mod, low));
+
+    let srsEnrolled = false;
+    let preservedSrsLevel = 0;
+    if (shouldAddSrs && typeof setSrsRating === 'function') {
+      const existingSrsKey = typeof srsKey === 'function' ? srsKey(mod, w) : `w:${mod}:${low}`;
+      const existingSrs = dataBefore && dataBefore.srs ? dataBefore.srs[existingSrsKey] : null;
+      const existingLv = Number(existingSrs && existingSrs.level) || 0;
+      if (existingLv >= 1) {
+        preservedSrsLevel = existingLv;
+      } else {
+        setSrsRating(mod, w, m, 1, false);
+        srsEnrolled = true;
+      }
+    }
+
     baseData.meta.lastUpdated = getTodayIso();
     markDirty();
 
@@ -2714,11 +2786,17 @@
     }
 
     closeQuickWordModal();
-    if (currentModule === mod && currentView === 'packs') renderAll();
-    else renderSidebar(getMergedData());
+    if (currentModule === 'focus' || currentView === 'packs' || currentView === 'train') {
+      renderAll();
+    } else {
+      renderSidebar(getMergedData());
+    }
+    const srsSuffix = srsEnrolled
+      ? ' · 已加入今日 SRS (L1)'
+      : (preservedSrsLevel >= 1 ? ` · 保留原 SRS L${preservedSrsLevel}` : '');
     showToast(isUpdate
-      ? `已更新自定义词条：${w}（${customPackId}）`
-      : `已收录「${w}」到 ${customPackId} 自定义词袋`);
+      ? `已更新自定义词条：${w}（${customPackId}${srsSuffix}）`
+      : `已收录「${w}」到 ${customPackId}${srsSuffix}`);
   }
 
   (function bindQuickWordModalOnce() {
@@ -2726,12 +2804,14 @@
     const btnClose = document.getElementById('btn-close-quick-word');
     const btnCancel = document.getElementById('btn-cancel-quick-word');
     const btnSave = document.getElementById('btn-save-quick-word');
+    const btnDictFill = document.getElementById('btn-qw-dict-fill');
     const modSel = document.getElementById('qw-module');
     if (btnOpen) btnOpen.addEventListener('click', () => { closeMobileMenu(); openQuickWordModal(); });
     if (btnClose) btnClose.addEventListener('click', closeQuickWordModal);
     if (btnCancel) btnCancel.addEventListener('click', closeQuickWordModal);
     if (quickWordModal) quickWordModal.addEventListener('click', e => { if (e.target === quickWordModal) closeQuickWordModal(); });
     if (btnSave) btnSave.addEventListener('click', saveQuickWord);
+    if (btnDictFill) btnDictFill.addEventListener('click', () => { autoFillQuickWordMeaningFromDict(); });
     if (modSel) modSel.addEventListener('change', () => syncQuickWordTierOptions(modSel.value));
     ['qw-word', 'qw-meaning', 'qw-tip'].forEach(fid => {
       const el = document.getElementById(fid);
@@ -3351,6 +3431,9 @@
       e.preventDefault();
       e.stopPropagation();
     });
+    pill.addEventListener('touchstart', e => {
+      e.stopPropagation();
+    }, { passive: true });
     pill.addEventListener('click', e => {
       e.preventDefault();
       e.stopPropagation();
@@ -3364,6 +3447,15 @@
       document.body.appendChild(pill);
     }
     return pill;
+  }
+
+  function isCoarseTouchPointer() {
+    try {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
+        return true;
+      }
+    } catch (e) {}
+    return typeof navigator !== 'undefined' && (navigator.maxTouchPoints || 0) > 0 && /iPad|iPhone|iPod|Android/i.test(navigator.userAgent || '');
   }
 
   function hideDictSelectionPill() {
@@ -3412,10 +3504,20 @@
     pill.dataset.dictText = text;
     pill.style.display = 'inline-flex';
     const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 800;
     const pillW = pill.offsetWidth || 78;
     const pillH = pill.offsetHeight || 30;
-    let top = rect.top - pillH - 8;
-    if (top < 8) top = rect.bottom + 8;
+    let top;
+    if (isCoarseTouchPointer()) {
+      // Touch/iOS: place BELOW selection to avoid iOS native Copy / Look Up top callout bar
+      top = rect.bottom + 10;
+      if (top + pillH > vh - 12) {
+        top = Math.max(8, rect.top - pillH - 10);
+      }
+    } else {
+      top = rect.top - pillH - 8;
+      if (top < 8) top = rect.bottom + 8;
+    }
     const centerLeft = rect.left + rect.width / 2 - pillW / 2;
     const clampedLeft = Math.max(8, Math.min(vw - pillW - 8, centerLeft));
     pill.style.top = `${Math.round(top)}px`;
@@ -3448,6 +3550,20 @@
       }, 12);
     });
 
+    document.addEventListener('touchend', e => {
+      if (e && e.target && e.target.closest && e.target.closest('#dict-sel-pill')) return;
+      if (isDictLookupBlockedByExam()) {
+        hideDictSelectionPill();
+        return;
+      }
+      if (dictSelShowTimer) clearTimeout(dictSelShowTimer);
+      const target = e ? e.target : null;
+      dictSelShowTimer = setTimeout(() => {
+        dictSelShowTimer = null;
+        positionDictSelectionPill(target);
+      }, 60);
+    }, { passive: true });
+
     document.addEventListener('mousedown', e => {
       if (e && e.target && e.target.closest && e.target.closest('#dict-sel-pill')) return;
       hideDictSelectionPill();
@@ -3462,6 +3578,12 @@
         const sel = window.getSelection();
         if (!sel || sel.isCollapsed || !sel.toString().trim()) {
           hideDictSelectionPill();
+        } else {
+          if (dictSelShowTimer) clearTimeout(dictSelShowTimer);
+          dictSelShowTimer = setTimeout(() => {
+            dictSelShowTimer = null;
+            positionDictSelectionPill(null);
+          }, 220);
         }
       }
     });
@@ -3489,6 +3611,8 @@
       if (typeof closeAccentPopover === 'function') closeAccentPopover();
       if (typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
       if (typeof closeAudioDiagModal === 'function') closeAudioDiagModal();
+      if (typeof closeLanSyncModal === 'function') closeLanSyncModal();
+      if (typeof closeImportModeModal === 'function') closeImportModeModal();
       hideHighlightPopover();
       if (!hadModal && !popOpen && !hlOpen && !examState.active && currentView === 'train' && MODULE_ORDER.includes(currentModule)) {
         const st = trainerState && trainerState[currentModule];
@@ -4135,6 +4259,11 @@
 
   // Boot Render
   renderAll();
+
+  // Asynchronous IndexedDB v2 backup recovery, PWA manifest/SW init & LAN real-time sync probe (zero boot paint blocking)
+  if (typeof attemptIdbStateRecovery === 'function') attemptIdbStateRecovery();
+  if (typeof initLanSyncClient === 'function') initLanSyncClient();
+  if (typeof initPwaClient === 'function') initPwaClient();
 
   // Gently restore scrollY after initial boot render
   if (bootRestoreInfo.scrollY > 0 && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {

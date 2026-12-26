@@ -3247,13 +3247,184 @@
     };
   }
 
+  const PLACEHOLDER_WORD_MEANING_RE = /^(听力待攻克词|阅读待攻克词|写作待攻克搭配|口语待攻克词|精听填空词|（待查释义）|待查释义)$/;
+
+  function isPlaceholderWordMeaning(str) {
+    const s = String(str || '').trim();
+    return !s || PLACEHOLDER_WORD_MEANING_RE.test(s);
+  }
+
+  function lookupOfflineDictMeaningSync(word) {
+    const g = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+    const api = g && g.__IELTS_DICT_API__;
+    if (!api || !api.dictState) return '';
+    const ds = api.dictState;
+    const raw = String(word || '').trim();
+    if (!raw) return '';
+    const low = raw.toLowerCase();
+    const cleanDef = s => String(s || '').replace(/\\n/g, '；').replace(/\r?\n+/g, '；').replace(/\s+/g, ' ').trim().slice(0, 220);
+
+    if (low.includes(' ') && Array.isArray(ds.phrasesIdx)) {
+      const hitP = ds.phrasesIdx.find(p => p && p.phraseLow === low);
+      if (hitP && (hitP.cnDef || hitP.enDef)) return cleanDef(hitP.cnDef || hitP.enDef);
+    }
+
+    const checkWordInShard = wKey => {
+      if (!wKey || !/^[a-z]/.test(wKey)) return '';
+      const shard = ds.letters && ds.letters[wKey[0]];
+      if (!shard) return '';
+      const tup = shard[wKey];
+      if (!Array.isArray(tup)) return '';
+      return cleanDef(tup[2] || tup[1] || '');
+    };
+
+    const direct = checkWordInShard(low);
+    if (direct) return direct;
+
+    if (!low.includes(' ') && typeof api.getInflectionLemmaCandidates === 'function') {
+      const cands = api.getInflectionLemmaCandidates(low);
+      for (let i = 0; i < cands.length; i++) {
+        const hit = checkWordInShard(cands[i]);
+        if (hit) return hit;
+      }
+    }
+    return '';
+  }
+
+  function resolveWordMeaningQuick(mod, word, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    const m = PACING_MOD_ORDER.includes(mod) ? mod : 'listening';
+    const cleanW = String(word || '').trim();
+    if (!cleanW) return '';
+    const low = cleanW.toLowerCase();
+    const merged = o.merged || (typeof getMergedData === 'function' ? getMergedData() : null);
+
+    const keyCur = typeof srsKey === 'function' ? srsKey(m, cleanW) : `w:${m}:${low}`;
+    const prevCur = merged && merged.srs && merged.srs[keyCur];
+    if (typeof getWordMeaning === 'function') {
+      const hitCur = getWordMeaning(m, cleanW, prevCur);
+      if (!isPlaceholderWordMeaning(hitCur)) return String(hitCur).trim();
+    }
+
+    for (let i = 0; i < PACING_MOD_ORDER.length; i++) {
+      const om = PACING_MOD_ORDER[i];
+      if (om === m) continue;
+      const oKey = typeof srsKey === 'function' ? srsKey(om, cleanW) : `w:${om}:${low}`;
+      const oPrev = merged && merged.srs && merged.srs[oKey];
+      if (typeof getWordMeaning === 'function') {
+        const hitOther = getWordMeaning(om, cleanW, oPrev);
+        if (!isPlaceholderWordMeaning(hitOther)) return String(hitOther).trim();
+      }
+    }
+
+    if (merged && Array.isArray(merged.packs)) {
+      for (let pi = 0; pi < merged.packs.length; pi++) {
+        const pk = merged.packs[pi];
+        if (!pk || !Array.isArray(pk.items)) continue;
+        for (let ii = 0; ii < pk.items.length; ii++) {
+          const it = pk.items[ii];
+          if (it && it.w && String(it.w).trim().toLowerCase() === low && !isPlaceholderWordMeaning(it.m)) {
+            return String(it.m).trim();
+          }
+        }
+      }
+    }
+
+    const syncDictDef = lookupOfflineDictMeaningSync(cleanW);
+    if (!isPlaceholderWordMeaning(syncDictDef)) return syncDictDef;
+
+    if (o.asyncBackfill !== false) {
+      const g = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+      const api = g && g.__IELTS_DICT_API__;
+      if (api && typeof api.searchOfflineDict === 'function' && !(api.dictState && api.dictState.manifestFailed && !api.dictState.mounted)) {
+        Promise.resolve()
+          .then(() => api.searchOfflineDict(cleanW, merged || (typeof getMergedData === 'function' ? getMergedData() : null), { limit: 3 }))
+          .then(res => {
+            const first = res && Array.isArray(res.results) && res.results[0];
+            if (!first) return;
+            const rawDef = String(first.cnDef || first.enDef || '').replace(/\\n/g, '；').replace(/\r?\n+/g, '；').replace(/\s+/g, ' ').trim().slice(0, 220);
+            if (isPlaceholderWordMeaning(rawDef)) return;
+            let changed = false;
+            if (typeof localState !== 'undefined' && localState) {
+              if (localState.srs && localState.srs[keyCur] && isPlaceholderWordMeaning(localState.srs[keyCur].m)) {
+                localState.srs[keyCur].m = rawDef;
+                changed = true;
+              }
+              if (Array.isArray(localState.customWords)) {
+                localState.customWords.forEach(cw => {
+                  if (cw && cw.mod === m && String(cw.w || '').trim().toLowerCase() === low && isPlaceholderWordMeaning(cw.m)) {
+                    cw.m = rawDef;
+                    changed = true;
+                  }
+                });
+              }
+            }
+            if (changed) {
+              if (typeof packMeaningIndex !== 'undefined' && packMeaningIndex && typeof packMeaningIndex.set === 'function') {
+                packMeaningIndex.set(keyCur, rawDef);
+              }
+              if (typeof registerWordMeta === 'function') registerWordMeta(m, cleanW, rawDef);
+              if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+              if (typeof saveLocalState === 'function') saveLocalState();
+            }
+          })
+          .catch(() => {});
+      }
+    }
+
+    return '';
+  }
+
+  function ensureMissedWordInCustomPack(mod, word, meaning, srcLabel) {
+    const m = PACING_MOD_ORDER.includes(mod) ? mod : 'listening';
+    const cleanW = String(word || '').trim();
+    if (!cleanW || typeof localState === 'undefined' || !localState) return false;
+    const low = cleanW.toLowerCase();
+    const merged = typeof getMergedData === 'function' ? getMergedData() : { packs: [] };
+    const inBuiltInPack = (merged.packs || []).some(pk =>
+      pk && pk.module === m && !String(pk.id || '').endsWith('-CUSTOM') &&
+      Array.isArray(pk.items) && pk.items.some(it => it && String(it.w || '').trim().toLowerCase() === low)
+    );
+    if (inBuiltInPack) return false;
+
+    const cleanM = (!isPlaceholderWordMeaning(meaning) ? String(meaning).trim().slice(0, 220) : '') || '（待查释义）';
+    const today = typeof getTodayIso === 'function' ? getTodayIso() : new Date().toISOString().slice(0, 10);
+    if (!Array.isArray(localState.customWords)) localState.customWords = [];
+    const existingIdx = localState.customWords.findIndex(cw => cw && cw.mod === m && String(cw.w || '').trim().toLowerCase() === low);
+    if (existingIdx >= 0) {
+      if (isPlaceholderWordMeaning(localState.customWords[existingIdx].m) && !isPlaceholderWordMeaning(meaning)) {
+        localState.customWords[existingIdx].m = cleanM;
+      }
+    } else {
+      localState.customWords.push({
+        mod: m,
+        tier: 'T1',
+        w: cleanW,
+        m: cleanM,
+        k: cleanW.includes(' ') ? 'phrase' : 'word',
+        tip: '',
+        src: srcLabel || '考场错词收录',
+        createdAt: today
+      });
+    }
+    if (Array.isArray(localState.deletedCustomWords)) {
+      localState.deletedCustomWords = localState.deletedCustomWords.filter(d => {
+        if (!d) return false;
+        if (typeof d === 'string') return d.toLowerCase() !== `${m}::${low}` && d.toLowerCase() !== `${m}|${low}`;
+        return !(d.mod === m && String(d.w || '').trim().toLowerCase() === low);
+      });
+    }
+    if (!isPlaceholderWordMeaning(meaning) && typeof registerWordMeta === 'function') {
+      registerWordMeta(m, cleanW, cleanM);
+    }
+    if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+    return true;
+  }
+
   function addMissedWordsToSrs(mod, words) {
     const m = PACING_MOD_ORDER.includes(mod) ? mod : 'listening';
     if (!Array.isArray(words) || !words.length) return 0;
-    const merged = typeof getMergedData === 'function' ? getMergedData() : { srs: {} };
-    if (localState.srs === null || typeof localState.srs !== 'object') localState.srs = {};
-    const today = getTodayIso();
-    const nowIso = getNowIso();
+    const merged = typeof getMergedData === 'function' ? getMergedData() : { srs: {}, packs: [] };
     const seen = new Set();
     let added = 0;
 
@@ -3263,33 +3434,38 @@
       const low = w.toLowerCase();
       if (seen.has(low)) return;
       seen.add(low);
-      const key = srsKey(m, w);
-      const prev = (merged.srs && merged.srs[key]) || {};
-      const rec = {
-        ...prev,
-        level: 1,
-        due: today,
-        streak: 0,
-        wrong: (Number(prev.wrong) || 0) + 1,
-        mod: m,
-        w: prev.w || w,
-        updated: today,
-        updatedAt: nowIso
-      };
-      if (typeof getWordMeaning === 'function' && !rec.m) {
-        const hitM = getWordMeaning(m, rec.w, prev);
-        if (hitM && (typeof packMeaningIndex === 'undefined' || !packMeaningIndex.has(key))) {
-          rec.m = hitM;
+
+      const resolvedMeaning = resolveWordMeaningQuick(m, w, { asyncBackfill: true, merged });
+      ensureMissedWordInCustomPack(m, w, resolvedMeaning, '考场错词收录');
+
+      if (typeof setSrsRating === 'function') {
+        setSrsRating(m, w, resolvedMeaning, 1, false);
+      } else {
+        if (localState.srs === null || typeof localState.srs !== 'object') localState.srs = {};
+        const today = getTodayIso();
+        const key = srsKey(m, w);
+        const prev = (merged.srs && merged.srs[key]) || {};
+        const rec = {
+          ...prev,
+          level: 1,
+          due: today,
+          streak: 0,
+          wrong: (Number(prev.wrong) || 0) + 1,
+          mod: m,
+          w: prev.w || w,
+          updated: today,
+          updatedAt: getNowIso()
+        };
+        if (resolvedMeaning && (typeof packMeaningIndex === 'undefined' || !packMeaningIndex.has(key))) {
+          rec.m = resolvedMeaning;
         }
+        localState.srs[key] = rec;
+        if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+        if (typeof markDirty === 'function') markDirty();
       }
-      localState.srs[key] = rec;
       added++;
     });
 
-    if (added > 0) {
-      if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
-      if (typeof markDirty === 'function') markDirty();
-    }
     return added;
   }
 
@@ -3398,8 +3574,9 @@
     return out.slice(0, 16);
   }
 
-  // Expose Public Window Bridge for 10-cdielts-exam.js & V20 UI/tests
+  // Expose Public Window Bridge for 10-cdielts-exam.js & V20/V22 UI/tests
   if (typeof window !== 'undefined') {
+    window.resolveWordMeaningQuick = resolveWordMeaningQuick;
     window.__IELTS_STAGE_API__ = {
       getModuleStage: (mod, dataOpt) => computeModuleCapabilityStage(dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null), mod),
       getAllStages: (dataOpt) => computeAllCapabilityStages(dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null)),
@@ -3408,6 +3585,7 @@
       getMockSuggestion: (snapshotOpt, dataOpt) => computeMockScheduleSuggestion(snapshotOpt, dataOpt),
       applyMockScoreToStudyPlan: (attemptRecord, opts) => applyMockScoreToStudyPlan(attemptRecord, opts),
       addMissedWordsToSrs: (mod, words) => addMissedWordsToSrs(mod, words),
+      resolveWordMeaningQuick: (mod, word, opts) => resolveWordMeaningQuick(mod, word, opts),
       getWritingTopicHints: (topicTags) => getWritingTopicHints(topicTags),
       computeScheduleHealth: (planDraft, dataOpt) => computeScheduleHealth(planDraft, dataOpt),
       computePersonalVelocityFactors: (dataOpt) => computePersonalVelocityFactors(dataOpt),

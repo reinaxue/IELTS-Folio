@@ -151,8 +151,8 @@
 /* Top-Left Floating Reopen Button (Hidden Sidebar State) */
 .sidebar-reopen-btn {
   position: fixed;
-  top: 12px;
-  left: 12px;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
   z-index: 260;
   display: none;
   align-items: center;
@@ -643,6 +643,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   padding: 20px 24px;
   overflow-y: auto;
   max-height: calc(100vh - 196px);
+  max-height: calc(100dvh - 196px);
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -953,7 +954,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
   z-index: 210;
   background: var(--paper);
   border-top: 1px solid var(--line-strong);
-  padding: 9px 20px;
+  padding: 9px max(20px, env(safe-area-inset-right)) calc(9px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2801,10 +2802,20 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 @media (max-width: 960px) {
   .module-header {
     align-items: flex-start;
+    min-width: 0;
+    max-width: 100%;
   }
   .header-action-bar,
   .module-header-right {
     flex-wrap: wrap;
+    flex-shrink: 1;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+  .header-pill-btn {
+    flex-shrink: 1;
+    max-width: 100%;
   }
 }
 @media (max-width: 640px) {
@@ -3914,6 +3925,7 @@ body.is-trainer-focus .pinned-tips-strip summary {
   }
   .trainer-deck.is-split .trainer-pane-right {
     max-height: calc(100vh - 288px);
+    max-height: calc(100dvh - 288px);
     overflow-y: auto;
     scrollbar-width: thin;
   }
@@ -3922,6 +3934,7 @@ body.is-trainer-focus .pinned-tips-strip summary {
   }
   .trainer-deck.is-split.is-split-write .trainer-pane-right > .diff-box {
     max-height: calc(100vh - 288px);
+    max-height: calc(100dvh - 288px);
     overflow: hidden;
   }
   .trainer-deck.is-split.is-split-write .wu-panel.is-tabbed {

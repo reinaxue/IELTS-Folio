@@ -49,6 +49,7 @@ VALID_MOCK_MODES = {"exam", "practice"}
 VALID_MOCK_STAGES = {"foundation", "consolidation", "sprint"}
 VALID_AHEAD_STRATEGIES = {"rebalance", "keep_pace"}
 VALID_SUBQUESTION_KINDS = {"question", "drill"}
+VALID_TIMER_MODES = {"off", "standard", "sprint"}
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 NOTE_ID_RE = re.compile(r"^([WSLR])-\d{3,}$")
@@ -919,6 +920,7 @@ def validate_meta_and_modules(
 
     _check_optional_str(meta, "notebookId", ctx, errors)
     _check_optional_str(meta, "stateUpdatedAt", ctx, errors)
+    _check_optional_str(meta, "lastMeaningfulEditAt", ctx, errors)
 
     if "studyPlan" in meta and meta["studyPlan"] is not None:
         sp = meta["studyPlan"]
@@ -1003,11 +1005,14 @@ def validate_meta_and_modules(
                 ("studyDaysPerWeek", 1, 7),
                 ("sprintBufferDays", 0, 30),
                 ("dailyMinutesBudget", 15, 480),
+                ("weekdayMinutes", 15, 480),
+                ("weekendMinutes", 15, 600),
             ):
                 if num_k in sp and sp[num_k] is not None:
                     val = sp[num_k]
                     if not isinstance(val, (int, float)) or isinstance(val, bool) or not (lo <= val <= hi):
                         errors.append(f"{sctx}.{num_k}: must be a number in [{lo}, {hi}], got {val!r}")
+            _check_optional_str(sp, "dismissedAdviceSig", sctx, errors)
             for map_k in ("targets", "currentScores"):
                 if map_k in sp and sp[map_k] is not None:
                     if not isinstance(sp[map_k], dict):
@@ -1115,6 +1120,39 @@ def validate_meta_and_modules(
         if opt_dict_key in meta and meta[opt_dict_key] is not None:
             if not isinstance(meta[opt_dict_key], dict):
                 errors.append(f"{ctx}.{opt_dict_key}: must be an object")
+
+    if isinstance(meta.get("uiMemory"), dict):
+        ui_mem = meta["uiMemory"]
+        uctx = f"{ctx}.uiMemory"
+        _check_optional_str(ui_mem, "dismissedAdviceSig", uctx, errors)
+        if "srsTodayTrack" in ui_mem and ui_mem["srsTodayTrack"] is not None:
+            tr = ui_mem["srsTodayTrack"]
+            if not isinstance(tr, dict):
+                errors.append(f"{uctx}.srsTodayTrack: must be an object")
+            else:
+                if "date" in tr and tr["date"] not in ("", None):
+                    dv = tr["date"]
+                    if not isinstance(dv, str) or not DATE_RE.match(dv):
+                        errors.append(f"{uctx}.srsTodayTrack.date: must match YYYY-MM-DD, got {dv!r}")
+                for arr_k in ("creditedNew", "creditedReview", "untracked"):
+                    if arr_k in tr and tr[arr_k] is not None:
+                        _check_str_list(tr[arr_k], f"{uctx}.srsTodayTrack.{arr_k}", errors)
+        if "trainerTimerMode" in ui_mem and ui_mem["trainerTimerMode"] is not None:
+            ttm = ui_mem["trainerTimerMode"]
+            if not isinstance(ttm, dict):
+                errors.append(f"{uctx}.trainerTimerMode: must be an object")
+            else:
+                for mk, mv in ttm.items():
+                    if mk not in MODULES:
+                        errors.append(f"{uctx}.trainerTimerMode.{mk}: unknown module")
+                    elif mv is not None and (not isinstance(mv, str) or mv not in VALID_TIMER_MODES):
+                        errors.append(
+                            f"{uctx}.trainerTimerMode.{mk}: must be one of {sorted(VALID_TIMER_MODES)}, got {mv!r}"
+                        )
+        if "dictHistory" in ui_mem and ui_mem["dictHistory"] is not None:
+            dh = ui_mem["dictHistory"]
+            if _check_str_list(dh, f"{uctx}.dictHistory", errors, non_empty_items=True) and len(dh) > 30:
+                errors.append(f"{uctx}.dictHistory: must have at most 30 items, got {len(dh)}")
 
     if "examHistory" in meta and meta["examHistory"] is not None:
         eh = meta["examHistory"]

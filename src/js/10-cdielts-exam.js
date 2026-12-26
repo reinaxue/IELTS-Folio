@@ -1,6 +1,6 @@
   // =========================================================================
-  // IELTS Folio V16 · 1:1 Official CD-IELTS (Inspera) Exam Hall Engine
-  // Lazy-loads local papers/index.js & papers/<bookId>.js (file:// & http://)
+  // IELTS Folio V22 · 1:1 Official CD-IELTS (Inspera) Exam Hall Engine
+  // Lazy-loads local papers/index.js & papers/<bookId>.js (file:// & local server)
   // =========================================================================
 
   const CD_LISTEN_BAND = [
@@ -163,7 +163,9 @@
     }
     try {
       const arr = cdGetHistory();
-      arr.unshift(rec);
+      const idx = rec && rec.id ? arr.findIndex(x => x && x.id === rec.id) : -1;
+      if (idx >= 0) arr[idx] = rec;
+      else arr.unshift(rec);
       localStorage.setItem('ielts_folio_cd_mock_fallback_v16', JSON.stringify(arr.slice(0, 80)));
     } catch (e) {}
     return { saved: true, fallback: true };
@@ -303,12 +305,16 @@
     const qNums = Object.keys(answersMap).map(Number).filter(n => !isNaN(n)).sort((a, b) => a - b);
     const groups = collectAllGroups(mod, sectionData);
     const partByQ = {};
+    const typeByQ = {};
     const multiGroups = [];
 
     groups.forEach(({ partNum, group }) => {
       const r = group.range || [];
       if (r.length === 2) {
-        for (let q = r[0]; q <= r[1]; q++) partByQ[q] = partNum;
+        for (let q = r[0]; q <= r[1]; q++) {
+          partByQ[q] = partNum;
+          typeByQ[q] = group.type || 'gap';
+        }
       }
       if (group.type === 'multi' && r.length === 2) {
         multiGroups.push({ start: r[0], end: r[1], partNum });
@@ -336,6 +342,7 @@
         multiResultByQ[q] = {
           q,
           partNum: mg.partNum,
+          type: 'multi',
           user: u,
           expected: Array.from(targetSet).sort().join(' / '),
           correct: isHit
@@ -374,6 +381,7 @@
       rows.push({
         q,
         partNum: partByQ[q] || 1,
+        type: typeByQ[q] || 'gap',
         user: userRaw,
         expected: displayKey,
         correct: isHit
@@ -435,14 +443,17 @@
     return { src: '', label: '未挂载音频', mounted: false };
   }
 
-  // ---- Dynamic Zero-CORS Script Loader (file:// & http://127.0.0.1) ----
+  // ---- Dynamic Zero-CORS Script Loader (file:// & local server) ----
   function loadExternalScript(src) {
     return new Promise((resolve, reject) => {
       const sc = document.createElement('script');
       sc.src = src;
       sc.async = true;
-      sc.onload = () => resolve(true);
-      sc.onerror = () => reject(new Error('Failed to load ' + src));
+      const cleanup = () => {
+        try { if (sc.parentNode) sc.parentNode.removeChild(sc); } catch (e) {}
+      };
+      sc.onload = () => { cleanup(); resolve(true); };
+      sc.onerror = () => { cleanup(); reject(new Error('Failed to load ' + src)); };
       document.head.appendChild(sc);
     });
   }
@@ -681,52 +692,52 @@
       </section>`;
   }
 
-  // ---- 16kHz Mono WAV Exporter for Speaking Recordings ----
-  function encodeFloatToWav(samples, sampleRate) {
-    const buf = new ArrayBuffer(44 + samples.length * 2);
-    const v = new DataView(buf);
-    const ws = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
-    ws(0, 'RIFF'); v.setUint32(4, 36 + samples.length * 2, true); ws(8, 'WAVE');
-    ws(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-    v.setUint32(24, sampleRate, true); v.setUint32(28, sampleRate * 2, true);
-    v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-    ws(36, 'data'); v.setUint32(40, samples.length * 2, true);
-    let offset = 44;
-    for (let i = 0; i < samples.length; i++, offset += 2) {
-      const s = Math.max(-1, Math.min(1, samples[i]));
-      v.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7FFF, true);
-    }
-    return new Blob([v], { type: 'audio/wav' });
-  }
-
+  // ---- 16kHz Mono WAV Exporter (delegates to shared encoder in 05-exam-shell.js) ----
   async function downloadBlobAsWav(blob, filename) {
+    if (!blob) return;
+    const triggerDl = (outBlob, outName) => {
+      const url = URL.createObjectURL(outBlob);
+      const a = document.createElement('a');
+      a.href = url; a.download = outName;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) {} }, 1500);
+    };
     try {
-      const arrBuf = await blob.arrayBuffer();
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) throw new Error('No AudioContext');
-      const ctx = new AC();
-      const decoded = await ctx.decodeAudioData(arrBuf);
-      const targetRate = 16000;
-      const offline = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * targetRate)), targetRate);
-      const src = offline.createBufferSource();
-      src.buffer = decoded;
-      src.connect(offline.destination);
-      src.start(0);
-      const rendered = await offline.startRendering();
-      ctx.close().catch(() => {});
-      const wavBlob = encodeFloatToWav(rendered.getChannelData(0), targetRate);
-      const url = URL.createObjectURL(wavBlob);
-      const a = document.createElement('a');
-      a.href = url; a.download = filename;
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
-      cdToast(`已导出 16kHz WAV：${filename}`);
+      if (typeof window !== 'undefined' && typeof window.convertAudioBlobToWav16k === 'function') {
+        const res = await window.convertAudioBlobToWav16k(blob);
+        const outName = res.converted ? filename : filename.replace(/\.wav$/i, '.' + (res.ext || 'webm'));
+        triggerDl(res.blob, outName);
+        cdToast(res.converted ? `已导出 16kHz WAV：${outName}` : `已导出原始录音文件：${outName}`);
+        return;
+      }
+      if (typeof window !== 'undefined' && typeof window.encodeAudioBufferToWavBlob === 'function') {
+        const arrBuf = await blob.arrayBuffer();
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) throw new Error('No AudioContext');
+        const ctx = new AC();
+        const decoded = await ctx.decodeAudioData(arrBuf);
+        const targetRate = 16000;
+        const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+        let rendered = decoded;
+        if (OAC) {
+          const offline = new OAC(1, Math.max(1, Math.ceil(decoded.duration * targetRate)), targetRate);
+          const src = offline.createBufferSource();
+          src.buffer = decoded;
+          src.connect(offline.destination);
+          src.start(0);
+          rendered = await offline.startRendering();
+        }
+        ctx.close().catch(() => {});
+        const wavBlob = window.encodeAudioBufferToWavBlob(rendered, targetRate);
+        triggerDl(wavBlob, filename);
+        cdToast(`已导出 16kHz WAV：${filename}`);
+        return;
+      }
+      throw new Error('WAV encoder unavailable');
     } catch (e) {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = filename.replace(/\.wav$/i, '.webm');
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1500);
+      const ext = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(blob && blob.type) : 'webm';
+      const fallbackName = filename.replace(/\.wav$/i, '.' + ext);
+      triggerDl(blob, fallbackName);
       cdToast('已导出原始录音文件');
     }
   }
@@ -937,8 +948,99 @@
   }
 
   function triggerCdSnapSave() {
+    if (typeof scheduleViewSnapshot === 'function') scheduleViewSnapshot(400);
+    else if (typeof window !== 'undefined' && typeof window.scheduleViewSnapshot === 'function') window.scheduleViewSnapshot(400);
+    else if (typeof saveViewSnapshot === 'function') saveViewSnapshot();
+    else if (typeof window !== 'undefined' && typeof window.saveViewSnapshot === 'function') window.saveViewSnapshot();
+  }
+
+  function triggerCdSnapSaveImmediate() {
     if (typeof saveViewSnapshot === 'function') saveViewSnapshot();
     else if (typeof window !== 'undefined' && typeof window.saveViewSnapshot === 'function') window.saveViewSnapshot();
+    else triggerCdSnapSave();
+  }
+
+  function cdSpeakingAudioKey(testId, slotKey) {
+    return `cd_sp::${String(testId || 'unknown')}::${String(slotKey || 'P1-Q1')}`;
+  }
+
+  function cdPickRecorderMime() {
+    if (typeof window !== 'undefined' && typeof window.pickSupportedAudioMimeType === 'function') {
+      return window.pickSupportedAudioMimeType();
+    }
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    const list = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
+    for (let i = 0; i < list.length; i++) {
+      try { if (MediaRecorder.isTypeSupported(list[i])) return list[i]; } catch (e) {}
+    }
+    return '';
+  }
+
+  function buildBoundedPaneHtmlCache(rawCache) {
+    const out = {};
+    if (!rawCache || typeof rawCache !== 'object') return out;
+    let totalLen = 0;
+    const keys = Object.keys(rawCache);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = String(rawCache[k] || '');
+      if (!v || v.indexOf('cd-hl') === -1) continue;
+      if (/<script\b/i.test(v)) continue;
+      if (v.length > 24000) continue;
+      if (totalLen + v.length > 60000) break;
+      out[k] = v;
+      totalLen += v.length;
+    }
+    return out;
+  }
+
+  function getMaxHlIdFromCache(cache) {
+    let maxId = 0;
+    if (!cache || typeof cache !== 'object') return 1;
+    Object.values(cache).forEach(html => {
+      const matches = String(html || '').match(/data-hl-id="h(\d+)"/g);
+      if (matches) {
+        matches.forEach(m => {
+          const n = Number(m.replace(/\D+/g, '')) || 0;
+          if (n > maxId) maxId = n;
+        });
+      }
+    });
+    return maxId + 1;
+  }
+
+  function hydrateSpeakingBlobsFromDb(s, extraSlots) {
+    if (!s || s.module !== 'speaking' || !s.testObj) return;
+    const loader = (typeof loadTopicAudio === 'function')
+      ? loadTopicAudio
+      : (typeof speakingAudioDb !== 'undefined' && speakingAudioDb && typeof speakingAudioDb.loadLatest === 'function'
+          ? (k => speakingAudioDb.loadLatest(k))
+          : null);
+    if (!loader) return;
+    const sp = s.sectionData || {};
+    const slots = new Set(Array.isArray(extraSlots) ? extraSlots : []);
+    const p1Len = ((sp.part1 && sp.part1.questions) || []).length || 3;
+    const p3Len = ((sp.part3 && sp.part3.questions) || []).length || 2;
+    for (let i = 1; i <= p1Len; i++) slots.add(`P1-Q${i}`);
+    slots.add('P2');
+    for (let i = 1; i <= p3Len; i++) slots.add(`P3-Q${i}`);
+    const targetSession = s;
+    Promise.all(Array.from(slots).map(slotKey =>
+      Promise.resolve(loader(cdSpeakingAudioKey(s.testObj.id, slotKey)))
+        .then(rec => ({ slotKey, rec }))
+        .catch(() => ({ slotKey, rec: null }))
+    )).then(results => {
+      if (cdState.session !== targetSession) return;
+      let restoredAny = false;
+      results.forEach(({ slotKey, rec }) => {
+        if (rec && rec.blob && !targetSession.speakingBlobs[slotKey]) {
+          targetSession.speakingBlobs[slotKey] = rec.blob;
+          targetSession.speakingUrls[slotKey] = URL.createObjectURL(rec.blob);
+          restoredAny = true;
+        }
+      });
+      if (restoredAny) renderExamOverlay();
+    }).catch(() => {});
   }
 
   // ---- Start Exam Session (Lazy Load Book Pack) ----
@@ -972,6 +1074,34 @@
     const prevFont = (ro && ro.fontSize) || (cdState.session && cdState.session.fontSize) || 'std';
     const prevScratch = (ro && typeof ro.scratchpad === 'string') ? ro.scratchpad : ((cdState.session && cdState.session.scratchpad) || '');
 
+    const restoredPaneCache = (ro && ro.paneHtmlCache && typeof ro.paneHtmlCache === 'object')
+      ? buildBoundedPaneHtmlCache(ro.paneHtmlCache)
+      : {};
+    const restoredSubmitted = Boolean(ro && ro.submitted);
+    let restoredReport = null;
+    if (restoredSubmitted) {
+      const rr = (ro && ro.report && typeof ro.report === 'object') ? ro.report : {};
+      if (mod === 'listening' || mod === 'reading') {
+        const reGraded = gradeObjectiveModule(mod, sectionData, (ro && ro.answers) || {});
+        restoredReport = { ...reGraded, durationSec: Number(rr.durationSec) || 0 };
+      } else if (mod === 'writing') {
+        const wd = (ro && ro.writingDrafts) || { task1: '', task2: '' };
+        restoredReport = {
+          durationSec: Number(rr.durationSec) || 0,
+          wc1: cdWords(wd.task1),
+          wc2: cdWords(wd.task2),
+          subScores: (rr.subScores && typeof rr.subScores === 'object') ? { ...rr.subScores } : { tr: 6.5, cc: 6.5, lr: 6.5, gra: 6.5 },
+          band: typeof rr.band === 'number' ? rr.band : 6.5
+        };
+      } else {
+        restoredReport = {
+          durationSec: Number(rr.durationSec) || 0,
+          subScores: (rr.subScores && typeof rr.subScores === 'object') ? { ...rr.subScores } : { fc: 6.5, lr: 6.5, gra: 6.5, pr: 6.5 },
+          band: typeof rr.band === 'number' ? rr.band : 6.5
+        };
+      }
+    }
+
     cdState.session = {
       testObj,
       module: mod,
@@ -995,6 +1125,7 @@
       speakingBlobs: {},
       speakingUrls: {},
       speakingPrepNote: (ro && typeof ro.speakingPrepNote === 'string') ? ro.speakingPrepNote : '',
+      speakingTimerOnly: false,
       reviewed: new Set(ro && Array.isArray(ro.reviewed) ? ro.reviewed : []),
       checkedGroups: (ro && ro.checkedGroups && typeof ro.checkedGroups === 'object') ? { ...ro.checkedGroups } : {},
       showTranscript: Boolean(ro && ro.showTranscript),
@@ -1002,30 +1133,38 @@
       scratchOpen: Boolean(ro && ro.scratchOpen),
       scratchpad: prevScratch,
       helpOpen: false,
+      aiModalOpen: false,
       timerHidden: Boolean(ro && ro.timerHidden),
       totalSec,
       remainSec: (ro && typeof ro.remainSec === 'number') ? Math.max(0, Math.min(totalSec, Math.floor(ro.remainSec))) : totalSec,
-      pausedByReload: Boolean(ro),
+      pausedByReload: Boolean(ro && !restoredSubmitted),
       listenPhase: 'ready', // 'ready' | 'playing' | 'review2m' | 'done'
       listenVolume: 0.9,
       listenSpeed: 1.0,
       listenProgressPct: 0,
       audioErrorMsg: '',
       startedAt: Date.now(),
-      submitted: false,
-      report: null,
-      syncedToPlan: false,
-      srsAdded: false,
-      paneHtmlCache: {}, // preserves user highlights across part switches
-      hlCounter: 1,
+      attemptId: (ro && typeof ro.attemptId === 'string') ? ro.attemptId : '',
+      autoSaved: Boolean(ro && ro.autoSaved),
+      submitted: restoredSubmitted,
+      report: restoredReport,
+      aiFeedback: (ro && ro.aiFeedback && typeof ro.aiFeedback === 'object') ? ro.aiFeedback : null,
+      noteSavedId: (ro && typeof ro.noteSavedId === 'string') ? ro.noteSavedId : '',
+      syncedToPlan: Boolean(ro && ro.syncedToPlan),
+      srsAdded: Boolean(ro && ro.srsAdded),
+      paneHtmlCache: restoredPaneCache, // preserves user highlights across part switches & F5
+      hlCounter: getMaxHlIdFromCache(restoredPaneCache),
       timerHandle: null
     };
 
     ensureOverlayDom();
-    if (!cdState.session.pausedByReload) startSessionCountdown();
+    if (!cdState.session.pausedByReload && !cdState.session.submitted) startSessionCountdown();
     renderExamOverlay();
     bindGlobalExamKeys(true);
-    triggerCdSnapSave();
+    if (mod === 'speaking') {
+      hydrateSpeakingBlobsFromDb(cdState.session, ro && ro.speakingRecordedSlots);
+    }
+    triggerCdSnapSaveImmediate();
   }
 
   function resumeCdSessionFromReload() {
@@ -1111,10 +1250,11 @@
     return ov;
   }
 
-  // ---- Highlight & Note Context Menu Engine ----
+  // ---- Highlight & Note Context Menu Engine (Desktop + iPhone/iPad Touch) ----
   let cdPendingRange = null;
   let cdPendingMarkEl = null;
   let cdPendingZoneEl = null;
+  let cdSelChangeTimer = null;
 
   function hideHlMenu() {
     const menu = document.getElementById('cd-hl-menu');
@@ -1128,17 +1268,73 @@
       if (z.querySelector('mark.cd-hl')) s.paneHtmlCache[z.dataset.hlKey] = z.innerHTML;
       else delete s.paneHtmlCache[z.dataset.hlKey];
     });
+    triggerCdSnapSave();
   }
 
-  function showHlMenuAt(x, y, hasSel, hasMark) {
+  function isCoarseTouchDevice() {
+    return typeof window !== 'undefined' && Boolean(
+      (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+      ('ontouchstart' in window && navigator.maxTouchPoints > 0)
+    );
+  }
+
+  function showHlMenuAt(x, y, hasSel, hasMark, rectOpt) {
     const menu = document.getElementById('cd-hl-menu');
     if (!menu) return;
     menu.querySelector('[data-hl-act="hl"]').style.display = hasSel ? 'inline-block' : 'none';
     menu.querySelector('[data-hl-act="note"]').style.display = hasSel ? 'inline-block' : 'none';
     menu.querySelector('[data-hl-act="clear"]').style.display = hasMark ? 'inline-block' : 'none';
     menu.style.display = 'flex';
-    menu.style.left = Math.min(window.innerWidth - 290, Math.max(8, x)) + 'px';
-    menu.style.top = Math.max(8, y - 44) + 'px';
+    const menuW = Math.min(310, menu.offsetWidth || 280);
+    const menuH = menu.offsetHeight || 38;
+    const left = Math.min(Math.max(8, window.innerWidth - menuW - 8), Math.max(8, x));
+    let top;
+    if (isCoarseTouchDevice() && rectOpt) {
+      // Position below selection on iOS/iPadOS so it avoids native Copy/Look Up top bar
+      const belowTop = rectOpt.bottom + 12;
+      top = (belowTop + menuH < window.innerHeight - 12)
+        ? belowTop
+        : Math.max(12, rectOpt.top - menuH - 12);
+    } else {
+      top = Math.max(8, y - 44);
+    }
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+  }
+
+  function tryShowHlMenuFromSelection() {
+    const s = cdState.session;
+    const ov = document.getElementById('cd-exam-overlay');
+    if (!s || s.submitted || !ov) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    const txt = sel.toString().trim();
+    if (!txt) return;
+    const r = sel.getRangeAt(0);
+    const anc = r.commonAncestorContainer;
+    const ancEl = anc && anc.nodeType === 1 ? anc : (anc && anc.parentElement);
+    if (!ancEl || ancEl.closest('input,select,textarea,button')) return;
+    const zone = ancEl.closest('#cd-exam-overlay .cd-hl-zone');
+    if (!zone) return;
+    cdPendingRange = r.cloneRange();
+    cdPendingZoneEl = zone;
+    cdPendingMarkEl = ancEl.closest('mark.cd-hl');
+    const rect = r.getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) return;
+    showHlMenuAt(rect.left, rect.top, true, Boolean(cdPendingMarkEl), rect);
+  }
+
+  function onCdSelectionChange() {
+    if (!cdState.session || cdState.session.submitted) return;
+    if (cdSelChangeTimer) clearTimeout(cdSelChangeTimer);
+    cdSelChangeTimer = setTimeout(() => {
+      cdSelChangeTimer = null;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        return;
+      }
+      tryShowHlMenuFromSelection();
+    }, 220);
   }
 
   function unwrapMarkEl(markEl) {
@@ -1213,12 +1409,16 @@
             cdPendingZoneEl = zone;
             cdPendingMarkEl = e.target.closest('mark.cd-hl');
             const rect = r.getBoundingClientRect();
-            showHlMenuAt(rect.left, rect.top, true, Boolean(cdPendingMarkEl));
+            showHlMenuAt(rect.left, rect.top, true, Boolean(cdPendingMarkEl), rect);
             return;
           }
         }
         hideHlMenu();
       });
+      zone.addEventListener('touchend', e => {
+        if (e.target.closest('input,select,textarea,button')) return;
+        setTimeout(() => tryShowHlMenuFromSelection(), 60);
+      }, { passive: true });
       zone.addEventListener('contextmenu', e => {
         if (e.target.closest('input,select,textarea')) return;
         e.preventDefault();
@@ -1228,7 +1428,8 @@
         cdPendingZoneEl = zone;
         cdPendingMarkEl = e.target.closest('mark.cd-hl');
         if (hasSel || cdPendingMarkEl || zone.querySelector('mark.cd-hl')) {
-          showHlMenuAt(e.clientX, e.clientY, hasSel, Boolean(cdPendingMarkEl));
+          const rect = hasSel ? sel.getRangeAt(0).getBoundingClientRect() : null;
+          showHlMenuAt(e.clientX, e.clientY, hasSel, Boolean(cdPendingMarkEl), rect);
         }
       });
       zone.addEventListener('click', e => {
@@ -1268,6 +1469,16 @@
       }
       return;
     }
+    if (e.key === 'Escape' && s.aiModalOpen) {
+      s.aiModalOpen = false;
+      renderExamOverlay();
+      return;
+    }
+    if (e.key === 'Escape' && s.helpOpen) {
+      s.helpOpen = false;
+      renderExamOverlay();
+      return;
+    }
     if (s.submitted) return;
     if (e.altKey && e.key.toLowerCase() === 'n') {
       e.preventDefault();
@@ -1278,15 +1489,17 @@
     } else if (e.altKey && e.key.toLowerCase() === 'r') {
       e.preventDefault();
       toggleReviewQ(s.activeQ);
-    } else if (e.key === 'Escape' && s.helpOpen) {
-      s.helpOpen = false;
-      renderExamOverlay();
     }
   }
 
   function bindGlobalExamKeys(attach) {
     window.removeEventListener('keydown', onCdKeydown, true);
-    if (attach) window.addEventListener('keydown', onCdKeydown, true);
+    document.removeEventListener('selectionchange', onCdSelectionChange);
+    if (cdSelChangeTimer) { clearTimeout(cdSelChangeTimer); cdSelChangeTimer = null; }
+    if (attach) {
+      window.addEventListener('keydown', onCdKeydown, true);
+      document.addEventListener('selectionchange', onCdSelectionChange);
+    }
   }
 
   function getQuestionNumbersForSession(s) {
@@ -1456,6 +1669,7 @@
   function stopSpeakingRecorder(silent) {
     if (cdState.spRecTimer) { clearInterval(cdState.spRecTimer); cdState.spRecTimer = null; }
     if (cdState.spRecognition) { try { cdState.spRecognition.stop(); } catch (e) {} cdState.spRecognition = null; }
+    if (cdState.session) cdState.session.speakingTimerOnly = false;
     if (cdState.spMediaRecorder && cdState.spMediaRecorder.state !== 'inactive') {
       try { cdState.spMediaRecorder.stop(); } catch (e) {}
     }
@@ -1465,28 +1679,56 @@
     }
   }
 
+  function startSpeakingTimerOnly() {
+    const s = cdState.session;
+    if (!s) return;
+    stopSpeakingRecorder(true);
+    s.speakingTimerOnly = true;
+    cdState.spRecSec = 0;
+    cdState.spRecTimer = setInterval(() => {
+      cdState.spRecSec++;
+      const el = document.getElementById('cd-sp-rec-clock');
+      if (el) el.textContent = fmtClock(cdState.spRecSec);
+    }, 1000);
+    renderExamOverlay();
+  }
+
   async function startSpeakingRecorder(slotKey) {
     const s = cdState.session;
     if (!s) return;
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      cdToast('当前浏览器环境不支持麦克风录音，可直接输入/粘贴口语转写文本');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+      s.audioErrorMsg = '当前环境浏览器限制麦克风，已切换为「计时 + 文字转写」模式；如需录音请使用本机访问或开启证书安全连接';
+      cdToast(s.audioErrorMsg);
+      startSpeakingTimerOnly();
       return;
     }
     try {
       stopSpeakingRecorder(true);
+      s.audioErrorMsg = '';
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       cdState.spStream = stream;
       cdState.spChunks = [];
-      const mr = new MediaRecorder(stream);
+      const preferredMime = cdPickRecorderMime();
+      let mr = null;
+      if (preferredMime) {
+        try { mr = new MediaRecorder(stream, { mimeType: preferredMime }); } catch (e) { mr = null; }
+      }
+      if (!mr) mr = new MediaRecorder(stream);
       cdState.spMediaRecorder = mr;
       mr.ondataavailable = ev => { if (ev.data && ev.data.size) cdState.spChunks.push(ev.data); };
       mr.onstop = () => {
-        const blob = new Blob(cdState.spChunks, { type: mr.mimeType || 'audio/webm' });
+        const blob = new Blob(cdState.spChunks, { type: mr.mimeType || preferredMime || 'audio/webm' });
         if (s.speakingUrls[slotKey]) { try { URL.revokeObjectURL(s.speakingUrls[slotKey]); } catch (e) {} }
         s.speakingBlobs[slotKey] = blob;
         s.speakingUrls[slotKey] = URL.createObjectURL(blob);
+        if (typeof saveTopicAudio === 'function') {
+          saveTopicAudio(cdSpeakingAudioKey(s.testObj.id, slotKey), blob, cdState.spRecSec);
+        } else if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb && typeof speakingAudioDb.saveLatest === 'function') {
+          speakingAudioDb.saveLatest(cdSpeakingAudioKey(s.testObj.id, slotKey), blob, cdState.spRecSec);
+        }
         stream.getTracks().forEach(t => t.stop());
         cdState.spStream = null;
+        triggerCdSnapSave();
         renderExamOverlay();
       };
       mr.start();
@@ -1513,6 +1755,7 @@
               s.speakingTranscripts[slotKey] = ((s.speakingTranscripts[slotKey] || '') + ' ' + added.trim()).trim();
               const ta = document.getElementById('cd-sp-transcript');
               if (ta) ta.value = s.speakingTranscripts[slotKey];
+              triggerCdSnapSave();
             }
           };
           rec.start();
@@ -1521,7 +1764,9 @@
       }
       renderExamOverlay();
     } catch (e) {
-      cdToast('无法访问麦克风，请检查浏览器权限');
+      s.audioErrorMsg = '无法访问麦克风，已切换为「计时 + 文字转写」模式；请检查浏览器麦克风权限或安全连接设置';
+      cdToast(s.audioErrorMsg);
+      startSpeakingTimerOnly();
     }
   }
 
@@ -1529,6 +1774,7 @@
   function submitCurrentModule() {
     const s = cdState.session;
     if (!s || s.submitted) return;
+    saveZoneHighlightsToCache();
     stopExamTimersAndAudio();
     s.submitted = true;
     const durationSec = Math.max(1, Math.round((Date.now() - s.startedAt) / 1000));
@@ -1542,7 +1788,15 @@
     } else {
       s.report = { durationSec, subScores: { fc: 6.5, lr: 6.5, gra: 6.5, pr: 6.5 }, band: 6.5 };
     }
+    if (!s.attemptId) {
+      s.attemptId = `MOCK-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    }
+    s.syncedToPlan = false;
+    s.autoSaved = true;
+    const autoRec = makeAttemptRecord(s, s.report.band, { syncedToPlan: false });
+    cdSaveAttempt(autoRec, false);
     renderExamOverlay();
+    triggerCdSnapSaveImmediate();
   }
 
   function buildAiGradingBundle(s) {
@@ -1582,10 +1836,12 @@
     return lines.join('\n');
   }
 
-  function makeAttemptRecord(s, bandOverride) {
+  function makeAttemptRecord(s, bandOverride, extraOpts) {
     const r = s.report || {};
-    return {
-      id: `MOCK-${Date.now()}`,
+    const xo = (extraOpts && typeof extraOpts === 'object') ? extraOpts : {};
+    const recId = s.attemptId || `MOCK-${Date.now()}`;
+    const rec = {
+      id: recId,
       testId: s.testObj.id,
       bookId: s.testObj.bookId || '',
       year: s.testObj.year || 2026,
@@ -1599,8 +1855,288 @@
       durationSec: r.durationSec || 0,
       missedWords: Array.isArray(r.missedWords) ? r.missedWords.slice(0, 40) : [],
       essayWordCount: s.module === 'writing' ? ((r.wc1 || 0) + (r.wc2 || 0)) : 0,
-      notes: s.module === 'writing' ? `T1:${r.wc1 || 0}w T2:${r.wc2 || 0}w` : ''
+      notes: s.module === 'writing' ? `T1:${r.wc1 || 0}w T2:${r.wc2 || 0}w` : '',
+      syncedToPlan: xo.syncedToPlan !== undefined ? Boolean(xo.syncedToPlan) : Boolean(s.syncedToPlan)
     };
+    if (s.module === 'writing' && s.writingDrafts) {
+      rec.writingDrafts = {
+        task1: String(s.writingDrafts.task1 || '').slice(0, 12000),
+        task2: String(s.writingDrafts.task2 || '').slice(0, 12000)
+      };
+    } else if (s.module === 'speaking') {
+      const trOut = {};
+      Object.keys(s.speakingTranscripts || {}).forEach(k => {
+        const val = String(s.speakingTranscripts[k] || '').trim();
+        if (val) trOut[k] = val.slice(0, 6000);
+      });
+      rec.speakingTranscripts = trOut;
+      if (s.speakingPrepNote && String(s.speakingPrepNote).trim()) {
+        rec.speakingPrepNote = String(s.speakingPrepNote).trim().slice(0, 3000);
+      }
+    } else if ((s.module === 'listening' || s.module === 'reading') && Array.isArray(r.rows)) {
+      rec.missedItems = r.rows
+        .filter(row => row && !row.correct)
+        .slice(0, 40)
+        .map(row => ({
+          q: row.q,
+          partNum: row.partNum || 1,
+          user: String(row.user || '').slice(0, 80),
+          expected: String(row.expected || '').slice(0, 120),
+          type: String(row.type || 'gap')
+        }));
+    }
+    if (s.aiFeedback && typeof s.aiFeedback === 'object') {
+      rec.aiFeedback = s.aiFeedback;
+    }
+    return rec;
+  }
+
+  function parseExaminerAiJson(rawInput, mod) {
+    let txt = String(rawInput || '').trim();
+    if (!txt) return { ok: false, error: '请先粘贴考官批改 JSON 内容' };
+    const fenceMatch = txt.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenceMatch && fenceMatch[1]) txt = fenceMatch[1].trim();
+    let parsed = null;
+    try {
+      parsed = JSON.parse(txt);
+    } catch (e) {
+      const firstBrace = txt.indexOf('{');
+      const lastBrace = txt.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        try { parsed = JSON.parse(txt.slice(firstBrace, lastBrace + 1)); } catch (e2) {}
+      }
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, error: '无法解析为有效 JSON 对象，请确认格式或完整复制 ```json 代码块' };
+    }
+    const clampBand = v => {
+      if (v === null || v === undefined || v === '') return null;
+      const n = Number(v);
+      if (isNaN(n) || n < 0 || n > 9) return null;
+      return Math.round(n * 2) / 2;
+    };
+    const toStrList = v => {
+      if (Array.isArray(v)) return v.map(x => (typeof x === 'string' ? x.trim() : (x && (x.text || x.point || x.detail || x.fix) ? String(x.text || x.point || x.detail || x.fix).trim() : ''))).filter(Boolean).slice(0, 12);
+      if (typeof v === 'string' && v.trim()) return v.split(/\n+/).map(x => x.replace(/^[-*•\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 12);
+      return [];
+    };
+
+    const rawCrit = parsed.criteria || parsed.subScores || parsed.scores || parsed.dimensions || {};
+    const criteria = {};
+    const critNotes = {};
+    const knownKeys = mod === 'speaking' ? ['fc', 'lr', 'gra', 'pr'] : ['tr', 'ta', 'cc', 'lr', 'gra'];
+    const absorbCrit = (k, val) => {
+      const low = String(k || '').toLowerCase().replace(/[^a-z]/g, '');
+      let mapped = low;
+      if (low === 'taskresponse' || low === 'taskachievement' || low === 'trta') mapped = 'tr';
+      else if (low === 'coherenceandcohesion' || low === 'coherence') mapped = 'cc';
+      else if (low === 'lexicalresource' || low === 'vocabulary') mapped = 'lr';
+      else if (low === 'grammaticalrangeandaccuracy' || low === 'grammar') mapped = 'gra';
+      else if (low === 'fluencyandcoherence' || low === 'fluency') mapped = 'fc';
+      else if (low === 'pronunciation') mapped = 'pr';
+      if (!knownKeys.includes(mapped)) return;
+      if (val && typeof val === 'object') {
+        const b = clampBand(val.band != null ? val.band : (val.score != null ? val.score : val.value));
+        if (b !== null) criteria[mapped === 'ta' ? 'tr' : mapped] = b;
+        const note = String(val.feedback || val.comment || val.reason || val.summary || '').trim();
+        if (note) critNotes[mapped === 'ta' ? 'tr' : mapped] = note.slice(0, 400);
+      } else {
+        const b = clampBand(val);
+        if (b !== null) criteria[mapped === 'ta' ? 'tr' : mapped] = b;
+      }
+    };
+    if (rawCrit && typeof rawCrit === 'object') {
+      Object.keys(rawCrit).forEach(k => absorbCrit(k, rawCrit[k]));
+    }
+    Object.keys(parsed).forEach(k => absorbCrit(k, parsed[k]));
+
+    let band = clampBand(
+      parsed.band != null ? parsed.band
+        : (parsed.overall != null ? parsed.overall
+          : (parsed.overallBand != null ? parsed.overallBand
+            : (parsed.overall_band != null ? parsed.overall_band : parsed.score)))
+    );
+    const critVals = Object.values(criteria);
+    if (band === null && critVals.length) {
+      const avg = critVals.reduce((a, c) => a + c, 0) / critVals.length;
+      band = Math.round(avg * 2) / 2;
+    }
+
+    const feedback = String(
+      parsed.feedback || parsed.summary || parsed.overallFeedback || parsed.comment || parsed.verdict || ''
+    ).trim().slice(0, 2000);
+    const strengths = toStrList(parsed.strengths || parsed.highlights || parsed.goodPoints || parsed.positives);
+    const weaknesses = toStrList(parsed.weaknesses || parsed.improvements || parsed.issues || parsed.suggestions || parsed.diagnosis || parsed.areasToImprove);
+    let revisedEssay = '';
+    if (typeof parsed.revisedEssay === 'string') revisedEssay = parsed.revisedEssay;
+    else if (typeof parsed.upgradedAnswer === 'string') revisedEssay = parsed.upgradedAnswer;
+    else if (typeof parsed.modelAnswer === 'string') revisedEssay = parsed.modelAnswer;
+    else if (typeof parsed.revised === 'string') revisedEssay = parsed.revised;
+    else if (typeof parsed.rewrite === 'string') revisedEssay = parsed.rewrite;
+    else if (parsed.task1Revised || parsed.task2Revised) {
+      revisedEssay = [
+        parsed.task1Revised ? `=== Task 1 ===\n${parsed.task1Revised}` : '',
+        parsed.task2Revised ? `=== Task 2 ===\n${parsed.task2Revised}` : ''
+      ].filter(Boolean).join('\n\n');
+    }
+    revisedEssay = String(revisedEssay || '').trim().slice(0, 12000);
+
+    if (band === null && !critVals.length && !feedback && !strengths.length && !weaknesses.length && !revisedEssay) {
+      return { ok: false, error: '未识别到有效字段（支持 band/overall/criteria/feedback/strengths/weaknesses/revisedEssay）' };
+    }
+
+    return {
+      ok: true,
+      data: {
+        source: String(parsed.source || 'CD-IELTS AI 考官精批').slice(0, 80),
+        band,
+        overall: band,
+        criteria,
+        criteriaNotes: critNotes,
+        feedback,
+        strengths,
+        weaknesses,
+        revisedEssay,
+        updatedAt: typeof getNowIso === 'function' ? getNowIso() : new Date().toISOString()
+      }
+    };
+  }
+
+  function saveCdSessionAsPermanentNote(s) {
+    if (!s || (s.module !== 'writing' && s.module !== 'speaking')) return null;
+    if (typeof localState === 'undefined' || !localState) {
+      cdToast('当前环境无法写入本地笔记库');
+      return null;
+    }
+    if (!Array.isArray(localState.addedNotes)) localState.addedNotes = [];
+    const merged = typeof getMergedData === 'function' ? getMergedData() : { notes: [] };
+    const usedIds = new Set(((merged && merged.notes) || []).map(n => n && n.id).filter(Boolean));
+    let noteId = s.noteSavedId || '';
+    if (!noteId) {
+      if (typeof allocateNextNoteId === 'function') {
+        noteId = allocateNextNoteId(s.module, usedIds);
+      } else {
+        const pref = s.module === 'writing' ? 'W' : 'S';
+        let maxN = 0;
+        usedIds.forEach(id => {
+          const m = String(id).match(new RegExp(`^${pref}-(\\d+)$`, 'i'));
+          if (m) maxN = Math.max(maxN, Number(m[1]) || 0);
+        });
+        noteId = `${pref}-${String(maxN + 1).padStart(3, '0')}`;
+      }
+    }
+
+    const ai = s.aiFeedback || null;
+    const r = s.report || {};
+    const bandStr = typeof r.band === 'number' ? r.band.toFixed(1) : '';
+    const diagnosis = [];
+    if (ai) {
+      (ai.strengths || []).forEach(st => diagnosis.push({ type: 'good', label: '亮点', text: st }));
+      (ai.weaknesses || []).forEach(wk => diagnosis.push({ type: 'grammar', label: '改进建议', text: wk }));
+    }
+
+    const examinerFb = ai ? {
+      source: ai.source || 'CD-IELTS AI 考官精批',
+      overall: ai.band != null ? ai.band : (typeof r.band === 'number' ? r.band : null),
+      ...(ai.criteria || {}),
+      scores: ai.criteria || {},
+      summary: ai.feedback || '',
+      strengths: ai.strengths || [],
+      improvements: ai.weaknesses || [],
+      upgradedAnswer: ai.revisedEssay || '',
+      updatedAt: ai.updatedAt || (typeof getNowIso === 'function' ? getNowIso() : new Date().toISOString())
+    } : undefined;
+
+    let noteObj = null;
+    if (s.module === 'writing') {
+      const w = s.sectionData || {};
+      const t1 = w.task1 || {}, t2 = w.task2 || {};
+      const promptStr = [
+        t1.prompt ? `[Task 1]\n${t1.prompt}` : '',
+        t2.prompt ? `[Task 2]\n${t2.prompt}` : ''
+      ].filter(Boolean).join('\n\n');
+      const attemptStr = [
+        `[Task 1 · ${cdWords(s.writingDrafts.task1)} words]\n${s.writingDrafts.task1 || '(未作答)'}`,
+        `[Task 2 · ${cdWords(s.writingDrafts.task2)} words]\n${s.writingDrafts.task2 || '(未作答)'}`
+      ].join('\n\n');
+      noteObj = {
+        id: noteId,
+        module: 'writing',
+        date: cdToday(),
+        source: `CD-IELTS ${s.testObj.id}`,
+        title: `${s.testObj.title} · 写作精析`,
+        band: bandStr,
+        taskType: 'Task 1 + Task 2',
+        prompt: promptStr,
+        attempt: attemptStr.slice(0, 24000),
+        verdict: (ai && ai.feedback) ? ai.feedback : `CD-IELTS 机考归档（T1:${r.wc1 || 0}w / T2:${r.wc2 || 0}w）`,
+        diagnosis,
+        baseline: '',
+        writingVersions: (ai && ai.revisedEssay) ? [{ tag: 'AI 考官升格范文', text: ai.revisedEssay, note: ai.source || '' }] : [],
+        extensions: [],
+        tags: ['CD-IELTS', s.testObj.bookId || 'mock', s.testObj.id]
+      };
+      if (examinerFb) noteObj.examinerFeedback = examinerFb;
+    } else {
+      const sp = s.sectionData || {};
+      const p1Qs = (sp.part1 && sp.part1.questions) || [];
+      const p2 = sp.part2 || {};
+      const p3Qs = (sp.part3 && sp.part3.questions) || [];
+      const promptStr = [
+        p1Qs.length ? `[Part 1 · ${sp.part1.topic || ''}]\n` + p1Qs.map((q, i) => `Q${i + 1}: ${q}`).join('\n') : '',
+        p2.cueCardTitle ? `[Part 2 Cue Card]\n${p2.cueCardTitle}` : '',
+        p3Qs.length ? `[Part 3 · ${sp.part3.topic || ''}]\n` + p3Qs.map((q, i) => `Q${i + 1}: ${q}`).join('\n') : ''
+      ].filter(Boolean).join('\n\n');
+      const attemptLines = [];
+      p1Qs.forEach((_, i) => {
+        const val = s.speakingTranscripts[`P1-Q${i + 1}`];
+        if (val) attemptLines.push(`[P1-Q${i + 1}] ${val}`);
+      });
+      if (s.speakingPrepNote) attemptLines.push(`[P2 Prep Note] ${s.speakingPrepNote}`);
+      if (s.speakingTranscripts.P2) attemptLines.push(`[P2] ${s.speakingTranscripts.P2}`);
+      p3Qs.forEach((_, i) => {
+        const val = s.speakingTranscripts[`P3-Q${i + 1}`];
+        if (val) attemptLines.push(`[P3-Q${i + 1}] ${val}`);
+      });
+      noteObj = {
+        id: noteId,
+        module: 'speaking',
+        date: cdToday(),
+        source: `CD-IELTS ${s.testObj.id}`,
+        title: `${s.testObj.title} · 口语精析`,
+        band: bandStr,
+        prompt: promptStr,
+        attempt: attemptLines.join('\n\n') || '(口语录音作答，未填写文字转写)',
+        verdict: (ai && ai.feedback) ? ai.feedback : `CD-IELTS 口语全真模考归档`,
+        diagnosis,
+        baseline: '',
+        writingVersions: [],
+        speakingCard: {
+          part: 'Part 1-3',
+          cuePoints: Array.isArray(p2.cuePoints) ? p2.cuePoints.slice() : [],
+          versions: (ai && ai.revisedEssay) ? [{ tag: 'AI 考官升格示范', text: ai.revisedEssay, note: ai.source || '' }] : [],
+          ...(examinerFb ? { examinerFeedback: examinerFb } : {})
+        },
+        extensions: [],
+        tags: ['CD-IELTS', s.testObj.bookId || 'mock', s.testObj.id]
+      };
+      if (examinerFb) noteObj.examinerFeedback = examinerFb;
+    }
+
+    const existIdx = localState.addedNotes.findIndex(n => n && n.id === noteId);
+    if (existIdx >= 0) localState.addedNotes[existIdx] = noteObj;
+    else localState.addedNotes.push(noteObj);
+    if (typeof baseData !== 'undefined' && baseData && baseData.meta) {
+      baseData.meta.lastUpdated = cdToday();
+    }
+    if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+    if (typeof markDirty === 'function') markDirty();
+    if (typeof renderSidebar === 'function' && typeof getMergedData === 'function') {
+      renderSidebar(getMergedData());
+    }
+    s.noteSavedId = noteId;
+    triggerCdSnapSaveImmediate();
+    return noteId;
   }
 
   // ---- Main Exam Overlay Renderer ----
@@ -1683,10 +2219,67 @@
         </div>
       </div>` : '';
 
-    ov.innerHTML = topBarHtml + `<div class="cd-workspace">${mainHtml}</div>` + bottomHtml + scratchHtml + helpHtml;
+    const aiModalHtml = s.aiModalOpen ? `
+      <div class="cd-modal-backdrop" id="cd-ai-import-backdrop">
+        <div class="cd-modal">
+          <h3 style="margin:0 0 8px;">📥 导入 AI 考官批改 JSON</h3>
+          <div style="font-size:12.5px;opacity:.82;margin-bottom:8px;">支持粘贴考官返回的纯 JSON 或 <code>\`\`\`json</code> 代码块（自动识别 <code>band</code>/<code>overall</code>、<code>criteria</code>、<code>feedback</code>、<code>strengths</code>、<code>weaknesses</code>、<code>revisedEssay</code>）。</div>
+          <textarea id="cd-ai-json-ta" rows="9" style="width:100%;padding:8px 10px;border:1px solid var(--cd-border);border-radius:6px;background:var(--cd-input-bg);color:var(--cd-fg);font-family:var(--font-mono);font-size:12.5px;box-sizing:border-box;" placeholder='{"overall": 7.0, "criteria": {"tr": 7.0, "cc": 7.0, "lr": 7.0, "gra": 6.5}, "feedback": "...", "strengths": ["..."], "weaknesses": ["..."], "revisedEssay": "..."}'></textarea>
+          <div id="cd-ai-json-err" style="color:#dc2626;font-size:12.5px;margin-top:6px;display:none;"></div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px;">
+            <button type="button" class="btn btn-sm" id="cd-ai-import-cancel">取消</button>
+            <button type="button" class="btn btn-primary btn-sm" id="cd-ai-import-confirm">✓ 解析并回挂到本次报告</button>
+          </div>
+        </div>
+      </div>` : '';
+
+    ov.innerHTML = topBarHtml + `<div class="cd-workspace">${mainHtml}</div>` + bottomHtml + scratchHtml + helpHtml + aiModalHtml;
+    syncAnswersToRestoredControls(ov, s);
     updateTimerDom();
     bindExamOverlayEvents(ov);
     triggerCdSnapSave();
+  }
+
+  function syncAnswersToRestoredControls(ov, s) {
+    if (!ov || !s || s.submitted || (s.module !== 'listening' && s.module !== 'reading')) return;
+    const ans = s.answers || {};
+    ov.querySelectorAll('input[type="text"][data-cd-q]').forEach(inp => {
+      const v = String(ans[inp.dataset.cdQ] || '');
+      if (inp.value !== v) inp.value = v;
+    });
+    ov.querySelectorAll('input[type="radio"][data-cd-q]').forEach(rad => {
+      const cur = String(ans[rad.dataset.cdQ] || '').toUpperCase();
+      const sel = cur === String(rad.value || '').toUpperCase();
+      rad.checked = sel;
+      const lbl = rad.closest('.cd-opt-lbl');
+      if (lbl) lbl.classList.toggle('is-selected', sel);
+    });
+    ov.querySelectorAll('select[data-cd-q]').forEach(sel => {
+      const cur = String(ans[sel.dataset.cdQ] || '');
+      if (sel.value !== cur) sel.value = cur;
+    });
+    const multiBoxes = new Set();
+    ov.querySelectorAll('input[type="checkbox"][data-cd-multi-start]').forEach(chk => {
+      const box = chk.closest('.cd-qitem');
+      if (box) multiBoxes.add(box);
+    });
+    multiBoxes.forEach(box => {
+      const first = box.querySelector('input[type="checkbox"][data-cd-multi-start]');
+      if (!first) return;
+      const st = Number(first.dataset.cdMultiStart);
+      const en = Number(first.dataset.cdMultiEnd);
+      const chosen = new Set();
+      for (let q = st; q <= en; q++) {
+        const v = String(ans[String(q)] || '').trim().toUpperCase();
+        if (v) chosen.add(v);
+      }
+      box.querySelectorAll('input[type="checkbox"]').forEach(chk => {
+        const sel = chosen.has(String(chk.value || '').toUpperCase());
+        chk.checked = sel;
+        const lbl = chk.closest('.cd-opt-lbl');
+        if (lbl) lbl.classList.toggle('is-selected', sel);
+      });
+    });
   }
 
   function renderReadingWorkspace(s) {
@@ -1694,16 +2287,20 @@
     const p = passages[s.partIdx] || passages[0];
     if (!p) return '<div class="cd-pane-single">本卷暂无阅读文章数据。</div>';
     const hlKey = `R-P${p.passageNum}`;
+    const qHlKey = `RQ-P${p.passageNum}`;
     const passageInner = s.paneHtmlCache[hlKey] || `
       <h2 class="cd-passage-title">${cdEsc(p.title)}</h2>
       ${p.subtitle ? `<div class="cd-passage-sub">${cdEsc(p.subtitle)}</div>` : ''}
       ${(p.paragraphs || []).map(pa => `<div class="cd-para">${pa.label ? `<span class="cd-para-lbl">${cdEsc(pa.label)}</span>` : ''}<div class="cd-para-txt">${cdEsc(pa.text)}</div></div>`).join('')}`;
-    const groupsHtml = (p.groups || []).map((g, i) => renderQuestionGroup(g, `R${s.partIdx}_${i}`, s)).join('');
+    const hasCheckedInPart = (p.groups || []).some((_, i) => Boolean(s.checkedGroups && s.checkedGroups[`R${s.partIdx}_${i}`]));
+    const groupsHtml = (!hasCheckedInPart && s.paneHtmlCache[qHlKey])
+      ? s.paneHtmlCache[qHlKey]
+      : (p.groups || []).map((g, i) => renderQuestionGroup(g, `R${s.partIdx}_${i}`, s)).join('');
     return `
       <div class="cd-split" id="cd-split">
         <div class="cd-pane-left cd-hl-zone" data-hl-key="${hlKey}" style="flex:0 0 ${s.splitPct}%;">${passageInner}</div>
-        <div class="cd-splitter" id="cd-splitter" title="左右拖拽调整分栏宽度（双击重置 50/50）"></div>
-        <div class="cd-pane-right cd-hl-zone" data-hl-key="RQ-P${p.passageNum}">${groupsHtml}</div>
+        <div class="cd-splitter" id="cd-splitter" title="拖拽调整分栏比例（双击重置 50/50）"></div>
+        <div class="cd-pane-right cd-hl-zone" data-hl-key="${qHlKey}">${groupsHtml}</div>
       </div>`;
   }
 
@@ -1717,10 +2314,14 @@
     const speedBtns = !isExam
       ? [0.85, 1.0, 1.15, 1.25].map(sp => `<button type="button" class="btn btn-sm ${s.listenSpeed === sp ? 'btn-primary' : ''}" data-cd-speed="${sp}">${sp}x</button>`).join('')
       : '';
-    const groupsHtml = (p.groups || []).map((g, i) => renderQuestionGroup(g, `L${s.partIdx}_${i}`, s)).join('');
+    const qHlKey = `LQ-P${p.partNum}`;
+    const hasCheckedInPart = (p.groups || []).some((_, i) => Boolean(s.checkedGroups && s.checkedGroups[`L${s.partIdx}_${i}`]));
+    const groupsHtml = (!hasCheckedInPart && s.paneHtmlCache[qHlKey])
+      ? s.paneHtmlCache[qHlKey]
+      : (p.groups || []).map((g, i) => renderQuestionGroup(g, `L${s.partIdx}_${i}`, s)).join('');
 
     return `
-      <div class="cd-pane-single cd-hl-zone" data-hl-key="LQ-P${p.partNum}">
+      <div class="cd-pane-single">
         <div class="cd-part-header">
           <div><strong>${cdEsc(p.title || `Part ${p.partNum}`)}</strong> <span style="opacity:.75;font-size:12.5px;">(${cdEsc(audioInfo.label)})</span></div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -1744,7 +2345,7 @@
         </div>
         ${s.audioErrorMsg ? `<div style="margin:-8px 0 12px;font-size:12.5px;color:#b45309;">⚠️ ${cdEsc(s.audioErrorMsg)}</div>` : ''}
         ${(!isExam && s.showTranscript && p.transcript) ? `<div class="cd-transcript-box">${cdEsc(p.transcript)}</div>` : ''}
-        ${groupsHtml}
+        <div class="cd-hl-zone" data-hl-key="${qHlKey}">${groupsHtml}</div>
       </div>`;
   }
 
@@ -1798,7 +2399,8 @@
 
   function renderSpeakingWorkspace(s) {
     const info = getSpeakingPromptInfo(s);
-    const isRec = Boolean(cdState.spMediaRecorder && cdState.spMediaRecorder.state === 'recording');
+    const isRec = Boolean((cdState.spMediaRecorder && cdState.spMediaRecorder.state === 'recording') || s.speakingTimerOnly);
+    const micSupported = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && typeof MediaRecorder !== 'undefined');
     const url = s.speakingUrls[info.slotKey];
     const tr = s.speakingTranscripts[info.slotKey] || '';
     const stage = s.stageInfo ? s.stageInfo.stage : 'consolidation';
@@ -1813,6 +2415,10 @@
              : `<div style="margin-top:6px;">💡 Band 7.0–7.5 结构：<strong>Direct Answer (直接观点) → Reason/Example (个人例子) → Contrast/Nuance (补充对比)</strong>，注意自然重音与停顿。</div>`}
          </div>`;
 
+    const micHintHtml = !micSupported
+      ? `<div class="cd-mic-fallback-tip">ℹ️ 当前环境浏览器限制麦克风，已切换为「计时 + 文字转写」模式；如需录音请使用本机访问或开启证书安全连接。</div>`
+      : (s.audioErrorMsg ? `<div class="cd-mic-fallback-tip">⚠️ ${cdEsc(s.audioErrorMsg)}</div>` : '');
+
     return `
       <div class="cd-pane-single">
         <div class="cd-speaking-card">
@@ -1824,12 +2430,13 @@
             <div style="font-size:1.08em;font-weight:700;">${cdEsc(info.text)}</div>
             ${info.cuePoints && info.cuePoints.length ? `<ul style="margin:8px 0 0;padding-left:20px;">${info.cuePoints.map(pt => `<li>${cdEsc(pt)}</li>`).join('')}</ul>` : ''}
           </div>
+          ${micHintHtml}
           <div class="cd-sp-controls">
             <button type="button" class="btn btn-sm" id="cd-sp-tts">🔊 考官朗读题目</button>
             ${s.speakingPart === 2 ? `<button type="button" class="btn btn-sm" id="cd-sp-prep-1m">⏱ 1分钟准备计时${cdState.spPrepLeft > 0 ? ` (${fmtClock(cdState.spPrepLeft)})` : ''}</button>` : ''}
             ${!isRec
-              ? `<button type="button" class="btn btn-primary btn-sm" id="cd-sp-rec-start">🎙️ 开始录音作答</button>`
-              : `<button type="button" class="btn btn-sm" style="background:#dc2626;color:#fff;border-color:#dc2626;" id="cd-sp-rec-stop"><span class="cd-rec-dot"></span> 停止录音 (<span id="cd-sp-rec-clock">${fmtClock(cdState.spRecSec)}</span>)</button>`}
+              ? `<button type="button" class="btn btn-primary btn-sm" id="cd-sp-rec-start">${micSupported ? '🎙️ 开始录音作答' : '⏱️ 开始计时作答'}</button>`
+              : `<button type="button" class="btn btn-sm" style="background:#dc2626;color:#fff;border-color:#dc2626;" id="cd-sp-rec-stop"><span class="cd-rec-dot"></span> ${s.speakingTimerOnly ? '停止计时' : '停止录音'} (<span id="cd-sp-rec-clock">${fmtClock(cdState.spRecSec)}</span>)</button>`}
             ${url ? `<button type="button" class="btn btn-sm" id="cd-sp-dl-wav">⬇️ 导出 .wav</button>` : ''}
             <button type="button" class="btn btn-sm" id="cd-sp-prev">◀ 上一题</button>
             <button type="button" class="btn btn-sm" id="cd-sp-next">下一题 ▶</button>
@@ -1886,37 +2493,71 @@
     if (revBtn) revBtn.textContent = s.reviewed.has(s.activeQ) ? '🚩 已标记 Review' : '🏳️ 标记 Review (Alt+R)';
   }
 
+  function renderAiFeedbackCardHtml(s) {
+    const ai = s && s.aiFeedback;
+    if (!ai) return '';
+    const critEntries = Object.entries(ai.criteria || {});
+    const critLabels = { tr: 'TR/TA', cc: 'CC', lr: 'LR', gra: 'GRA', fc: 'FC', pr: 'PR' };
+    return `
+      <div class="cd-qgroup cd-ai-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
+          <strong>🤖 ${cdEsc(ai.source || 'AI 考官精批结果')}${ai.band != null ? ` · Overall Band ${Number(ai.band).toFixed(1)}` : ''}</strong>
+          <button type="button" class="btn btn-primary btn-sm" id="cd-ai-sync-plan" ${s.syncedToPlan ? 'disabled' : ''}>${s.syncedToPlan ? '✅ 已用实测分同步节奏计划' : '📊 用此实测分同步节奏计划'}</button>
+        </div>
+        ${critEntries.length ? `<div class="cd-ai-crit-row">${critEntries.map(([k, v]) => `<span class="cd-score-pill has-val">${critLabels[k] || k.toUpperCase()}: ${Number(v).toFixed(1)}</span>`).join('')}</div>` : ''}
+        ${ai.feedback ? `<div style="margin:8px 0;font-size:13.5px;line-height:1.6;">${cdEsc(ai.feedback)}</div>` : ''}
+        <div class="cd-ai-grid">
+          ${(ai.strengths && ai.strengths.length) ? `<div class="cd-ai-col"><strong>✅ 亮点优势</strong><ul class="cd-ai-list">${ai.strengths.map(x => `<li>${cdEsc(x)}</li>`).join('')}</ul></div>` : ''}
+          ${(ai.weaknesses && ai.weaknesses.length) ? `<div class="cd-ai-col"><strong>🔧 提分改错点</strong><ul class="cd-ai-list">${ai.weaknesses.map(x => `<li>${cdEsc(x)}</li>`).join('')}</ul></div>` : ''}
+        </div>
+        ${ai.revisedEssay ? `<details style="margin-top:10px;"><summary style="cursor:pointer;font-weight:700;font-size:13px;">✨ 展开 AI 考官升格范文 / 示范改写</summary><div style="white-space:pre-wrap;margin-top:8px;font-size:13.5px;line-height:1.65;padding:10px 12px;border:1px solid var(--cd-border);border-radius:6px;background:var(--cd-panel);">${cdEsc(ai.revisedEssay)}</div></details>` : ''}
+      </div>`;
+  }
+
   function renderReportHtml(s) {
     const r = s.report || {};
     const nextMod = s.suiteQueue ? s.suiteQueue[s.suiteQueue.indexOf(s.module) + 1] : null;
     const nextBtnHtml = nextMod ? `<button type="button" class="btn btn-primary" id="cd-rep-next-mod">🚀 继续下一科：${CD_MOD_LABELS[nextMod]} →</button>` : '';
+    const autoBadgeHtml = s.autoSaved ? `<span class="cd-badge cd-badge-done">✓ 已自动归档记录（刷新不丢失）</span>` : '';
 
     if (s.module === 'listening' || s.module === 'reading') {
       const pct = Math.round((r.rawScore * 100) / Math.max(1, r.totalQuestions));
-      const rowsHtml = (r.rows || []).map(row => `
+      const missedList = Array.isArray(r.missedWords) ? r.missedWords : [];
+      const missedStripHtml = missedList.length
+        ? `<div class="cd-qgroup"><strong style="font-size:13.5px;">🔍 错题高频词速查（点击 📖 查离线牛津词典）</strong><div class="cd-missed-chips">${missedList.map(w => `<span class="cd-missed-chip"><span>${cdEsc(w)}</span><button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${cdEsc(w)}" title="查牛津离线词典">📖</button></span>`).join('')}</div></div>`
+        : '';
+      const rowsHtml = (r.rows || []).map(row => {
+        const cleanQuery = isObjectiveVocabWord(row.expected)
+          ? String(row.expected || '').replace(/\([^)]*\)/g, '').split('/')[0].trim()
+          : '';
+        const dictBtn = cleanQuery
+          ? ` <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${cdEsc(cleanQuery)}" title="查牛津离线词典">📖</button>`
+          : '';
+        return `
         <tr class="${row.correct ? 'cd-diff-row-ok' : 'cd-diff-row-bad'}">
           <td><strong>Q${row.q}</strong></td>
           <td>${s.module === 'listening' ? `Part ${row.partNum}` : `P${row.partNum}`}</td>
           <td>${cdEsc(row.user || '(空)')}</td>
-          <td><strong>${cdEsc(row.expected)}</strong></td>
+          <td><strong>${cdEsc(row.expected)}</strong>${dictBtn}</td>
           <td>${row.correct ? '✅ 正确' : '❌ 错/漏'}</td>
-        </tr>`).join('');
+        </tr>`;
+      }).join('');
       return `
         <div class="cd-report-wrap">
           <div class="cd-report-hero">
             <div>
-              <h2 style="margin:0 0 4px;">📊 ${cdEsc(s.testObj.title)} · ${CD_MOD_LABELS[s.module]} 官方式评分报告</h2>
-              <div style="opacity:.8;font-size:13.5px;">答对 <strong>${r.rawScore} / ${r.totalQuestions}</strong>（正确率 ${pct}%） · 用时 ${fmtClock(r.durationSec)} · 错题高频词 ${r.missedWords.length} 个</div>
+              <h2 style="margin:0 0 4px;">📊 ${cdEsc(s.testObj.title)} · ${CD_MOD_LABELS[s.module]} 官方式评分报告 ${autoBadgeHtml}</h2>
+              <div style="opacity:.8;font-size:13.5px;">答对 <strong>${r.rawScore} / ${r.totalQuestions}</strong>（正确率 ${pct}%） · 用时 ${fmtClock(r.durationSec)} · 错题高频词 ${missedList.length} 个</div>
             </div>
             <div class="cd-band-big">Band ${r.band.toFixed(1)}</div>
           </div>
           <div class="cd-report-actions">
             <button type="button" class="btn btn-primary" id="cd-rep-sync-score" ${s.syncedToPlan ? 'disabled' : ''}>${s.syncedToPlan ? '✅ 已回写学习节奏' : '📊 回写最新真机分并自动微调学习节奏'}</button>
-            <button type="button" class="btn" id="cd-rep-save-only" ${s.syncedToPlan ? 'disabled' : ''}>💾 仅存档记录（不改基准分）</button>
-            ${r.missedWords.length ? `<button type="button" class="btn btn-accent-soft" id="cd-rep-add-srs" ${s.srsAdded ? 'disabled' : ''}>${s.srsAdded ? '✅ 已加入 SRS' : `📥 错题词一键加入 SRS (${r.missedWords.length})`}</button>` : ''}
+            ${missedList.length ? `<button type="button" class="btn btn-accent-soft" id="cd-rep-add-srs" ${s.srsAdded ? 'disabled' : ''}>${s.srsAdded ? '✅ 已加入 SRS' : `📥 错题词一键加入 SRS (${missedList.length})`}</button>` : ''}
             ${nextBtnHtml}
             <button type="button" class="btn" id="cd-rep-back-lobby">返回考场大厅</button>
           </div>
+          ${missedStripHtml}
           <table class="cd-diff-table">
             <thead><tr><th>题号</th><th>部分</th><th>我的作答</th><th>官方参考答案</th><th>判定</th></tr></thead>
             <tbody>${rowsHtml}</tbody>
@@ -1935,17 +2576,20 @@
       <div class="cd-report-wrap">
         <div class="cd-report-hero">
           <div>
-            <h2 style="margin:0 0 4px;">📊 ${cdEsc(s.testObj.title)} · ${CD_MOD_LABELS[s.module]} 完卷复盘与 AI 精批闭环</h2>
+            <h2 style="margin:0 0 4px;">📊 ${cdEsc(s.testObj.title)} · ${CD_MOD_LABELS[s.module]} 完卷复盘与 AI 精批闭环 ${autoBadgeHtml}</h2>
             <div style="opacity:.8;font-size:13.5px;">用时 ${fmtClock(r.durationSec)}${s.module === 'writing' ? ` · Task 1: ${r.wc1} 词 / Task 2: ${r.wc2} 词` : ` · 已录制 ${wavKeys.length} 段音频`}</div>
           </div>
           <div class="cd-band-big" id="cd-rep-overall-band">Band ${r.band.toFixed(1)}</div>
         </div>
         <div class="cd-report-actions">
           <button type="button" class="btn btn-primary" id="cd-rep-copy-ai">📋 一键复制 4 维度考官批改包 (发给 AI 精批)</button>
+          <button type="button" class="btn btn-accent-soft" id="cd-rep-import-ai">📥 导入 AI 批改 JSON</button>
+          <button type="button" class="btn" id="cd-rep-save-note">${s.noteSavedId ? `📝 已存永久笔记 (${cdEsc(s.noteSavedId)}) · 更新` : '📝 一键转为永久精析笔记'}</button>
           <button type="button" class="btn btn-accent-soft" id="cd-rep-sync-score" ${s.syncedToPlan ? 'disabled' : ''}>${s.syncedToPlan ? '✅ 已回写学习节奏' : '📊 回写实测分并自动微调学习节奏'}</button>
           ${nextBtnHtml}
           <button type="button" class="btn" id="cd-rep-back-lobby">返回考场大厅</button>
         </div>
+        ${renderAiFeedbackCardHtml(s)}
         <div class="cd-qgroup">
           <h4 style="margin:0 0 10px;">🎯 AI 批改 / 自评 4 维分回填（自动按官方规则四舍五入至 0.5）</h4>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;">
@@ -1964,7 +2608,7 @@
         ` : `
           <div class="cd-qgroup">
             <h4>🎙️ 本次口语录音导出 (.wav)</h4>
-            ${wavKeys.length ? wavKeys.map(k => `<div style="display:flex;align-items:center;gap:10px;margin:6px 0;"><strong>${cdEsc(k)}</strong><audio controls src="${s.speakingUrls[k]}" style="height:32px;"></audio><button type="button" class="btn btn-sm" data-cd-rep-wav="${cdEsc(k)}">⬇️ 导出 .wav</button></div>`).join('') : '<div style="opacity:.75;">本次未录制麦克风音频，可直接复制转写批改包。</div>'}
+            ${wavKeys.length ? wavKeys.map(k => `<div style="display:flex;align-items:center;gap:10px;margin:6px 0;flex-wrap:wrap;"><strong>${cdEsc(k)}</strong><audio controls src="${s.speakingUrls[k]}" style="height:32px;max-width:100%;"></audio><button type="button" class="btn btn-sm" data-cd-rep-wav="${cdEsc(k)}">⬇️ 导出 .wav</button></div>`).join('') : '<div style="opacity:.75;">本次未录制麦克风音频，可直接复制转写批改包。</div>'}
           </div>
         `}
       </div>`;
@@ -1991,11 +2635,38 @@
     b('cd-btn-scratch', () => { s.scratchOpen = !s.scratchOpen; renderExamOverlay(); });
     b('cd-scratch-close', () => { s.scratchOpen = false; renderExamOverlay(); });
     const sta = ov.querySelector('#cd-scratch-ta');
-    if (sta) sta.addEventListener('input', () => { s.scratchpad = sta.value; });
+    if (sta) sta.addEventListener('input', () => { s.scratchpad = sta.value; triggerCdSnapSave(); });
     b('cd-btn-help', () => { s.helpOpen = true; renderExamOverlay(); });
     b('cd-help-close', () => { s.helpOpen = false; renderExamOverlay(); });
     const hbd = ov.querySelector('#cd-help-backdrop');
     if (hbd) hbd.addEventListener('click', e => { if (e.target === hbd) { s.helpOpen = false; renderExamOverlay(); } });
+    b('cd-ai-import-cancel', () => { s.aiModalOpen = false; renderExamOverlay(); });
+    const abd = ov.querySelector('#cd-ai-import-backdrop');
+    if (abd) abd.addEventListener('click', e => { if (e.target === abd) { s.aiModalOpen = false; renderExamOverlay(); } });
+    b('cd-ai-import-confirm', () => {
+      const ta = ov.querySelector('#cd-ai-json-ta');
+      const errEl = ov.querySelector('#cd-ai-json-err');
+      const res = parseExaminerAiJson(ta ? ta.value : '', s.module);
+      if (!res.ok) {
+        if (errEl) { errEl.textContent = res.error; errEl.style.display = 'block'; }
+        return;
+      }
+      s.aiFeedback = res.data;
+      if (s.report) {
+        if (res.data.criteria && s.report.subScores) {
+          Object.keys(res.data.criteria).forEach(k => {
+            if (k in s.report.subScores) s.report.subScores[k] = res.data.criteria[k];
+          });
+        }
+        if (typeof res.data.band === 'number') s.report.band = res.data.band;
+      }
+      s.aiModalOpen = false;
+      const updatedRec = makeAttemptRecord(s, s.report ? s.report.band : null, { syncedToPlan: s.syncedToPlan });
+      cdSaveAttempt(updatedRec, false);
+      cdToast(`✅ 已导入 AI 批改${res.data.band != null ? `（Band ${res.data.band.toFixed(1)}）` : ''}并回挂至模考记录！`);
+      renderExamOverlay();
+      triggerCdSnapSaveImmediate();
+    });
     b('cd-btn-submit', () => {
       if (!s.submitted && window.confirm('确认提交当前模块并生成官方评分报告？')) submitCurrentModule();
     });
@@ -2020,29 +2691,60 @@
       });
     }
 
-    // Draggable Split Pane
+    // Draggable Split Pane (supports horizontal desktop & vertical mobile/iPad flex-direction: column)
     const splitter = ov.querySelector('#cd-splitter');
     const splitWrap = ov.querySelector('#cd-split');
     if (splitter && splitWrap) {
       const leftPane = splitWrap.querySelector('.cd-pane-left');
-      splitter.addEventListener('dblclick', () => { s.splitPct = 50; if (leftPane) leftPane.style.flex = '0 0 50%'; });
+      splitter.addEventListener('dblclick', () => {
+        s.splitPct = 50;
+        if (leftPane) leftPane.style.flex = '0 0 50%';
+        triggerCdSnapSave();
+      });
+      const applyDragPos = (clientX, clientY) => {
+        const rect = splitWrap.getBoundingClientRect();
+        const isCol = window.getComputedStyle(splitWrap).flexDirection === 'column';
+        const pct = isCol
+          ? Math.max(22, Math.min(78, ((clientY - rect.top) / Math.max(1, rect.height)) * 100))
+          : Math.max(28, Math.min(72, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
+        s.splitPct = pct;
+        if (leftPane) leftPane.style.flex = `0 0 ${pct.toFixed(1)}%`;
+      };
       splitter.addEventListener('pointerdown', ev => {
         ev.preventDefault();
         splitter.classList.add('is-dragging');
-        const onMove = mv => {
-          const rect = splitWrap.getBoundingClientRect();
-          const pct = Math.max(28, Math.min(72, ((mv.clientX - rect.left) / Math.max(1, rect.width)) * 100));
-          s.splitPct = pct;
-          if (leftPane) leftPane.style.flex = `0 0 ${pct.toFixed(1)}%`;
-        };
+        const onMove = mv => applyDragPos(mv.clientX, mv.clientY);
         const onUp = () => {
           splitter.classList.remove('is-dragging');
           window.removeEventListener('pointermove', onMove);
           window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onUp);
+          triggerCdSnapSave();
         };
         window.addEventListener('pointermove', onMove);
         window.addEventListener('pointerup', onUp);
+        window.addEventListener('pointercancel', onUp);
       });
+      splitter.addEventListener('touchstart', ev => {
+        if (!ev.touches || !ev.touches.length) return;
+        ev.preventDefault();
+        splitter.classList.add('is-dragging');
+        const onTouchMove = mv => {
+          if (!mv.touches || !mv.touches.length) return;
+          mv.preventDefault();
+          applyDragPos(mv.touches[0].clientX, mv.touches[0].clientY);
+        };
+        const onTouchEnd = () => {
+          splitter.classList.remove('is-dragging');
+          window.removeEventListener('touchmove', onTouchMove);
+          window.removeEventListener('touchend', onTouchEnd);
+          window.removeEventListener('touchcancel', onTouchEnd);
+          triggerCdSnapSave();
+        };
+        window.addEventListener('touchmove', onTouchMove, { passive: false });
+        window.addEventListener('touchend', onTouchEnd);
+        window.addEventListener('touchcancel', onTouchEnd);
+      }, { passive: false });
     }
 
     if (s.submitted) {
@@ -2051,25 +2753,33 @@
         const nextMod = s.suiteQueue && s.suiteQueue[s.suiteQueue.indexOf(s.module) + 1];
         if (nextMod) openCdExamSession(s.testObj, nextMod, s.mode, s.suiteQueue);
       });
-      b('cd-rep-sync-score', () => {
-        const rec = makeAttemptRecord(s, s.report.band);
-        cdSaveAttempt(rec, true);
+      const doSyncScoreToPlan = () => {
         s.syncedToPlan = true;
+        const rec = makeAttemptRecord(s, s.report.band, { syncedToPlan: true });
+        cdSaveAttempt(rec, true);
         cdToast(`✅ 已回写 ${CD_MOD_LABELS[s.module]} Band ${rec.band.toFixed(1)}，学习节奏与阶段权重已自动更新！`);
         renderExamOverlay();
-      });
-      b('cd-rep-save-only', () => {
-        const rec = makeAttemptRecord(s, s.report.band);
-        cdSaveAttempt(rec, false);
-        s.syncedToPlan = true;
-        cdToast('💾 已存档本次真机模考记录');
+        triggerCdSnapSaveImmediate();
+      };
+      b('cd-rep-sync-score', doSyncScoreToPlan);
+      b('cd-ai-sync-plan', doSyncScoreToPlan);
+      b('cd-rep-import-ai', () => {
+        s.aiModalOpen = true;
         renderExamOverlay();
+      });
+      b('cd-rep-save-note', () => {
+        const nid = saveCdSessionAsPermanentNote(s);
+        if (nid) {
+          cdToast(`📝 已存为永久精析笔记 ${nid}，可在${CD_MOD_LABELS[s.module]}笔记库浏览与复习！`);
+          renderExamOverlay();
+        }
       });
       b('cd-rep-add-srs', () => {
         const added = cdAddMissedToSrs(s.module, s.report.missedWords || []);
         s.srsAdded = true;
         cdToast(added > 0 ? `📥 已将 ${added} 个错题核心词加入 ${CD_MOD_LABELS[s.module]} SRS（今日到期）！` : '已同步错题词至记忆队列');
         renderExamOverlay();
+        triggerCdSnapSaveImmediate();
       });
       b('cd-rep-copy-ai', () => {
         const bundle = buildAiGradingBundle(s);
@@ -2084,6 +2794,9 @@
           s.report.band = Math.round(avg * 2) / 2;
           const el = ov.querySelector('#cd-rep-overall-band');
           if (el) el.textContent = `Band ${s.report.band.toFixed(1)}`;
+          const updatedRec = makeAttemptRecord(s, s.report.band, { syncedToPlan: s.syncedToPlan });
+          cdSaveAttempt(updatedRec, false);
+          triggerCdSnapSave();
         });
       });
       ov.querySelectorAll('[data-cd-rep-wav]').forEach(btn => {
@@ -2261,14 +2974,14 @@
         }, 1000);
       });
       b('cd-sp-rec-start', () => startSpeakingRecorder(info.slotKey));
-      b('cd-sp-rec-stop', () => stopSpeakingRecorder(false));
+      b('cd-sp-rec-stop', () => { stopSpeakingRecorder(false); renderExamOverlay(); });
       b('cd-sp-dl-wav', () => { if (s.speakingBlobs[info.slotKey]) downloadBlobAsWav(s.speakingBlobs[info.slotKey], `${s.testObj.id}_${info.slotKey}.wav`); });
       b('cd-sp-prev', () => advanceSpeakingStep(-1));
       b('cd-sp-next', () => advanceSpeakingStep(1));
       const pta = ov.querySelector('#cd-sp-prep-note');
-      if (pta) pta.addEventListener('input', () => { s.speakingPrepNote = pta.value; });
+      if (pta) pta.addEventListener('input', () => { s.speakingPrepNote = pta.value; triggerCdSnapSave(); });
       const tta = ov.querySelector('#cd-sp-transcript');
-      if (tta) tta.addEventListener('input', () => { s.speakingTranscripts[info.slotKey] = tta.value; });
+      if (tta) tta.addEventListener('input', () => { s.speakingTranscripts[info.slotKey] = tta.value; triggerCdSnapSave(); });
       ov.querySelectorAll('[data-cd-spart]').forEach(btn => btn.addEventListener('click', () => {
         stopSpeakingRecorder(true);
         s.speakingPart = Number(btn.dataset.cdSpart) || 1;
@@ -2309,18 +3022,46 @@
     stopExamTimersAndAudio();
     bindGlobalExamKeys(false);
     hideHlMenu();
+    if (cdState.session && cdState.session.speakingUrls) {
+      Object.values(cdState.session.speakingUrls).forEach(u => {
+        try { URL.revokeObjectURL(u); } catch (e) {}
+      });
+    }
     const ov = document.getElementById('cd-exam-overlay');
     if (ov) ov.remove();
     cdState.session = null;
-    triggerCdSnapSave();
+    triggerCdSnapSaveImmediate();
     if (cdState.lobbyContainer) {
       ensurePaperIndex().then(idx => paintLobby(cdState.lobbyContainer, idx));
     }
   }
 
+  function compactReportForSnapshot(r) {
+    if (!r || typeof r !== 'object') return null;
+    return {
+      rawScore: r.rawScore != null ? r.rawScore : null,
+      totalQuestions: r.totalQuestions != null ? r.totalQuestions : null,
+      band: typeof r.band === 'number' ? r.band : null,
+      durationSec: Number(r.durationSec) || 0,
+      wc1: Number(r.wc1) || 0,
+      wc2: Number(r.wc2) || 0,
+      subScores: (r.subScores && typeof r.subScores === 'object') ? { ...r.subScores } : null,
+      missedWords: Array.isArray(r.missedWords) ? r.missedWords.slice(0, 40) : []
+    };
+  }
+
   function getCdIeltsViewSnapshot() {
     const s = cdState.session;
-    const activeSession = (s && !s.submitted && s.testObj)
+    if (s && !s.submitted) {
+      const ov = document.getElementById('cd-exam-overlay');
+      if (ov) {
+        ov.querySelectorAll('.cd-hl-zone[data-hl-key]').forEach(z => {
+          if (z.querySelector('mark.cd-hl')) s.paneHtmlCache[z.dataset.hlKey] = z.innerHTML;
+          else delete s.paneHtmlCache[z.dataset.hlKey];
+        });
+      }
+    }
+    const activeSession = (s && s.testObj)
       ? {
           bookId: s.testObj.bookId || 'builtin',
           testId: s.testObj.id || '',
@@ -2338,6 +3079,7 @@
           writingDrafts: { ...(s.writingDrafts || { task1: '', task2: '' }) },
           speakingTranscripts: { ...(s.speakingTranscripts || {}) },
           speakingPrepNote: String(s.speakingPrepNote || ''),
+          speakingRecordedSlots: Object.keys(s.speakingBlobs || {}),
           reviewed: Array.from(s.reviewed || []),
           checkedGroups: { ...(s.checkedGroups || {}) },
           showTranscript: Boolean(s.showTranscript),
@@ -2348,7 +3090,16 @@
           fontSize: s.fontSize || 'std',
           splitPct: Number(s.splitPct) || 50,
           timerHidden: Boolean(s.timerHidden),
-          remainSec: typeof s.remainSec === 'number' ? Math.max(0, Math.floor(s.remainSec)) : undefined
+          remainSec: typeof s.remainSec === 'number' ? Math.max(0, Math.floor(s.remainSec)) : undefined,
+          submitted: Boolean(s.submitted),
+          attemptId: s.attemptId || '',
+          autoSaved: Boolean(s.autoSaved),
+          syncedToPlan: Boolean(s.syncedToPlan),
+          srsAdded: Boolean(s.srsAdded),
+          report: s.submitted ? compactReportForSnapshot(s.report) : null,
+          aiFeedback: s.aiFeedback || null,
+          noteSavedId: s.noteSavedId || '',
+          paneHtmlCache: buildBoundedPaneHtmlCache(s.paneHtmlCache)
         }
       : null;
     return {
@@ -2400,7 +3151,8 @@
     normalizeIeltsAnswer,
     expandOfficialKeyVariants,
     gradeObjectiveModule,
-    matchAudioFileToKey
+    matchAudioFileToKey,
+    parseExaminerAiJson
   };
 
   if (typeof window !== 'undefined' && window._pendingCdIeltsViewSnap) {

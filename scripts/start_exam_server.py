@@ -1,37 +1,101 @@
 #!/usr/bin/env python3
-"""Local 127.0.0.1 HTTP exam server for IELTS Folio V16 (CD-IELTS Exam Hall).
+"""Local & LAN HTTP/HTTPS exam, PWA, and real-time sync server for IELTS Folio V22.1.
 
-Pure Python 3 standard library only (zero third-party dependencies).
-Supports HTTP 206 Partial Content Range requests so Chrome/Edge <audio> seeking
-on Cambridge IELTS MP3 files is instant and glitch-free.
+Pure Python 3 standard library only (zero third-party dependencies; auto-discovers local `openssl` CLI for HTTPS).
+
+Features:
+    - Secure by default: binds 127.0.0.1 unless `--lan` (0.0.0.0) or explicit `--host` is passed.
+    - LAN mode (`--lan`): auto-detects preferred LAN IPv4 via UDP socket connect (no packets sent),
+      generates a 6-digit pairing code (or accepts `--pair-code`), passwordless for loopback
+      (127.0.0.1 / ::1), token-authenticated for LAN peers via `X-Folio-Token` header,
+      `?token=` query param (for iOS Safari `navigator.sendBeacon()`), or JSON body `token`.
+    - Zero-third-party-app local HTTPS (`--https`, e.g. `--lan --https`):
+        * Auto-generates long-lived local Root CA (`<profile_dir>/.certs/ca.crt`, 3650d, iOS 13+ compliant)
+        * Auto-signs/re-signs 825-day SAN leaf cert (`<hostname>.local`, `localhost`, `127.0.0.1`, all active private IPv4s)
+          silently whenever the active IP/SAN set changes (Wi-Fi <-> phone hotspot) without reinstalling Root CA
+        * Minimal stdlib mDNS responder thread (UDP 224.0.0.251:5353) with silent OS fallback
+        * Companion HTTP CA install server (`--ca-port`, default port + 1) serving `/ca.crt` & `/install` guide
+    - Standard PWA endpoints: `/manifest.webmanifest`, `/icon.svg`, `/sw.js` (Network-first HTML with 2.5s timeout,
+      Cache-first `/dict/*.js` + batch `CACHE_ALL_DICT`, never caches `/api/*` or MP3 Range audio).
+    - Pure Python stdlib ISO/IEC 18004 QR Code generator (Byte mode, Versions 2-6, ECC M/L,
+      8-mask penalty selection) outputting compact crisp SVG (`/api/qr.svg` & loopback `/api/health`).
+    - Real-time bidirectional sync REST API protected by `threading.Lock`:
+        * GET  /api/health   (includes `diskStats`, `bakedHtmlStats`, `mdnsHost`, `lanIpUrl`, loopback `caInstallUrl`/`caQrSvg`)
+        * GET  /api/qr.svg
+        * GET  /api/state    (ETag + If-None-Match 304)
+        * POST /api/sync     (<10ms meta fast-path vs content+meta path)
+        * POST /api/rebuild  (re-entrancy-locked + 409 anti-empty/anti-downgrade guardrail)
+    - On-the-fly cached gzip compression + ETag/304 for `.html`/`.js`/`.json`/`.css`/`.svg`
+      with strong cache-revalidation headers on `dict/*.js` and `papers/*.js`.
+    - Strict non-compressed HTTP 206 Partial Content Range streaming for `.mp3`/`.wav`/`.m4a`/`.ogg`.
+    - Optional explicit stdlib TLS/HTTPS (`--cert`, `--key`) also supported.
 
 Usage:
     python scripts/start_exam_server.py
-    python scripts/start_exam_server.py --profile demo
-    python scripts/start_exam_server.py --dir dist/personal --port 8765 --no-browser
+    python scripts/start_exam_server.py --lan
+    python scripts/start_exam_server.py --lan --https
+    python scripts/start_exam_server.py --lan --pair-code 123456 --port 8765
+    python scripts/start_exam_server.py --profile demo --no-browser
+    python scripts/start_exam_server.py --lan --cert cert.pem --key key.pem
 """
 
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import gzip
+import hashlib
+import html
 from http import HTTPStatus
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
 import mimetypes
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
 import socket
+import ssl
+import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
+from typing import Any
 import urllib.parse
 import webbrowser
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRIPT_DIR.parent
+DEFAULT_DATA_DIR = ROOT_DIR / "data"
 DEFAULT_PERSONAL_DIR = ROOT_DIR / "dist" / "personal"
 DEFAULT_DEMO_DIR = ROOT_DIR / "dist" / "demo"
 
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+try:
+    import build as build_mod  # type: ignore
+except Exception:  # pragma: no cover
+    build_mod = None
+
+try:
+    import sync_state as sync_state_mod  # type: ignore
+except Exception:  # pragma: no cover
+    sync_state_mod = None
+
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+COMPRESSIBLE_EXTS = frozenset({".html", ".htm", ".js", ".json", ".css", ".svg"})
+NEVER_COMPRESS_EXTS = frozenset(
+    {".mp3", ".wav", ".m4a", ".ogg", ".opus", ".aac", ".png", ".jpg", ".jpeg", ".webp", ".woff2", ".zip"}
+)
+MAX_API_BODY_BYTES = 25 * 1024 * 1024  # 25 MiB safety cap
+GZIP_MIN_BYTES = 512
+GZIP_CACHE_MAX_ITEMS = 32
+GZIP_CACHE_MAX_TOTAL_BYTES = 16 * 1024 * 1024  # 16 MiB
 
 # Ensure crisp MIME types on Windows where registry entries can be incomplete
 mimetypes.add_type("audio/mpeg", ".mp3")
@@ -41,46 +105,2540 @@ mimetypes.add_type("audio/mp4", ".m4a")
 mimetypes.add_type("application/javascript; charset=utf-8", ".js")
 mimetypes.add_type("text/css; charset=utf-8", ".css")
 mimetypes.add_type("text/html; charset=utf-8", ".html")
-mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("image/svg+xml; charset=utf-8", ".svg")
 mimetypes.add_type("application/json; charset=utf-8", ".json")
+mimetypes.add_type("application/manifest+json; charset=utf-8", ".webmanifest")
+mimetypes.add_type("application/x-x509-ca-cert", ".crt")
+
+MDNS_MCAST_GROUP = "224.0.0.251"
+MDNS_PORT = 5353
+CERT_RENEW_THRESHOLD_SEC = 30 * 86400  # Renew if expiring within 30 days
+ROOT_CA_DAYS = 3650
+LEAF_CERT_DAYS = 825  # Apple iOS/macOS TLS server cert hard limit (<= 825 days)
+_DICT_SW_FILES = (
+    "/dict/manifest.js",
+    *[f"/dict/{chr(c)}.js" for c in range(ord("a"), ord("z") + 1)],
+    "/dict/cn.js",
+    "/dict/phrases.js",
+)
+
+
+# =============================================================================
+# Pure Python stdlib ISO/IEC 18004 QR Code Generator (Versions 2-6, ECC M/L)
+# =============================================================================
+
+_GF_EXP = [0] * 512
+_GF_LOG = [0] * 256
+_x = 1
+for _i in range(255):
+    _GF_EXP[_i] = _x
+    _GF_LOG[_x] = _i
+    _x <<= 1
+    if _x & 0x100:
+        _x ^= 0x11D
+for _i in range(255, 512):
+    _GF_EXP[_i] = _GF_EXP[_i - 255]
+
+
+def _gf_mul(a: int, b: int) -> int:
+    if a == 0 or b == 0:
+        return 0
+    return _GF_EXP[_GF_LOG[a] + _GF_LOG[b]]
+
+
+def _rs_generator_poly(ec_len: int) -> list[int]:
+    g = [1]
+    for i in range(ec_len):
+        nxt = [0] * (len(g) + 1)
+        alpha_i = _GF_EXP[i]
+        for j, coeff in enumerate(g):
+            nxt[j] ^= coeff
+            nxt[j + 1] ^= _gf_mul(coeff, alpha_i)
+        g = nxt
+    return g
+
+
+def _rs_encode_block(data: list[int], ec_len: int) -> list[int]:
+    gen = _rs_generator_poly(ec_len)
+    buf = list(data) + [0] * ec_len
+    for i in range(len(data)):
+        factor = buf[i]
+        if factor != 0:
+            for j in range(1, len(gen)):
+                buf[i + j] ^= _gf_mul(gen[j], factor)
+    return buf[len(data) :]
+
+
+# ISO/IEC 18004 Table 9 specs for Versions 2-6 (all have uniform blocks and 7 remainder bits)
+# Tuple: (version, ecc_label, ecc_format_bits, total_data_cw, num_blocks, data_per_block, ec_per_block)
+_QR_SPECS_M = (
+    (2, "M", 0b00, 28, 1, 28, 16),   # 25x25, max 26 bytes
+    (3, "M", 0b00, 44, 1, 44, 26),   # 29x29, max 42 bytes
+    (4, "M", 0b00, 64, 2, 32, 18),   # 33x33, max 62 bytes
+    (5, "M", 0b00, 86, 2, 43, 24),   # 37x37, max 84 bytes
+    (6, "M", 0b00, 108, 4, 27, 16),  # 41x41, max 106 bytes
+    (6, "L", 0b01, 136, 2, 68, 18),  # 41x41, max 134 bytes (L fallback for long URLs)
+)
+
+_QR_SPECS_L = (
+    (2, "L", 0b01, 34, 1, 34, 10),   # 25x25, max 32 bytes
+    (3, "L", 0b01, 55, 1, 55, 15),   # 29x29, max 53 bytes
+    (4, "L", 0b01, 80, 1, 80, 20),   # 33x33, max 78 bytes
+    (5, "L", 0b01, 108, 1, 108, 26), # 37x37, max 106 bytes
+    (6, "L", 0b01, 136, 2, 68, 18),  # 41x41, max 134 bytes
+)
+
+
+def _qr_select_spec(byte_len: int, ecc: str = "M") -> tuple[int, str, int, int, int, int, int]:
+    table = _QR_SPECS_L if ecc.upper() == "L" else _QR_SPECS_M
+    for spec in table:
+        # Byte mode header for V1-V9: 4 (mode) + 8 (count) = 12 bits -> max bytes = total_data_cw - 2
+        if byte_len <= spec[3] - 2:
+            return spec
+    raise ValueError(f"QR payload too long ({byte_len} bytes; max 134 bytes for Version 2-6)")
+
+
+def _qr_mask_cond(mask_id: int, r: int, c: int) -> bool:
+    if mask_id == 0:
+        return (r + c) % 2 == 0
+    if mask_id == 1:
+        return r % 2 == 0
+    if mask_id == 2:
+        return c % 3 == 0
+    if mask_id == 3:
+        return (r + c) % 3 == 0
+    if mask_id == 4:
+        return ((r // 2) + (c // 3)) % 2 == 0
+    if mask_id == 5:
+        return ((r * c) % 2) + ((r * c) % 3) == 0
+    if mask_id == 6:
+        return (((r * c) % 2) + ((r * c) % 3)) % 2 == 0
+    return (((r + c) % 2) + ((r * c) % 3)) % 2 == 0
+
+
+def _qr_format_bits(ecc_format_bits: int, mask_id: int) -> int:
+    data = (ecc_format_bits << 3) | (mask_id & 0x7)
+    rem = data << 10
+    for i in range(4, -1, -1):
+        if rem & (1 << (i + 10)):
+            rem ^= 0x537 << i
+    return ((data << 10) | rem) ^ 0x5412
+
+
+def _qr_place_format_info(matrix: list[list[int]], ecc_format_bits: int, mask_id: int) -> None:
+    n = len(matrix)
+    fmt = _qr_format_bits(ecc_format_bits, mask_id)
+    # Bit 14 (MSB) -> (8,0) and (n-1,8); Bit 0 (LSB) -> (0,8) and (8,n-1)
+    bits = [(fmt >> (14 - i)) & 1 for i in range(15)]
+
+    tl_coords = (
+        (8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
+        (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8),
+    )
+    split_coords = (
+        (n - 1, 8), (n - 2, 8), (n - 3, 8), (n - 4, 8), (n - 5, 8), (n - 6, 8), (n - 7, 8),
+        (8, n - 8), (8, n - 7), (8, n - 6), (8, n - 5), (8, n - 4), (8, n - 3), (8, n - 2), (8, n - 1),
+    )
+    for idx, bit in enumerate(bits):
+        r1, c1 = tl_coords[idx]
+        r2, c2 = split_coords[idx]
+        matrix[r1][c1] = bit
+        matrix[r2][c2] = bit
+
+
+def _qr_penalty(matrix: list[list[int]]) -> int:
+    n = len(matrix)
+    penalty = 0
+
+    # Rule 1: adjacent modules in row/col in same color (5+ -> 3 + (run - 5))
+    for r in range(n):
+        row = matrix[r]
+        run_color = row[0]
+        run_len = 1
+        for c in range(1, n):
+            if row[c] == run_color:
+                run_len += 1
+            else:
+                if run_len >= 5:
+                    penalty += 3 + (run_len - 5)
+                run_color = row[c]
+                run_len = 1
+        if run_len >= 5:
+            penalty += 3 + (run_len - 5)
+
+    for c in range(n):
+        run_color = matrix[0][c]
+        run_len = 1
+        for r in range(1, n):
+            if matrix[r][c] == run_color:
+                run_len += 1
+            else:
+                if run_len >= 5:
+                    penalty += 3 + (run_len - 5)
+                run_color = matrix[r][c]
+                run_len = 1
+        if run_len >= 5:
+            penalty += 3 + (run_len - 5)
+
+    # Rule 2: 2x2 blocks of same color
+    for r in range(n - 1):
+        row0 = matrix[r]
+        row1 = matrix[r + 1]
+        for c in range(n - 1):
+            v = row0[c]
+            if v == row0[c + 1] == row1[c] == row1[c + 1]:
+                penalty += 3
+
+    # Rule 3: finder-like 1:1:3:1:1 patterns with 4 light modules on either side
+    pat1 = (1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0)
+    pat2 = (0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1)
+    for r in range(n):
+        row = matrix[r]
+        for c in range(n - 10):
+            seg = tuple(row[c : c + 11])
+            if seg == pat1 or seg == pat2:
+                penalty += 40
+    for c in range(n):
+        for r in range(n - 10):
+            seg = tuple(matrix[r + k][c] for k in range(11))
+            if seg == pat1 or seg == pat2:
+                penalty += 40
+
+    # Rule 4: dark module balance around 50%
+    dark = sum(sum(row) for row in matrix)
+    total = n * n
+    k = abs(dark * 20 - total * 10) // total
+    penalty += k * 10
+    return penalty
+
+
+def generate_qr_matrix(text: str, ecc: str = "M") -> tuple[list[list[int]], int, str, int]:
+    """Encode UTF-8 text into an ISO/IEC 18004 QR matrix (Versions 2-6, Byte mode).
+
+    Returns `(matrix, version, ecc_label, mask_id)` where `matrix[r][c]` is 1 (dark) or 0 (light).
+    """
+    raw = text.encode("utf-8")
+    version, ecc_label, ecc_bits, total_data_cw, num_blocks, data_per_block, ec_per_block = _qr_select_spec(
+        len(raw), ecc=ecc
+    )
+    n = 17 + 4 * version
+
+    # 1. Build Byte-mode bit stream
+    bits: list[int] = []
+
+    def _append_bits(val: int, count: int) -> None:
+        for shift in range(count - 1, -1, -1):
+            bits.append((val >> shift) & 1)
+
+    _append_bits(0b0100, 4)          # Byte mode indicator
+    _append_bits(len(raw), 8)        # 8-bit character count (Versions 1-9)
+    for b in raw:
+        _append_bits(b, 8)
+
+    cap_bits = total_data_cw * 8
+    term_len = min(4, cap_bits - len(bits))
+    if term_len > 0:
+        _append_bits(0, term_len)
+    while len(bits) % 8 != 0:
+        bits.append(0)
+
+    codewords = [0] * (len(bits) // 8)
+    for i in range(len(codewords)):
+        byte_val = 0
+        base = i * 8
+        for k in range(8):
+            byte_val = (byte_val << 1) | bits[base + k]
+        codewords[i] = byte_val
+
+    pad_cycle = (0xEC, 0x11)
+    pad_idx = 0
+    while len(codewords) < total_data_cw:
+        codewords.append(pad_cycle[pad_idx])
+        pad_idx ^= 1
+
+    # 2. Split into blocks, compute RS EC codewords, and interleave
+    data_blocks: list[list[int]] = []
+    ec_blocks: list[list[int]] = []
+    offset = 0
+    for _ in range(num_blocks):
+        blk = codewords[offset : offset + data_per_block]
+        offset += data_per_block
+        data_blocks.append(blk)
+        ec_blocks.append(_rs_encode_block(blk, ec_per_block))
+
+    final_cw: list[int] = []
+    for i in range(data_per_block):
+        for blk in data_blocks:
+            final_cw.append(blk[i])
+    for i in range(ec_per_block):
+        for ec in ec_blocks:
+            final_cw.append(ec[i])
+
+    final_bits: list[int] = []
+    for cw in final_cw:
+        for shift in range(7, -1, -1):
+            final_bits.append((cw >> shift) & 1)
+    # Versions 2-6 all require exactly 7 remainder 0-bits
+    final_bits.extend([0] * 7)
+
+    # 3. Place function patterns & track reserved modules
+    base_matrix = [[0] * n for _ in range(n)]
+    reserved = [[False] * n for _ in range(n)]
+
+    def _set_fn(r: int, c: int, val: int) -> None:
+        if 0 <= r < n and 0 <= c < n:
+            base_matrix[r][c] = val
+            reserved[r][c] = True
+
+    def _place_finder(top: int, left: int) -> None:
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                r, c = top + dr, left + dc
+                if not (0 <= r < n and 0 <= c < n):
+                    continue
+                if dr in (-1, 7) or dc in (-1, 7):
+                    _set_fn(r, c, 0)
+                elif dr in (0, 6) or dc in (0, 6) or (2 <= dr <= 4 and 2 <= dc <= 4):
+                    _set_fn(r, c, 1)
+                else:
+                    _set_fn(r, c, 0)
+
+    _place_finder(0, 0)
+    _place_finder(0, n - 7)
+    _place_finder(n - 7, 0)
+
+    # Alignment pattern for Versions 2-6: single pattern centered at (n - 7, n - 7)
+    align_pos = n - 7
+    for dr in range(-2, 3):
+        for dc in range(-2, 3):
+            dist = max(abs(dr), abs(dc))
+            _set_fn(align_pos + dr, align_pos + dc, 1 if dist in (0, 2) else 0)
+
+    # Timing patterns (row 6 and col 6)
+    for idx in range(8, n - 8):
+        bit = 1 if (idx % 2 == 0) else 0
+        _set_fn(6, idx, bit)
+        _set_fn(idx, 6, bit)
+
+    # Always-dark module at (4*version + 9, 8) == (n - 8, 8)
+    _set_fn(n - 8, 8, 1)
+
+    # Reserve format information areas (values filled per mask candidate)
+    for c in range(9):
+        if c != 6:
+            reserved[8][c] = True
+    for r in range(8):
+        if r != 6:
+            reserved[r][8] = True
+    for c in range(n - 8, n):
+        reserved[8][c] = True
+    for r in range(n - 7, n):
+        reserved[r][8] = True
+
+    # 4. Zig-zag data bit placement
+    bit_idx = 0
+    col = n - 1
+    upward = True
+    while col > 0:
+        if col == 6:
+            col -= 1
+        row_iter = range(n - 1, -1, -1) if upward else range(n)
+        for row in row_iter:
+            for dc in (0, -1):
+                c = col + dc
+                if not reserved[row][c]:
+                    base_matrix[row][c] = final_bits[bit_idx] if bit_idx < len(final_bits) else 0
+                    bit_idx += 1
+        col -= 2
+        upward = not upward
+
+    # 5. Evaluate all 8 masks and choose lowest ISO penalty
+    best_matrix: list[list[int]] | None = None
+    best_mask = 0
+    best_score = 10**9
+    for mask_id in range(8):
+        cand = [row[:] for row in base_matrix]
+        for r in range(n):
+            for c in range(n):
+                if not reserved[r][c] and _qr_mask_cond(mask_id, r, c):
+                    cand[r][c] ^= 1
+        _qr_place_format_info(cand, ecc_bits, mask_id)
+        score = _qr_penalty(cand)
+        if score < best_score:
+            best_score = score
+            best_mask = mask_id
+            best_matrix = cand
+
+    assert best_matrix is not None
+    return best_matrix, version, ecc_label, best_mask
+
+
+def generate_qr_svg(text: str, ecc: str = "M", quiet_zone: int = 4) -> str:
+    """Render compact, razor-sharp SVG QR code with 4-module quiet zone for mobile scanning."""
+    matrix, _version, _ecc_label, _mask_id = generate_qr_matrix(text, ecc=ecc)
+    n = len(matrix)
+    qz = max(4, int(quiet_zone))
+    vb = n + 2 * qz
+
+    # Combine horizontal dark runs into a single compact SVG path (zero anti-aliasing seams)
+    cmds: list[str] = []
+    for r, row in enumerate(matrix):
+        y = r + qz
+        c = 0
+        while c < n:
+            if row[c]:
+                start = c
+                while c < n and row[c]:
+                    c += 1
+                w = c - start
+                cmds.append(f"M{start + qz} {y}h{w}v1h-{w}z")
+            else:
+                c += 1
+
+    path_d = "".join(cmds)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb} {vb}" '
+        f'shape-rendering="crispEdges" role="img" aria-label="IELTS Folio LAN QR">'
+        f'<rect width="{vb}" height="{vb}" fill="#ffffff"/>'
+        f'<path fill="#111111" d="{path_d}"/>'
+        f"</svg>"
+    )
+
+
+# =============================================================================
+# Network, Security, ETag, and Sync State Helpers
+# =============================================================================
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_usable_lan_ipv4(ip_str: str) -> bool:
+    """Return True if IP is a non-loopback, non-link-local, non-TUN-benchmark IPv4."""
+    try:
+        addr = ipaddress.IPv4Address(ip_str)
+    except ValueError:
+        return False
+    if addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast:
+        return False
+    # Exclude RFC 2544 198.18.0.0/15 commonly used by virtual proxy TUN adapters (Clash/Mihomo/Surge)
+    if addr in ipaddress.IPv4Network("198.18.0.0/15"):
+        return False
+    return True
+
+
+def detect_lan_ipv4() -> str:
+    """Detect preferred local LAN IPv4 address using non-transmitting UDP socket connect.
+
+    Probes 8.8.8.8:80 first; if routed via a virtual proxy TUN interface (198.18.0.0/15),
+    automatically probes RFC1918 targets so the real Wi-Fi/Ethernet NIC is selected.
+    """
+    for probe in (("8.8.8.8", 80), ("192.168.1.1", 80), ("10.255.255.255", 1), ("172.16.0.1", 80)):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(probe)
+                ip = s.getsockname()[0]
+                if _is_usable_lan_ipv4(ip):
+                    return ip
+        except OSError:
+            continue
+
+    try:
+        _, _, ips = socket.gethostbyname_ex(socket.gethostname())
+        usable = [ip for ip in ips if _is_usable_lan_ipv4(ip)]
+        # Prefer active private NICs (non-.1 avoids VMware/VirtualBox host-only adapters)
+        for ip in usable:
+            if ip.startswith(("192.168.", "10.", "172.", "100.")) and not ip.endswith(".1"):
+                return ip
+        for ip in usable:
+            if ip.startswith(("192.168.", "10.", "172.", "100.")):
+                return ip
+        if usable:
+            return usable[0]
+    except OSError:
+        pass
+
+    try:
+        ip = socket.gethostbyname(socket.gethostname())
+        if _is_usable_lan_ipv4(ip):
+            return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def get_mdns_hostname() -> str:
+    """Return lowercase mDNS hostname (`<hostname>.local`) suitable for SAN & iOS Safari."""
+    raw = ""
+    try:
+        raw = socket.gethostname()
+    except OSError:
+        raw = ""
+    label = raw.strip().lower().split(".", 1)[0]
+    label = re.sub(r"[^a-z0-9-]+", "-", label).strip("-")
+    if not label:
+        label = "ielts-folio"
+    return f"{label[:63]}.local"
+
+
+def _is_private_lan_ipv4(ip_str: str) -> bool:
+    """Return True if IP is a usable RFC1918 private or CGNAT (100.64/10) IPv4 address."""
+    if not _is_usable_lan_ipv4(ip_str):
+        return False
+    try:
+        addr = ipaddress.IPv4Address(ip_str)
+    except ValueError:
+        return False
+    return (
+        addr in ipaddress.IPv4Network("10.0.0.0/8")
+        or addr in ipaddress.IPv4Network("172.16.0.0/12")
+        or addr in ipaddress.IPv4Network("192.168.0.0/16")
+        or addr in ipaddress.IPv4Network("100.64.0.0/10")
+    )
+
+
+def collect_active_private_ipv4s(
+    preferred_ip: str | None = None,
+    extra_ips: list[str] | None = None,
+) -> list[str]:
+    """Collect preferred LAN IPv4 and all active local private IPv4 addresses."""
+    ips: set[str] = set()
+    for cand in [preferred_ip, *(extra_ips or [])]:
+        if isinstance(cand, str) and _is_usable_lan_ipv4(cand.strip()):
+            ips.add(cand.strip())
+
+    for probe in (("8.8.8.8", 80), ("192.168.1.1", 80), ("10.255.255.255", 1), ("172.16.0.1", 80)):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(probe)
+                ip = s.getsockname()[0]
+                if _is_private_lan_ipv4(ip):
+                    ips.add(ip)
+        except OSError:
+            continue
+
+    try:
+        _, _, host_ips = socket.gethostbyname_ex(socket.gethostname())
+        for ip in host_ips:
+            if _is_private_lan_ipv4(ip):
+                ips.add(ip)
+    except OSError:
+        pass
+
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = str(info[4][0])
+            if _is_private_lan_ipv4(ip):
+                ips.add(ip)
+    except OSError:
+        pass
+
+    return sorted(ips)
+
+
+# =============================================================================
+# Local Auto Root CA + Dynamic SAN Leaf Certificate Generator (OpenSSL CLI)
+# =============================================================================
+
+
+def find_openssl_executable() -> Path | None:
+    """Dynamically locate an installed `openssl` CLI without hardcoded user paths."""
+    found = shutil.which("openssl")
+    if found:
+        p = Path(found)
+        if p.is_file():
+            return p
+
+    candidates: list[Path] = []
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates.extend(
+        [
+            exe_dir / "Library" / "bin" / "openssl.exe",
+            exe_dir.parent / "Library" / "bin" / "openssl.exe",
+            exe_dir.parent.parent / "Library" / "bin" / "openssl.exe",
+            exe_dir / "bin" / "openssl",
+            exe_dir / "openssl.exe",
+        ]
+    )
+
+    conda_prefix = os.environ.get("CONDA_PREFIX")
+    if conda_prefix:
+        cp = Path(conda_prefix)
+        candidates.extend([cp / "Library" / "bin" / "openssl.exe", cp / "bin" / "openssl"])
+
+    conda_exe = os.environ.get("CONDA_EXE")
+    if conda_exe:
+        ce_root = Path(conda_exe).resolve().parent.parent
+        candidates.extend([ce_root / "Library" / "bin" / "openssl.exe", ce_root / "bin" / "openssl"])
+
+    for env_key in ("PROGRAMFILES", "PROGRAMFILES(X86)"):
+        base = os.environ.get(env_key)
+        if not base:
+            continue
+        bp = Path(base)
+        candidates.extend(
+            [
+                bp / "Git" / "usr" / "bin" / "openssl.exe",
+                bp / "Git" / "mingw64" / "bin" / "openssl.exe",
+                bp / "OpenSSL-Win64" / "bin" / "openssl.exe",
+                bp / "OpenSSL-Win32" / "bin" / "openssl.exe",
+                bp / "OpenSSL" / "bin" / "openssl.exe",
+            ]
+        )
+
+    prog_data = os.environ.get("PROGRAMDATA")
+    if prog_data:
+        pd = Path(prog_data)
+        for sub in ("Anaconda3", "anaconda3", "Miniconda3", "miniconda3"):
+            candidates.append(pd / sub / "Library" / "bin" / "openssl.exe")
+
+    local_app = os.environ.get("LOCALAPPDATA")
+    if local_app:
+        la = Path(local_app)
+        candidates.append(la / "Programs" / "Git" / "usr" / "bin" / "openssl.exe")
+        for sub in ("anaconda3", "miniconda3", "miniforge3"):
+            candidates.append(la / sub / "Library" / "bin" / "openssl.exe")
+
+    if os.name != "nt":
+        candidates.extend(
+            [
+                Path("/usr/bin/openssl"),
+                Path("/usr/local/bin/openssl"),
+                Path("/opt/homebrew/bin/openssl"),
+            ]
+        )
+
+    seen: set[str] = set()
+    for cand in candidates:
+        try:
+            key = str(cand.resolve()).lower()
+        except OSError:
+            key = str(cand).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _run_openssl(openssl_exe: Path, args: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        [str(openssl_exe), *args],
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(f"openssl {' '.join(args[:2])} failed (exit {proc.returncode}): {detail}")
+    return proc
+
+
+def _cert_valid_for_seconds(openssl_exe: Path, cert_path: Path, seconds: int) -> bool:
+    if not cert_path.is_file():
+        return False
+    proc = subprocess.run(
+        [str(openssl_exe), "x509", "-in", str(cert_path), "-noout", "-checkend", str(max(0, int(seconds)))],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def _verify_leaf_against_ca(openssl_exe: Path, ca_crt: Path, server_crt: Path) -> bool:
+    if not ca_crt.is_file() or not server_crt.is_file():
+        return False
+    proc = subprocess.run(
+        [str(openssl_exe), "verify", "-CAfile", str(ca_crt), str(server_crt)],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def ensure_local_https_certs(
+    profile_dir: Path,
+    *,
+    lan_ip: str | None = None,
+    extra_ips: list[str] | None = None,
+    mdns_host: str | None = None,
+    openssl_bin: Path | None = None,
+) -> dict[str, Any]:
+    """Ensure a persistent local Root CA + up-to-date 825-day SAN leaf cert in `<profile_dir>/.certs/`.
+
+    - Root CA (`ca.key` + `ca.crt`, 3650d, iOS 13+ compliant) is generated ONCE and preserved across IP changes.
+    - Server leaf cert (`server.key` + `server.crt`, 825d) automatically re-signs in <0.3s whenever
+      missing, near expiry, or the SAN set (hostname.local + localhost + 127.0.0.1 + active private IPv4s) changes.
+    """
+    openssl_exe = openssl_bin or find_openssl_executable()
+    if openssl_exe is None or not openssl_exe.is_file():
+        raise RuntimeError(
+            "未检测到本机 OpenSSL 命令行工具，无法自动生成 HTTPS 根证书与服务器证书。\n"
+            "  解决方式（任选其一）：\n"
+            "    1. 安装 Git for Windows（自带 openssl）或 Conda / OpenSSL；\n"
+            "    2. 使用 --cert <pem> --key <pem> 指定已有证书；\n"
+            "    3. 不带 --https 直接以 HTTP 局域网模式启动。"
+        )
+
+    certs_dir = (profile_dir / ".certs").resolve()
+    certs_dir.mkdir(parents=True, exist_ok=True)
+
+    ca_key = certs_dir / "ca.key"
+    ca_crt = certs_dir / "ca.crt"
+    server_key = certs_dir / "server.key"
+    server_crt = certs_dir / "server.crt"
+    san_meta_path = certs_dir / "server_san.json"
+
+    host_local = (mdns_host or get_mdns_hostname()).strip().lower()
+    if not host_local.endswith(".local"):
+        host_local = f"{host_local}.local"
+
+    dns_names = sorted({host_local, "localhost"})
+    priv_ips = collect_active_private_ipv4s(preferred_ip=lan_ip, extra_ips=extra_ips)
+    ip_addrs = sorted({"127.0.0.1", *priv_ips})
+
+    ca_regenerated = False
+    server_regenerated = False
+
+    with tempfile.TemporaryDirectory(prefix="folio_certs_", dir=str(certs_dir)) as tmp_dir_str:
+        tmp_dir = Path(tmp_dir_str)
+
+        # 1. Persistent Root CA (3650 days, iOS 13+ compliant v3 CA extensions)
+        ca_ok = (
+            ca_key.is_file()
+            and ca_crt.is_file()
+            and _cert_valid_for_seconds(openssl_exe, ca_crt, CERT_RENEW_THRESHOLD_SEC)
+        )
+        if not ca_ok:
+            ca_cnf = tmp_dir / "ca.cnf"
+            ca_cnf.write_text(
+                "[req]\n"
+                "distinguished_name = req_dn\n"
+                "x509_extensions = v3_ca\n"
+                "prompt = no\n\n"
+                "[req_dn]\n"
+                "CN = IELTS Folio Local Root CA\n"
+                "O = IELTS Folio Local\n\n"
+                "[v3_ca]\n"
+                "subjectKeyIdentifier = hash\n"
+                "authorityKeyIdentifier = keyid:always,issuer\n"
+                "basicConstraints = critical, CA:TRUE, pathlen:0\n"
+                "keyUsage = critical, digitalSignature, cRLSign, keyCertSign\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            tmp_ca_key = tmp_dir / "ca.key"
+            tmp_ca_crt = tmp_dir / "ca.crt"
+            _run_openssl(
+                openssl_exe,
+                [
+                    "req",
+                    "-x509",
+                    "-new",
+                    "-nodes",
+                    "-newkey",
+                    "rsa:2048",
+                    "-sha256",
+                    "-days",
+                    str(ROOT_CA_DAYS),
+                    "-keyout",
+                    str(tmp_ca_key),
+                    "-out",
+                    str(tmp_ca_crt),
+                    "-config",
+                    str(ca_cnf),
+                ],
+                cwd=tmp_dir,
+            )
+            os.replace(tmp_ca_key, ca_key)
+            os.replace(tmp_ca_crt, ca_crt)
+            ca_regenerated = True
+
+        ca_sha256 = hashlib.sha256(ca_crt.read_bytes()).hexdigest()
+
+        # 2. Check if server leaf cert matches current SAN set and CA
+        prev_san: dict[str, Any] = {}
+        if san_meta_path.is_file():
+            try:
+                loaded = json.loads(san_meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    prev_san = loaded
+            except Exception:
+                prev_san = {}
+
+        san_matches = (
+            prev_san.get("dns") == dns_names
+            and prev_san.get("ips") == ip_addrs
+            and prev_san.get("caSha256") == ca_sha256
+        )
+        need_leaf = (
+            ca_regenerated
+            or not server_key.is_file()
+            or not server_crt.is_file()
+            or not san_matches
+            or not _cert_valid_for_seconds(openssl_exe, server_crt, CERT_RENEW_THRESHOLD_SEC)
+            or not _verify_leaf_against_ca(openssl_exe, ca_crt, server_crt)
+        )
+
+        if need_leaf:
+            if not server_key.is_file():
+                tmp_srv_key = tmp_dir / "server.key"
+                _run_openssl(openssl_exe, ["genrsa", "-out", str(tmp_srv_key), "2048"], cwd=tmp_dir)
+                os.replace(tmp_srv_key, server_key)
+
+            srv_req_cnf = tmp_dir / "server_req.cnf"
+            srv_req_cnf.write_text(
+                "[req]\n"
+                "distinguished_name = req_dn\n"
+                "prompt = no\n\n"
+                "[req_dn]\n"
+                f"CN = {host_local}\n"
+                "O = IELTS Folio Local\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            alt_lines = [f"DNS.{i} = {d}" for i, d in enumerate(dns_names, start=1)]
+            alt_lines.extend(f"IP.{i} = {ip}" for i, ip in enumerate(ip_addrs, start=1))
+            srv_ext_cnf = tmp_dir / "server_ext.cnf"
+            srv_ext_cnf.write_text(
+                "basicConstraints = critical, CA:FALSE\n"
+                "keyUsage = critical, digitalSignature, keyEncipherment\n"
+                "extendedKeyUsage = serverAuth\n"
+                "subjectKeyIdentifier = hash\n"
+                "authorityKeyIdentifier = keyid,issuer\n"
+                "subjectAltName = @alt_names\n\n"
+                "[alt_names]\n"
+                + "\n".join(alt_lines)
+                + "\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            tmp_csr = tmp_dir / "server.csr"
+            tmp_srv_crt = tmp_dir / "server.crt"
+            serial_hex = f"0x{secrets.randbits(120) | (1 << 119):030x}"
+            _run_openssl(
+                openssl_exe,
+                [
+                    "req",
+                    "-new",
+                    "-key",
+                    str(server_key),
+                    "-out",
+                    str(tmp_csr),
+                    "-config",
+                    str(srv_req_cnf),
+                ],
+                cwd=tmp_dir,
+            )
+            _run_openssl(
+                openssl_exe,
+                [
+                    "x509",
+                    "-req",
+                    "-in",
+                    str(tmp_csr),
+                    "-CA",
+                    str(ca_crt),
+                    "-CAkey",
+                    str(ca_key),
+                    "-set_serial",
+                    serial_hex,
+                    "-out",
+                    str(tmp_srv_crt),
+                    "-days",
+                    str(LEAF_CERT_DAYS),
+                    "-sha256",
+                    "-extfile",
+                    str(srv_ext_cnf),
+                ],
+                cwd=tmp_dir,
+            )
+            os.replace(tmp_srv_crt, server_crt)
+            _atomic_write_json(
+                san_meta_path,
+                {
+                    "mdnsHost": host_local,
+                    "dns": dns_names,
+                    "ips": ip_addrs,
+                    "caSha256": ca_sha256,
+                    "updatedAt": _utc_now_iso(),
+                },
+            )
+            server_regenerated = True
+
+    return {
+        "certs_dir": certs_dir,
+        "ca_key": ca_key,
+        "ca_crt": ca_crt,
+        "server_key": server_key,
+        "server_crt": server_crt,
+        "san_meta": san_meta_path,
+        "mdns_host": host_local,
+        "dns": dns_names,
+        "ips": ip_addrs,
+        "ca_sha256": ca_sha256,
+        "ca_regenerated": ca_regenerated,
+        "server_regenerated": server_regenerated,
+    }
+
+
+# =============================================================================
+# Minimal Pure-Stdlib mDNS Responder Thread (UDP 224.0.0.251:5353)
+# =============================================================================
+
+
+def _dns_encode_name(hostname: str) -> bytes:
+    parts = [p.strip() for p in hostname.strip().rstrip(".").split(".") if p.strip()]
+    out = bytearray()
+    for part in parts:
+        raw = part.encode("ascii", errors="ignore")[:63]
+        out.append(len(raw))
+        out.extend(raw)
+    out.append(0)
+    return bytes(out)
+
+
+def _dns_decode_name(packet: bytes, offset: int) -> tuple[str, int] | None:
+    labels: list[str] = []
+    pos = offset
+    next_offset = offset
+    jumped = False
+    jumps = 0
+    pkt_len = len(packet)
+
+    while True:
+        if pos >= pkt_len:
+            return None
+        length = packet[pos]
+        if length == 0:
+            if not jumped:
+                next_offset = pos + 1
+            break
+        if (length & 0xC0) == 0xC0:
+            if pos + 1 >= pkt_len:
+                return None
+            ptr = ((length & 0x3F) << 8) | packet[pos + 1]
+            if not jumped:
+                next_offset = pos + 2
+                jumped = True
+            pos = ptr
+            jumps += 1
+            if jumps > 16:
+                return None
+            continue
+        if length & 0xC0:
+            return None
+        pos += 1
+        end = pos + length
+        if end > pkt_len:
+            return None
+        labels.append(packet[pos:end].decode("ascii", errors="ignore"))
+        pos = end
+        if not jumped:
+            next_offset = pos
+
+    return ".".join(labels), next_offset
+
+
+def _build_mdns_a_response(
+    hostname: str,
+    ipv4: str,
+    *,
+    txid: int = 0,
+    cache_flush: bool = True,
+    ttl: int = 120,
+) -> bytes:
+    header = struct.pack("!HHHHHH", txid & 0xFFFF, 0x8400, 0, 1, 0, 0)
+    rr_name = _dns_encode_name(hostname)
+    rr_class = 0x8001 if cache_flush else 0x0001
+    rr_body = struct.pack("!HHIH", 1, rr_class, max(1, int(ttl)), 4) + socket.inet_aton(ipv4)
+    return header + rr_name + rr_body
+
+
+class MdnsResponder:
+    """Lightweight stdlib mDNS A-record responder for `<hostname>.local` with silent OS fallback."""
+
+    def __init__(self, hostname: str, ipv4: str) -> None:
+        self.hostname = hostname.strip().rstrip(".").lower()
+        self.ipv4 = ipv4.strip()
+        self.active = False
+        self._stop_event = threading.Event()
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> bool:
+        try:
+            socket.inet_aton(self.ipv4)
+        except OSError:
+            return False
+
+        sock: socket.socket | None = None
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if hasattr(socket, "SO_REUSEPORT"):
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                except OSError:
+                    pass
+            sock.bind(("", MDNS_PORT))
+            mcast_bin = socket.inet_aton(MDNS_MCAST_GROUP)
+            try:
+                mreq = mcast_bin + socket.inet_aton(self.ipv4)
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+            except OSError:
+                mreq = mcast_bin + struct.pack("=I", socket.INADDR_ANY)
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
+            except OSError:
+                pass
+            sock.settimeout(1.0)
+        except OSError:
+            if sock is not None:
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+            self.active = False
+            return False
+
+        self._sock = sock
+        self.active = True
+        self._thread = threading.Thread(target=self._serve_loop, name="ielts-folio-mdns", daemon=True)
+        self._thread.start()
+        return True
+
+    def _handle_packet(self, data: bytes, src_addr: tuple[str, int]) -> None:
+        if len(data) < 12 or self._sock is None:
+            return
+        txid, flags, qdcount, _ancount, _nscount, _arcount = struct.unpack("!HHHHHH", data[:12])
+        if (flags & 0x8000) != 0 or qdcount == 0:
+            return
+        pos = 12
+        matched = False
+        want_unicast = src_addr[1] != MDNS_PORT
+        for _ in range(min(qdcount, 32)):
+            decoded = _dns_decode_name(data, pos)
+            if decoded is None:
+                return
+            qname, pos = decoded
+            if pos + 4 > len(data):
+                return
+            qtype, qclass = struct.unpack("!HH", data[pos : pos + 4])
+            pos += 4
+            base_class = qclass & 0x7FFF
+            if qname.lower().rstrip(".") == self.hostname and qtype in (1, 255) and base_class in (1, 255):
+                matched = True
+                if qclass & 0x8000:
+                    want_unicast = True
+        if not matched:
+            return
+        try:
+            mcast_pkt = _build_mdns_a_response(self.hostname, self.ipv4, txid=0, cache_flush=True)
+            self._sock.sendto(mcast_pkt, (MDNS_MCAST_GROUP, MDNS_PORT))
+            if want_unicast:
+                uni_pkt = _build_mdns_a_response(self.hostname, self.ipv4, txid=txid, cache_flush=False)
+                self._sock.sendto(uni_pkt, src_addr)
+        except OSError:
+            pass
+
+    def _serve_loop(self) -> None:
+        while not self._stop_event.is_set():
+            sock = self._sock
+            if sock is None:
+                break
+            try:
+                data, src_addr = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            self._handle_packet(data, src_addr)
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        sock = self._sock
+        self._sock = None
+        self.active = False
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+        if self._thread is not None and self._thread.is_alive():
+            self._thread.join(timeout=0.5)
+
+
+# =============================================================================
+# PWA Static Assets (/manifest.webmanifest, /icon.svg, /sw.js)
+# =============================================================================
+
+
+def build_pwa_manifest_bytes(entry_file: str) -> bytes:
+    manifest = {
+        "name": "IELTS Folio",
+        "short_name": "IELTS Folio",
+        "description": "IELTS Four-Skill Study & Exam Notebook",
+        "display": "standalone",
+        "start_url": f"/{entry_file}",
+        "scope": "/",
+        "theme_color": "#2f6f4e",
+        "background_color": "#f6f8f5",
+        "icons": [
+            {
+                "src": "/icon.svg",
+                "sizes": "any",
+                "type": "image/svg+xml",
+                "purpose": "any maskable",
+            }
+        ],
+    }
+    return json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+PWA_ICON_SVG_BYTES = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="IELTS Folio">'
+    "<defs>"
+    '<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0%" stop-color="#357b57"/>'
+    '<stop offset="100%" stop-color="#215038"/>'
+    "</linearGradient>"
+    "</defs>"
+    '<rect width="512" height="512" rx="112" fill="url(#bg)"/>'
+    '<rect x="92" y="106" width="328" height="300" rx="28" fill="#f6f8f5" opacity="0.96"/>'
+    '<path d="M256 116v280" stroke="#2f6f4e" stroke-width="10" stroke-linecap="round" opacity="0.28"/>'
+    '<path d="M332 106v104l26-20 26 20V106z" fill="#c97b36"/>'
+    '<text x="176" y="294" text-anchor="middle" font-family="Georgia,serif" font-size="136" font-weight="700" fill="#234f38">I</text>'
+    '<text x="332" y="294" text-anchor="middle" font-family="Georgia,serif" font-size="136" font-weight="700" fill="#2f6f4e">F</text>'
+    '<rect x="130" y="346" width="92" height="12" rx="6" fill="#2f6f4e" opacity="0.32"/>'
+    '<rect x="290" y="346" width="92" height="12" rx="6" fill="#2f6f4e" opacity="0.32"/>'
+    "</svg>"
+).encode("utf-8")
+
+
+def build_pwa_sw_bytes(entry_file: str) -> bytes:
+    entry_json = json.dumps(entry_file)
+    dict_files_json = json.dumps(list(_DICT_SW_FILES))
+    js = f"""/* IELTS Folio V22.1 PWA Service Worker (auto-generated by start_exam_server.py) */
+'use strict';
+
+const APP_CACHE = 'ielts-folio-app-v1';
+const DICT_CACHE = 'ielts-folio-dict-v1';
+const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE]);
+const ENTRY_FILE = {entry_json};
+const ENTRY_PATH = '/' + ENTRY_FILE;
+const NAV_TIMEOUT_MS = 2500;
+const DICT_FILES = {dict_files_json};
+const DICT_FILE_SET = new Set(DICT_FILES);
+const AUDIO_PATH_RE = /^\\/papers\\/.+\\.(?:mp3|wav|m4a|ogg)$/i;
+
+self.addEventListener('install', (event) => {{
+  event.waitUntil((async () => {{
+    try {{
+      const appCache = await caches.open(APP_CACHE);
+      const appUrls = [ENTRY_PATH, '/', '/manifest.webmanifest', '/icon.svg'];
+      await Promise.all(appUrls.map((u) => fetch(u, {{ cache: 'no-cache' }})
+        .then((res) => (res && res.ok ? appCache.put(u, res.clone()) : null))
+        .catch(() => null)));
+    }} catch (_e) {{}}
+    try {{
+      const dictCache = await caches.open(DICT_CACHE);
+      const res = await fetch('/dict/manifest.js', {{ cache: 'no-cache' }});
+      if (res && res.ok) await dictCache.put('/dict/manifest.js', res.clone());
+    }} catch (_e) {{}}
+    await self.skipWaiting();
+  }})());
+}});
+
+self.addEventListener('activate', (event) => {{
+  event.waitUntil((async () => {{
+    try {{
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => !KEEP_CACHES.has(k)).map((k) => caches.delete(k)));
+    }} catch (_e) {{}}
+    await self.clients.claim();
+  }})());
+}});
+
+async function fetchWithTimeout(request, timeoutMs) {{
+  const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer = null;
+  if (ctrl) {{
+    timer = setTimeout(() => {{
+      try {{ ctrl.abort(); }} catch (_e) {{}}
+    }}, timeoutMs);
+  }}
+  try {{
+    return await fetch(request, ctrl ? {{ signal: ctrl.signal }} : undefined);
+  }} finally {{
+    if (timer !== null) clearTimeout(timer);
+  }}
+}}
+
+async function handleNavigationNetworkFirst(request) {{
+  const appCache = await caches.open(APP_CACHE);
+  try {{
+    const netRes = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
+    if (netRes && netRes.ok) {{
+      const cloned = netRes.clone();
+      const url = new URL(request.url);
+      appCache.put(ENTRY_PATH, cloned).catch(() => null);
+      if (url.pathname === '/') {{
+        appCache.put('/', netRes.clone()).catch(() => null);
+      }}
+      return netRes;
+    }}
+  }} catch (_e) {{}}
+  const cached = (await appCache.match(request))
+    || (await appCache.match(ENTRY_PATH))
+    || (await appCache.match('/'));
+  if (cached) return cached;
+  return new Response('Offline cache not yet ready. Please reconnect once.', {{
+    status: 503,
+    headers: {{ 'Content-Type': 'text/plain; charset=utf-8' }}
+  }});
+}}
+
+async function handleDictCacheFirst(request, pathname, event) {{
+  const dictCache = await caches.open(DICT_CACHE);
+  const cached = (await dictCache.match(pathname)) || (await dictCache.match(request));
+  const bgFetch = fetch(request)
+    .then((res) => {{
+      if (res && res.ok) dictCache.put(pathname, res.clone()).catch(() => null);
+      return res;
+    }})
+    .catch(() => null);
+  if (cached) {{
+    event.waitUntil(bgFetch);
+    return cached;
+  }}
+  const netRes = await bgFetch;
+  if (netRes) return netRes;
+  return new Response('', {{ status: 503 }});
+}}
+
+async function handlePaperNetworkFirst(request, pathname) {{
+  const appCache = await caches.open(APP_CACHE);
+  try {{
+    const netRes = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
+    if (netRes && netRes.ok) {{
+      appCache.put(pathname, netRes.clone()).catch(() => null);
+      return netRes;
+    }}
+  }} catch (_e) {{}}
+  const cached = (await appCache.match(pathname)) || (await appCache.match(request));
+  if (cached) return cached;
+  return new Response('', {{ status: 503 }});
+}}
+
+self.addEventListener('fetch', (event) => {{
+  const req = event.request;
+  if (!req || req.method !== 'GET') return;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return;
+
+  const p = url.pathname;
+  // Never cache REST sync API or Range / large audio streams
+  if (p.startsWith('/api/')) return;
+  if (req.headers && req.headers.has('range')) return;
+  if (AUDIO_PATH_RE.test(p)) return;
+
+  if (req.mode === 'navigate' || p === '/' || p === ENTRY_PATH) {{
+    event.respondWith(handleNavigationNetworkFirst(req));
+    return;
+  }}
+
+  if (p.startsWith('/dict/') && p.endsWith('.js')) {{
+    event.respondWith(handleDictCacheFirst(req, p, event));
+    return;
+  }}
+
+  if (p.startsWith('/papers/') && p.endsWith('.js')) {{
+    event.respondWith(handlePaperNetworkFirst(req, p));
+    return;
+  }}
+
+  if (p === '/manifest.webmanifest' || p === '/icon.svg') {{
+    event.respondWith((async () => {{
+      const appCache = await caches.open(APP_CACHE);
+      const cached = await appCache.match(p);
+      const bg = fetch(req).then((res) => {{
+        if (res && res.ok) appCache.put(p, res.clone()).catch(() => null);
+        return res;
+      }}).catch(() => null);
+      if (cached) {{
+        event.waitUntil(bg);
+        return cached;
+      }}
+      const net = await bg;
+      return net || new Response('', {{ status: 503 }});
+    }})());
+  }}
+}});
+
+async function notifyClients(event, msg) {{
+  if (event && event.ports && event.ports[0]) {{
+    try {{ event.ports[0].postMessage(msg); }} catch (_e) {{}}
+  }}
+  const sent = new Set();
+  if (event && event.source && typeof event.source.postMessage === 'function') {{
+    try {{
+      event.source.postMessage(msg);
+      if (event.source.id) sent.add(event.source.id);
+    }} catch (_e) {{}}
+  }}
+  try {{
+    const all = await self.clients.matchAll({{ includeUncontrolled: true, type: 'window' }});
+    for (const c of all) {{
+      if (c.id && sent.has(c.id)) continue;
+      try {{ c.postMessage(msg); }} catch (_e) {{}}
+    }}
+  }} catch (_e) {{}}
+}}
+
+async function handleCacheAllDict(event) {{
+  const dictCache = await caches.open(DICT_CACHE);
+  const total = DICT_FILES.length;
+  let nextIdx = 0;
+  let done = 0;
+  let cached = 0;
+  let failed = 0;
+
+  async function worker() {{
+    while (nextIdx < total) {{
+      const path = DICT_FILES[nextIdx++];
+      try {{
+        const res = await fetch(path, {{ cache: 'no-cache' }});
+        if (res && res.ok) {{
+          await dictCache.put(path, res.clone());
+          cached += 1;
+        }} else {{
+          failed += 1;
+        }}
+      }} catch (_e) {{
+        failed += 1;
+      }}
+      done += 1;
+      await notifyClients(event, {{ type: 'DICT_CACHE_PROGRESS', done, total }});
+    }}
+  }}
+
+  const workers = [];
+  const concurrency = Math.min(4, total);
+  for (let i = 0; i < concurrency; i++) workers.push(worker());
+  await Promise.all(workers);
+  await notifyClients(event, {{ type: 'DICT_CACHE_DONE', cached, total, failed }});
+}}
+
+async function handleRefreshAppCache(event) {{
+  let ok = false;
+  try {{
+    const appCache = await caches.open(APP_CACHE);
+    const res = await fetch(ENTRY_PATH, {{ cache: 'reload' }});
+    if (res && res.ok) {{
+      await appCache.put(ENTRY_PATH, res.clone());
+      await appCache.put('/', res.clone());
+      ok = true;
+    }}
+  }} catch (_e) {{
+    ok = false;
+  }}
+  await notifyClients(event, {{ type: 'APP_CACHE_REFRESHED', ok }});
+}}
+
+async function handleGetCacheStatus(event) {{
+  let appCached = false;
+  let dictCachedCount = 0;
+  try {{
+    const appCache = await caches.open(APP_CACHE);
+    appCached = Boolean((await appCache.match(ENTRY_PATH)) || (await appCache.match('/')));
+  }} catch (_e) {{}}
+  try {{
+    const dictCache = await caches.open(DICT_CACHE);
+    const keys = await dictCache.keys();
+    const hit = new Set();
+    for (const req of keys) {{
+      try {{
+        const p = new URL(req.url).pathname;
+        if (DICT_FILE_SET.has(p)) hit.add(p);
+      }} catch (_e) {{}}
+    }}
+    dictCachedCount = hit.size;
+  }} catch (_e) {{}}
+  await notifyClients(event, {{
+    type: 'CACHE_STATUS',
+    appCached,
+    dictCachedCount,
+    dictTotal: DICT_FILES.length
+  }});
+}}
+
+self.addEventListener('message', (event) => {{
+  const data = event && event.data;
+  if (!data || typeof data !== 'object') return;
+  if (data.type === 'CACHE_ALL_DICT') {{
+    event.waitUntil(handleCacheAllDict(event));
+  }} else if (data.type === 'REFRESH_APP_CACHE') {{
+    event.waitUntil(handleRefreshAppCache(event));
+  }} else if (data.type === 'GET_CACHE_STATUS') {{
+    event.waitUntil(handleGetCacheStatus(event));
+  }}
+}});
+"""
+    return js.encode("utf-8")
+
+
+# =============================================================================
+# Companion HTTP Root CA Install Guide Server (--lan --https)
+# =============================================================================
+
+
+def build_ca_install_html(cfg: FolioServerConfig) -> bytes:
+    """Render clean, zero-external-URL Chinese iPhone/iPad Root CA onboarding page."""
+    primary_url = cfg.qr_target_url
+    fallback_ip_url = cfg.lan_ip_url or ""
+    if fallback_ip_url and cfg.pair_code:
+        fallback_ip_url = f"{fallback_ip_url}?token={urllib.parse.quote(cfg.pair_code, safe='')}"
+
+    esc_primary = html.escape(primary_url, quote=True)
+    esc_host = html.escape(cfg.mdns_host or cfg.lan_ip)
+    esc_fallback = html.escape(fallback_ip_url, quote=True)
+    fallback_block = (
+        f'<p class="fallback">若当前网络屏蔽 <code>.local</code> 域名，也可点此备选 IP 入口：'
+        f'<a href="{esc_fallback}">{html.escape(cfg.lan_ip_url or "")}</a></p>'
+        if fallback_ip_url and fallback_ip_url != primary_url
+        else ""
+    )
+
+    page = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>IELTS Folio · 首次安全证书安装向导</title>
+<style>
+  :root {{ --bg:#f6f8f5; --card:#ffffff; --ink:#1d2b22; --muted:#5a6b60; --accent:#2f6f4e; --accent-d:#22543a; --border:#dce5de; --warm:#b45309; --warm-bg:#fffbeb; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; padding:20px 16px 40px; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif; background:var(--bg); color:var(--ink); line-height:1.6; }}
+  .wrap {{ max-width:520px; margin:0 auto; }}
+  .hero {{ background:linear-gradient(135deg,#2f6f4e,#215038); color:#fff; border-radius:20px; padding:22px 20px; margin-bottom:16px; box-shadow:0 8px 24px rgba(33,80,56,.16); }}
+  .hero h1 {{ margin:0 0 6px; font-size:21px; font-weight:700; }}
+  .hero p {{ margin:0; font-size:13.5px; opacity:.92; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:16px; padding:16px 18px; margin-bottom:12px; }}
+  .step-hd {{ display:flex; align-items:center; gap:10px; font-weight:700; font-size:15.5px; margin-bottom:6px; }}
+  .num {{ width:26px; height:26px; border-radius:50%; background:var(--accent); color:#fff; display:inline-flex; align-items:center; justify-content:center; font-size:13px; flex-shrink:0; }}
+  .desc {{ margin:0; font-size:14px; color:var(--muted); }}
+  .btn {{ display:block; width:100%; text-align:center; text-decoration:none; border-radius:12px; padding:13px 16px; font-size:15.5px; font-weight:700; margin-top:12px; }}
+  .btn-primary {{ background:var(--accent); color:#fff; }}
+  .btn-primary:active {{ background:var(--accent-d); }}
+  .btn-enter {{ background:#1d4ed8; color:#fff; }}
+  .tip {{ background:var(--warm-bg); border:1px solid #fde68a; color:#78350f; border-radius:12px; padding:12px 14px; font-size:13px; margin-top:14px; }}
+  .fallback {{ font-size:12.5px; color:var(--muted); margin:10px 0 0; word-break:break-all; }}
+  .fallback a {{ color:var(--accent); }}
+  code {{ background:#eef3ef; padding:1px 5px; border-radius:5px; font-size:12.5px; color:#1f4933; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <h1>🔐 IELTS Folio 本地 HTTPS 证书向导</h1>
+    <p>仅首次安装 1 次私有根证书，即可解锁 iPhone / iPad 断网秒开（PWA）与口语录音，切换家庭 Wi-Fi 或手机热点永久免重装。</p>
+  </div>
+
+  <div class="card">
+    <div class="step-hd"><span class="num">1</span>下载私有根证书</div>
+    <p class="desc">点击下方按钮，Safari 弹窗提示下载配置描述文件时选择「允许」。</p>
+    <a class="btn btn-primary" href="/ca.crt">📥 下载根证书 (ielts-folio-ca.crt)</a>
+  </div>
+
+  <div class="card">
+    <div class="step-hd"><span class="num">2</span>在系统设置中安装描述文件</div>
+    <p class="desc">打开 iPhone / iPad <strong>设置 → 通用 → VPN 与设备管理</strong>，点击已下载的 <code>IELTS Folio Local Root CA</code>，点右上角「安装」。</p>
+  </div>
+
+  <div class="card">
+    <div class="step-hd"><span class="num">3</span>开启根证书完全信任（关键一步）</div>
+    <p class="desc">打开 <strong>设置 → 通用 → 关于本机 → 证书信任设置</strong>，将 <code>IELTS Folio Local Root CA</code> 的完全信任开关打开。</p>
+  </div>
+
+  <div class="card">
+    <div class="step-hd"><span class="num">4</span>进入 HTTPS 安全学习空间</div>
+    <p class="desc">完成信任后点击下方按钮，将自动携带配对码进入 <code>{esc_host}</code>：</p>
+    <a class="btn btn-enter" href="{esc_primary}">🚀 进入 IELTS Folio HTTPS</a>
+    {fallback_block}
+  </div>
+
+  <div class="tip">
+    💡 <strong>推荐小技巧：</strong>进入后点 Safari 底部分享按钮 → <strong>添加到主屏幕</strong>，即可像原生 App 一样全屏打开；电脑关机或切飞行模式也能断网秒开背词，重连后自动双向合并进度。
+  </div>
+</div>
+</body>
+</html>
+"""
+    return page.encode("utf-8")
+
+
+class CaInstallRequestHandler(BaseHTTPRequestHandler):
+    """Lightweight companion HTTP handler serving Root CA certificate and install wizard."""
+
+    server_version = "IELTSFolioCAInstall/22.1"
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def cfg(self) -> FolioServerConfig:
+        return self.server.folio_config  # type: ignore[attr-defined]
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+    def _dispatch(self, head_only: bool) -> None:
+        route = urllib.parse.urlsplit(self.path).path
+        if route in ("/ca.crt", "/ielts-folio-ca.crt"):
+            ca_path = self.cfg.ca_crt_path
+            if ca_path is None or not ca_path.is_file():
+                self.send_error(HTTPStatus.NOT_FOUND, "Root CA certificate not available")
+                return
+            body = ca_path.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/x-x509-ca-cert")
+            self.send_header("Content-Disposition", 'attachment; filename="ielts-folio-ca.crt"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if not head_only:
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+            return
+
+        if route in ("/", "/install"):
+            body = build_ca_install_html(self.cfg)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if not head_only:
+                try:
+                    self.wfile.write(body)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+            return
+
+        if route == "/favicon.ico":
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._dispatch(head_only=False)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self._dispatch(head_only=True)
+
+
+class CaInstallHTTPServer(ThreadingHTTPServer):
+    """Companion plain-HTTP server for one-time Root CA download on iOS/iPadOS."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, server_address: tuple[str, int], config: FolioServerConfig) -> None:
+        self.folio_config = config
+        super().__init__(server_address, CaInstallRequestHandler)
+
+
+def is_loopback_ip(ip_str: str) -> bool:
+    """Return True iff `ip_str` is a loopback address (127.0.0.0/8, ::1, or ::ffff:127.x.x.x)."""
+    if not ip_str:
+        return False
+    raw = ip_str.split("%", 1)[0].strip()
+    try:
+        addr = ipaddress.ip_address(raw)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            return addr.ipv4_mapped.is_loopback
+        return addr.is_loopback
+    except ValueError:
+        return raw in ("localhost", "127.0.0.1", "::1")
+
+
+def generate_pair_code() -> str:
+    """Generate a cryptographically secure 6-digit numeric pairing code."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def format_http_etag(raw_etag: str) -> str:
+    s = str(raw_etag or "").strip()
+    if not s:
+        return ""
+    if s.startswith('"') and s.endswith('"'):
+        return s
+    return f'"{s}"'
+
+
+def _normalize_etag_token(token: str) -> str:
+    t = token.strip()
+    if t.startswith("W/") or t.startswith("w/"):
+        t = t[2:].strip()
+    if len(t) >= 2 and t[0] == '"' and t[-1] == '"':
+        t = t[1:-1]
+    return t
+
+
+def etag_matches_if_none_match(if_none_match: str | None, current_etag: str) -> bool:
+    if not if_none_match or not current_etag:
+        return False
+    target = _normalize_etag_token(current_etag)
+    for part in if_none_match.split(","):
+        p = part.strip()
+        if not p:
+            continue
+        if p == "*":
+            return True
+        if _normalize_etag_token(p) == target:
+            return True
+    return False
+
+
+# =============================================================================
+# Sync-State Integration (uses scripts/sync_state.py V22 APIs with safe fallback)
+# =============================================================================
+
+
+def _compute_fallback_etag(obj: Any) -> str:
+    blob = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()[:16]
+
+
+def _atomic_write_json(path: Path, data: Any) -> None:
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    tmp_path = path.parent / f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with tmp_path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(text)
+    os.replace(tmp_path, path)
+
+
+def _iso_cmp(a: str, b: str) -> int:
+    fn = getattr(sync_state_mod, "_iso_compare", None) if sync_state_mod is not None else None
+    if callable(fn):
+        return int(fn(a, b))
+    sa = str(a or "").strip()
+    sb = str(b or "").strip()
+    if not sa and not sb:
+        return 0
+    if sa and not sb:
+        return 1
+    if not sa and sb:
+        return -1
+    if sa > sb:
+        return 1
+    if sa < sb:
+        return -1
+    return 0
+
+
+def _fallback_inspect_offline_html_stats(html_path: Path) -> dict[str, Any]:
+    empty: dict[str, Any] = {
+        "exists": False,
+        "sizeBytes": 0,
+        "srsCount": 0,
+        "dailyDays": 0,
+        "lastMeaningfulEditAt": "",
+        "stateUpdatedAt": "",
+    }
+    if not html_path.is_file():
+        return empty
+    size_bytes = int(html_path.stat().st_size)
+    return {**empty, "exists": True, "sizeBytes": size_bytes}
+
+
+def call_inspect_offline_html_stats(html_path: Path, *, use_cache: bool = True) -> dict[str, Any]:
+    fn = getattr(sync_state_mod, "inspect_offline_html_stats", None) if sync_state_mod is not None else None
+    if callable(fn):
+        return fn(html_path, use_cache=use_cache)
+    return _fallback_inspect_offline_html_stats(html_path)
+
+
+def _fallback_get_profile_state_snapshot(profile_dir: Path) -> dict[str, Any]:
+    meta_path = profile_dir / "meta.json"
+    meta_raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta = {k: v for k, v in meta_raw.items() if k != "modules"}
+    custom_words: list[dict[str, Any]] = []
+    notes_meta: list[dict[str, Any]] = []
+    for mod in ("writing", "speaking", "listening", "reading"):
+        mp = profile_dir / f"{mod}.json"
+        if not mp.is_file():
+            continue
+        mdata = json.loads(mp.read_text(encoding="utf-8"))
+        for pk in mdata.get("packs") or []:
+            if isinstance(pk, dict) and str(pk.get("id") or "").endswith("-CUSTOM"):
+                for it in pk.get("items") or []:
+                    if isinstance(it, dict) and it.get("w"):
+                        row = dict(it)
+                        row["mod"] = mod
+                        custom_words.append(row)
+        for note in mdata.get("notes") or []:
+            if isinstance(note, dict) and note.get("id"):
+                notes_meta.append(
+                    {
+                        "id": note.get("id"),
+                        "module": note.get("module") or mod,
+                        "title": note.get("title") or "",
+                        "date": note.get("date") or "",
+                        "updatedAt": note.get("updatedAt") or note.get("date") or "",
+                    }
+                )
+    snap_core = {"meta": meta, "customWords": custom_words, "notesMeta": notes_meta}
+    etag = _compute_fallback_etag(snap_core)
+    srs = meta.get("srs") if isinstance(meta.get("srs"), dict) else {}
+    daily = meta.get("dailyLog") if isinstance(meta.get("dailyLog"), dict) else {}
+    return {
+        "meta": meta,
+        "customWords": custom_words,
+        "notesMeta": notes_meta,
+        "stateUpdatedAt": str(meta.get("stateUpdatedAt") or meta.get("lastUpdated") or ""),
+        "lastMeaningfulEditAt": str(meta.get("lastMeaningfulEditAt") or ""),
+        "srsCount": len(srs),
+        "dailyDays": len(daily),
+        "customWordCount": len(custom_words),
+        "notebookId": str(meta.get("notebookId") or ""),
+        "etag": etag,
+    }
+
+
+def _fallback_sync_meta_fast_path(profile_dir: Path, incoming_meta: dict[str, Any]) -> dict[str, Any]:
+    meta_path = profile_dir / "meta.json"
+    cur_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    updated = dict(cur_meta)
+    inc = incoming_meta if isinstance(incoming_meta, dict) else {}
+    cur_ts = str(cur_meta.get("stateUpdatedAt") or cur_meta.get("lastUpdated") or "")
+    inc_ts = str(inc.get("stateUpdatedAt") or inc.get("lastUpdated") or "")
+    inc_is_newer = (not cur_ts or not inc_ts or inc_ts >= cur_ts)
+
+    if sync_state_mod is not None:
+        if isinstance(inc.get("srs"), dict) and hasattr(sync_state_mod, "_merge_srs"):
+            updated["srs"] = sync_state_mod._merge_srs(cur_meta.get("srs") or {}, inc["srs"], inc_is_newer=inc_is_newer)
+        if isinstance(inc.get("dailyLog"), dict) and hasattr(sync_state_mod, "_merge_daily_log"):
+            updated["dailyLog"] = sync_state_mod._merge_daily_log(
+                cur_meta.get("dailyLog") or {}, inc["dailyLog"], inc_is_newer=inc_is_newer
+            )
+        if isinstance(inc.get("studyPlan"), dict) and hasattr(sync_state_mod, "_merge_study_plan"):
+            updated["studyPlan"] = sync_state_mod._merge_study_plan(
+                cur_meta.get("studyPlan"), inc["studyPlan"], inc_is_newer=inc_is_newer
+            )
+        if isinstance(inc.get("mockHistory"), list) and hasattr(sync_state_mod, "_merge_mock_history"):
+            updated["mockHistory"] = sync_state_mod._merge_mock_history(
+                cur_meta.get("mockHistory"), inc["mockHistory"], inc_is_newer=inc_is_newer
+            )
+        if isinstance(inc.get("noteMemory"), dict) and hasattr(sync_state_mod, "_merge_note_memory"):
+            updated["noteMemory"] = sync_state_mod._merge_note_memory(
+                cur_meta.get("noteMemory") or {}, inc["noteMemory"], inc_is_newer=inc_is_newer
+            )
+        if isinstance(inc.get("kbMemory"), dict) and hasattr(sync_state_mod, "_merge_timestamped_map"):
+            updated["kbMemory"] = sync_state_mod._merge_timestamped_map(
+                cur_meta.get("kbMemory") or {}, inc["kbMemory"], inc_is_newer=inc_is_newer
+            )
+        if isinstance(inc.get("uiMemory"), dict) and hasattr(sync_state_mod, "_merge_ui_memory"):
+            updated["uiMemory"] = sync_state_mod._merge_ui_memory(
+                cur_meta.get("uiMemory") or {}, inc["uiMemory"], inc_is_newer=inc_is_newer
+            )
+    else:
+        for k in ("srs", "dailyLog", "studyPlan", "mockHistory", "noteMemory", "kbMemory", "uiMemory"):
+            if k in inc:
+                updated[k] = inc[k]
+
+    for k in ("todayStats", "masteredIds", "defaultTheme"):
+        if k in inc and inc_is_newer:
+            updated[k] = inc[k]
+
+    updated["stateUpdatedAt"] = max(cur_ts, inc_ts, _utc_now_iso())
+    changed = updated != cur_meta
+    if changed:
+        _atomic_write_json(meta_path, updated)
+    snap = _fallback_get_profile_state_snapshot(profile_dir)
+    return {
+        "meta": snap["meta"],
+        "stateUpdatedAt": snap["stateUpdatedAt"],
+        "lastMeaningfulEditAt": snap["lastMeaningfulEditAt"],
+        "srsCount": snap["srsCount"],
+        "dailyDays": snap["dailyDays"],
+        "customWordCount": snap["customWordCount"],
+        "etag": snap["etag"],
+        "changed": changed,
+    }
+
+
+def _fallback_sync_content_and_meta(profile_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    res = _fallback_sync_meta_fast_path(profile_dir, payload.get("meta") if isinstance(payload.get("meta"), dict) else {})
+    changed_modules: list[str] = []
+    # Basic customWords / notes / knowledge fallback if sync_state V22 has not landed yet
+    for key_mod in ("writing", "speaking", "listening", "reading"):
+        mod_path = profile_dir / f"{key_mod}.json"
+        if not mod_path.is_file():
+            continue
+        mdata = json.loads(mod_path.read_text(encoding="utf-8"))
+        mod_changed = False
+        inc_notes = [n for n in (payload.get("notes") or []) if isinstance(n, dict) and n.get("module") == key_mod]
+        if inc_notes:
+            cur_notes = mdata.setdefault("notes", [])
+            by_id = {n.get("id"): idx for idx, n in enumerate(cur_notes) if isinstance(n, dict) and n.get("id")}
+            for n in inc_notes:
+                nid = n.get("id")
+                if not nid:
+                    continue
+                if nid in by_id:
+                    if cur_notes[by_id[nid]] != n:
+                        cur_notes[by_id[nid]] = n
+                        mod_changed = True
+                else:
+                    cur_notes.append(n)
+                    mod_changed = True
+        if mod_changed:
+            _atomic_write_json(mod_path, mdata)
+            changed_modules.append(key_mod)
+    snap = _fallback_get_profile_state_snapshot(profile_dir)
+    return {
+        "meta": snap["meta"],
+        "stateUpdatedAt": snap["stateUpdatedAt"],
+        "lastMeaningfulEditAt": snap["lastMeaningfulEditAt"],
+        "srsCount": snap["srsCount"],
+        "dailyDays": snap["dailyDays"],
+        "customWordCount": snap["customWordCount"],
+        "etag": snap["etag"],
+        "changedModules": changed_modules,
+        "changed": bool(res.get("changed") or changed_modules),
+    }
+
+
+def call_get_profile_state_snapshot(profile_dir: Path) -> dict[str, Any]:
+    fn = getattr(sync_state_mod, "get_profile_state_snapshot", None) if sync_state_mod is not None else None
+    if callable(fn):
+        return fn(profile_dir)
+    return _fallback_get_profile_state_snapshot(profile_dir)
+
+
+def call_sync_meta_fast_path(profile_dir: Path, incoming_meta: dict[str, Any]) -> dict[str, Any]:
+    fn = getattr(sync_state_mod, "sync_meta_fast_path", None) if sync_state_mod is not None else None
+    if callable(fn):
+        return fn(profile_dir, incoming_meta)
+    return _fallback_sync_meta_fast_path(profile_dir, incoming_meta)
+
+
+def call_sync_content_and_meta(profile_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
+    fn = getattr(sync_state_mod, "sync_content_and_meta", None) if sync_state_mod is not None else None
+    if callable(fn):
+        return fn(profile_dir, payload)
+    return _fallback_sync_content_and_meta(profile_dir, payload)
+
+
+# =============================================================================
+# Server Context & Bounded Static Gzip Cache
+# =============================================================================
+
+
+class FolioServerConfig:
+    """Shared runtime state for IELTS Folio V22.1 local/LAN HTTP(S) & PWA server."""
+
+    def __init__(
+        self,
+        *,
+        serve_dir: Path,
+        entry_file: str,
+        profile: str,
+        data_dir: Path,
+        host: str,
+        port: int,
+        lan_enabled: bool,
+        pair_code: str | None,
+        https_enabled: bool,
+        lan_ip: str | None = None,
+        mdns_host: str | None = None,
+        ca_crt_path: Path | None = None,
+        ca_port: int | None = None,
+        cert_info: dict[str, Any] | None = None,
+    ) -> None:
+        self.serve_dir = serve_dir.resolve()
+        self.entry_file = entry_file
+        self.profile = profile
+        self.data_dir = data_dir.resolve()
+        self.profile_dir = (self.data_dir / profile).resolve()
+        self.host = host
+        self.port = int(port)
+        self.lan_enabled = bool(lan_enabled)
+        self.pair_code = str(pair_code).strip() if pair_code else None
+        self.https_enabled = bool(https_enabled)
+        self.scheme = "https" if self.https_enabled else "http"
+        self.lan_ip = lan_ip or (detect_lan_ipv4() if self.lan_enabled else "127.0.0.1")
+        self.mdns_host = (mdns_host or get_mdns_hostname()) if self.lan_enabled else None
+        self.ca_crt_path = ca_crt_path.resolve() if ca_crt_path else None
+        self.ca_port = int(ca_port) if ca_port is not None else None
+        self.cert_info = cert_info or {}
+
+        self.local_url = f"{self.scheme}://127.0.0.1:{self.port}/{self.entry_file}"
+        self.lan_ip_url = (
+            f"{self.scheme}://{self.lan_ip}:{self.port}/{self.entry_file}"
+            if self.lan_enabled
+            else None
+        )
+        # In `--lan --https`, prioritize fixed `<hostname>.local` Origin so iOS Safari PWA & localStorage
+        # survive switching between home Wi-Fi and phone hotspot without origin reset.
+        if self.lan_enabled:
+            if self.https_enabled and self.mdns_host:
+                self.lan_url = f"{self.scheme}://{self.mdns_host}:{self.port}/{self.entry_file}"
+            else:
+                self.lan_url = self.lan_ip_url
+        else:
+            self.lan_url = None
+
+        if self.lan_enabled and self.lan_url:
+            self.qr_target_url = (
+                f"{self.lan_url}?token={urllib.parse.quote(self.pair_code, safe='')}"
+                if self.pair_code
+                else self.lan_url
+            )
+        else:
+            self.qr_target_url = self.local_url
+        self.qr_svg = generate_qr_svg(self.qr_target_url, ecc="M")
+
+        self.ca_install_url: str | None = None
+        self.ca_qr_svg: str | None = None
+        if self.lan_enabled and self.https_enabled and self.ca_crt_path and self.ca_port:
+            self.ca_install_url = f"http://{self.lan_ip}:{self.ca_port}/install"
+            self.ca_qr_svg = generate_qr_svg(self.ca_install_url, ecc="M")
+
+        self.pwa_manifest_bytes = build_pwa_manifest_bytes(self.entry_file)
+        self.pwa_icon_bytes = PWA_ICON_SVG_BYTES
+        self.pwa_sw_bytes = build_pwa_sw_bytes(self.entry_file)
+
+        self.state_lock = threading.Lock()
+        self.rebuild_lock = threading.Lock()
+        self._gzip_lock = threading.Lock()
+        self._gzip_cache: dict[tuple[str, int, int], bytes] = {}
+        self._gzip_cache_bytes = 0
+
+    def build_disk_and_baked_stats(
+        self,
+        snap: dict[str, Any] | None = None,
+        *,
+        use_html_cache: bool = True,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if snap is None:
+            if (self.profile_dir / "meta.json").is_file():
+                snap = call_get_profile_state_snapshot(self.profile_dir)
+            else:
+                snap = {}
+        disk_stats: dict[str, Any] = {
+            "srsCount": int(snap.get("srsCount") or 0),
+            "dailyDays": int(snap.get("dailyDays") or 0),
+            "customWordCount": int(snap.get("customWordCount") or 0),
+            "lastMeaningfulEditAt": str(snap.get("lastMeaningfulEditAt") or ""),
+            "stateUpdatedAt": str(snap.get("stateUpdatedAt") or ""),
+        }
+        baked_raw = call_inspect_offline_html_stats(
+            self.serve_dir / self.entry_file,
+            use_cache=use_html_cache,
+        )
+        disk_srs = disk_stats["srsCount"]
+        baked_srs = int(baked_raw.get("srsCount") or 0)
+        disk_lme = disk_stats["lastMeaningfulEditAt"]
+        baked_lme = str(baked_raw.get("lastMeaningfulEditAt") or "")
+        needs_rebuild = bool(
+            disk_srs > 0
+            and (
+                not bool(baked_raw.get("exists"))
+                or disk_srs > baked_srs
+                or (bool(disk_lme) and _iso_cmp(disk_lme, baked_lme) > 0)
+            )
+        )
+        baked_stats = {
+            "exists": bool(baked_raw.get("exists")),
+            "sizeBytes": int(baked_raw.get("sizeBytes") or 0),
+            "srsCount": baked_srs,
+            "dailyDays": int(baked_raw.get("dailyDays") or 0),
+            "lastMeaningfulEditAt": baked_lme,
+            "stateUpdatedAt": str(baked_raw.get("stateUpdatedAt") or ""),
+            "needsRebuild": needs_rebuild,
+        }
+        return disk_stats, baked_stats
+
+    def detect_assets(self) -> tuple[bool, bool, bool]:
+        dict_dir = self.serve_dir / "dict"
+        has_dict = (dict_dir / "manifest.js").is_file() or (
+            dict_dir.is_dir() and any(dict_dir.glob("*.js"))
+        )
+        papers_dir = self.serve_dir / "papers"
+        has_papers = (papers_dir / "index.js").is_file() or (
+            papers_dir.is_dir() and any(papers_dir.glob("*.js"))
+        )
+        has_mp3 = False
+        if papers_dir.is_dir():
+            for _ in papers_dir.rglob("*.mp3"):
+                has_mp3 = True
+                break
+        return has_dict, has_papers, has_mp3
+
+    def get_gzipped_file(self, target: Path, mtime_ns: int, file_size: int) -> bytes:
+        key = (str(target), mtime_ns, file_size)
+        with self._gzip_lock:
+            cached = self._gzip_cache.get(key)
+            if cached is not None:
+                return cached
+
+        raw = target.read_bytes()
+        compressed = gzip.compress(raw, compresslevel=6)
+
+        if len(compressed) <= GZIP_CACHE_MAX_TOTAL_BYTES // 2:
+            with self._gzip_lock:
+                # Drop stale versions of the same file path
+                stale_keys = [k for k in self._gzip_cache if k[0] == key[0]]
+                for sk in stale_keys:
+                    self._gzip_cache_bytes -= len(self._gzip_cache.pop(sk))
+                # Evict oldest if cache is full
+                while (
+                    len(self._gzip_cache) >= GZIP_CACHE_MAX_ITEMS
+                    or self._gzip_cache_bytes + len(compressed) > GZIP_CACHE_MAX_TOTAL_BYTES
+                ) and self._gzip_cache:
+                    oldest_key = next(iter(self._gzip_cache))
+                    self._gzip_cache_bytes -= len(self._gzip_cache.pop(oldest_key))
+                self._gzip_cache[key] = compressed
+                self._gzip_cache_bytes += len(compressed)
+        return compressed
+
+
+class FolioHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer carrying `FolioServerConfig`, optional TLS context, CA companion server, and mDNS responder."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, server_address: tuple[str, int], handler_cls: type[SimpleHTTPRequestHandler], config: FolioServerConfig) -> None:
+        self.folio_config = config
+        self.ssl_context: ssl.SSLContext | None = None
+        self.ca_server: CaInstallHTTPServer | None = None
+        self.ca_thread: threading.Thread | None = None
+        self.mdns_responder: MdnsResponder | None = None
+        super().__init__(server_address, handler_cls)
+
+    def process_request_thread(self, request: Any, client_address: Any) -> None:
+        if self.ssl_context is not None:
+            try:
+                request.settimeout(10.0)
+                tls_sock = self.ssl_context.wrap_socket(request, server_side=True)
+                tls_sock.settimeout(None)
+                request = tls_sock
+            except (ssl.SSLError, OSError):
+                try:
+                    request.close()
+                except OSError:
+                    pass
+                return
+        super().process_request_thread(request, client_address)
+
+    def server_close(self) -> None:
+        mdns = self.mdns_responder
+        self.mdns_responder = None
+        if mdns is not None:
+            try:
+                mdns.stop()
+            except Exception:
+                pass
+        ca_srv = self.ca_server
+        ca_thr = self.ca_thread
+        self.ca_server = None
+        self.ca_thread = None
+        if ca_srv is not None:
+            try:
+                if ca_thr is not None and ca_thr.is_alive():
+                    ca_srv.shutdown()
+            except Exception:
+                pass
+            try:
+                ca_srv.server_close()
+            except Exception:
+                pass
+            if ca_thr is not None and ca_thr.is_alive():
+                ca_thr.join(timeout=1.0)
+        super().server_close()
+
+
+# =============================================================================
+# Request Handler: REST Sync API + PWA + Gzip/ETag Static + MP3 Range 206
+# =============================================================================
 
 
 class RangeExamRequestHandler(SimpleHTTPRequestHandler):
-    """Static file handler with strict Range (206 Partial Content) support for MP3 seeking."""
+    """Static + API + PWA handler with Range 206 MP3 streaming, gzip+ETag caching, and LAN sync API."""
 
-    server_version = "IELTSFolioExamServer/16.0"
+    server_version = "IELTSFolioExamServer/22.1"
     protocol_version = "HTTP/1.1"
 
-    def end_headers(self) -> None:
-        self.send_header("Accept-Ranges", "bytes")
-        # Prevent stale caching of local papers/index.js during active study
-        self.send_header("Cache-Control", "no-cache")
-        super().end_headers()
+    def __init__(self, *args: Any, directory: str | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, directory=directory, **kwargs)
+
+    @property
+    def cfg(self) -> FolioServerConfig:
+        return self.server.folio_config  # type: ignore[attr-defined]
 
     def log_message(self, format: str, *args: object) -> None:
-        # Keep console output clean and readable
         msg = format % args
-        if "200" in msg or "206" in msg or "204" in msg or "304" in msg:
+        if any(code in msg for code in (" 200 ", " 206 ", " 204 ", " 304 ")):
             return
         sys.stderr.write(f"[exam-server] {self.address_string()} - {msg}\n")
 
-    def _safe_resolve_file(self) -> Path | None:
+    def _client_is_loopback(self) -> bool:
+        return is_loopback_ip(self.client_address[0] if self.client_address else "")
+
+    def _accepts_gzip(self) -> bool:
+        ae = (self.headers.get("Accept-Encoding") or "").lower()
+        return "gzip" in ae
+
+    def _extract_token(self, query_params: dict[str, list[str]], body_obj: dict[str, Any] | None = None) -> str:
+        # 1. X-Folio-Token header (fetch / fetch keepalive)
+        hdr = (self.headers.get("X-Folio-Token") or "").strip()
+        if hdr:
+            return hdr
+        # 2. URL query param ?token=... (iOS Safari navigator.sendBeacon fallback)
+        q_vals = query_params.get("token")
+        if q_vals and q_vals[0].strip():
+            return q_vals[0].strip()
+        # 3. JSON body token field
+        if isinstance(body_obj, dict):
+            bt = body_obj.get("token")
+            if isinstance(bt, str) and bt.strip():
+                return bt.strip()
+        return ""
+
+    def _is_authorized(self, query_params: dict[str, list[str]], body_obj: dict[str, Any] | None = None) -> bool:
+        if not self.cfg.lan_enabled:
+            return True
+        if self._client_is_loopback():
+            return True
+        expected = self.cfg.pair_code
+        if not expected:
+            return True
+        provided = self._extract_token(query_params, body_obj=body_obj)
+        if not provided:
+            return False
+        return secrets.compare_digest(provided, expected)
+
+    def _send_bytes_response(
+        self,
+        status: int,
+        body: bytes,
+        content_type: str,
+        *,
+        extra_headers: dict[str, str] | None = None,
+        allow_gzip: bool = True,
+        head_only: bool = False,
+    ) -> None:
+        payload = body
+        use_gzip = allow_gzip and self._accepts_gzip() and len(body) >= GZIP_MIN_BYTES
+        if use_gzip:
+            payload = gzip.compress(body, compresslevel=6)
+
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        if use_gzip:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        elif allow_gzip:
+            self.send_header("Vary", "Accept-Encoding")
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if not head_only and payload:
+            try:
+                self.wfile.write(payload)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+
+    def _send_json(
+        self,
+        status: int,
+        obj: dict[str, Any],
+        *,
+        extra_headers: dict[str, str] | None = None,
+        allow_gzip: bool = True,
+        head_only: bool = False,
+    ) -> None:
+        raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = {"Cache-Control": "no-store"}
+        if extra_headers:
+            headers.update(extra_headers)
+        self._send_bytes_response(
+            status,
+            raw,
+            "application/json; charset=utf-8",
+            extra_headers=headers,
+            allow_gzip=allow_gzip,
+            head_only=head_only,
+        )
+
+    def _send_unauthorized(self) -> None:
+        self._send_json(
+            HTTPStatus.UNAUTHORIZED,
+            {
+                "ok": False,
+                "error": "Unauthorized: valid pairing code required",
+                "authRequired": True,
+            },
+            allow_gzip=False,
+        )
+
+    def _read_json_body(self) -> tuple[dict[str, Any] | None, str | None, int]:
+        cl_hdr = self.headers.get("Content-Length")
+        if cl_hdr is None:
+            return {}, None, HTTPStatus.OK
+        try:
+            length = int(cl_hdr.strip())
+        except ValueError:
+            return None, "Invalid Content-Length header", HTTPStatus.BAD_REQUEST
+        if length < 0:
+            return None, "Negative Content-Length header", HTTPStatus.BAD_REQUEST
+        if length > MAX_API_BODY_BYTES:
+            return None, f"Payload too large (max {MAX_API_BODY_BYTES} bytes)", HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+        if length == 0:
+            return {}, None, HTTPStatus.OK
+        raw = self.rfile.read(length)
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            return None, f"Invalid JSON body: {exc}", HTTPStatus.BAD_REQUEST
+        if not isinstance(parsed, dict):
+            return None, "JSON body must be an object", HTTPStatus.BAD_REQUEST
+        return parsed, None, HTTPStatus.OK
+
+    # -------------------------------------------------------------------------
+    # REST API Handlers
+    # -------------------------------------------------------------------------
+
+    def _handle_api_health(self, query_params: dict[str, list[str]], head_only: bool = False) -> None:
+        is_lb = self._client_is_loopback()
+        auth_required = bool(self.cfg.lan_enabled and not is_lb)
+        authenticated = self._is_authorized(query_params)
+        has_dict, has_papers, has_mp3 = self.cfg.detect_assets()
+        xff_proto = (self.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+        effective_https = bool(self.cfg.https_enabled or xff_proto == "https")
+
+        notebook_id = ""
+        state_updated_at = ""
+        etag = ""
+        snap: dict[str, Any] = {}
+        if (self.cfg.profile_dir / "meta.json").is_file():
+            try:
+                with self.cfg.state_lock:
+                    snap = call_get_profile_state_snapshot(self.cfg.profile_dir)
+                notebook_id = str(snap.get("notebookId") or "")
+                state_updated_at = str(snap.get("stateUpdatedAt") or "")
+                etag = str(snap.get("etag") or "")
+            except Exception:
+                snap = {}
+
+        disk_stats, baked_html_stats = self.cfg.build_disk_and_baked_stats(snap)
+
+        resp: dict[str, Any] = {
+            "ok": True,
+            "profile": self.cfg.profile,
+            "notebookId": notebook_id,
+            "stateUpdatedAt": state_updated_at,
+            "lastMeaningfulEditAt": disk_stats["lastMeaningfulEditAt"],
+            "etag": etag,
+            "lanEnabled": self.cfg.lan_enabled,
+            "mdnsHost": self.cfg.mdns_host,
+            "lanUrl": self.cfg.lan_url,
+            "lanIpUrl": self.cfg.lan_ip_url,
+            "isLoopback": is_lb,
+            "authRequired": auth_required,
+            "authenticated": authenticated,
+            "hasDict": has_dict,
+            "hasPapers": has_papers,
+            "hasMp3": has_mp3,
+            "https": effective_https,
+            "port": self.cfg.port,
+            "diskStats": disk_stats,
+            "bakedHtmlStats": baked_html_stats,
+        }
+        # Only expose pairCode, qrSvg, and CA install URL/QR to loopback clients (prevent LAN credential theft)
+        if is_lb:
+            resp["pairCode"] = self.cfg.pair_code if self.cfg.lan_enabled else None
+            resp["qrSvg"] = self.cfg.qr_svg
+            if self.cfg.ca_install_url:
+                resp["caInstallUrl"] = self.cfg.ca_install_url
+            if self.cfg.ca_qr_svg:
+                resp["caQrSvg"] = self.cfg.ca_qr_svg
+
+        self._send_json(HTTPStatus.OK, resp, head_only=head_only)
+
+    def _handle_api_qr_svg(self, query_params: dict[str, list[str]], head_only: bool = False) -> None:
+        if not self._is_authorized(query_params):
+            self._send_unauthorized()
+            return
+        self._send_bytes_response(
+            HTTPStatus.OK,
+            self.cfg.qr_svg.encode("utf-8"),
+            "image/svg+xml; charset=utf-8",
+            extra_headers={"Cache-Control": "no-store"},
+            allow_gzip=True,
+            head_only=head_only,
+        )
+
+    def _handle_api_state(self, query_params: dict[str, list[str]], head_only: bool = False) -> None:
+        if not self._is_authorized(query_params):
+            self._send_unauthorized()
+            return
+        if not (self.cfg.profile_dir / "meta.json").is_file():
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": f"Profile data not found for '{self.cfg.profile}'"},
+                allow_gzip=False,
+            )
+            return
+        try:
+            with self.cfg.state_lock:
+                snap = call_get_profile_state_snapshot(self.cfg.profile_dir)
+        except Exception as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"ok": False, "error": f"Failed to read profile state: {exc}"},
+                allow_gzip=False,
+            )
+            return
+
+        raw_etag = str(snap.get("etag") or "")
+        http_etag = format_http_etag(raw_etag)
+        if http_etag and etag_matches_if_none_match(self.headers.get("If-None-Match"), raw_etag):
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", http_etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        body = {"ok": True, **snap}
+        extra = {"Cache-Control": "no-cache"}
+        if http_etag:
+            extra["ETag"] = http_etag
+        self._send_json(HTTPStatus.OK, body, extra_headers=extra, head_only=head_only)
+
+    def _handle_api_sync(self, query_params: dict[str, list[str]]) -> None:
+        payload, err, err_status = self._read_json_body()
+        if err is not None or payload is None:
+            self._send_json(err_status, {"ok": False, "error": err or "Invalid request"}, allow_gzip=False)
+            return
+
+        if not self._is_authorized(query_params, body_obj=payload):
+            self._send_unauthorized()
+            return
+
+        if not (self.cfg.profile_dir / "meta.json").is_file():
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": f"Profile data not found for '{self.cfg.profile}'"},
+                allow_gzip=False,
+            )
+            return
+
+        # Strip auth token before passing into sync_state
+        clean_payload = {k: v for k, v in payload.items() if k != "token"}
+        incoming_meta = clean_payload.get("meta")
+        has_content_flag = bool(clean_payload.get("contentChanged"))
+        has_nonempty_content = any(
+            isinstance(clean_payload.get(field), list) and len(clean_payload.get(field)) > 0
+            for field in ("notes", "knowledge", "customWords", "packs")
+        )
+        if not isinstance(incoming_meta, dict) and not has_nonempty_content and not has_content_flag:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Sync payload must include 'meta' object or content fields"},
+                allow_gzip=False,
+            )
+            return
+
+        use_content_path = has_content_flag or has_nonempty_content
+        try:
+            with self.cfg.state_lock:
+                if use_content_path:
+                    res = call_sync_content_and_meta(self.cfg.profile_dir, clean_payload)
+                else:
+                    res = call_sync_meta_fast_path(self.cfg.profile_dir, incoming_meta or {})
+        except Exception as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"ok": False, "error": f"Sync failed: {exc}"},
+                allow_gzip=False,
+            )
+            return
+
+        raw_etag = str(res.get("etag") or "")
+        http_etag = format_http_etag(raw_etag)
+        extra: dict[str, str] = {"Cache-Control": "no-store"}
+        if http_etag:
+            extra["ETag"] = http_etag
+
+        resp: dict[str, Any] = {
+            "ok": True,
+            "stateUpdatedAt": res.get("stateUpdatedAt") or "",
+            "lastMeaningfulEditAt": res.get("lastMeaningfulEditAt") or "",
+            "srsCount": int(res.get("srsCount") or 0),
+            "dailyDays": int(res.get("dailyDays") or 0),
+            "customWordCount": int(res.get("customWordCount") or 0),
+            "etag": raw_etag,
+            "meta": res.get("meta") or {},
+            "syncedAt": _utc_now_iso(),
+            "mode": "content" if use_content_path else "meta",
+            "changed": bool(res.get("changed", True)),
+        }
+        if "changedModules" in res:
+            resp["changedModules"] = res["changedModules"]
+        self._send_json(HTTPStatus.OK, resp, extra_headers=extra)
+
+    def _handle_api_rebuild(self, query_params: dict[str, list[str]]) -> None:
+        payload, err, err_status = self._read_json_body()
+        if err is not None:
+            self._send_json(err_status, {"ok": False, "error": err}, allow_gzip=False)
+            return
+
+        if not self._is_authorized(query_params, body_obj=payload):
+            self._send_unauthorized()
+            return
+
+        if build_mod is None or not hasattr(build_mod, "build_profile"):
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"ok": False, "error": "Build module scripts/build.py unavailable"},
+                allow_gzip=False,
+            )
+            return
+
+        force_rebuild = bool(isinstance(payload, dict) and payload.get("force") is True)
+
+        if not self.cfg.rebuild_lock.acquire(blocking=False):
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"ok": False, "blocked": False, "busy": True, "error": "Rebuild already in progress"},
+                allow_gzip=False,
+            )
+            return
+
+        try:
+            out_path = self.cfg.serve_dir / self.cfg.entry_file
+            with self.cfg.state_lock:
+                disk_stats, baked_stats = self.cfg.build_disk_and_baked_stats(use_html_cache=False)
+                disk_srs = int(disk_stats.get("srsCount") or 0)
+                baked_srs = int(baked_stats.get("srsCount") or 0)
+                disk_lme = str(disk_stats.get("lastMeaningfulEditAt") or "")
+                baked_lme = str(baked_stats.get("lastMeaningfulEditAt") or "")
+
+                is_blocked = (
+                    not force_rebuild
+                    and (
+                        (disk_srs == 0 and baked_srs > 0)
+                        or (
+                            disk_srs < baked_srs
+                            and (not disk_lme or (bool(baked_lme) and _iso_cmp(disk_lme, baked_lme) < 0))
+                        )
+                    )
+                )
+                if is_blocked:
+                    self._send_json(
+                        HTTPStatus.CONFLICT,
+                        {
+                            "ok": False,
+                            "blocked": True,
+                            "error": (
+                                f"已拦截：磁盘有效进度（{disk_srs} 词）少于已有离线本（{baked_srs} 词），"
+                                "防止误覆盖！请先同步或导入完整进度。"
+                            ),
+                            "diskStats": disk_stats,
+                            "bakedHtmlStats": baked_stats,
+                        },
+                        allow_gzip=False,
+                    )
+                    return
+
+                ok, target_path, errors = build_mod.build_profile(
+                    self.cfg.profile,
+                    out_path=out_path,
+                    data_dir=self.cfg.data_dir,
+                )
+            if not ok or target_path is None:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"ok": False, "error": "; ".join(errors) if errors else "Build failed"},
+                    allow_gzip=False,
+                )
+                return
+            size_bytes = target_path.stat().st_size if target_path.is_file() else 0
+            with self.cfg.state_lock:
+                disk_after, baked_after = self.cfg.build_disk_and_baked_stats(use_html_cache=False)
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "profile": self.cfg.profile,
+                    "outFile": target_path.name,
+                    "sizeBytes": size_bytes,
+                    "rebuiltAt": _utc_now_iso(),
+                    "diskStats": disk_after,
+                    "bakedHtmlStats": baked_after,
+                },
+            )
+        except Exception as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"ok": False, "error": f"Rebuild exception: {exc}"},
+                allow_gzip=False,
+            )
+        finally:
+            self.cfg.rebuild_lock.release()
+
+    # -------------------------------------------------------------------------
+    # Static File Serving (Gzip + ETag/304 + Strict MP3 Range 206)
+    # -------------------------------------------------------------------------
+
+    def _safe_resolve_file(self) -> tuple[Path | None, str]:
         parsed = urllib.parse.urlsplit(self.path)
         rel = urllib.parse.unquote(parsed.path).lstrip("/")
         base_dir = Path(self.directory).resolve()
         target = (base_dir / rel).resolve()
         try:
-            target.relative_to(base_dir)
+            rel_path = target.relative_to(base_dir).as_posix()
         except ValueError:
-            return None
+            return None, ""
         if target.is_dir():
-            for cand in ("ielts-notes.html", "index.html"):
+            for cand in (self.cfg.entry_file, "ielts-notes.html", "index.html"):
                 if (target / cand).is_file():
-                    return target / cand
-        return target if target.is_file() else None
+                    resolved = target / cand
+                    return resolved, resolved.relative_to(base_dir).as_posix()
+        return (target, rel_path) if target.is_file() else (None, "")
+
+    def _cache_control_for_static(self, rel_posix: str, ext: str) -> str:
+        low = rel_posix.lower()
+        if (low.startswith("dict/") or low.startswith("papers/")) and ext == ".js":
+            return "public, max-age=86400, must-revalidate"
+        if ext in (".mp3", ".wav", ".m4a", ".ogg"):
+            return "public, max-age=86400"
+        return "no-cache"
 
     def _send_range_or_full(self, head_only: bool = False) -> None:
-        target = self._safe_resolve_file()
+        target, rel_posix = self._safe_resolve_file()
         if target is None:
             if urllib.parse.urlsplit(self.path).path == "/favicon.ico":
                 self.send_response(HTTPStatus.NO_CONTENT)
@@ -90,14 +2648,20 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND, "File not found")
             return
 
-        file_size = target.stat().st_size
+        st = target.stat()
+        file_size = st.st_size
+        mtime_ns = st.st_mtime_ns
+        ext = target.suffix.lower()
         ctype = self.guess_type(str(target)) or "application/octet-stream"
+        cache_ctrl = self._cache_control_for_static(rel_posix, ext)
         range_hdr = self.headers.get("Range")
 
+        # 1. Strict HTTP 206 Partial Content Range path (never gzipped!)
         if range_hdr:
             m = RANGE_RE.match(range_hdr.strip())
             if not m:
                 self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Range", f"bytes */{file_size}")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -106,6 +2670,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             start_s, end_s = m.group(1), m.group(2)
             if start_s == "" and end_s == "":
                 self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Range", f"bytes */{file_size}")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -113,6 +2678,13 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
             if start_s == "":
                 suffix_len = int(end_s)
+                if suffix_len <= 0:
+                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 start = max(0, file_size - suffix_len)
                 end = file_size - 1
             else:
@@ -121,6 +2693,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
             if start >= file_size or end < start:
                 self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Range", f"bytes */{file_size}")
                 self.send_header("Content-Length", "0")
                 self.end_headers()
@@ -128,8 +2701,12 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
             end = min(end, file_size - 1)
             length = end - start + 1
+            raw_etag = f"{mtime_ns:x}-{file_size:x}"
 
             self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", cache_ctrl)
+            self.send_header("ETag", format_http_etag(raw_etag))
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.send_header("Content-Length", str(length))
@@ -139,7 +2716,50 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
                 self._stream_file_slice(target, start, length)
             return
 
+        # 2. Full file response: optional gzip for text/code assets, NEVER for audio/binary
+        can_gzip = (
+            ext in COMPRESSIBLE_EXTS
+            and ext not in NEVER_COMPRESS_EXTS
+            and file_size >= GZIP_MIN_BYTES
+            and self._accepts_gzip()
+        )
+        raw_etag = f"{mtime_ns:x}-{file_size:x}{'-gz' if can_gzip else ''}"
+        http_etag = format_http_etag(raw_etag)
+
+        if etag_matches_if_none_match(self.headers.get("If-None-Match"), raw_etag):
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", http_etag)
+            self.send_header("Cache-Control", cache_ctrl)
+            if ext in COMPRESSIBLE_EXTS:
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        if can_gzip:
+            gz_bytes = self.cfg.get_gzipped_file(target, mtime_ns, file_size)
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", cache_ctrl)
+            self.send_header("ETag", http_etag)
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(gz_bytes)))
+            self.end_headers()
+            if not head_only:
+                try:
+                    self.wfile.write(gz_bytes)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    pass
+            return
+
         self.send_response(HTTPStatus.OK)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", cache_ctrl)
+        self.send_header("ETag", http_etag)
+        if ext in COMPRESSIBLE_EXTS:
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(file_size))
         self.end_headers()
@@ -162,11 +2782,98 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             # Browser aborted audio seek request cleanly
             pass
 
+    # -------------------------------------------------------------------------
+    # HTTP Method Routing
+    # -------------------------------------------------------------------------
+
+    def _dispatch_get_head(self, head_only: bool) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        route = parsed.path
+        query_params = urllib.parse.parse_qs(parsed.query)
+
+        if route == "/api/health":
+            self._handle_api_health(query_params, head_only=head_only)
+            return
+        if route == "/api/qr.svg":
+            self._handle_api_qr_svg(query_params, head_only=head_only)
+            return
+        if route == "/api/state":
+            self._handle_api_state(query_params, head_only=head_only)
+            return
+        if route == "/manifest.webmanifest":
+            self._send_bytes_response(
+                HTTPStatus.OK,
+                self.cfg.pwa_manifest_bytes,
+                "application/manifest+json; charset=utf-8",
+                extra_headers={"Cache-Control": "no-cache"},
+                allow_gzip=True,
+                head_only=head_only,
+            )
+            return
+        if route == "/icon.svg":
+            self._send_bytes_response(
+                HTTPStatus.OK,
+                self.cfg.pwa_icon_bytes,
+                "image/svg+xml; charset=utf-8",
+                extra_headers={"Cache-Control": "public, max-age=86400"},
+                allow_gzip=True,
+                head_only=head_only,
+            )
+            return
+        if route == "/sw.js":
+            self._send_bytes_response(
+                HTTPStatus.OK,
+                self.cfg.pwa_sw_bytes,
+                "application/javascript; charset=utf-8",
+                extra_headers={
+                    "Cache-Control": "no-cache",
+                    "Service-Worker-Allowed": "/",
+                },
+                allow_gzip=True,
+                head_only=head_only,
+            )
+            return
+        if route.startswith("/api/"):
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"ok": False, "error": f"Unknown API endpoint: {route}"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        self._send_range_or_full(head_only=head_only)
+
     def do_GET(self) -> None:  # noqa: N802
-        self._send_range_or_full(head_only=False)
+        self._dispatch_get_head(head_only=False)
 
     def do_HEAD(self) -> None:  # noqa: N802
-        self._send_range_or_full(head_only=True)
+        self._dispatch_get_head(head_only=True)
+
+    def do_POST(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        route = parsed.path
+        query_params = urllib.parse.parse_qs(parsed.query)
+
+        if route == "/api/sync":
+            self._handle_api_sync(query_params)
+            return
+        if route == "/api/rebuild":
+            self._handle_api_rebuild(query_params)
+            return
+        if route.startswith("/api/"):
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"ok": False, "error": f"Unknown API endpoint: {route}"},
+                allow_gzip=False,
+            )
+            return
+        self.send_error(HTTPStatus.METHOD_NOT_ALLOWED, "POST not allowed for static resources")
+
+
+# =============================================================================
+# Server Bootstrap & CLI
+# =============================================================================
 
 
 def find_free_port(host: str, preferred: int, max_tries: int = 35) -> int:
@@ -183,20 +2890,151 @@ def find_free_port(host: str, preferred: int, max_tries: int = 35) -> int:
         return int(s.getsockname()[1])
 
 
-def resolve_serve_target(profile: str | None, custom_dir: str | None) -> tuple[Path, str]:
+def resolve_serve_target(profile: str | None, custom_dir: str | None) -> tuple[Path, str, str]:
+    """Return `(serve_dir, entry_file, resolved_profile)`."""
     if custom_dir:
         d = Path(custom_dir).resolve()
         entry = "ielts-notes.html" if (d / "ielts-notes.html").is_file() else "index.html"
-        return d, entry
+        resolved_profile = profile or ("demo" if d.name.lower() == "demo" else "personal")
+        return d, entry, resolved_profile
 
     if profile == "demo":
-        return DEFAULT_DEMO_DIR, "index.html"
+        return DEFAULT_DEMO_DIR, "index.html", "demo"
+    if profile == "personal":
+        return DEFAULT_PERSONAL_DIR, "ielts-notes.html", "personal"
 
     if (DEFAULT_PERSONAL_DIR / "ielts-notes.html").is_file():
-        return DEFAULT_PERSONAL_DIR, "ielts-notes.html"
+        return DEFAULT_PERSONAL_DIR, "ielts-notes.html", "personal"
     if (DEFAULT_DEMO_DIR / "index.html").is_file():
-        return DEFAULT_DEMO_DIR, "index.html"
-    return DEFAULT_PERSONAL_DIR, "ielts-notes.html"
+        return DEFAULT_DEMO_DIR, "index.html", "demo"
+    return DEFAULT_PERSONAL_DIR, "ielts-notes.html", "personal"
+
+
+def create_server(
+    *,
+    serve_dir: Path,
+    entry_file: str,
+    profile: str,
+    data_dir: Path = DEFAULT_DATA_DIR,
+    host: str = "127.0.0.1",
+    port: int = 8765,
+    lan_enabled: bool = False,
+    pair_code: str | None = None,
+    cert_path: Path | None = None,
+    key_path: Path | None = None,
+    auto_https: bool = False,
+    ca_port: int | None = None,
+    enable_mdns: bool = True,
+    lan_ip: str | None = None,
+) -> tuple[FolioHTTPServer, FolioServerConfig]:
+    """Build and bind a `FolioHTTPServer` (with optional auto Root CA TLS, companion CA HTTP server, and mDNS)."""
+    effective_pair_code = pair_code
+    if lan_enabled and not effective_pair_code:
+        effective_pair_code = generate_pair_code()
+
+    actual_port = find_free_port(host, port)
+    resolved_lan_ip = lan_ip or (detect_lan_ipv4() if lan_enabled else "127.0.0.1")
+    mdns_host = get_mdns_hostname() if lan_enabled else None
+
+    ca_crt_path: Path | None = None
+    cert_info: dict[str, Any] = {}
+    https_enabled = bool(cert_path and key_path)
+
+    if auto_https and not https_enabled:
+        profile_dir = (data_dir.resolve() / profile).resolve()
+        cert_info = ensure_local_https_certs(
+            profile_dir,
+            lan_ip=resolved_lan_ip if lan_enabled else None,
+            mdns_host=mdns_host or get_mdns_hostname(),
+        )
+        cert_path = cert_info["server_crt"]
+        key_path = cert_info["server_key"]
+        ca_crt_path = cert_info["ca_crt"]
+        https_enabled = True
+
+    actual_ca_port: int | None = None
+    if lan_enabled and https_enabled and ca_crt_path is not None:
+        preferred_ca_port = int(ca_port) if ca_port is not None else (actual_port + 1)
+        if preferred_ca_port == actual_port:
+            preferred_ca_port = actual_port + 1
+        actual_ca_port = find_free_port("0.0.0.0", preferred_ca_port)
+
+    config = FolioServerConfig(
+        serve_dir=serve_dir,
+        entry_file=entry_file,
+        profile=profile,
+        data_dir=data_dir,
+        host=host,
+        port=actual_port,
+        lan_enabled=lan_enabled,
+        pair_code=effective_pair_code,
+        https_enabled=https_enabled,
+        lan_ip=resolved_lan_ip,
+        mdns_host=mdns_host,
+        ca_crt_path=ca_crt_path,
+        ca_port=actual_ca_port,
+        cert_info=cert_info,
+    )
+
+    def handler_factory(*h_args: Any, **h_kwargs: Any) -> RangeExamRequestHandler:
+        return RangeExamRequestHandler(*h_args, directory=str(config.serve_dir), **h_kwargs)
+
+    httpd = FolioHTTPServer((host, actual_port), handler_factory, config=config)
+    try:
+        if https_enabled and cert_path and key_path:
+            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ssl_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+            httpd.ssl_context = ssl_ctx
+
+        if lan_enabled and https_enabled and ca_crt_path is not None and actual_ca_port is not None:
+            ca_srv = CaInstallHTTPServer(("0.0.0.0", actual_ca_port), config=config)
+            ca_thr = threading.Thread(
+                target=ca_srv.serve_forever,
+                kwargs={"poll_interval": 0.25},
+                name="ielts-folio-ca-http",
+                daemon=True,
+            )
+            ca_thr.start()
+            httpd.ca_server = ca_srv
+            httpd.ca_thread = ca_thr
+
+        if lan_enabled and enable_mdns and config.mdns_host and _is_usable_lan_ipv4(config.lan_ip):
+            responder = MdnsResponder(config.mdns_host, config.lan_ip)
+            responder.start()
+            httpd.mdns_responder = responder
+    except Exception:
+        httpd.server_close()
+        raise
+
+    return httpd, config
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Start IELTS Folio V22.1 local/LAN HTTP(S) exam, PWA, & real-time sync server."
+    )
+    parser.add_argument("--profile", choices=("personal", "demo"), default=None, help="Target build profile")
+    parser.add_argument("--dir", default=None, help="Explicit directory to serve")
+    parser.add_argument("--data-dir", default=None, help="Explicit base data directory (default: data/)")
+    parser.add_argument("--host", default=None, help="Bind host (default: 127.0.0.1, or 0.0.0.0 with --lan)")
+    parser.add_argument("--lan", action="store_true", help="Enable LAN access (binds 0.0.0.0 with 6-digit pair code)")
+    parser.add_argument(
+        "--https",
+        action="store_true",
+        help="Enable auto local Root CA + dynamic SAN HTTPS + PWA (combine with --lan for iPhone/iPad)",
+    )
+    parser.add_argument(
+        "--ca-port",
+        type=int,
+        default=None,
+        help="Companion HTTP port for one-time Root CA install guide (default: port + 1)",
+    )
+    parser.add_argument("--pair-code", default=None, help="Explicit 6-digit pairing code for LAN mode")
+    parser.add_argument("--port", type=int, default=8765, help="Preferred port (default: 8765)")
+    parser.add_argument("--cert", default=None, help="Explicit TLS certificate file (.pem) to enable HTTPS")
+    parser.add_argument("--key", default=None, help="Explicit TLS private key file (.pem) to enable HTTPS")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    return parser
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -207,53 +3045,121 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
 
-    parser = argparse.ArgumentParser(
-        description="Start local 127.0.0.1 HTTP exam server with Range MP3 streaming for IELTS Folio."
-    )
-    parser.add_argument("--profile", choices=("personal", "demo"), default=None, help="Target build profile")
-    parser.add_argument("--dir", default=None, help="Explicit directory to serve")
-    parser.add_argument("--port", type=int, default=8765, help="Preferred port on 127.0.0.1 (default: 8765)")
-    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    serve_dir, entry_file = resolve_serve_target(args.profile, args.dir)
+    if bool(args.cert) ^ bool(args.key):
+        print("[FAIL] --cert and --key must be provided together to enable HTTPS.", file=sys.stderr)
+        return 1
+
+    cert_path = Path(args.cert).resolve() if args.cert else None
+    key_path = Path(args.key).resolve() if args.key else None
+    if cert_path and not cert_path.is_file():
+        print(f"[FAIL] TLS certificate file not found: {cert_path}", file=sys.stderr)
+        return 1
+    if key_path and not key_path.is_file():
+        print(f"[FAIL] TLS private key file not found: {key_path}", file=sys.stderr)
+        return 1
+
+    serve_dir, entry_file, resolved_profile = resolve_serve_target(args.profile, args.dir)
     if not serve_dir.is_dir():
         print(f"[FAIL] Serve directory does not exist: {serve_dir}", file=sys.stderr)
         print("       Run `python scripts/build.py --profile personal` (or `--profile demo`) first.", file=sys.stderr)
         return 1
 
-    host = "127.0.0.1"
-    port = find_free_port(host, args.port)
+    data_dir = Path(args.data_dir).resolve() if args.data_dir else DEFAULT_DATA_DIR
+    if args.host:
+        host = args.host.strip()
+        lan_enabled = bool(args.lan or not is_loopback_ip(host))
+    elif args.lan:
+        host = "0.0.0.0"
+        lan_enabled = True
+    else:
+        host = "127.0.0.1"
+        lan_enabled = False
 
-    def handler_factory(*h_args: object, **h_kwargs: object) -> RangeExamRequestHandler:
-        return RangeExamRequestHandler(*h_args, directory=str(serve_dir), **h_kwargs)
+    pair_code = args.pair_code.strip() if args.pair_code else None
+    try:
+        httpd, cfg = create_server(
+            serve_dir=serve_dir,
+            entry_file=entry_file,
+            profile=resolved_profile,
+            data_dir=data_dir,
+            host=host,
+            port=args.port,
+            lan_enabled=lan_enabled,
+            pair_code=pair_code,
+            cert_path=cert_path,
+            key_path=key_path,
+            auto_https=bool(args.https),
+            ca_port=args.ca_port,
+        )
+    except Exception as exc:
+        print(f"[FAIL] Could not start server: {exc}", file=sys.stderr)
+        return 1
 
-    httpd = ThreadingHTTPServer((host, port), handler_factory)
-    httpd.daemon_threads = True
-    url = f"http://{host}:{port}/{entry_file}"
+    if cfg.lan_enabled and cfg.https_enabled:
+        mode_label = "局域网 HTTPS + PWA 离线模式 (0.0.0.0)"
+    elif cfg.lan_enabled:
+        mode_label = "LAN 联机同步模式 (0.0.0.0)"
+    elif cfg.https_enabled:
+        mode_label = "本机 HTTPS + PWA 模式 (127.0.0.1)"
+    else:
+        mode_label = "本机安全模式 (127.0.0.1)"
+    proto_label = "HTTPS (Auto Root CA TLS)" if (cfg.https_enabled and cfg.ca_crt_path) else ("HTTPS (TLS)" if cfg.https_enabled else "HTTP")
 
-    print("=" * 64)
-    print("  IELTS Folio V16 · CD-IELTS Local Exam Server (127.0.0.1)")
-    print("=" * 64)
-    print(f"  Directory : {serve_dir}")
-    print(f"  Exam URL  : {url}")
-    print("  MP3 Range : Enabled (HTTP 206 Partial Content)")
+    print("=" * 72)
+    print(f"  IELTS Folio V22.1 · 考场、PWA 与实时同步中心 [{mode_label}]")
+    print("=" * 72)
+    print(f"  Profile   : {cfg.profile} ({proto_label})")
+    print(f"  Directory : {cfg.serve_dir}")
+    print(f"  Local URL : {cfg.local_url}")
+    if cfg.lan_enabled and cfg.lan_url:
+        print("-" * 72)
+        if cfg.https_enabled:
+            print(f"  主地址 (.local 固定源) : {cfg.lan_url}")
+            if cfg.lan_ip_url and cfg.lan_ip_url != cfg.lan_url:
+                print(f"  IP 备选直连地址       : {cfg.lan_ip_url}")
+            if cfg.ca_install_url:
+                print(f"  首次证书安装地址      : {cfg.ca_install_url}  (仅首次装1次，换Wi-Fi/热点永久免重装)")
+        else:
+            print(f"  LAN URL   : {cfg.lan_url}")
+        print(f"  Pair Code : {cfg.pair_code}  (iPhone / iPad 6位配对码，本机免密)")
+        print(f"  QR Image  : {cfg.scheme}://127.0.0.1:{cfg.port}/api/qr.svg")
+        if cfg.mdns_host:
+            mdns_state = "内置 mDNS 已响应" if (httpd.mdns_responder and httpd.mdns_responder.active) else "由系统原生 mDNS 接管"
+            print(f"  mDNS Host : {cfg.mdns_host} ({mdns_state})")
+        print("-" * 72)
+        fw_ports = f"{cfg.port},{cfg.ca_port}" if cfg.ca_port else f"{cfg.port}"
+        print("  [Windows 防火墙放行指引] 若 iPhone/iPad 无法打开上述地址：")
+        print("    1. 首次弹出 Windows Defender 防火墙提示时勾选「专用网络」并允许；")
+        print("    2. 或以管理员打开 PowerShell 运行：")
+        print(
+            f'       New-NetFirewallRule -DisplayName "IELTS Folio LAN" '
+            f"-Direction Inbound -Protocol TCP -LocalPort {fw_ports} -Action Allow -Profile Private"
+        )
+    print("-" * 72)
+    print("  Sync API  : GET /api/health | /api/state | /api/qr.svg | POST /api/sync | /api/rebuild")
+    print("  PWA       : /manifest.webmanifest | /sw.js | /icon.svg")
+    print("  Streaming : Gzip+ETag (HTML/JS/CSS/JSON/SVG) | Range 206 (MP3/Audio)")
     print("  Press Ctrl+C to stop the server.")
-    print("=" * 64)
+    print("=" * 72)
+    sys.stdout.flush()
 
     if not args.no_browser:
         def _open() -> None:
             time.sleep(0.45)
             try:
-                webbrowser.open(url)
+                webbrowser.open(cfg.local_url)
             except Exception:
                 pass
+
         threading.Thread(target=_open, daemon=True).start()
 
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        print("\n[OK] IELTS Folio Exam Server stopped.")
+        print("\n[OK] IELTS Folio Exam & Sync Server stopped.")
     finally:
         httpd.server_close()
     return 0

@@ -21,6 +21,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
+import copy
 from datetime import date
 import html
 import json
@@ -29,6 +31,7 @@ import re
 import sys
 from typing import Any
 import uuid
+import zlib
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
@@ -56,6 +59,8 @@ EXTERNAL_URL_RE = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
 CLOSE_SCRIPT_RE = re.compile(r"</(script)", re.IGNORECASE)
 REQUIRED_PLACEHOLDERS = ("{{TITLE}}", "{{STYLES}}", "{{DATA_JSON}}", "{{SCRIPT}}")
 COMPACT_PACK_ITEM_THRESHOLD = 400
+DATA_STORE_Z85_THRESHOLD = 150 * 1024
+FORBIDDEN_TERM_TINGXIE = "\u542c\u5199"
 
 # Keywords after which `/` begins a regex literal rather than a division operator.
 _JS_REGEX_PREV_KEYWORDS = frozenset(
@@ -1915,9 +1920,13 @@ def build_compact_prompt_spec(spec: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-def serialize_prompt_spec_json(spec: dict[str, Any] | None) -> str:
+def serialize_prompt_spec_json(spec: dict[str, Any] | None, compress_z85: bool = False) -> str:
     compact = build_compact_prompt_spec(spec)
     raw = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    if compress_z85:
+        wrapped = _wrap_json_z85(raw)
+        if len(wrapped.encode("utf-8")) < len(raw.encode("utf-8")):
+            return wrapped
     return _escape_script_close(raw)
 
 
@@ -2205,10 +2214,119 @@ def count_pack_items(payload: dict[str, Any]) -> int:
     return total
 
 
-def serialize_data_json(payload: dict[str, Any], compress_packs: bool = True) -> str:
-    """Serialize payload to UTF-8 JSON with lossless `v3-tuple` pack compression and `</script>` escaping."""
-    effective = compress_payload_for_html(payload) if compress_packs else payload
+def derive_shadow_script_text(marked: str) -> str:
+    """Derive plain speaking shadowScript stance text from its marked string (matches 00-constants.js)."""
+    cleaned = str(marked or "").replace("*", "")
+    cleaned = re.sub(r"\s*/\s*", " ", cleaned)
+    cleaned = re.sub(r"—\s+", "—", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def strip_derivable_shadow_texts_for_html(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return a non-mutating copy with derivable speakingCard.shadowScripts[].stances[].text omitted.
+
+    Only removes `text` when `derive_shadow_script_text(marked) == text` (100% lossless);
+    never modifies on-disk speaking.json or input objects.
+    """
+    notes = payload.get("notes")
+    if not isinstance(notes, list) or not notes:
+        return payload
+
+    new_notes: list[Any] | None = None
+    for idx, note in enumerate(notes):
+        if not isinstance(note, dict):
+            continue
+        sc = note.get("speakingCard")
+        if not isinstance(sc, dict):
+            continue
+        ss = sc.get("shadowScripts")
+        if not isinstance(ss, list) or not ss:
+            continue
+
+        note_changed = False
+        new_ss = []
+        for grp in ss:
+            if not isinstance(grp, dict) or not isinstance(grp.get("stances"), list):
+                new_ss.append(grp)
+                continue
+            grp_changed = False
+            new_stances = []
+            for st in grp["stances"]:
+                if (
+                    isinstance(st, dict)
+                    and isinstance(st.get("marked"), str)
+                    and st["marked"]
+                    and isinstance(st.get("text"), str)
+                    and derive_shadow_script_text(st["marked"]) == st["text"]
+                ):
+                    st_copy = {k: v for k, v in st.items() if k != "text"}
+                    new_stances.append(st_copy)
+                    grp_changed = True
+                else:
+                    new_stances.append(st)
+            if grp_changed:
+                grp_copy = dict(grp)
+                grp_copy["stances"] = new_stances
+                new_ss.append(grp_copy)
+                note_changed = True
+            else:
+                new_ss.append(grp)
+
+        if note_changed:
+            if new_notes is None:
+                new_notes = list(notes)
+            sc_copy = dict(sc)
+            sc_copy["shadowScripts"] = new_ss
+            note_copy = dict(note)
+            note_copy["speakingCard"] = sc_copy
+            new_notes[idx] = note_copy
+
+    if new_notes is None:
+        return payload
+    out = dict(payload)
+    out["notes"] = new_notes
+    return out
+
+
+def hydrate_shadow_scripts_in_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Restore any omitted speakingCard.shadowScripts[].stances[].text from `marked` (in-place safe)."""
+    notes = payload.get("notes") if isinstance(payload, dict) else None
+    if not isinstance(notes, list):
+        return payload
+    for note in notes:
+        if not isinstance(note, dict):
+            continue
+        sc = note.get("speakingCard")
+        if not isinstance(sc, dict):
+            continue
+        ss = sc.get("shadowScripts")
+        if not isinstance(ss, list):
+            continue
+        for grp in ss:
+            if not isinstance(grp, dict) or not isinstance(grp.get("stances"), list):
+                continue
+            for st in grp["stances"]:
+                if isinstance(st, dict) and not st.get("text") and isinstance(st.get("marked"), str) and st["marked"]:
+                    st["text"] = derive_shadow_script_text(st["marked"])
+    return payload
+
+
+def serialize_data_json(
+    payload: dict[str, Any],
+    compress_packs: bool = True,
+    compress_z85: bool = False,
+) -> str:
+    """Serialize payload to UTF-8 JSON with lossless `v3-tuple` pack compression, optional shadowScript
+    text elision, optional raw-deflate + safe-Base85 packing (>150 KiB), and `</script>` escaping.
+    """
+    effective = strip_derivable_shadow_texts_for_html(payload) if compress_z85 else payload
+    if compress_packs:
+        effective = compress_payload_for_html(effective)
     raw_json = json.dumps(effective, ensure_ascii=False, separators=(",", ":"))
+    if compress_z85 and len(raw_json.encode("utf-8")) > DATA_STORE_Z85_THRESHOLD:
+        wrapped = _wrap_json_z85(raw_json)
+        if len(wrapped.encode("utf-8")) < len(raw_json.encode("utf-8")):
+            return wrapped
     return _escape_script_close(raw_json)
 
 
@@ -2250,204 +2368,192 @@ def bundle_js(src_dir: Path, minify: bool = True) -> str:
     return combined
 
 
-_CSS_LZ_ALPH = "".join(chr(c) for c in range(32, 126) if chr(c) not in ('"', "<", "\\", "~"))
-_CSS_LZ_BASE = len(_CSS_LZ_ALPH)
-_CSS_LZ_IDX = {ch: i for i, ch in enumerate(_CSS_LZ_ALPH)}
-_CSS_LZ_MAX_D = _CSS_LZ_BASE * _CSS_LZ_BASE
-_CSS_LZ_MAX_L = _CSS_LZ_BASE + 4
+# =============================================================================
+# Raw Deflate (RFC 1951) + HTML/JS-Safe Base85 Codec & Shared Sync JS Inflater
+# =============================================================================
+
+_RFC1924_B85_BYTES = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~"
+# 85 printable ASCII chars excluding ", ', \, `, <, >, &, /, $ (zero escaping in HTML/JS/JSON,
+# mathematically impossible to emit </script, <!--, -->, ${, or https?://).
+SAFE_Z85_ALPHABET = "".join(chr(c) for c in range(33, 127) if chr(c) not in "\"'\\`<>&/$")
+assert len(SAFE_Z85_ALPHABET) == 85, f"Expected 85-char safe alphabet, got {len(SAFE_Z85_ALPHABET)}"
+_SAFE_Z85_BYTES = SAFE_Z85_ALPHABET.encode("ascii")
+_SAFE_Z85_SET = frozenset(SAFE_Z85_ALPHABET)
+_Z85_ENC_TRANS = bytes.maketrans(_RFC1924_B85_BYTES, _SAFE_Z85_BYTES)
+_Z85_DEC_TRANS = bytes.maketrans(_SAFE_Z85_BYTES, _RFC1924_B85_BYTES)
+
 _WF_ENCODED_STMT_RE = re.compile(r"const WORD_FAMILY_CLUSTERS=`[\s\S]*?`\.split\('\\n'\);")
 
 
-def _js_safe_string_literal(text: str) -> str:
-    """Serialize `text` as a double-quoted JS string literal safe inside HTML `<script>`."""
-    raw = json.dumps(text, ensure_ascii=False)
-    raw = raw.replace("</", "<\\/")
-    raw = raw.replace("<!--", "\\u003c!--")
-    raw = raw.replace("-->", "--\\u003e")
-    raw = raw.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
-    return raw
+def encode_z85(raw_bytes: bytes) -> str:
+    """Encode arbitrary bytes into an HTML/JS/JSON-safe 85-character ASCII string."""
+    if not raw_bytes:
+        return ""
+    return base64.b85encode(raw_bytes).translate(_Z85_ENC_TRANS).decode("ascii")
 
 
-def _lz77_u16_encode(text: str, max_cands: int = 16) -> str:
-    """Losslessly compress `text` with UTF-16 code-unit LZ77 distances/lengths on code-point boundaries.
+def decode_z85(text: str) -> bytes:
+    """Decode an HTML/JS/JSON-safe Base85 string created by `encode_z85` back to exact bytes."""
+    if not text:
+        return b""
+    if not isinstance(text, str):
+        raise ValueError("Base85 input must be a string")
+    if len(text) % 5 == 1:
+        raise ValueError("Invalid Base85 length (mod 5 == 1)")
+    if any(ch not in _SAFE_Z85_SET for ch in text):
+        raise ValueError("Base85 input contains disallowed character(s)")
+    return base64.b85decode(text.encode("ascii").translate(_Z85_DEC_TRANS))
 
-    Every match starts and ends on a Python Unicode code-point boundary so UTF-16 surrogate pairs
-    are never split and the encoded output is always valid UTF-8, while JS can decode directly via
-    `charCodeAt` into a flat `Uint16Array` without `[...str]` array overhead.
+
+def compress_z85_bytes(raw_bytes: bytes) -> str:
+    """Compress raw bytes with RFC 1951 raw deflate (level 9) + safe Base85 with mandatory roundtrip check."""
+    comp = zlib.compressobj(9, zlib.DEFLATED, -15)
+    deflated = comp.compress(raw_bytes) + comp.flush()
+    encoded = encode_z85(deflated)
+    # Mandatory Python-side bit-for-bit roundtrip verification
+    roundtrip = zlib.decompress(decode_z85(encoded), -15)
+    if roundtrip != raw_bytes:
+        raise ValueError("Raw-deflate + Base85 roundtrip byte mismatch")
+    return encoded
+
+
+def decompress_z85_bytes(encoded: str) -> bytes:
+    """Decode safe Base85 + inflate RFC 1951 raw deflate back to exact raw bytes."""
+    return zlib.decompress(decode_z85(encoded), -15)
+
+
+def compress_z85_text(text: str) -> str:
+    """Compress UTF-8 text with raw deflate + safe Base85 (with mandatory byte-exact roundtrip check)."""
+    return compress_z85_bytes(text.encode("utf-8"))
+
+
+def decompress_z85_text(encoded: str) -> str:
+    """Decompress safe Base85 + raw deflate string back to exact UTF-8 text."""
+    return decompress_z85_bytes(encoded).decode("utf-8")
+
+
+def _wrap_json_z85(raw_json: str) -> str:
+    """Wrap a JSON string in `{"__z85":"..."}` using raw deflate + safe Base85."""
+    return '{"__z85":"' + compress_z85_text(raw_json) + '"}'
+
+
+def _build_sync_inflater_js() -> str:
+    """Return compact (~2.1 KiB) pure-sync JS raw-deflate + Base85 inflater defining `window.__IF_INFLATE_B85__`.
+
+    Supports all 3 RFC 1951 block types (stored/fixed/dynamic Huffman), fast 9-bit primary Huffman
+    lookup + exact canonical fallback up to 15 bits, native TextDecoder with pure-JS UTF-8 fallback
+    for minimal VM sandboxes, zero Promises, and 100% file:// / iOS Safari / Node VM compatibility.
     """
-    n = len(text)
-    has_astral = any(ord(c) > 0xFFFF for c in text)
-    if has_astral:
-        u16_off = [0] * (n + 1)
-        acc = 0
-        for idx, ch in enumerate(text):
-            acc += 2 if ord(ch) > 0xFFFF else 1
-            u16_off[idx + 1] = acc
-    else:
-        u16_off = None
-
-    alph = _CSS_LZ_ALPH
-    base = _CSS_LZ_BASE
-    max_d = _CSS_LZ_MAX_D
-    max_l = _CSS_LZ_MAX_L
-    out: list[str] = []
-    buckets: dict[str, list[int]] = {}
-    i = 0
-    while i < n:
-        best_l_cp = 0
-        best_l_u16 = 0
-        best_d_u16 = 0
-        if i + 5 <= n:
-            cands = buckets.get(text[i : i + 5])
-            if cands:
-                cur_u16 = u16_off[i] if u16_off else i
-                min_u16 = cur_u16 - max_d
-                limit_cp = n - i
-                start_idx = max(0, len(cands) - max_cands)
-                for k in range(len(cands) - 1, start_idx - 1, -1):
-                    pos = cands[k]
-                    pos_u16 = u16_off[pos] if u16_off else pos
-                    if pos_u16 < min_u16:
-                        break
-                    if best_l_cp >= 5:
-                        if i + best_l_cp >= n or text[pos + best_l_cp] != text[i + best_l_cp]:
-                            continue
-                        if text[pos + 5 : pos + best_l_cp] != text[i + 5 : i + best_l_cp]:
-                            continue
-                    l_cp = best_l_cp if best_l_cp >= 5 else 5
-                    max_cp = min(limit_cp, max_l)
-                    while l_cp < max_cp and text[pos + l_cp] == text[i + l_cp]:
-                        l_cp += 1
-                    if u16_off:
-                        while l_cp > 0 and (u16_off[i + l_cp] - cur_u16) > max_l:
-                            l_cp -= 1
-                        l_u16 = u16_off[i + l_cp] - cur_u16
-                    else:
-                        l_u16 = l_cp
-                    if l_u16 >= 5 and l_u16 > best_l_u16:
-                        best_l_cp = l_cp
-                        best_l_u16 = l_u16
-                        best_d_u16 = cur_u16 - pos_u16
-                        if best_l_u16 == max_l:
-                            break
-        if best_l_u16 >= 5:
-            d0 = best_d_u16 - 1
-            out.append("~" + alph[d0 // base] + alph[d0 % base] + alph[best_l_u16 - 5])
-            end_k = min(i + best_l_cp, n - 4)
-            for k in range(i, end_k):
-                key = text[k : k + 5]
-                lst = buckets.get(key)
-                if lst is None:
-                    buckets[key] = [k]
-                else:
-                    if len(lst) >= 32:
-                        del lst[:16]
-                    lst.append(k)
-            i += best_l_cp
-        else:
-            ch = text[i]
-            out.append("~~" if ch == "~" else ch)
-            if i + 5 <= n:
-                key = text[i : i + 5]
-                lst = buckets.get(key)
-                if lst is None:
-                    buckets[key] = [i]
-                else:
-                    if len(lst) >= 32:
-                        del lst[:16]
-                    lst.append(i)
-            i += 1
-    return "".join(out)
-
-
-def _lz77_u16_decode(enc: str) -> str:
-    """Exact UTF-16 code-unit mirror of the inline JS decoder for mandatory roundtrip checks."""
-    out = bytearray()
-    raw = enc.encode("utf-16-le")
-    n = len(raw) // 2
-    i = 0
-    base = _CSS_LZ_BASE
-    idx_map = _CSS_LZ_IDX
-    while i < n:
-        lo = raw[2 * i]
-        hi = raw[2 * i + 1]
-        cu = lo | (hi << 8)
-        i += 1
-        if cu == 126:
-            nxt = raw[2 * i] | (raw[2 * i + 1] << 8)
-            if nxt == 126:
-                out.extend(b"~\x00")
-                i += 1
-            else:
-                c1 = chr(nxt)
-                c2 = chr(raw[2 * (i + 1)] | (raw[2 * (i + 1) + 1] << 8))
-                c3 = chr(raw[2 * (i + 2)] | (raw[2 * (i + 2) + 1] << 8))
-                i += 3
-                d_bytes = (idx_map[c1] * base + idx_map[c2] + 1) * 2
-                l_bytes = (idx_map[c3] + 5) * 2
-                p = len(out) - d_bytes
-                while l_bytes > d_bytes:
-                    out.extend(out[p : p + d_bytes])
-                    l_bytes -= d_bytes
-                out.extend(out[p : p + l_bytes])
-        else:
-            out.append(lo)
-            out.append(hi)
-    return out.decode("utf-16-le")
-
-
-def _css_lz77_encode(css: str) -> str:
-    return _lz77_u16_encode(css)
-
-
-def _css_lz77_decode(enc: str) -> str:
-    return _lz77_u16_decode(enc)
-
-
-def _lz77_js_decoder_body(text: str, enc: str) -> str:
-    """Return compact JS statements decoding `enc` into string variable `o`."""
-    out_u16_len = len(text.encode("utf-16-le")) // 2
-    js_str = _js_safe_string_literal(enc)
-    alph_js = json.dumps(_CSS_LZ_ALPH, ensure_ascii=False)
     return (
-        f"var A={alph_js},M=new Int8Array(128),i=0,S={js_str},n=S.length,"
-        f"B=new Uint16Array({out_u16_len}),w=0;"
-        f"for(;i<A.length;i++)M[A.charCodeAt(i)]=i;"
-        f"for(i=0;i<n;){{var c=S.charCodeAt(i++);if(c===126){{if(S.charCodeAt(i)===126)"
-        f"{{B[w++]=126;i++}}else{{var d=M[S.charCodeAt(i++)]*{_CSS_LZ_BASE}+M[S.charCodeAt(i++)]+1,"
-        f"l=M[S.charCodeAt(i++)]+5,p=w-d;while(l--)B[w++]=B[p++]}}}}else B[w++]=c}}"
-        f'var o="";for(i=0;i<w;i+=16384)o+=String.fromCharCode.apply(null,B.subarray(i,i+16384>w?w:i+16384));'
+        'window.__IF_INFLATE_B85__=(function(){'
+        f'var A="{SAFE_Z85_ALPHABET}",M=new Uint8Array(128),'
+        'LB=[3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258],'
+        'LE=[0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0],'
+        'DB=[1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577],'
+        'DE=[0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13],'
+        'CO=[16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15],'
+        'TD=typeof TextDecoder<"u"?new TextDecoder():null,i;'
+        'for(i=0;i<85;i++)M[A.charCodeAt(i)]=i;'
+        'function mk(L,n){'
+        'var C=new Int32Array(16),N=new Int32Array(16),O=new Int32Array(16),X=new Int32Array(16),'
+        'F=new Int32Array(512),m=0,t=0,j,l,c,r,k;'
+        'F.fill(-1);'
+        'for(j=0;j<n;j++){l=L[j];if(l){C[l]++;if(l>m)m=l;t++}}'
+        'var S=new Uint16Array(t);c=0;'
+        'for(j=1;j<=m;j++){c=(c+C[j-1])<<1;N[j]=X[j]=c;O[j]=O[j-1]+C[j-1]}'
+        'var P=new Int32Array(O);'
+        'for(j=0;j<n;j++){l=L[j];if(!l)continue;S[P[l]++]=j;c=X[l]++;'
+        'if(l<=9){r=0;for(k=0;k<l;k++)r=(r<<1)|((c>>>k)&1);'
+        'for(k=r;k<512;k+=1<<l)F[k]=(l<<16)|j}}'
+        'return[F,C,N,O,S,m]}'
+        'var fl=new Uint8Array(288),fd=new Uint8Array(32);'
+        'for(i=0;i<144;i++)fl[i]=8;for(;i<256;i++)fl[i]=9;for(;i<280;i++)fl[i]=7;for(;i<288;i++)fl[i]=8;'
+        'fd.fill(5);var FL=mk(fl,288),FD=mk(fd,32);'
+        'function u8(u){'
+        'if(TD)return TD.decode(u);'
+        'var o="",p=0,n=u.length,c,x;'
+        'while(p<n){c=u[p++];'
+        'if(c<128)o+=String.fromCharCode(c);'
+        'else if(c<224)o+=String.fromCharCode(((c&31)<<6)|(u[p++]&63));'
+        'else if(c<240)o+=String.fromCharCode(((c&15)<<12)|((u[p++]&63)<<6)|(u[p++]&63));'
+        'else{x=(((c&7)<<18)|((u[p++]&63)<<12)|((u[p++]&63)<<6)|(u[p++]&63))-65536;'
+        'o+=String.fromCharCode(55296+(x>>10),56320+(x&1023))}}'
+        'return o}'
+        'return function(s){'
+        'if(!s)return"";'
+        'var n=s.length,rm=n%5,B=new Uint8Array(((n-rm)/5)*4+(rm?rm-1:0)),si=0,sp=0,v,j;'
+        'for(;si+5<=n;si+=5){'
+        'v=(((M[s.charCodeAt(si)]*85+M[s.charCodeAt(si+1)])*85+M[s.charCodeAt(si+2)])*85+M[s.charCodeAt(si+3)])*85+M[s.charCodeAt(si+4)];'
+        'B[sp++]=v>>>24;B[sp++]=(v>>>16)&255;B[sp++]=(v>>>8)&255;B[sp++]=v&255}'
+        'if(rm>1){v=0;for(j=0;j<5;j++)v=v*85+(j<rm?M[s.charCodeAt(si+j)]:84);'
+        'B[sp++]=v>>>24;if(rm>2)B[sp++]=(v>>>16)&255;if(rm>3)B[sp++]=(v>>>8)&255}'
+        'var sl=B.length,bp=0,bb=0,bn=0,U=new Uint8Array(sl*4+256),op=0,fin=0;'
+        'function gb(k){while(bn<k){bb|=(B[bp++]||0)<<bn;bn+=8}var r=bb&((1<<k)-1);bb>>>=k;bn-=k;return r}'
+        'function ds(t){'
+        'while(bn<15&&bp<sl){bb|=B[bp++]<<bn;bn+=8}'
+        'var e=t[0][bb&511],l;'
+        'if(e>=0){l=e>>>16;bb>>>=l;bn-=l;return e&65535}'
+        'var C=t[1],N=t[2],O=t[3],S=t[4],m=t[5],c=0,d;'
+        'for(l=1;l<=m;l++){c=(c<<1)|(bb&1);bb>>>=1;bn--;d=c-N[l];if(d>=0&&d<C[l])return S[O[l]+d]}'
+        'throw new Error("Bad deflate")}'
+        'function gr(nd){var nl=U.length;while(nl<nd)nl<<=1;var nu=new Uint8Array(nl);nu.set(U);U=nu}'
+        'while(!fin){'
+        'fin=gb(1);var bt=gb(2);'
+        'if(!bt){'
+        'bn&=~7;bp-=bn>>3;bb=bn=0;'
+        'var ln=B[bp]|(B[bp+1]<<8);bp+=4;'
+        'if(op+ln>U.length)gr(op+ln);'
+        'U.set(B.subarray(bp,bp+ln),op);bp+=ln;op+=ln'
+        '}else{'
+        'var lt,dt;'
+        'if(bt===1){lt=FL;dt=FD}'
+        'else{'
+        'var hl=gb(5)+257,hd=gb(5)+1,hc=gb(4)+4,cl=new Uint8Array(19),k;'
+        'for(k=0;k<hc;k++)cl[CO[k]]=gb(3);'
+        'var ct=mk(cl,19),ls=new Uint8Array(hl+hd),li=0,sy,rp,vl;'
+        'while(li<hl+hd){sy=ds(ct);if(sy<16)ls[li++]=sy;else{'
+        'if(sy===16){vl=ls[li-1];rp=3+gb(2)}else if(sy===17){vl=0;rp=3+gb(3)}else{vl=0;rp=11+gb(7)}'
+        'while(rp--)ls[li++]=vl}}'
+        'lt=mk(ls,hl);dt=mk(ls.subarray(hl),hd)}'
+        'for(;;){'
+        'var s0=ds(lt);'
+        'if(s0<256){if(op>=U.length)gr(op+1);U[op++]=s0}'
+        'else if(s0===256)break;'
+        'else{'
+        'var i0=s0-257,l0=LB[i0]+(LE[i0]?gb(LE[i0]):0),'
+        'd0=ds(dt),ds0=DB[d0]+(DE[d0]?gb(DE[d0]):0),cp;'
+        'if(op+l0>U.length)gr(op+l0);cp=op-ds0;while(l0--)U[op++]=U[cp++]}}}}'
+        'return u8(U.subarray(0,op))}})();'
     )
 
 
-def encode_css_lz77_tag(css: str) -> str:
-    """Losslessly pack minified CSS into a synchronous, zero-FOUC inline <head> unpacker.
+def encode_css_z85_tag(css: str) -> str:
+    """Pack minified CSS via raw deflate + safe Base85 into a synchronous zero-FOUC `<head>` unpacker.
 
-    Verifies bit-for-bit Python roundtrip equality before emitting; removes its own
-    <script> tag after populating <style id="app-styles"> so exported offline HTML stays clean.
+    Defines `window.__IF_INFLATE_B85__` once for reuse by JS, prompt spec, and data store,
+    caches the original packed `<style>+<script>` HTML in `window.__PACKED_CSS_TAG__` so browser
+    `exportStandaloneHtml()` can re-export losslessly without +144 KiB CSS bloat, and verifies
+    bit-for-bit Python roundtrip equality before emitting.
     """
-    enc = _lz77_u16_encode(css)
-    if _lz77_u16_decode(enc) != css:
-        raise ValueError("CSS LZ77 roundtrip verification failed")
-    body = _lz77_js_decoder_body(css, enc)
-    tag = (
+    z_css = compress_z85_text(css)
+    inflater_js = _build_sync_inflater_js()
+    return (
         '<style id="app-styles"></style><script>'
-        f'(function(){{{body}var e=document.getElementById("app-styles");if(e)e.textContent=o;'
-        f'if(document.currentScript)document.currentScript.remove()}})();'
+        f'(function(){{{inflater_js}'
+        'var cs=document.currentScript;'
+        'if(cs)window.__PACKED_CSS_TAG__=\'<style id="app-styles"></style>\'+cs.outerHTML;'
+        f'var e=document.getElementById("app-styles");if(e)e.textContent=window.__IF_INFLATE_B85__("{z_css}");'
+        'if(cs)cs.remove()})();'
         '</script>'
     )
-    if len(tag.encode("utf-8")) + 1024 < len(css.encode("utf-8")):
-        return tag
-    return f"<style>{css}</style>"
 
 
-def encode_js_lz77_script(js: str) -> str:
-    """Losslessly pack minified JS into a synchronous inline Uint16Array LZ77 unpacker.
+def encode_js_z85_script(js: str) -> str:
+    """Pack minified JS via raw deflate + safe Base85 reusing `window.__IF_INFLATE_B85__`.
 
     Preserves the LCP-encoded `const WORD_FAMILY_CLUSTERS=...;` statement verbatim outside the
-    LZ77 stream (so external checks inspecting the LCP cluster block in built HTML keep working),
-    verifies bit-for-bit Python roundtrip equality before emitting, and executes the unpacked
-    IIFE synchronously with zero DOM side effects so offline HTML re-exports stay equally compact.
+    compressed stream (keeping `tests/test_core.mjs` assertions 100% compatible), enforces Python
+    roundtrip verification, and executes synchronously.
     """
     m_wf = _WF_ENCODED_STMT_RE.search(js)
     if m_wf:
@@ -2455,18 +2561,13 @@ def encode_js_lz77_script(js: str) -> str:
         prev_ch = js[m_wf.start() - 1] if m_wf.start() > 0 else ""
         sep = "" if prev_ch in ("", ";", "{", "}", "\n") else ";"
         inner_js = js[: m_wf.start()] + sep + js[m_wf.end() :]
-        exec_stmt = '(new Function("WORD_FAMILY_CLUSTERS",o))(WORD_FAMILY_CLUSTERS)'
+        z_js = compress_z85_text(inner_js)
+        packed = f'(function(){{{wf_stmt}(new Function("WORD_FAMILY_CLUSTERS",window.__IF_INFLATE_B85__("{z_js}")))(WORD_FAMILY_CLUSTERS)}})();'
     else:
-        wf_stmt = ""
-        inner_js = js
-        exec_stmt = "(new Function(o))()"
+        z_js = compress_z85_text(js)
+        packed = f'(function(){{(new Function(window.__IF_INFLATE_B85__("{z_js}")))()}})();'
 
-    enc = _lz77_u16_encode(inner_js)
-    if _lz77_u16_decode(enc) != inner_js:
-        raise ValueError("JS LZ77 roundtrip verification failed")
-    body = _lz77_js_decoder_body(inner_js, enc)
-    packed = f"(function(){{{wf_stmt}{body}{exec_stmt}}})();"
-    if len(packed.encode("utf-8")) + 1024 < len(js.encode("utf-8")):
+    if len(packed.encode("utf-8")) + 256 < len(js.encode("utf-8")):
         return packed
     return js
 
@@ -2493,20 +2594,21 @@ def render_html(
     custom_title = payload.get("meta", {}).get("title")
     title = custom_title if isinstance(custom_title, str) and custom_title.strip() else DEFAULT_TITLES[profile]
 
+    m_style = re.search(r"<style>\s*\{\{STYLES\}\}\s*</style>", template_html) if minify else None
+    use_z85 = bool(minify and m_style is not None)
+
     replacements = {
         "{{TITLE}}": html.escape(title),
         "{{STYLES}}": styles_css,
-        "{{DATA_JSON}}": serialize_data_json(payload, compress_packs=True),
-        "{{SCRIPT}}": encode_js_lz77_script(app_js) if minify else app_js,
+        "{{DATA_JSON}}": serialize_data_json(payload, compress_packs=True, compress_z85=use_z85),
+        "{{SCRIPT}}": encode_js_z85_script(app_js) if use_z85 else app_js,
     }
-    if minify:
-        m_style = re.search(r"<style>\s*\{\{STYLES\}\}\s*</style>", template_html)
-        if m_style:
-            replacements.pop("{{STYLES}}")
-            replacements[m_style.group(0)] = encode_css_lz77_tag(styles_css)
+    if use_z85 and m_style is not None:
+        replacements.pop("{{STYLES}}")
+        replacements[m_style.group(0)] = encode_css_z85_tag(styles_css)
     if "{{PROMPT_SPEC_JSON}}" in template_html:
         spec = load_prompt_spec(prompts_dir)
-        replacements["{{PROMPT_SPEC_JSON}}"] = serialize_prompt_spec_json(spec)
+        replacements["{{PROMPT_SPEC_JSON}}"] = serialize_prompt_spec_json(spec, compress_z85=use_z85)
 
     pattern = re.compile("|".join(re.escape(k) for k in replacements))
     return pattern.sub(lambda match: replacements[match.group(0)], template_html)
@@ -2594,6 +2696,13 @@ def build_profile(
                 f"Standalone offline check failed: found {len(external_urls)} external URL(s) "
                 f"in built HTML: {sample}{suffix}"
             ],
+        )
+
+    if FORBIDDEN_TERM_TINGXIE in output_html:
+        return (
+            False,
+            None,
+            [f"Hygiene gate failed: forbidden term '{FORBIDDEN_TERM_TINGXIE}' found in built HTML"],
         )
 
     target_path = Path(out_path) if out_path is not None else DEFAULT_OUT_PATHS[profile]

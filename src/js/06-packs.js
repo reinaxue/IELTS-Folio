@@ -235,6 +235,7 @@
               <span class="pack-word">${escapeHtml(it.w)}</span>
               <span class="kind-pill ${isPhrase ? 'k-phrase' : ''}">${isPhrase ? '词组' : '单词'}</span>
               ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(it.w)}" title="播放当前口音发音（优先匹配挂载本地音频目录）">🔊 朗读</button>` : ''}
+              <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>
               ${isCustomPack ? `<button type="button" class="card-icon-btn btn-danger-ghost" data-del-custom-w="${escapeHtml(it.w)}" title="从自定义词袋永久移除（支持已固化词条）">删除</button>` : ''}
             </div>
             ${metaParts.length ? `<div class="pack-sub-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
@@ -645,7 +646,7 @@
     if (packItemsCard) packItemsCard.addEventListener('click', e => {
       const row = e.target && e.target.closest && e.target.closest('.pack-item-row');
       if (!row) return;
-      if (e.target.closest('button, a, input, select, textarea, summary, details, [data-speak], [data-speak-sentence], [data-speak-text], [data-wf-more], .wf-strip, .srs-btn, [data-pack-srs], [data-action], [data-del-custom-w], .pack-meaning-text.is-masked')) return;
+      if (e.target.closest('button, a, input, select, textarea, summary, details, [data-open-dict], [data-speak], [data-speak-sentence], [data-speak-text], [data-wf-more], .wf-strip, .srs-btn, [data-pack-srs], [data-action], [data-del-custom-w], .pack-meaning-text.is-masked')) return;
       if (window.getSelection && window.getSelection().toString().trim().length > 0) return;
       const w = row.dataset.packWord || '';
       if (!w) return;
@@ -655,21 +656,64 @@
       pulsePackRow(row);
     });
 
-    // Bug 9 Fix: Delete custom words cleanly with tombstone (handles baked PK-*-CUSTOM items too!)
+    // Bug 9 Fix + V22 Orphan SRS Cleanup: Delete custom words cleanly with tombstone & clean orphan SRS
     regionEl.querySelectorAll('[data-del-custom-w]').forEach(btn => {
       btn.addEventListener('click', e => {
         e.stopPropagation();
         const w = btn.dataset.delCustomW;
         if (!window.confirm(`确认从自定义词袋删除「${w}」吗？`)) return;
         const low = String(w).trim().toLowerCase();
+        const curData = getMergedData();
+        const existsInBuiltIn = (curData.packs || []).some(pk =>
+          pk && pk.module === mod && !String(pk.id || '').endsWith('-CUSTOM') &&
+          Array.isArray(pk.items) && pk.items.some(it => it && String(it.w || '').trim().toLowerCase() === low)
+        );
         localState.customWords = (localState.customWords || []).filter(cw => !(cw.mod === mod && String(cw.w).trim().toLowerCase() === low));
         if (!Array.isArray(localState.deletedCustomWords)) localState.deletedCustomWords = [];
-        if (!localState.deletedCustomWords.some(d => d.mod === mod && String(d.w).trim().toLowerCase() === low)) {
+        if (!localState.deletedCustomWords.some(d => d && d.mod === mod && String(d.w || '').trim().toLowerCase() === low)) {
           localState.deletedCustomWords.push({ mod, w });
         }
+        let cleanedSrs = false;
+        if (!existsInBuiltIn) {
+          const sKey = srsKey(mod, w);
+          const legacyKey = `${mod}::${low}`;
+          if (localState.srs && typeof localState.srs === 'object') {
+            if (Object.prototype.hasOwnProperty.call(localState.srs, sKey)) {
+              delete localState.srs[sKey];
+              cleanedSrs = true;
+            }
+            if (Object.prototype.hasOwnProperty.call(localState.srs, legacyKey)) {
+              delete localState.srs[legacyKey];
+              cleanedSrs = true;
+            }
+          }
+          if (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.srs && typeof baseData.meta.srs === 'object') {
+            if (Object.prototype.hasOwnProperty.call(baseData.meta.srs, sKey)) {
+              delete baseData.meta.srs[sKey];
+              cleanedSrs = true;
+              if (typeof invalidateBakedSrsCache === 'function') invalidateBakedSrsCache();
+            }
+          }
+          if (localState.uiMemory && localState.uiMemory.srsTodayTrack && typeof localState.uiMemory.srsTodayTrack === 'object') {
+            const tr = localState.uiMemory.srsTodayTrack;
+            ['creditedNew', 'creditedReview', 'untracked'].forEach(arrKey => {
+              if (Array.isArray(tr[arrKey])) {
+                tr[arrKey] = tr[arrKey].filter(k => k !== sKey && k !== legacyKey);
+              }
+            });
+          }
+          if (typeof packMeaningIndex !== 'undefined' && packMeaningIndex && typeof packMeaningIndex.delete === 'function') {
+            packMeaningIndex.delete(sKey);
+          }
+          if (typeof packWordCaseIndex !== 'undefined' && packWordCaseIndex && typeof packWordCaseIndex.delete === 'function') {
+            packWordCaseIndex.delete(sKey);
+          }
+          if (typeof resetCompactedSrsCache === 'function') resetCompactedSrsCache();
+        }
+        if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
         markDirty();
         renderAll();
-        showToast(`已移除自定义词条「${w}」`);
+        showToast(cleanedSrs ? `已移除自定义词条「${w}」并同步清理孤立 SRS 记录` : `已移除自定义词条「${w}」`);
       });
     });
 

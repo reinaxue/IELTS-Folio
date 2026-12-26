@@ -3507,4 +3507,1191 @@ function loadV10Harness(opts = {}) {
   console.log('  [PASS] V21: Offline sharded dict callbacks, EN+inflection->lemma, CN->EN, phrase/idiom, Folio priority enrichment, +SRS persistence, Alt+D, selection pill & strict-exam suppression');
 }
 
+// 22. V22: Missed-words SRS credit + dict meaning, Dict non-downgrade/forceResetL1/dictHistory,
+//     Speaking 'due' queue + orphan SRS cleanup, Sync vs debounced viewSnap,
+//     mergeTwoLocalStates V22 alignment & CD-IELTS submit/archive/in-place sync/report snap/AI JSON
+{
+  const loadV22Harness = (opts = {}) => {
+    const storageMap = new Map(opts.initialStorage || []);
+    const winListeners = Object.create(null);
+    const timers = new Map();
+    let nextTimerId = 1;
+    let setItemCalls = 0;
+
+    const mkEl = (id = '', tagName = 'DIV') => {
+      const listeners = Object.create(null);
+      const classes = new Set();
+      const attrs = Object.create(null);
+      const el = {
+        id,
+        tagName: String(tagName).toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        children: [],
+        parentNode: null,
+        classList: {
+          add(...cs) { cs.forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return attrs[k] || ''; },
+        removeAttribute(k) { delete attrs[k]; },
+        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+        __fire(ev, eObj = {}) { (listeners[ev] || []).forEach(fn => fn(eObj)); },
+        appendChild(ch) { if (ch) { ch.parentNode = el; el.children.push(ch); } return ch; },
+        removeChild(ch) { const i = el.children.indexOf(ch); if (i >= 0) el.children.splice(i, 1); if (ch) ch.parentNode = null; },
+        remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+        querySelector(sel) {
+          if (sel && sel.startsWith('#')) {
+            const targetId = sel.slice(1);
+            return el.children.find(c => c.id === targetId) || null;
+          }
+          return null;
+        },
+        querySelectorAll(sel) {
+          if (sel === '[data-del-custom-w]') return el.children.filter(c => c.dataset && c.dataset.delCustomW);
+          return [];
+        },
+        closest() { return null; },
+        focus() {},
+        select() {},
+        scrollIntoView() {}
+      };
+      return el;
+    };
+
+    const elCache = Object.create(null);
+    const getOrMkEl = id => (elCache[id] || (elCache[id] = mkEl(id)));
+    const today = api.getTodayIso();
+    const basePayload = opts.basePayload || {
+      meta: {
+        version: '3.0',
+        profile: 'demo',
+        notebookId: 'v22-reg-nb',
+        lastUpdated: today,
+        stateUpdatedAt: `${today}T08:00:00Z`,
+        srs: {
+          'w:speaking:orphan_baked_word': [1, 20000, 0, 1, null, '旧自定义词', 1700000000]
+        }
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: [
+        {
+          id: 'PK-L-T1-01',
+          module: 'listening',
+          tier: 'T1',
+          part: 'Part 1',
+          title: 'L T1',
+          items: [
+            { w: 'questionnaire', m: 'n. 问卷调查', k: 'word', t: 'T1', f: '高频' }
+          ]
+        },
+        {
+          id: 'PK-S-T1-01',
+          module: 'speaking',
+          tier: 'T1',
+          part: 'Part 1',
+          title: 'S T1',
+          items: [
+            { w: 'built_in_keep', m: '内置口语词', k: 'word', t: 'T1', f: '高频' }
+          ]
+        },
+        {
+          id: 'PK-S-CUSTOM',
+          module: 'speaking',
+          tier: 'T1',
+          part: '自定义词袋',
+          title: '自定义生词本',
+          items: [
+            { w: 'orphan_baked_word', m: '旧自定义词', k: 'word', t: 'T1', f: '' },
+            { w: 'built_in_keep', m: '重复收录内置词', k: 'word', t: 'T1', f: '' }
+          ]
+        }
+      ]
+    };
+
+    const bodyEl = mkEl('body', 'BODY');
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout: id => { timers.delete(id); },
+      setInterval: () => 0,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { fn(); return 0; },
+      scrollY: 0,
+      scrollTo: () => {},
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+      URLSearchParams,
+      Blob: class MockBlob { constructor(p) { this.p = p; } },
+      SpeechSynthesisUtterance: class MockU { constructor(t) { this.text = t; } },
+      speechSynthesis: { getVoices: () => [], speak: () => {}, cancel: () => {} },
+      confirm: () => true,
+      alert: () => {},
+      prompt: () => null,
+      location: { protocol: 'file:', search: '', href: 'file:///test.html', hash: '', reload() {} },
+      history: { replaceState() {} },
+      addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => { setItemCalls++; storageMap.set(k, String(v)); },
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: { clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false,
+        head: { appendChild() {} },
+        body: bodyEl,
+        documentElement: { getAttribute: () => '', setAttribute: () => {}, cloneNode: () => mkEl() },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (id === 'cd-exam-overlay') return bodyEl.children.find(c => c.id === 'cd-exam-overlay') || null;
+          return getOrMkEl(id);
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      },
+      __IELTS_PAPER_INDEX__: [{
+        bookId: 'builtin',
+        bookLabel: 'Built-in Sample',
+        year: 2026,
+        scriptFile: '',
+        tests: [{ id: 'BUILTIN-01', testNum: 1, label: 'Built-in Sample · Test 1', topics: {} }]
+      }]
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+
+    const files = [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js',
+      '05-exam-shell.js',
+      '06-packs.js',
+      '07-trainers.js',
+      '08-notes-kb-history.js',
+      '09-command-palette.js',
+      '09-importer-prompts-init.js',
+      '10-cdielts-exam.js'
+    ];
+    const combined = files.map(readJs).join('\n;\n');
+    const wrapper = `(function() {
+      ${combined}
+      globalThis.__V22 = {
+        STORAGE_KEY,
+        VIEW_SNAP_KEY,
+        baseData,
+        getLocalState: () => localState,
+        getMergedData,
+        getWordMeaning,
+        srsKey,
+        setSrsRating,
+        addMissedWordsToSrs,
+        mergeTwoLocalStates,
+        applyMockScoreToStudyPlan,
+        saveViewSnapshot,
+        scheduleViewSnapshot,
+        trainerState,
+        drawSpeakingPhrases,
+        bindPackDynamicRegion,
+        cmdpState,
+        pushDictHistory,
+        loadDictHistoryFromMemory,
+        dictApi: window.__IELTS_DICT_API__,
+        cdEngine: window.__CD_IELTS_ENGINE__,
+        getCdSnap: () => window.getCdIeltsViewSnapshot()
+      };
+    })();`;
+    vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v22.js' });
+    return {
+      v: ctx.__V22,
+      win: sandbox,
+      storageMap,
+      timers,
+      mkEl,
+      getSetItemCalls: () => setItemCalls,
+      resetSetItemCalls: () => { setItemCalls = 0; },
+      flushTimers: () => {
+        const list = Array.from(timers.entries());
+        timers.clear();
+        for (const [, t] of list) t.fn();
+      },
+      fireWinEvent: ev => { (winListeners[ev] || []).forEach(fn => fn({})); }
+    };
+  };
+
+  // 22a. addMissedWordsToSrs uses setSrsRating -> srsTodayTrack.untracked allows same-day clear credit + offline dict meaning
+  {
+    const h = loadV22Harness();
+    const { v, win } = h;
+    win.__IELTS_DICT_LOAD__('p', {
+      proliferate: ['prəˈlɪfəreɪt', 'v. increase rapidly in numbers', 'vi. 激增；迅速繁殖', 'ielts', '']
+    });
+    const added = v.addMissedWordsToSrs('listening', ['proliferate']);
+    assert.equal(added, 1);
+    const kPro = v.srsKey('listening', 'proliferate');
+    const mAfterAdd = v.getMergedData();
+    assert.equal(mAfterAdd.srs[kPro]?.level, 1, 'Missed word must enter SRS at L1');
+    const resolvedProM = v.getWordMeaning('listening', 'proliferate', mAfterAdd.srs[kPro]);
+    const customLPk = (mAfterAdd.packs || []).find(p => p.id === 'PK-L-CUSTOM');
+    const customProItem = customLPk && (customLPk.items || []).find(it => it.w === 'proliferate');
+    assert.ok(resolvedProM.includes('激增'), `Offline dict meaning must be resolved via getWordMeaning (no placeholder), got: ${resolvedProM}`);
+    assert.ok(customProItem && customProItem.m.includes('激增'), `PK-L-CUSTOM must store resolved offline dict meaning, got: ${customProItem && customProItem.m}`);
+    assert.ok(!/待攻克词/.test(resolvedProM), 'Must NOT use placeholder meaning');
+    assert.ok(
+      mAfterAdd.uiMemory?.srsTodayTrack?.untracked?.includes(kPro),
+      'addMissedWordsToSrs must record key in srsTodayTrack.untracked via setSrsRating(..., false)'
+    );
+    const doneBeforeClear = (mAfterAdd.todayStats && mAfterAdd.todayStats.done) || 0;
+    // Now clear it on the SAME day -> must be credited!
+    v.setSrsRating('listening', 'proliferate', resolvedProM, 3, true, true);
+    const mAfterClear = v.getMergedData();
+    const today = api.getTodayIso();
+    assert.equal(mAfterClear.todayStats.done, doneBeforeClear + 1, 'Clearing same-day untracked missed word must credit todayStats.done');
+    assert.ok((mAfterClear.dailyLog[today]?.done || 0) >= 1, 'Clearing same-day untracked missed word must credit dailyLog[today].done');
+    assert.ok(!mAfterClear.uiMemory?.srsTodayTrack?.untracked?.includes(kPro), 'Cleared word must leave untracked list');
+  }
+
+  // 22b. addDictWordToNotebook non-downgrade for existing level >= 1, forceResetL1, and dictHistory persistence
+  {
+    const h = loadV22Harness();
+    const { v } = h;
+    const kQ = v.srsKey('listening', 'questionnaire');
+    v.setSrsRating('listening', 'questionnaire', 'n. 问卷调查', 3, true, true);
+    assert.equal(v.getMergedData().srs[kQ].level, 3);
+
+    // Re-adding from dictionary without forceResetL1 must NOT downgrade L3 -> L1
+    const rKeep = v.dictApi.addDictWordToNotebook({
+      mod: 'listening',
+      word: 'questionnaire',
+      meaning: 'n. 问卷调查',
+      kind: 'word'
+    });
+    assert.equal(rKeep.ok, true);
+    assert.equal(rKeep.preservedLevel, 3, 'Must report preservedLevel=3');
+    assert.equal(v.getMergedData().srs[kQ].level, 3, 'Existing L3 word must NOT be downgraded');
+
+    // Explicit forceResetL1: true resets to L1
+    const rReset = v.dictApi.addDictWordToNotebook({
+      mod: 'listening',
+      word: 'questionnaire',
+      meaning: 'n. 问卷调查',
+      kind: 'word',
+      forceResetL1: true
+    });
+    assert.equal(rReset.ok, true);
+    assert.equal(rReset.resetToL1, true);
+    assert.equal(v.getMergedData().srs[kQ].level, 1, 'forceResetL1=true must reset level to L1');
+
+    // dictHistory persistence (deduped case-insensitively, newest first, capped at 30)
+    for (let i = 1; i <= 35; i++) v.pushDictHistory(`word_${i}`);
+    v.pushDictHistory('WORD_10');
+    const savedHist = v.getMergedData().uiMemory?.dictHistory || [];
+    assert.equal(savedHist.length, 30, 'dictHistory must be capped at 30 items');
+    assert.equal(savedHist[0], 'WORD_10', 'Most recent lookup must be first');
+    assert.equal(savedHist.filter(x => x.toLowerCase() === 'word_10').length, 1, 'dictHistory must deduplicate case-insensitively');
+    v.cmdpState.dictHistory = [];
+    const reloadedHist = v.loadDictHistoryFromMemory();
+    assert.equal(reloadedHist[0], 'WORD_10', 'loadDictHistoryFromMemory must restore persisted dictHistory');
+  }
+
+  // 22c. Speaking phraseSource: 'due' queue + deleting PK-*-CUSTOM cleans orphan SRS (preserving built-in SRS)
+  {
+    const h = loadV22Harness();
+    const { v, mkEl } = h;
+    // Seed due speaking SRS word
+    const kOrphan = v.srsKey('speaking', 'orphan_baked_word');
+    const kBuiltIn = v.srsKey('speaking', 'built_in_keep');
+    v.setSrsRating('speaking', 'built_in_keep', '内置口语词', 1, false);
+    v.trainerState.speaking.phraseSource = 'due';
+    v.drawSpeakingPhrases(v.getMergedData());
+    const dueWords = v.trainerState.speaking.activePhrases.map(p => p.w);
+    assert.equal(v.trainerState.speaking._phrasesSourceActual, 'due');
+    assert.ok(dueWords.includes('orphan_baked_word') && dueWords.includes('built_in_keep'), `Speaking due queue must include due SRS words, got ${dueWords}`);
+    assert.equal(v.trainerState.speaking.activePhrases.every(p => p.isDueSrs === true), true);
+
+    // Delete 'orphan_baked_word' (only in PK-S-CUSTOM) & 'built_in_keep' (also in PK-S-T1-01) via bindPackDynamicRegion
+    const region = mkEl('pack-region');
+    const btnOrphan = mkEl('', 'BUTTON');
+    btnOrphan.dataset.delCustomW = 'orphan_baked_word';
+    const btnBuiltIn = mkEl('', 'BUTTON');
+    btnBuiltIn.dataset.delCustomW = 'built_in_keep';
+    region.appendChild(btnOrphan);
+    region.appendChild(btnBuiltIn);
+    v.bindPackDynamicRegion(region, 'speaking');
+
+    btnOrphan.__fire('click', { stopPropagation() {} });
+    assert.equal(v.getMergedData().srs[kOrphan], undefined, 'Deleting orphan PK-S-CUSTOM word must remove its SRS record');
+    assert.equal(v.baseData.meta.srs[kOrphan], undefined, 'Deleting baked orphan custom word must also clear baseData.meta.srs');
+
+    btnBuiltIn.__fire('click', { stopPropagation() {} });
+    assert.ok(v.getMergedData().srs[kBuiltIn], 'Deleting custom duplicate of a built-in pack word must PRESERVE its SRS record');
+  }
+
+  // 22d. saveViewSnapshot() stays synchronous + scheduleViewSnapshot(400) debounces & flushes on pagehide
+  {
+    const h = loadV22Harness();
+    const { v, storageMap, timers } = h;
+    storageMap.delete(v.VIEW_SNAP_KEY);
+    timers.clear();
+
+    // Schedule 3 rapid snapshots -> must NOT write yet and must collapse into 1 pending 400ms timer
+    v.scheduleViewSnapshot(400);
+    v.scheduleViewSnapshot(400);
+    v.scheduleViewSnapshot(400);
+    assert.equal(storageMap.has(v.VIEW_SNAP_KEY), false, 'scheduleViewSnapshot(400) must be debounced, not immediate');
+    assert.equal(timers.size, 1, 'Multiple scheduleViewSnapshot calls must collapse into 1 active timer');
+    const [onlyTimer] = Array.from(timers.values());
+    assert.equal(onlyTimer.ms, 400);
+
+    // Synchronous saveViewSnapshot() writes immediately AND cancels the pending debounce timer
+    const syncSnap = v.saveViewSnapshot();
+    assert.ok(syncSnap && storageMap.has(v.VIEW_SNAP_KEY), 'saveViewSnapshot() must remain 100% synchronous');
+    assert.equal(timers.size, 0, 'saveViewSnapshot() must cancel pending scheduleViewSnapshot timer');
+
+    // pagehide flushes a scheduled snapshot synchronously
+    storageMap.delete(v.VIEW_SNAP_KEY);
+    v.scheduleViewSnapshot(400);
+    assert.equal(storageMap.has(v.VIEW_SNAP_KEY), false);
+    h.fireWinEvent('pagehide');
+    assert.equal(storageMap.has(v.VIEW_SNAP_KEY), true, 'pagehide must synchronously flush pending scheduled snapshot');
+    assert.equal(timers.size, 0);
+  }
+
+  // 22e. mergeTwoLocalStates() aligns srsTodayTrack, trainerTimerMode, dictHistory & mockHistory Wave 2 fields
+  {
+    const h = loadV22Harness();
+    const { v } = h;
+    const today = api.getTodayIso();
+    const mergedLoc = v.mergeTwoLocalStates(
+      {
+        stateUpdatedAt: `${today}T09:00:00Z`,
+        uiMemory: {
+          trainerTimerMode: { listening: 'sprint', reading: 'standard' },
+          srsTodayTrack: {
+            date: today,
+            creditedNew: ['w:listening:a'],
+            creditedReview: [],
+            untracked: ['w:writing:b', 'w:speaking:c']
+          },
+          dictHistory: ['mitigate', 'alleviate']
+        },
+        mockHistory: [
+          {
+            id: 'MOCK-SYNC-1',
+            testId: 'C20-T1',
+            module: 'writing',
+            mode: 'exam',
+            date: today,
+            band: 7.0,
+            syncedToPlan: false,
+            writingDrafts: { task1: 'T1 text', task2: 'T2 text' },
+            speakingTranscripts: { 'P1-Q1': 'Hello' },
+            speakingPrepNote: 'Prep note',
+            missedItems: [{ q: 5, partNum: 1, user: 'cat', expected: 'cats', type: 'gap' }],
+            aiFeedback: { overall: 7.5, feedback: 'Strong cohesion' },
+            updatedAt: `${today}T09:00:00Z`
+          }
+        ]
+      },
+      {
+        stateUpdatedAt: `${today}T10:00:00Z`,
+        uiMemory: {
+          trainerTimerMode: { writing: 'off' },
+          srsTodayTrack: {
+            date: today,
+            creditedNew: ['w:writing:b'],
+            creditedReview: ['w:reading:d'],
+            untracked: ['w:listening:e']
+          },
+          dictHistory: ['proliferate', 'MITIGATE']
+        },
+        mockHistory: [
+          {
+            id: 'MOCK-SYNC-1',
+            testId: 'C20-T1',
+            module: 'writing',
+            mode: 'exam',
+            date: today,
+            band: 7.5,
+            syncedToPlan: true,
+            updatedAt: `${today}T10:00:00Z`
+          }
+        ]
+      }
+    );
+    assert.deepEqual(plain(mergedLoc.uiMemory.trainerTimerMode), { listening: 'sprint', reading: 'standard', writing: 'off' });
+    assert.deepEqual(plain(mergedLoc.uiMemory.srsTodayTrack.creditedNew).sort(), ['w:listening:a', 'w:writing:b']);
+    assert.deepEqual(plain(mergedLoc.uiMemory.srsTodayTrack.creditedReview), ['w:reading:d']);
+    assert.deepEqual(plain(mergedLoc.uiMemory.srsTodayTrack.untracked).sort(), ['w:listening:e', 'w:speaking:c']);
+    assert.deepEqual(plain(mergedLoc.uiMemory.dictHistory), ['proliferate', 'MITIGATE', 'alleviate']);
+    assert.equal(mergedLoc.mockHistory.length, 1);
+    const mh = mergedLoc.mockHistory[0];
+    assert.equal(mh.syncedToPlan, true, 'syncedToPlan must stay true');
+    assert.equal(mh.band, 7.5, 'Newer band must win');
+    assert.equal(mh.writingDrafts?.task2, 'T2 text', 'writingDrafts must be preserved on partial update merge');
+    assert.equal(mh.speakingTranscripts?.['P1-Q1'], 'Hello', 'speakingTranscripts must be preserved');
+    assert.equal(mh.speakingPrepNote, 'Prep note', 'speakingPrepNote must be preserved');
+    assert.equal(mh.missedItems?.[0]?.expected, 'cats', 'missedItems must be preserved');
+    assert.equal(mh.aiFeedback?.overall, 7.5, 'aiFeedback must be preserved');
+  }
+
+  // 22f. CD-IELTS: AI JSON parser, submit auto-archive, same-attemptId in-place syncedToPlan update & submitted report snapshot
+  {
+    const h = loadV22Harness();
+    const { v } = h;
+    // AI grading JSON parser (raw JSON + fenced ```json + field aliases)
+    const aiFenced = v.cdEngine.parseExaminerAiJson(
+      'Here is your report:\n```json\n{"overall": 7.5, "criteria": {"tr": 7.5, "cc": 7.0, "lr": 7.5, "gra": 8.0}, "summary": "Coherent essay", "strengths": ["Clear thesis"], "improvements": ["Vary linkers"], "upgradedAnswer": "Revised Band 8 essay."}\n```',
+      'writing'
+    );
+    assert.equal(aiFenced.ok, true);
+    assert.equal(aiFenced.data.band, 7.5);
+    assert.deepEqual(plain(aiFenced.data.criteria), { tr: 7.5, cc: 7.0, lr: 7.5, gra: 8.0 });
+    assert.equal(aiFenced.data.feedback, 'Coherent essay');
+    assert.equal(aiFenced.data.revisedEssay, 'Revised Band 8 essay.');
+    assert.equal(v.cdEngine.parseExaminerAiJson('not json at all', 'writing').ok, false);
+
+    // Same-attemptId auto-archive (syncedToPlan: false) -> in-place update (syncedToPlan: true) without duplication
+    const today = api.getTodayIso();
+    const attemptId = 'MOCK-V22-INPLACE-1';
+    v.applyMockScoreToStudyPlan(
+      {
+        id: attemptId,
+        testId: 'C20-T1',
+        module: 'writing',
+        mode: 'exam',
+        date: today,
+        band: 6.5,
+        durationSec: 1800,
+        syncedToPlan: false,
+        writingDrafts: { task1: 'Draft T1', task2: 'Draft T2' }
+      },
+      { syncScores: false, silent: true }
+    );
+    const afterAuto = v.getMergedData().mockHistory.filter(x => x.id === attemptId);
+    assert.equal(afterAuto.length, 1);
+    assert.equal(afterAuto[0].syncedToPlan, false);
+    assert.equal(afterAuto[0].writingDrafts?.task1, 'Draft T1');
+
+    // In-place update on same attemptId with syncedToPlan: true & aiFeedback
+    v.applyMockScoreToStudyPlan(
+      {
+        id: attemptId,
+        testId: 'C20-T1',
+        module: 'writing',
+        mode: 'exam',
+        date: today,
+        band: 7.5,
+        durationSec: 1800,
+        syncedToPlan: true,
+        writingDrafts: { task1: 'Draft T1', task2: 'Draft T2' },
+        aiFeedback: aiFenced.data
+      },
+      { syncScores: true, silent: true }
+    );
+    const afterSync = v.getMergedData().mockHistory.filter(x => x.id === attemptId);
+    assert.equal(afterSync.length, 1, 'In-place update on same attemptId must NOT create duplicate mockHistory entry');
+    assert.equal(afterSync[0].syncedToPlan, true);
+    assert.equal(afterSync[0].band, 7.5);
+    assert.equal(afterSync[0].aiFeedback?.revisedEssay, 'Revised Band 8 essay.');
+
+    // getCdIeltsViewSnapshot() preserves submitted report state across F5 reload
+    v.cdEngine.restoreCdIeltsViewSnapshot({
+      lobbyMode: 'exam',
+      lobbyBookFilter: 'all',
+      activeSession: {
+        bookId: 'builtin',
+        testId: 'BUILTIN-01',
+        testNum: 1,
+        sectionMod: 'writing',
+        mode: 'exam',
+        submitted: true,
+        attemptId,
+        autoSaved: true,
+        syncedToPlan: true,
+        writingDrafts: { task1: 'Draft T1', task2: 'Draft T2' },
+        report: { durationSec: 1800, wc1: 160, wc2: 265, subScores: { tr: 7.5, cc: 7.0, lr: 7.5, gra: 8.0 }, band: 7.5 },
+        aiFeedback: aiFenced.data
+      }
+    }, { restoreActiveSession: true });
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const cdSnap = v.getCdSnap();
+    assert.ok(cdSnap.activeSession, 'getCdIeltsViewSnapshot() must retain activeSession when submitted');
+    assert.equal(cdSnap.activeSession.submitted, true);
+    assert.equal(cdSnap.activeSession.attemptId, attemptId);
+    assert.equal(cdSnap.activeSession.syncedToPlan, true);
+    assert.equal(cdSnap.activeSession.report?.band, 7.5);
+    assert.equal(cdSnap.activeSession.aiFeedback?.overall, 7.5);
+  }
+
+  console.log('  [PASS] V22: addMissedWordsToSrs credit+dict, addDictWordToNotebook non-downgrade+forceResetL1+dictHistory, Speaking due+orphan SRS cleanup, sync/debounced viewSnap, mergeTwoLocalStates & CD-IELTS archive/sync/report-snap/AI JSON');
+}
+
+// =========================================================================
+// 23. V22.1 Regression Suite: lastMeaningfulEditAt, 4-state sync pill &
+//     offline/reconnect auto-push, file:// manifest guard + export strip,
+//     POST /api/rebuild 409 anti-empty block UI, Focus empty-book guide
+// =========================================================================
+{
+  const loadV221Harness = (opts = {}) => {
+    const storageMap = new Map(opts.initialStorage || []);
+    const elements = new Map();
+    const headChildren = [];
+    const winListeners = {};
+    const docListeners = {};
+    const swListeners = {};
+    const swRegisteredUrls = [];
+    const toasts = [];
+    const exportedBlobs = [];
+    let nextTimerId = 1;
+    const timers = new Map();
+    let nextIntervalId = 1;
+    const intervals = new Map();
+
+    const makeClassList = () => {
+      const set = new Set();
+      return {
+        add: (...c) => c.forEach(x => { if (x) set.add(x); }),
+        remove: (...c) => c.forEach(x => set.delete(x)),
+        toggle: (c, f) => {
+          const on = f === undefined ? !set.has(c) : Boolean(f);
+          if (on) set.add(c); else set.delete(c);
+          return on;
+        },
+        contains: c => set.has(c),
+        list: () => Array.from(set)
+      };
+    };
+
+    const mkEl = (id = '', tag = 'DIV') => {
+      const listeners = {};
+      const attrs = {};
+      const el = {
+        id,
+        tagName: tag.toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        outerHTML: '<html></html>',
+        disabled: false,
+        open: false,
+        rel: '',
+        href: '',
+        title: '',
+        children: [],
+        parentNode: null,
+        classList: makeClassList(),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: k => attrs[k] || '',
+        removeAttribute: k => { delete attrs[k]; },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        __fire: (ev, eObj = {}) => { (listeners[ev] || []).forEach(fn => fn(eObj)); },
+        appendChild: child => {
+          if (child) {
+            child.parentNode = el;
+            el.children.push(child);
+          }
+          return child;
+        },
+        removeChild: child => {
+          const i = el.children.indexOf(child);
+          if (i >= 0) el.children.splice(i, 1);
+          if (child) child.parentNode = null;
+          return child;
+        },
+        querySelector: sel => {
+          if (sel && sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+          return null;
+        },
+        querySelectorAll: () => [],
+        closest: () => null,
+        click() {},
+        focus() {},
+        select() {},
+        scrollIntoView() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const getOrMkEl = id => (elements.has(id) ? elements.get(id) : mkEl(id));
+
+    const basePayload = opts.baseData || {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: 'v221-test-nb',
+        lastUpdated: '2026-12-25',
+        stateUpdatedAt: '2026-12-25T10:00:00Z',
+        lastMeaningfulEditAt: opts.bakedLastMeaningfulEditAt || '',
+        srs: opts.bakedSrs || {},
+        dailyLog: opts.bakedDailyLog || {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: [
+        {
+          id: 'PK-L-T1-01',
+          module: 'listening',
+          tier: 'T1',
+          part: 'Part 1',
+          title: 'L T1 P1',
+          items: [
+            { w: 'accommodation', m: 'n. 住宿', k: 'word', t: 'T1', f: '高频' },
+            { w: 'questionnaire', m: 'n. 问卷', k: 'word', t: 'T1', f: '高频' }
+          ]
+        }
+      ]
+    };
+
+    // Clone element builder for exportStandaloneHtml tests
+    const cloneRoot = mkEl('html-clone', 'HTML');
+    const cloneHead = mkEl('clone-head', 'HEAD');
+    const cloneManifestLink = mkEl('folio-pwa-manifest-link', 'LINK');
+    cloneManifestLink.rel = 'manifest';
+    cloneManifestLink.href = '/manifest.webmanifest';
+    const cloneExtScript = mkEl('ext-dict-script', 'SCRIPT');
+    cloneExtScript.setAttribute('src', 'dict/a.js');
+    cloneHead.appendChild(cloneManifestLink);
+    cloneHead.appendChild(cloneExtScript);
+    const clonePill = mkEl('clone-lan-sync-pill', 'BUTTON');
+    clonePill.textContent = '🟢 已实时同步 12:34';
+    clonePill.classList.add('is-synced', 'is-offline-pending');
+    const cloneDataStore = mkEl('clone-ielts-data-store', 'SCRIPT');
+    cloneRoot.querySelector = sel => {
+      if (sel === '#lan-sync-pill') return clonePill;
+      if (sel === '#ielts-data-store') return cloneDataStore;
+      return null;
+    };
+    cloneRoot.querySelectorAll = sel => {
+      if (sel === 'script[src], link[rel="manifest"]') {
+        return cloneHead.children.filter(c => (c.tagName === 'LINK' && c.rel === 'manifest') || (c.tagName === 'SCRIPT' && c.getAttribute('src')));
+      }
+      return [];
+    };
+    Object.defineProperty(cloneRoot, 'outerHTML', {
+      get: () => {
+        const headTags = cloneHead.children.map(c => {
+          if (c.tagName === 'LINK') return `<link rel="${c.rel}" href="${c.href}">`;
+          if (c.tagName === 'SCRIPT') return `<script src="${c.getAttribute('src')}"></script>`;
+          return '';
+        }).join('');
+        return `<html><head>${headTags}</head><body><button id="lan-sync-pill" class="${clonePill.classList.list().join(' ')}">${clonePill.textContent}</button><script id="ielts-data-store" type="application/json">${cloneDataStore.textContent}</script></body></html>`;
+      }
+    });
+
+    const protocol = opts.protocol || 'https:';
+    const host = protocol === 'file:' ? '' : (opts.host || 'folio-pc.local:8765');
+    const href = protocol === 'file:' ? 'file:///tmp/ielts-folio/dist/demo/index.html' : `${protocol}//${host}/ielts-notes.html`;
+
+    const fetchImpl = opts.fetchImpl || (async () => ({ ok: false, status: 503, json: async () => ({ ok: false }) }));
+
+    const headObj = {
+      children: headChildren,
+      appendChild: node => {
+        node.parentNode = headObj;
+        headChildren.push(node);
+        return node;
+      },
+      removeChild: node => {
+        const idx = headChildren.indexOf(node);
+        if (idx >= 0) headChildren.splice(idx, 1);
+        node.parentNode = null;
+        return node;
+      }
+    };
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      isSecureContext: opts.isSecureContext !== undefined ? Boolean(opts.isSecureContext) : (protocol === 'https:'),
+      fetch: (...args) => fetchImpl(...args),
+      setTimeout: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout: id => { timers.delete(id); },
+      setInterval: (fn, ms) => {
+        const id = nextIntervalId++;
+        intervals.set(id, { fn, ms });
+        return id;
+      },
+      clearInterval: id => { intervals.delete(id); },
+      requestAnimationFrame: fn => { fn(); return 0; },
+      performance: { now: () => Date.now() },
+      URL: {
+        createObjectURL: blob => { exportedBlobs.push(blob); return 'blob:v221-mock'; },
+        revokeObjectURL: () => {}
+      },
+      URLSearchParams,
+      Blob: class MockBlob { constructor(parts, o) { this.parts = parts; this.opts = o; } },
+      location: { protocol, host, pathname: '/ielts-notes.html', search: opts.search || '', href, hash: '' },
+      history: { replaceState() {} },
+      addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      renderAll: () => {},
+      showToast: msg => { toasts.push(String(msg)); },
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => { storageMap.set(k, String(v)); },
+        removeItem: k => { storageMap.delete(k); }
+      },
+      navigator: {
+        clipboard: { writeText: async () => {} },
+        sendBeacon: () => true,
+        serviceWorker: {
+          controller: null,
+          addEventListener: (ev, fn) => { (swListeners[ev] = swListeners[ev] || []).push(fn); },
+          register: async url => {
+            swRegisteredUrls.push(url);
+            return { active: { postMessage: () => {} } };
+          },
+          ready: Promise.resolve({ active: { postMessage: () => {} } })
+        }
+      },
+      window: null,
+      document: {
+        hidden: false,
+        visibilityState: 'visible',
+        activeElement: null,
+        head: headObj,
+        body: mkEl('body', 'BODY'),
+        documentElement: {
+          getAttribute: () => 'botanical',
+          setAttribute: () => {},
+          cloneNode: () => cloneRoot
+        },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          return getOrMkEl(id);
+        },
+        querySelector: sel => {
+          if (sel === 'link[rel="manifest"]') {
+            return headChildren.find(c => c.tagName === 'LINK' && c.rel === 'manifest') || null;
+          }
+          if (sel && sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+          return null;
+        },
+        querySelectorAll: () => [],
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+        createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+
+    const files = [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js'
+    ];
+    const combined = files.map(readJs).join('\n;\n');
+    const wrapper = `(function() {
+      ${combined}
+      globalThis.__V221 = {
+        getLocalState: () => localState,
+        getMergedData,
+        getLocalSyncStats,
+        markDirty,
+        saveUiMemory,
+        setSrsRating,
+        srsKey,
+        mergeTwoLocalStates,
+        mergeBakedAndLocalState,
+        applyAuthoritativeServerSnapshot,
+        initLanSyncClient,
+        initPwaClient,
+        exportStandaloneHtml,
+        exportCurrentHtml,
+        triggerServerRebuild,
+        bidirectionalSyncNow,
+        reconnectAndBidirectionalSync,
+        pushServerSync,
+        refreshLanSyncPillUi,
+        refreshLanSyncModalUi,
+        renderEmptyServerGuideBanner,
+        lanSync: window.__IELTS_LAN_SYNC__,
+        pwa: window.__IELTS_PWA__
+      };
+    })();`;
+    vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v221.js' });
+    return {
+      v: ctx.__V221,
+      win: sandbox,
+      elements,
+      getOrMkEl,
+      headChildren,
+      swRegisteredUrls,
+      exportedBlobs,
+      toasts,
+      timers,
+      intervals,
+      cloneHead,
+      clonePill,
+      fireWin: ev => { (winListeners[ev] || []).forEach(fn => fn({})); },
+      fireDoc: ev => { (docListeners[ev] || []).forEach(fn => fn({})); },
+      tickIntervals: () => {
+        for (const [, t] of Array.from(intervals.entries())) t.fn();
+      }
+    };
+  };
+
+  // 23a. lastMeaningfulEditAt: passive load & saveUiMemory do NOT advance; markDirty() advances; bidirectional merge takes max
+  {
+    const h = loadV221Harness({ protocol: 'https:' });
+    const { v } = h;
+    assert.equal(v.getLocalState().lastMeaningfulEditAt, '', 'Passive load must leave lastMeaningfulEditAt empty');
+    assert.equal(v.getLocalSyncStats().lastMeaningfulEditAt, '', 'Passive load getLocalSyncStats().lastMeaningfulEditAt must be empty');
+
+    v.saveUiMemory({ compactMode: true });
+    assert.equal(v.getLocalState().lastMeaningfulEditAt, '', 'saveUiMemory() must NOT advance lastMeaningfulEditAt');
+
+    v.applyAuthoritativeServerSnapshot({ version: '3.0', stateUpdatedAt: '2026-12-25T11:00:00Z', srs: {} }, []);
+    assert.equal(v.getLocalState().lastMeaningfulEditAt, '', 'Remote pull without meaningful edit must NOT forge lastMeaningfulEditAt');
+
+    v.markDirty();
+    const afterMark = v.getLocalState().lastMeaningfulEditAt;
+    assert.ok(afterMark && !isNaN(Date.parse(afterMark)), `markDirty() must set valid ISO lastMeaningfulEditAt, got: ${afterMark}`);
+    assert.equal(v.getLocalSyncStats().lastMeaningfulEditAt, afterMark);
+
+    // Bidirectional merge takes max valid timestamp regardless of order
+    const m1 = v.mergeTwoLocalStates(
+      { lastMeaningfulEditAt: '2026-12-20T08:00:00Z' },
+      { lastMeaningfulEditAt: '2026-12-24T19:30:00Z' }
+    );
+    assert.equal(m1.lastMeaningfulEditAt, '2026-12-24T19:30:00Z');
+    const m2 = v.mergeTwoLocalStates(
+      { lastMeaningfulEditAt: '2026-12-24T19:30:00Z' },
+      { lastMeaningfulEditAt: '2026-12-20T08:00:00Z' }
+    );
+    assert.equal(m2.lastMeaningfulEditAt, '2026-12-24T19:30:00Z');
+    const m3 = v.mergeTwoLocalStates(
+      { lastMeaningfulEditAt: 'not-a-timestamp' },
+      { lastMeaningfulEditAt: '2026-12-21T12:00:00Z' }
+    );
+    assert.equal(m3.lastMeaningfulEditAt, '2026-12-21T12:00:00Z');
+
+    const mb1 = v.mergeBakedAndLocalState(
+      { lastMeaningfulEditAt: '2026-12-25T09:00:00Z' },
+      { lastMeaningfulEditAt: '2026-12-23T09:00:00Z' }
+    );
+    assert.equal(mb1.lastMeaningfulEditAt, '2026-12-25T09:00:00Z');
+    const mb2 = v.mergeBakedAndLocalState(
+      { lastMeaningfulEditAt: '2026-12-22T09:00:00Z' },
+      { lastMeaningfulEditAt: '2026-12-25T15:00:00Z' }
+    );
+    assert.equal(mb2.lastMeaningfulEditAt, '2026-12-25T15:00:00Z');
+  }
+
+  // 23b. 4-state #lan-sync-pill + offline edit -> auto-reconnect bidirectional push recovery
+  {
+    let serverUp = true;
+    let deferSync = false;
+    let releaseSync = null;
+    const syncedPayloads = [];
+    let serverMeta = {
+      version: '3.0',
+      profile: 'personal',
+      stateUpdatedAt: '2026-12-25T10:00:00Z',
+      lastMeaningfulEditAt: '',
+      srs: {},
+      dailyLog: {}
+    };
+
+    const h = loadV221Harness({
+      protocol: 'https:',
+      fetchImpl: async (url, init = {}) => {
+        if (!serverUp) throw new Error('ECONNREFUSED');
+        if (url === '/api/health') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              https: true,
+              lanEnabled: true,
+              isLoopback: true,
+              authRequired: false,
+              authenticated: true,
+              profile: 'personal',
+              port: 8765,
+              mdnsHost: 'folio-pc.local',
+              lanUrl: 'https://folio-pc.local:8765/ielts-notes.html',
+              lanIpUrl: 'https://192.168.1.50:8765/ielts-notes.html',
+              diskStats: { srsCount: Object.keys(serverMeta.srs || {}).length, dailyDays: 0, lastMeaningfulEditAt: serverMeta.lastMeaningfulEditAt }
+            })
+          };
+        }
+        if (url === '/api/state') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              etag: 'etag-v1',
+              stateUpdatedAt: serverMeta.stateUpdatedAt,
+              lastMeaningfulEditAt: serverMeta.lastMeaningfulEditAt,
+              srsCount: Object.keys(serverMeta.srs || {}).length,
+              dailyDays: 0,
+              meta: serverMeta,
+              customWords: []
+            })
+          };
+        }
+        if (url === '/api/sync') {
+          const parsed = JSON.parse(init.body || '{}');
+          if (deferSync) {
+            await new Promise(resolve => { releaseSync = resolve; });
+            deferSync = false;
+          }
+          syncedPayloads.push(parsed);
+          serverMeta = { ...serverMeta, ...(parsed.meta || {}) };
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              etag: `etag-v${syncedPayloads.length + 1}`,
+              syncedAt: '2026-12-25T12:34:00Z',
+              lastMeaningfulEditAt: serverMeta.lastMeaningfulEditAt || '',
+              srsCount: Object.keys(serverMeta.srs || {}).length,
+              dailyDays: Object.keys(serverMeta.dailyLog || {}).length
+            })
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      }
+    });
+
+    const { v } = h;
+    const pill = h.getOrMkEl('lan-sync-pill');
+    v.initLanSyncClient();
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    // State 2: Online & synced
+    assert.equal(pill.classList.contains('is-synced'), true, 'Online synced pill must have .is-synced');
+    assert.match(pill.textContent, /^🟢 已实时同步/, `Expected synced pill label, got: ${pill.textContent}`);
+
+    // State 3: Syncing in-flight
+    deferSync = true;
+    const pushPromise = v.pushServerSync({ force: true });
+    assert.equal(pill.classList.contains('is-syncing'), true, 'In-flight push must set .is-syncing');
+    assert.equal(pill.textContent, '🔄 同步中...');
+    assert.equal(typeof releaseSync, 'function', 'Deferred /api/sync must be in flight');
+    releaseSync();
+    releaseSync = null;
+    await pushPromise;
+    assert.equal(pill.classList.contains('is-synced'), true, 'After push completes, pill returns to .is-synced');
+
+    // State 4a: Server goes offline with no pending local edit -> 🟠 离线学习中 + starts reconnect probe
+    serverUp = false;
+    h.fireWin('offline');
+    assert.equal(pill.classList.contains('is-offline-pending'), true);
+    assert.equal(pill.textContent, '🟠 离线学习中');
+    assert.equal(h.intervals.size, 1, 'Going offline while visible must start reconnect interval probe');
+
+    // State 4b: Offline SRS study -> 🟠 离线待回传
+    v.setSrsRating('listening', 'accommodation', 'n. 住宿', 3, true, true);
+    assert.equal(v.lanSync.getState().hasUnsyncedLocal, true);
+    assert.equal(pill.classList.contains('is-offline-pending'), true);
+    assert.equal(pill.textContent, '🟠 离线待回传', `Expected 🟠 离线待回传 after offline edit, got: ${pill.textContent}`);
+
+    // Server comes back -> online event triggers automatic reconnect + bidirectional push!
+    serverUp = true;
+    const pushCountBefore = syncedPayloads.length;
+    h.fireWin('online');
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    assert.ok(syncedPayloads.length > pushCountBefore, 'Reconnect must automatically push pending offline edits to /api/sync');
+    const lastPushed = syncedPayloads[syncedPayloads.length - 1];
+    const kAcc = v.srsKey('listening', 'accommodation');
+    assert.ok(lastPushed.meta && lastPushed.meta.srs && lastPushed.meta.srs[kAcc], 'Auto-pushed payload must contain the offline-studied word');
+    assert.equal(v.lanSync.getState().online, true);
+    assert.equal(v.lanSync.getState().hasUnsyncedLocal, false, 'hasUnsyncedLocal must clear after auto-push succeeds');
+    assert.equal(h.intervals.size, 0, 'Reconnect probe interval must stop once back online');
+    assert.equal(pill.classList.contains('is-synced'), true);
+    assert.match(pill.textContent, /^🟢 已实时同步/);
+  }
+
+  // 23c. file:// does NOT inject manifest or register SW; https: DOES; exportStandaloneHtml() strips dynamic manifest & resets pill
+  {
+    const hFile = loadV221Harness({ protocol: 'file:' });
+    const pillFile = hFile.getOrMkEl('lan-sync-pill');
+    hFile.v.initLanSyncClient();
+    hFile.v.initPwaClient();
+    assert.equal(pillFile.textContent, '💾 本地存储', 'file:// pill must show 💾 本地存储');
+    assert.equal(pillFile.classList.contains('is-synced'), false);
+    assert.equal(pillFile.classList.contains('is-offline-pending'), false);
+    assert.equal(
+      hFile.headChildren.some(n => n.tagName === 'LINK' && n.rel === 'manifest'),
+      false,
+      'file:// must NEVER inject <link rel="manifest">'
+    );
+    assert.equal(hFile.swRegisteredUrls.length, 0, 'file:// must NEVER register Service Worker');
+
+    const hHttps = loadV221Harness({ protocol: 'https:', isSecureContext: true });
+    hHttps.v.initPwaClient();
+    assert.equal(
+      hHttps.headChildren.some(n => n.tagName === 'LINK' && n.rel === 'manifest' && n.href === '/manifest.webmanifest'),
+      true,
+      'https: origin must dynamically inject <link rel="manifest" href="/manifest.webmanifest">'
+    );
+    assert.deepEqual(hHttps.swRegisteredUrls, ['/sw.js'], 'https: secure context must register /sw.js');
+
+    // exportStandaloneHtml() must strip dynamic manifest link & external script[src] and reset pill
+    assert.equal(hHttps.cloneHead.children.length, 2, 'Precondition: clone has manifest link + external script');
+    hHttps.v.exportStandaloneHtml({ meta: { version: '3.0', profile: 'personal', srs: {} }, packs: [] }, 'out.html', 'ok');
+    assert.equal(hHttps.cloneHead.children.length, 0, 'exportStandaloneHtml() must strip link[rel="manifest"] and script[src]');
+    assert.equal(hHttps.clonePill.textContent, '💾 本地存储', 'exportStandaloneHtml() must reset #lan-sync-pill text');
+    assert.equal(hHttps.clonePill.classList.contains('is-synced'), false);
+    assert.equal(hHttps.clonePill.classList.contains('is-offline-pending'), false);
+    assert.equal(hHttps.exportedBlobs.length, 1);
+    const exportedHtml = String(hHttps.exportedBlobs[0].parts[0] || '');
+    assert.ok(!/rel="manifest"/i.test(exportedHtml), 'Exported standalone HTML must not contain rel="manifest"');
+  }
+
+  // 23d. POST /api/rebuild 409 anti-empty-overwrite block prompt display
+  {
+    const blockErrMsg = '已拦截：当前磁盘仅 0 词，而已有离线本含 536 词，禁止空盘覆盖！';
+    const h = loadV221Harness({
+      protocol: 'https:',
+      fetchImpl: async url => {
+        if (url === '/api/health') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              ok: true,
+              https: true,
+              lanEnabled: true,
+              isLoopback: true,
+              authRequired: false,
+              authenticated: true,
+              profile: 'personal',
+              diskStats: { srsCount: 0, dailyDays: 0, lastMeaningfulEditAt: '' },
+              bakedHtmlStats: { exists: true, srsCount: 536, dailyDays: 4, lastMeaningfulEditAt: '', needsRebuild: false }
+            })
+          };
+        }
+        if (url === '/api/state') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, etag: 'e0', meta: { version: '3.0', srs: {} }, srsCount: 0, dailyDays: 0 }) };
+        }
+        if (url === '/api/sync') {
+          return { ok: true, status: 200, json: async () => ({ ok: true, etag: 'e1', srsCount: 0, dailyDays: 0 }) };
+        }
+        if (url === '/api/rebuild') {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              ok: false,
+              blocked: true,
+              error: blockErrMsg,
+              diskStats: { srsCount: 0, dailyDays: 0, lastMeaningfulEditAt: '' },
+              bakedHtmlStats: { exists: true, srsCount: 536, dailyDays: 4, lastMeaningfulEditAt: '', needsRebuild: false }
+            })
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ ok: false }) };
+      }
+    });
+    const { v } = h;
+    const advDetails = h.getOrMkEl('lan-advanced-details');
+    const advBadge = h.getOrMkEl('lan-advanced-summary-badge');
+    const blockedBox = h.getOrMkEl('lan-rebuild-blocked-box');
+    v.initLanSyncClient();
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    const toastEl = h.getOrMkEl('toast');
+    const res = await v.triggerServerRebuild();
+    assert.equal(res.ok, false);
+    assert.equal(res.blocked, true, '409 blocked response must return { ok: false, blocked: true }');
+    assert.equal(advDetails.open, true, 'Blocked 409 rebuild must auto-open #lan-advanced-details');
+    assert.equal(blockedBox.style.display, 'block', 'Blocked 409 rebuild must show #lan-rebuild-blocked-box');
+    assert.equal(blockedBox.textContent, blockErrMsg, 'Blocked box must display server error message');
+    assert.equal(advBadge.classList.contains('is-blocked'), true, 'Advanced badge must carry .is-blocked');
+    assert.ok(toastEl.textContent.includes('已拦截'), `Blocked 409 rebuild must surface toast alert, got: ${toastEl.textContent}`);
+  }
+
+  // 23e. Focus empty-book guide banner: shown only when non-file: AND srs===0 && dailyDays===0, auto-hides after record
+  {
+    // file:// with 0 srs & 0 dailyDays -> MUST NOT show
+    const hFile = loadV221Harness({ protocol: 'file:' });
+    assert.equal(
+      hFile.v.renderEmptyServerGuideBanner(hFile.v.getMergedData()),
+      '',
+      'file:// must NEVER show Focus empty-server guide banner'
+    );
+
+    // https:// with 0 srs & 0 dailyDays -> MUST show
+    const hNet = loadV221Harness({ protocol: 'https:' });
+    const htmlEmpty = hNet.v.renderEmptyServerGuideBanner(hNet.v.getMergedData());
+    assert.ok(htmlEmpty.includes('id="empty-server-guide-banner"'), 'Empty server archive must render Focus guide banner');
+    assert.ok(htmlEmpty.includes('id="btn-empty-guide-import"'), 'Guide banner must include import sync pack CTA');
+    assert.ok(htmlEmpty.includes('id="btn-empty-guide-close"'), 'Guide banner must include dismiss button');
+
+    // Once 1 SRS word is added -> MUST auto-hide
+    hNet.v.setSrsRating('listening', 'accommodation', 'n. 住宿', 3, true, true);
+    assert.equal(
+      hNet.v.renderEmptyServerGuideBanner(hNet.v.getMergedData()),
+      '',
+      'Focus empty-server guide banner must auto-hide once srs > 0'
+    );
+
+    // Non-file with srs===0 but dailyDays===1 -> MUST also stay hidden
+    const hDay = loadV221Harness({
+      protocol: 'https:',
+      bakedDailyLog: { '2026-12-25': { done: 3 } }
+    });
+    assert.equal(
+      hDay.v.renderEmptyServerGuideBanner(hDay.v.getMergedData()),
+      '',
+      'Focus empty-server guide banner must hide once dailyDays > 0'
+    );
+  }
+
+  console.log('  [PASS] V22.1: lastMeaningfulEditAt, 4-state sync pill & offline/reconnect auto-push, file:// manifest guard & export strip, rebuild 409 block UI & Focus empty-book guide');
+}
+
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

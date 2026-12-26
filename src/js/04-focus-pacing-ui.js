@@ -192,8 +192,39 @@
     `;
   }
 
-  function renderDailyChecklistHtml(p) {
+  function hasCdIeltsRealExamAvailable(data) {
+    const isPersonal = Boolean(data && data.meta && data.meta.profile === 'personal');
+    const hasEngine = Boolean(
+      typeof openCdIeltsExam === 'function' ||
+      (typeof openCdIeltsExamHall === 'function' && typeof window !== 'undefined' && (
+        typeof window.renderCdIeltsExamHall === 'function' ||
+        (window.__CD_IELTS_ENGINE__ && typeof window.__CD_IELTS_ENGINE__.renderCdIeltsExamHall === 'function')
+      ))
+    );
+    return isPersonal || hasEngine;
+  }
+
+  function openFocusRealExamEntry(mod, opts) {
+    const targetMod = MODULE_ORDER.includes(mod) ? mod : 'listening';
+    const mode = (opts && opts.mode) || 'exam';
+    if (typeof openCdIeltsExam === 'function') {
+      openCdIeltsExam({ module: targetMod, mode });
+      return true;
+    }
+    if (typeof openCdIeltsExamHall === 'function' && hasCdIeltsRealExamAvailable(typeof getMergedData === 'function' ? getMergedData() : null)) {
+      openCdIeltsExamHall({ module: targetMod, mode });
+      return true;
+    }
+    if (typeof openExamSession === 'function') {
+      openExamSession(targetMod, 'bundle');
+      return true;
+    }
+    return false;
+  }
+
+  function renderDailyChecklistHtml(p, data) {
     const cps = p.checkpoints || {};
+    const hasRealExam = hasCdIeltsRealExamAvailable(data);
     const orderedMods = Array.isArray(p.checklistOrder) && p.checklistOrder.length
       ? p.checklistOrder
       : (p.hasRealScores ? p.priorityOrder : ['listening', 'reading', 'writing', 'speaking']);
@@ -382,7 +413,9 @@
               ${expandBtnHtml}
               ${dueCtaHtml}
               <button type="button" class="btn ${prioritizeDueCta ? '' : 'btn-primary '}btn-sm" data-cp-jump-train="${m}">${trainBtnLabel}</button>
-              <button type="button" class="btn btn-sm" data-cp-jump-exam="${m}">🎓 进考场</button>
+              ${hasRealExam
+                ? `<button type="button" class="btn btn-sm" data-cp-jump-exam="${m}" title="直达 1:1 剑桥真卷仿真机考大厅（真卷模考）">🖥️ 真卷模考</button><button type="button" class="btn btn-sm" data-cp-jump-drill-exam="${m}" title="打开本科个人笔记精析抽测考场">📝 精析抽测</button>`
+                : `<button type="button" class="btn btn-sm" data-cp-jump-exam="${m}">🎓 进考场</button>`}
             </div>
           </div>
         </div>
@@ -516,7 +549,10 @@
     const scopePct = p.totalScopeItems ? Math.min(100, Math.round(((p.totalScopeItems - p.unseenCount) / p.totalScopeItems) * 100)) : 0;
     const touchedTotal = Math.max(0, p.totalScopeItems - p.unseenCount);
     const roadmapHtml = renderSequentialRoadmapHtml(p);
-    const checklistHtml = renderDailyChecklistHtml(p);
+    const checklistHtml = renderDailyChecklistHtml(p, data);
+    const kbCardsAll = (data && Array.isArray(data.knowledge) ? data.knowledge : []).filter(k => k && k.type !== 'tips');
+    const kbMemMap = (data && data.kbMemory && typeof data.kbMemory === 'object') ? data.kbMemory : {};
+    const kbMasteredCnt = kbCardsAll.filter(k => kbMemMap[k.id] && kbMemMap[k.id].mastered).length;
 
     // V16: Per-Module 3-Stage Capability Pills + Interspersed CD-IELTS Mock Checkpoint Card
     const capStages = typeof computeAllCapabilityStages === 'function' ? computeAllCapabilityStages(data, plan) : null;
@@ -694,6 +730,7 @@
             <span class="fhc-metric ${p.isOverloaded ? 'is-warn' : ''}" title="L1 复习 ${p.dueReviewMinutes}m + L2 新词 ${p.vocabNewMinutes}m + L3 实战 ${p.examDrillMinutes}m（工作日 ${wdMin}m / 周末 ${weMin}m）">预算 <strong>${p.estimatedMinutes}/${todayBudgetMin}m</strong></span>
             <span class="fhc-sep" aria-hidden="true">·</span>
             <span class="fhc-metric" title="当前范围 ${scopeLabels[plan.vocabScope] || plan.vocabScope}：未学 ${p.unseenCount} · 巩固中 ${p.consolidatingCount} · 稳固 ${p.solidCount}">词库进度 <strong>${touchedTotal}/${p.totalScopeItems}</strong> (${scopePct}%)</span>
+            ${kbCardsAll.length ? `<span class="fhc-sep" aria-hidden="true">·</span><span class="fhc-metric" title="四科知识库专题卡片熟记进度（标记熟记自动联动每日活跃）">知识卡 <strong>${kbMasteredCnt}/${kbCardsAll.length}</strong></span>` : ''}
             <span class="fhc-sync-note" title="所有练习记录实时保存在浏览器本地，升级新版刷新即自动继承">🛡️ 自动同步</span>
           </div>
           <div class="progress-track fhc-progress"><div class="progress-fill" style="width:${scopePct}%"></div></div>
@@ -793,6 +830,35 @@
   let focusPinnedOpen = false;
   let focusRoadmapDrawerOpen = false;
   let focusAnalyticsDrawerOpen = false;
+  let emptyServerGuideDismissed = false;
+
+  function renderEmptyServerGuideBanner(data) {
+    if (emptyServerGuideDismissed) return '';
+    const isServerOrigin = typeof location !== 'undefined' && Boolean(location && location.protocol && location.protocol !== 'file:');
+    if (!isServerOrigin) return '';
+    let srsCount = 0;
+    let dailyDays = 0;
+    if (typeof getLocalSyncStats === 'function') {
+      const st = getLocalSyncStats(data);
+      srsCount = Number(st && st.srsCount) || 0;
+      dailyDays = Number(st && st.dailyDays) || 0;
+    } else {
+      const srsMap = (data && data.srs && typeof data.srs === 'object') ? data.srs : {};
+      srsCount = Object.keys(srsMap).filter(k => srsMap[k] && srsMap[k].w).length;
+      const dLog = (data && data.dailyLog && typeof data.dailyLog === 'object') ? data.dailyLog : {};
+      dailyDays = Object.keys(dLog).filter(iso => dLog[iso] && (Number(dLog[iso].done) || 0) > 0).length;
+    }
+    if (srsCount > 0 || dailyDays > 0) return '';
+    return `
+      <div class="empty-server-guide-card" id="empty-server-guide-banner" role="region" aria-label="首次接入空服务档案引导">
+        <span class="esg-text">💡 当前本地服务档案尚无学习记录——如果你之前在旧离线网页学过，点此导入同步包即可一键接回全部进度</span>
+        <div class="esg-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-empty-guide-import">📥 导入同步包</button>
+          <button type="button" class="esg-close-btn" id="btn-empty-guide-close" title="本次会话收起提示" aria-label="收起提示">×</button>
+        </div>
+      </div>
+    `;
+  }
 
   function renderFocusPinnedDigest(data) {
     if (typeof getPinnedDigest !== 'function') return '';
@@ -978,15 +1044,14 @@
       showToast(`已载入${modCn} L1 生疏/待复习错词队列（可先速览再开练）`);
       return;
     }
-    // Speaking fallback: jump to the pack containing the first L1 speaking item, or speaking trainer
-    const spWeak = Object.values(freshData.srs || {}).find(e => e && e.mod === 'speaking' && e.level === 1);
-    if (spWeak && spWeak.w) {
-      const low = String(spWeak.w).trim().toLowerCase();
-      const hitPack = (freshData.packs || []).find(pk => pk && pk.module === 'speaking' && Array.isArray(pk.items) && pk.items.some(it => it && String(it.w || '').trim().toLowerCase() === low));
-      if (hitPack && typeof launchTrainerForPack === 'function') {
-        launchTrainerForPack('speaking', hitPack.id);
-        return;
-      }
+    if (targetMod === 'speaking' && typeof trainerState !== 'undefined' && trainerState.speaking) {
+      trainerState.speaking.phraseSource = 'due';
+      trainerState.speaking.manualSourceLock = true;
+      if (typeof drawSpeakingPhrases === 'function') drawSpeakingPhrases(freshData);
+      if (typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('speaking');
+      navigateTo('speaking', 'train');
+      showToast(`已载入${modCn} L1 生疏/待复习词块队列（可先速览再开口）`);
+      return;
     }
     jumpToModuleCheckpoint(targetMod, 'train', {
       openLobby: true,
@@ -1032,6 +1097,7 @@
                     <span class="kind-pill">${escapeHtml(modShortName(entry.mod))}</span>
                     <span class="kind-pill">${escapeHtml(SRS_TIER_LABELS[entry.level || 1] || 'L1')}</span>
                     ${supportsTTS ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(entry.w)}">🔊 朗读</button>` : ''}
+                    <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(entry.w)}" title="查牛津离线词典">📖</button>
                   </div>
                   <div class="pack-sub-meta">
                     ${entry.level === 1 ? '生疏 · 需今日攻克' : `到期日 ${escapeHtml(entry.due || '')}`}${entry.wrong ? ` · 错拼/误认 ${entry.wrong} 次` : ''}
@@ -1054,7 +1120,7 @@
             <p>打开任意模块的「🎯 专项训练」或「🎓 CD-IELTS 考场连刷」，系统会自动为你排程 6 档艾宾浩斯回炉队列。</p>
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
               <button type="button" class="btn btn-primary btn-sm" data-jump-train="listening">🎧 立即测听力高频 60 词</button>
-              <button type="button" class="btn btn-sm" data-jump-exam="reading">📖 立即进阅读仿真考场</button>
+              <button type="button" class="btn btn-sm" data-jump-exam="reading">${hasCdIeltsRealExamAvailable(data) ? '🖥️ 立即进阅读真卷考场' : '📖 立即进阅读仿真考场'}</button>
             </div>
           </div>
         `}
@@ -1098,7 +1164,10 @@
     `;
 
     const stToday = data.todayStats || { done: 0, goal: 25 };
-    const analyticsSummary = `今日已练 ${stToday.done}/${stToday.goal} · SRS 待攻克 ${dueAll.length} 词 · 待复习精析 ${pendingNotes.length} 篇`;
+    const kbCardsSummaryAll = (data.knowledge || []).filter(k => k && k.type !== 'tips');
+    const kbMemSummary = (data && data.kbMemory) || {};
+    const kbMasteredSummary = kbCardsSummaryAll.filter(k => kbMemSummary[k.id] && kbMemSummary[k.id].mastered).length;
+    const analyticsSummary = `今日已练 ${stToday.done}/${stToday.goal} · SRS 待攻克 ${dueAll.length} 词 · 待复习精析 ${pendingNotes.length} 篇${kbCardsSummaryAll.length ? ` · 知识卡熟记 ${kbMasteredSummary}/${kbCardsSummaryAll.length}` : ''}`;
     const analyticsDrawerHtml = `
       <details class="focus-drawer" id="focus-drawer-analytics"${focusAnalyticsDrawerOpen ? ' open' : ''}>
         <summary class="focus-drawer-summary">
@@ -1115,10 +1184,30 @@
       </details>
     `;
 
-    return renderPacingSection(data, pacing) + renderFocusPinnedDigest(data) + analyticsDrawerHtml;
+    return renderEmptyServerGuideBanner(data) + renderPacingSection(data, pacing) + renderFocusPinnedDigest(data) + analyticsDrawerHtml;
   }
 
   function bindFocusDashboard(container) {
+    const emptyGuideImportBtn = document.getElementById('btn-empty-guide-import');
+    if (emptyGuideImportBtn) {
+      emptyGuideImportBtn.addEventListener('click', () => {
+        if (typeof window !== 'undefined' && typeof window.openSyncPackImportPicker === 'function') {
+          window.openSyncPackImportPicker('merge');
+        } else {
+          const inp = document.getElementById('import-file-input');
+          if (inp) inp.click();
+        }
+      });
+    }
+    const emptyGuideCloseBtn = document.getElementById('btn-empty-guide-close');
+    if (emptyGuideCloseBtn) {
+      emptyGuideCloseBtn.addEventListener('click', () => {
+        emptyServerGuideDismissed = true;
+        const banner = document.getElementById('empty-server-guide-banner');
+        if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
+      });
+    }
+
     const roadmapDrawer = document.getElementById('focus-drawer-roadmap');
     if (roadmapDrawer) {
       roadmapDrawer.addEventListener('toggle', () => {
@@ -1331,6 +1420,9 @@
       btn.addEventListener('click', () => {
         const mod = btn.dataset.cpJumpDue;
         const freshData = getMergedData();
+        if (typeof setTrainerReturnTarget === 'function') {
+          setTrainerReturnTarget({ mod: 'focus', view: 'notes', label: '今日待攻克' });
+        }
         if (mod === 'listening' && typeof trainerState !== 'undefined' && trainerState.listening) {
           trainerState.listening.source = 'due';
           trainerState.listening.manualSourceLock = true;
@@ -1351,10 +1443,16 @@
           if (typeof initWritingCollocations === 'function') initWritingCollocations(freshData);
           navigateTo('writing', 'train');
           showToast('已进入写作待复习队列，清零后自动完成本科打卡！');
+        } else if (mod === 'speaking' && typeof trainerState !== 'undefined' && trainerState.speaking) {
+          trainerState.speaking.phraseSource = 'due';
+          trainerState.speaking.manualSourceLock = true;
+          if (typeof drawSpeakingPhrases === 'function') drawSpeakingPhrases(freshData);
+          navigateTo('speaking', 'train');
+          showToast('已进入口语待攻克队列，点亮调用后自动完成本科打卡！');
         } else {
           const srsEl = document.querySelector('[data-focus-srs]');
           if (srsEl) srsEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          else jumpToModuleCheckpoint(mod, 'train');
+          else jumpToModuleCheckpoint(mod, 'train', { returnTo: focusReturnTo });
         }
       });
     });
@@ -1369,7 +1467,17 @@
     });
     container.querySelectorAll('[data-cp-jump-exam]').forEach(btn => {
       btn.addEventListener('click', () => {
-        openExamSession(btn.dataset.cpJumpExam, 'bundle');
+        const mod = btn.dataset.cpJumpExam;
+        if (hasCdIeltsRealExamAvailable(getMergedData())) {
+          openFocusRealExamEntry(mod);
+        } else {
+          openExamSession(mod, 'bundle');
+        }
+      });
+    });
+    container.querySelectorAll('[data-cp-jump-drill-exam]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        openExamSession(btn.dataset.cpJumpDrillExam, 'bundle');
       });
     });
 
@@ -1377,7 +1485,11 @@
       btn.addEventListener('click', () => {
         const mod = btn.dataset.pacingMod;
         if (btn.dataset.pacingAct === 'exam') {
-          openExamSession(mod, 'bundle');
+          if (hasCdIeltsRealExamAvailable(getMergedData())) {
+            openFocusRealExamEntry(mod);
+          } else {
+            openExamSession(mod, 'bundle');
+          }
         } else {
           jumpToModuleCheckpoint(mod, 'train', {
             openLobby: true,
@@ -1398,7 +1510,14 @@
       btn.addEventListener('click', () => setDailyGoal(Number(btn.dataset.setGoal)));
     });
     container.querySelectorAll('[data-jump-exam]').forEach(btn => {
-      btn.addEventListener('click', () => openExamSession(btn.dataset.jumpExam, 'bundle'));
+      btn.addEventListener('click', () => {
+        const mod = btn.dataset.jumpExam;
+        if (hasCdIeltsRealExamAvailable(getMergedData())) {
+          openFocusRealExamEntry(mod);
+        } else {
+          openExamSession(mod, 'bundle');
+        }
+      });
     });
     container.querySelectorAll('[data-jump-train]').forEach(btn => {
       btn.addEventListener('click', () => jumpToModuleCheckpoint(btn.dataset.jumpTrain, 'train'));

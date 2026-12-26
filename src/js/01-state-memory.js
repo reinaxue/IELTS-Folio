@@ -59,6 +59,26 @@
     return Math.floor(ms / 1000);
   }
 
+  function normalizeIsoTimestamp(val) {
+    if (typeof val !== 'string') return '';
+    const s = val.trim();
+    if (!s) return '';
+    const ms = Date.parse(s);
+    return isFinite(ms) && ms > 0 ? s : '';
+  }
+
+  function maxIsoTimestamp(a, b) {
+    const sa = normalizeIsoTimestamp(a);
+    const sb = normalizeIsoTimestamp(b);
+    if (!sa) return sb;
+    if (!sb) return sa;
+    const ma = Date.parse(sa);
+    const mb = Date.parse(sb);
+    if (mb > ma) return sb;
+    if (ma > mb) return sa;
+    return sb.length >= sa.length ? sb : sa;
+  }
+
   function addDaysIso(isoStr, days) {
     return dayEpochToIso(isoToDayEpoch(isoStr) + (Number(days) || 0));
   }
@@ -295,6 +315,39 @@
   let _lastImportedPacksRef = null;
   let _lastClearedPacksRef = null;
   let _lastClearedPacksLen = 0;
+
+  let _compressedImportedPacksRef = null;
+  let _compressedImportedPacksLen = -1;
+  let _compressedImportedPacksRev = -1;
+  let _compressedImportedPacksVal = null;
+  let _hadLocalStorageOnBoot = false;
+  let _applyingRemoteStorage = false;
+  let _idbMirrorTimer = null;
+  let _idbMirrorPendingObj = null;
+
+  function getCompressedImportedPacksCached(packsList) {
+    if (!Array.isArray(packsList)) {
+      _compressedImportedPacksRef = null;
+      _compressedImportedPacksLen = -1;
+      _compressedImportedPacksRev = -1;
+      _compressedImportedPacksVal = null;
+      return null;
+    }
+    if (
+      packsList === _compressedImportedPacksRef &&
+      packsList.length === _compressedImportedPacksLen &&
+      _packsRev === _compressedImportedPacksRev &&
+      _compressedImportedPacksVal !== null
+    ) {
+      return _compressedImportedPacksVal;
+    }
+    const compressed = compressPacksForExport(packsList);
+    _compressedImportedPacksRef = packsList;
+    _compressedImportedPacksLen = packsList.length;
+    _compressedImportedPacksRev = _packsRev;
+    _compressedImportedPacksVal = compressed;
+    return compressed;
+  }
 
   function invalidateMergedCache() {
     _stateRev++;
@@ -628,6 +681,47 @@
       essayWordCount: essayWcVal !== null ? Math.max(0, Math.round(essayWcVal)) : null,
       notes: typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 500) : ''
     };
+    if (typeof raw.syncedToPlan === 'boolean') rec.syncedToPlan = raw.syncedToPlan;
+    if (raw.writingDrafts && typeof raw.writingDrafts === 'object' && !Array.isArray(raw.writingDrafts)) {
+      const wd = {};
+      Object.keys(raw.writingDrafts).forEach(k => {
+        if (typeof raw.writingDrafts[k] === 'string') {
+          wd[k] = raw.writingDrafts[k].slice(0, 12000);
+        }
+      });
+      if (Object.keys(wd).length > 0) rec.writingDrafts = wd;
+    }
+    if (raw.speakingTranscripts && typeof raw.speakingTranscripts === 'object' && !Array.isArray(raw.speakingTranscripts)) {
+      const st = {};
+      Object.keys(raw.speakingTranscripts).forEach(k => {
+        if (typeof raw.speakingTranscripts[k] === 'string') {
+          st[k] = raw.speakingTranscripts[k].slice(0, 12000);
+        }
+      });
+      if (Object.keys(st).length > 0) rec.speakingTranscripts = st;
+    }
+    if (typeof raw.speakingPrepNote === 'string' && raw.speakingPrepNote.trim()) {
+      rec.speakingPrepNote = raw.speakingPrepNote.slice(0, 4000);
+    }
+    if (Array.isArray(raw.missedItems) && raw.missedItems.length > 0) {
+      rec.missedItems = raw.missedItems
+        .filter(it => it && typeof it === 'object')
+        .slice(0, 80)
+        .map(it => ({
+          q: it.q !== undefined ? it.q : '',
+          partNum: it.partNum !== undefined ? it.partNum : null,
+          user: typeof it.user === 'string' ? it.user.slice(0, 200) : String(it.user == null ? '' : it.user).slice(0, 200),
+          expected: typeof it.expected === 'string' ? it.expected.slice(0, 200) : String(it.expected == null ? '' : it.expected).slice(0, 200),
+          type: typeof it.type === 'string' ? it.type.slice(0, 60) : ''
+        }));
+    }
+    if (raw.aiFeedback && typeof raw.aiFeedback === 'object' && !Array.isArray(raw.aiFeedback)) {
+      try {
+        rec.aiFeedback = JSON.parse(JSON.stringify(raw.aiFeedback));
+      } catch (e) {
+        rec.aiFeedback = { ...raw.aiFeedback };
+      }
+    }
     if (raw.updatedAt || raw.ts) rec.updatedAt = String(raw.updatedAt || raw.ts);
     return rec;
   }
@@ -635,6 +729,20 @@
   function mergeMockHistoryArrays(bakedArr, localArr) {
     const map = new Map();
     let seq = 0;
+    const mergeMockPair = (olderRec, newerRec) => {
+      const merged = { ...olderRec, ...newerRec };
+      if (olderRec.syncedToPlan === true || newerRec.syncedToPlan === true) {
+        merged.syncedToPlan = true;
+      }
+      if (!merged.writingDrafts && olderRec.writingDrafts) merged.writingDrafts = olderRec.writingDrafts;
+      if (!merged.speakingTranscripts && olderRec.speakingTranscripts) merged.speakingTranscripts = olderRec.speakingTranscripts;
+      if (!merged.speakingPrepNote && olderRec.speakingPrepNote) merged.speakingPrepNote = olderRec.speakingPrepNote;
+      if ((!merged.missedItems || !merged.missedItems.length) && olderRec.missedItems && olderRec.missedItems.length) {
+        merged.missedItems = olderRec.missedItems;
+      }
+      if (!merged.aiFeedback && olderRec.aiFeedback) merged.aiFeedback = olderRec.aiFeedback;
+      return merged;
+    };
     const absorb = (arr, isLocal) => {
       if (!Array.isArray(arr)) return;
       for (let i = 0; i < arr.length; i++) {
@@ -647,7 +755,9 @@
           const prevTs = String(prev.rec.updatedAt || prev.rec.date || '');
           const nextTs = String(rec.updatedAt || rec.date || '');
           if (nextTs > prevTs || (nextTs === prevTs && isLocal)) {
-            map.set(rec.id, { rec, seq: prev.seq, isLocal });
+            map.set(rec.id, { rec: mergeMockPair(prev.rec, rec), seq: prev.seq, isLocal });
+          } else {
+            map.set(rec.id, { rec: mergeMockPair(rec, prev.rec), seq: prev.seq, isLocal: prev.isLocal });
           }
         }
       }
@@ -692,6 +802,7 @@
       mockHistory: [],
       uiMemory: {},
       stateUpdatedAt: '',
+      lastMeaningfulEditAt: '',
       dirty: false
     };
   }
@@ -763,6 +874,7 @@
           : [],
         uiMemory: (parsed.uiMemory && typeof parsed.uiMemory === 'object') ? parsed.uiMemory : {},
         stateUpdatedAt: savedTs,
+        lastMeaningfulEditAt: normalizeIsoTimestamp(parsed.lastMeaningfulEditAt),
         dirty: Boolean(parsed.dirty)
       };
     } catch (e) {
@@ -796,6 +908,115 @@
     return out;
   }
 
+  function mergeSrsTodayTrackObjects(a, b) {
+    const ta = (a && typeof a === 'object' && a.date) ? a : null;
+    const tb = (b && typeof b === 'object' && b.date) ? b : null;
+    if (!ta) return tb ? {
+      date: String(tb.date),
+      creditedNew: Array.isArray(tb.creditedNew) ? tb.creditedNew.slice() : [],
+      creditedReview: Array.isArray(tb.creditedReview) ? tb.creditedReview.slice() : [],
+      untracked: Array.isArray(tb.untracked) ? tb.untracked.slice() : []
+    } : undefined;
+    if (!tb) return {
+      date: String(ta.date),
+      creditedNew: Array.isArray(ta.creditedNew) ? ta.creditedNew.slice() : [],
+      creditedReview: Array.isArray(ta.creditedReview) ? ta.creditedReview.slice() : [],
+      untracked: Array.isArray(ta.untracked) ? ta.untracked.slice() : []
+    };
+    if (String(ta.date) !== String(tb.date)) {
+      const pick = String(tb.date) >= String(ta.date) ? tb : ta;
+      return {
+        date: String(pick.date),
+        creditedNew: Array.isArray(pick.creditedNew) ? pick.creditedNew.slice() : [],
+        creditedReview: Array.isArray(pick.creditedReview) ? pick.creditedReview.slice() : [],
+        untracked: Array.isArray(pick.untracked) ? pick.untracked.slice() : []
+      };
+    }
+    const uniq = (x, y) => Array.from(new Set([...(Array.isArray(x) ? x : []), ...(Array.isArray(y) ? y : [])].filter(Boolean)));
+    const creditedNew = uniq(ta.creditedNew, tb.creditedNew);
+    const creditedNewSet = new Set(creditedNew);
+    const creditedReview = uniq(ta.creditedReview, tb.creditedReview).filter(k => !creditedNewSet.has(k));
+    const creditedAll = new Set([...creditedNew, ...creditedReview]);
+    const untracked = uniq(ta.untracked, tb.untracked).filter(k => !creditedAll.has(k));
+    return { date: String(ta.date), creditedNew, creditedReview, untracked };
+  }
+
+  function mergeDictHistoryArrays(olderArr, newerArr, maxLen) {
+    const cap = Number(maxLen) || 30;
+    const ordered = [
+      ...(Array.isArray(newerArr) ? newerArr : []),
+      ...(Array.isArray(olderArr) ? olderArr : [])
+    ];
+    if (!ordered.length) return undefined;
+    const seen = new Set();
+    const out = [];
+    for (let i = 0; i < ordered.length; i++) {
+      const s = typeof ordered[i] === 'string' ? ordered[i].trim() : '';
+      if (!s) continue;
+      const lk = s.toLowerCase();
+      if (seen.has(lk)) continue;
+      seen.add(lk);
+      out.push(s);
+      if (out.length >= cap) break;
+    }
+    return out.length ? out : undefined;
+  }
+
+  function mergeImportedPacksArrays(basePacks, newerPacks) {
+    const a = Array.isArray(basePacks) ? basePacks : null;
+    const b = Array.isArray(newerPacks) ? newerPacks : null;
+    if (!a && !b) return null;
+    if (!a) return expandPacks(b);
+    if (!b) return expandPacks(a);
+    const map = new Map();
+    const absorb = (list, isNewer) => {
+      expandPacks(list).forEach(pk => {
+        if (!pk || !pk.id) return;
+        const prev = map.get(pk.id);
+        if (!prev) {
+          map.set(pk.id, { ...pk, items: Array.isArray(pk.items) ? pk.items.map(it => ({ ...it })) : [] });
+          return;
+        }
+        const itemMap = new Map();
+        const firstItems = isNewer ? (prev.items || []) : (pk.items || []);
+        const secondItems = isNewer ? (pk.items || []) : (prev.items || []);
+        firstItems.forEach(it => {
+          if (it && it.w) itemMap.set(String(it.w).trim().toLowerCase(), { ...it });
+        });
+        secondItems.forEach(it => {
+          if (!it || !it.w) return;
+          const wk = String(it.w).trim().toLowerCase();
+          const curIt = itemMap.get(wk);
+          itemMap.set(wk, curIt ? { ...curIt, ...it, m: it.m || curIt.m || '', tip: it.tip || curIt.tip || '' } : { ...it });
+        });
+        const mergedPack = isNewer ? { ...prev, ...pk } : { ...pk, ...prev };
+        mergedPack.items = Array.from(itemMap.values());
+        map.set(pk.id, mergedPack);
+      });
+    };
+    absorb(a, false);
+    absorb(b, true);
+    const out = Array.from(map.values());
+    return out.length ? out : null;
+  }
+
+  function mergeEditedNotesMaps(baseMap, newerMap, olderTs, newerTs) {
+    const out = {};
+    const b = (baseMap && typeof baseMap === 'object') ? baseMap : {};
+    const n = (newerMap && typeof newerMap === 'object') ? newerMap : {};
+    const keys = new Set([...Object.keys(b), ...Object.keys(n)]);
+    keys.forEach(id => {
+      const bv = b[id];
+      const nv = n[id];
+      if (!bv) { if (nv) out[id] = nv; return; }
+      if (!nv) { out[id] = bv; return; }
+      const bTs = String((bv && (bv.updatedAt || bv.date)) || olderTs || '');
+      const nTs = String((nv && (nv.updatedAt || nv.date)) || newerTs || '');
+      out[id] = nTs >= bTs ? nv : bv;
+    });
+    return out;
+  }
+
   function mergeTwoLocalStates(baseLoc, newerLoc) {
     if (!baseLoc) return newerLoc || createEmptyLocalState();
     if (!newerLoc) return baseLoc;
@@ -811,7 +1032,9 @@
         if (prev && prev.type === 'tips' && x.type === 'tips') {
           map.set(x.id, { ...prev, ...x, items: mergeTipsItemsSimple(prev.items, x.items) });
         } else {
-          map.set(x.id, x);
+          const pTs = String((prev && (prev.updatedAt || prev.date)) || olderTs || '');
+          const nTs = String((x && (x.updatedAt || x.date)) || newerTs || '');
+          map.set(x.id, (!prev || nTs >= pTs) ? x : prev);
         }
       });
       return Array.from(map.values());
@@ -825,6 +1048,10 @@
       const next = newerLoc.editedKnowledge[k];
       if (prev && next && prev.type === 'tips' && next.type === 'tips') {
         mergedEditedKb[k] = { ...prev, ...next, items: mergeTipsItemsSimple(prev.items, next.items) };
+      } else if (prev && next) {
+        const pTs = String((prev && prev.updatedAt) || olderTs || '');
+        const nTs = String((next && next.updatedAt) || newerTs || '');
+        mergedEditedKb[k] = nTs >= pTs ? next : prev;
       } else {
         mergedEditedKb[k] = next;
       }
@@ -879,22 +1106,31 @@
 
     const baseUi = (baseLoc.uiMemory && typeof baseLoc.uiMemory === 'object') ? baseLoc.uiMemory : {};
     const newerUi = (newerLoc.uiMemory && typeof newerLoc.uiMemory === 'object') ? newerLoc.uiMemory : {};
+    const mergedSrsTrack = mergeSrsTodayTrackObjects(baseUi.srsTodayTrack, newerUi.srsTodayTrack);
+    const mergedTimerMode = (baseUi.trainerTimerMode || newerUi.trainerTimerMode)
+      ? { ...(baseUi.trainerTimerMode || {}), ...(newerUi.trainerTimerMode || {}) }
+      : undefined;
+    const mergedDictHistory = mergeDictHistoryArrays(baseUi.dictHistory, newerUi.dictHistory, 30);
     const mergedUi = {
       ...baseUi,
       ...newerUi,
+      partLastStudied: { ...(baseUi.partLastStudied || {}), ...(newerUi.partLastStudied || {}) },
       activeDrafts: mergeActiveDraftsMap(baseUi.activeDrafts, newerUi.activeDrafts, olderTs, newerTs)
     };
+    if (mergedSrsTrack) mergedUi.srsTodayTrack = mergedSrsTrack;
+    if (mergedTimerMode) mergedUi.trainerTimerMode = mergedTimerMode;
+    if (mergedDictHistory) mergedUi.dictHistory = mergedDictHistory;
 
     return {
       ...createEmptyLocalState(),
       addedNotes: mergeByIdArr(baseLoc.addedNotes, newerLoc.addedNotes),
-      editedNotes: { ...(baseLoc.editedNotes || {}), ...(newerLoc.editedNotes || {}) },
+      editedNotes: mergeEditedNotesMaps(baseLoc.editedNotes, newerLoc.editedNotes, olderTs, newerTs),
       deletedNoteIds: mergeStrArr(baseLoc.deletedNoteIds, newerLoc.deletedNoteIds),
       addedKnowledge: mergeByIdArr(baseLoc.addedKnowledge, newerLoc.addedKnowledge),
       editedKnowledge: mergedEditedKb,
       deletedKnowledgeIds: mergeStrArr(baseLoc.deletedKnowledgeIds, newerLoc.deletedKnowledgeIds),
       deletedTipIds: mergeStrArr(baseLoc.deletedTipIds, newerLoc.deletedTipIds),
-      importedPacks: newerLoc.importedPacks || baseLoc.importedPacks || null,
+      importedPacks: mergeImportedPacksArrays(baseLoc.importedPacks, newerLoc.importedPacks),
       customWords: Array.from(cwMap.values()),
       deletedCustomWords: Array.from(delCwMap.values()),
       clearedCustomPackIds: mergeStrArr(baseLoc.clearedCustomPackIds, newerLoc.clearedCustomPackIds),
@@ -908,6 +1144,7 @@
       mockHistory: mergeMockHistoryArrays(baseLoc.mockHistory, newerLoc.mockHistory),
       uiMemory: mergedUi,
       stateUpdatedAt: newerTs >= olderTs ? (newerTs || getNowIso()) : olderTs,
+      lastMeaningfulEditAt: maxIsoTimestamp(baseLoc.lastMeaningfulEditAt, newerLoc.lastMeaningfulEditAt),
       dirty: Boolean(baseLoc.dirty || newerLoc.dirty)
     };
   }
@@ -969,6 +1206,7 @@
   (function loadPersistedLocalState() {
     try {
       const curRaw = localStorage.getItem(STORAGE_KEY);
+      _hadLocalStorageOnBoot = Boolean(curRaw && curRaw.trim());
       if (!bakedNotebookId) {
         const parsed = parseLocalStateRaw(curRaw || localStorage.getItem(LEGACY_STORAGE_KEY));
         if (parsed) {
@@ -1029,13 +1267,15 @@
   }
   syncPacksRevSnapshot(localState);
 
-  function showQuotaBanner(errMsg) {
+  function showQuotaBanner(errMsg, mirroredToIdb) {
     storageQuotaExceeded = true;
     const banner = document.getElementById('quota-banner');
     const msgEl = document.getElementById('quota-banner-msg');
     if (banner) banner.style.display = 'flex';
     if (msgEl && errMsg) {
-      msgEl.textContent = `浏览器 localStorage 写入失败（${errMsg}）。最新修改目前仅保存在内存中，请立即点击右侧「立即导出 HTML」或「备份 JSON」固化保存！`;
+      msgEl.textContent = mirroredToIdb
+        ? `浏览器 localStorage 写入失败（${errMsg}），已自动降级镜像保存到 IndexedDB 兜底。建议点击右侧「🧹 清理旧缓存 Key」释放配额，或立即导出离线 HTML / JSON！`
+        : `浏览器 localStorage 写入失败（${errMsg}）。最新修改目前暂存在内存与 IndexedDB 兜底中，请立即点击右侧「立即导出 HTML」「备份 JSON」或「清理旧缓存 Key」！`;
     }
   }
 
@@ -1045,7 +1285,72 @@
     if (banner) banner.style.display = 'none';
   }
 
-  function saveLocalState() {
+  function scheduleIdbStateMirror(snapshotObj, immediate) {
+    if (typeof indexedDB === 'undefined') return;
+    _idbMirrorPendingObj = snapshotObj;
+    const runMirror = () => {
+      _idbMirrorTimer = null;
+      const toWrite = _idbMirrorPendingObj;
+      _idbMirrorPendingObj = null;
+      if (!toWrite || typeof speakingAudioDb === 'undefined' || !speakingAudioDb || typeof speakingAudioDb.saveStateBackup !== 'function') return;
+      try {
+        speakingAudioDb.saveStateBackup(STORAGE_KEY, toWrite);
+      } catch (e) {}
+    };
+    if (immediate) {
+      if (_idbMirrorTimer !== null) {
+        clearTimeout(_idbMirrorTimer);
+        _idbMirrorTimer = null;
+      }
+      runMirror();
+      return;
+    }
+    if (_idbMirrorTimer !== null) clearTimeout(_idbMirrorTimer);
+    _idbMirrorTimer = setTimeout(runMirror, 350);
+  }
+
+  function cleanLegacyStorageKeys() {
+    const removedKeys = [];
+    let freedBytes = 0;
+    try {
+      const candidates = new Set([LEGACY_STORAGE_KEY]);
+      if (bakedNotebookId && PROFILE_V2_KEY !== STORAGE_KEY) {
+        candidates.add(PROFILE_V2_KEY);
+      }
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (!k || k === STORAGE_KEY) continue;
+        if (k.startsWith('ielts_folio_state_v1_')) {
+          candidates.add(k);
+        }
+      }
+      candidates.forEach(k => {
+        if (!k || k === STORAGE_KEY) return;
+        const val = localStorage.getItem(k);
+        if (val !== null) {
+          freedBytes += (k.length + val.length) * 2;
+          localStorage.removeItem(k);
+          removedKeys.push(k);
+        }
+      });
+    } catch (e) {}
+    const savedOk = saveLocalState();
+    if (typeof refreshSettingsStorageInfo === 'function') {
+      try { refreshSettingsStorageInfo(); } catch (e) {}
+    }
+    const kbStr = (freedBytes / 1024).toFixed(1);
+    if (typeof showToast === 'function') {
+      if (removedKeys.length > 0) {
+        showToast(`已清理 ${removedKeys.length} 个旧版缓存 Key，释放 ${kbStr} KB${savedOk ? '（本地存储已恢复正常）' : ''}`);
+      } else {
+        showToast('未发现可清理的旧版缓存 Key（当前缓存已是最简状态）');
+      }
+    }
+    return { removedKeys, freedBytes, savedOk };
+  }
+  if (typeof window !== 'undefined') window.cleanLegacyStorageKeys = cleanLegacyStorageKeys;
+
+  function saveLocalState(opts) {
     if (_draftSaveTimer !== null) {
       clearTimeout(_draftSaveTimer);
       _draftSaveTimer = null;
@@ -1053,20 +1358,64 @@
     _draftSavePending = false;
     checkAndBumpPacksRevFromLocalState(localState);
     invalidateMergedCache();
+    const toStore = {
+      ...localState,
+      srs: localState.srs ? compactLocalSrsMapIncremental(localState.srs) : null,
+      importedPacks: Array.isArray(localState.importedPacks) ? getCompressedImportedPacksCached(localState.importedPacks) : null
+    };
+    let ok = false;
     try {
-      const toStore = {
-        ...localState,
-        srs: localState.srs ? compactLocalSrsMapIncremental(localState.srs) : null,
-        importedPacks: Array.isArray(localState.importedPacks) ? compressPacksForExport(localState.importedPacks) : null
-      };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
+      ok = true;
       if (storageQuotaExceeded) hideQuotaBanner();
-      return true;
+      scheduleIdbStateMirror(toStore, false);
     } catch (e) {
       const name = (e && e.name) ? e.name : 'StorageError';
-      showQuotaBanner(name);
-      return false;
+      scheduleIdbStateMirror(toStore, true);
+      showQuotaBanner(name, typeof indexedDB !== 'undefined');
+      ok = false;
     }
+    if (!_applyingRemoteStorage && typeof notifyLanSyncLocalChange === 'function') {
+      notifyLanSyncLocalChange(opts);
+    }
+    return ok;
+  }
+
+  function applyCrossTabStorageEvent(ev) {
+    if (!ev || ev.key !== STORAGE_KEY || !ev.newValue || _applyingRemoteStorage) return;
+    const remoteLoc = parseLocalStateRaw(ev.newValue);
+    if (!remoteLoc) return;
+    const localTs = String((localState && localState.stateUpdatedAt) || '');
+    const remoteTs = String(remoteLoc.stateUpdatedAt || '');
+    _applyingRemoteStorage = true;
+    try {
+      localState = remoteTs >= localTs
+        ? mergeTwoLocalStates(localState, remoteLoc)
+        : mergeTwoLocalStates(remoteLoc, localState);
+      resetCompactedSrsCache();
+      checkAndBumpPacksRevFromLocalState(localState);
+      invalidateMergedCache();
+      updateDirtyBadge();
+      const ae = typeof document !== 'undefined' ? document.activeElement : null;
+      const aeTag = ae && ae.tagName ? ae.tagName.toUpperCase() : '';
+      const isTyping = aeTag === 'INPUT' || aeTag === 'TEXTAREA' || aeTag === 'SELECT' || Boolean(ae && ae.isContentEditable);
+      const inExam = Boolean(
+        (typeof examState !== 'undefined' && examState && examState.active) ||
+        (typeof document !== 'undefined' && document.getElementById('cd-exam-overlay'))
+      );
+      if (!isTyping && !inExam && typeof renderAll === 'function') {
+        renderAll();
+      } else if (typeof renderSidebar === 'function') {
+        renderSidebar(getMergedData());
+      }
+    } catch (e) {
+    } finally {
+      _applyingRemoteStorage = false;
+    }
+  }
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('storage', applyCrossTabStorageEvent);
   }
 
   function updateDirtyBadge() {
@@ -1080,9 +1429,11 @@
   }
 
   function markDirty() {
+    const nowIso = getNowIso();
     localState.dirty = true;
-    localState.stateUpdatedAt = getNowIso();
-    saveLocalState();
+    localState.stateUpdatedAt = nowIso;
+    localState.lastMeaningfulEditAt = maxIsoTimestamp(localState.lastMeaningfulEditAt, nowIso);
+    saveLocalState({ meaningful: true });
     updateDirtyBadge();
   }
 
@@ -1443,26 +1794,15 @@
     const bmUi = (bm.uiMemory && typeof bm.uiMemory === 'object') ? bm.uiMemory : {};
     const locUi = (loc.uiMemory && typeof loc.uiMemory === 'object') ? loc.uiMemory : {};
     const mergedDrafts = mergeActiveDraftsMap(bmUi.activeDrafts, locUi.activeDrafts, bakedTs, localTs);
-    const mergeSrsTodayTrack = (a, b) => {
-      const ta = (a && typeof a === 'object' && a.date) ? a : null;
-      const tb = (b && typeof b === 'object' && b.date) ? b : null;
-      if (!ta) return tb ? { ...tb } : undefined;
-      if (!tb) return { ...ta };
-      if (ta.date !== tb.date) return ta.date > tb.date ? { ...ta } : { ...tb };
-      const uniq = (x, y) => Array.from(new Set([...(Array.isArray(x) ? x : []), ...(Array.isArray(y) ? y : [])].filter(Boolean)));
-      const creditedNew = uniq(ta.creditedNew, tb.creditedNew);
-      const creditedNewSet = new Set(creditedNew);
-      const creditedReview = uniq(ta.creditedReview, tb.creditedReview).filter(k => !creditedNewSet.has(k));
-      const creditedAll = new Set([...creditedNew, ...creditedReview]);
-      const untracked = uniq(ta.untracked, tb.untracked).filter(k => !creditedAll.has(k));
-      return { date: ta.date, creditedNew, creditedReview, untracked };
-    };
-    const mergedSrsTrack = mergeSrsTodayTrack(bmUi.srsTodayTrack, locUi.srsTodayTrack);
+    const mergedSrsTrack = mergeSrsTodayTrackObjects(bmUi.srsTodayTrack, locUi.srsTodayTrack);
     const mergedTimerMode = (bmUi.trainerTimerMode || locUi.trainerTimerMode)
       ? (localWinsScalar
         ? { ...(bmUi.trainerTimerMode || {}), ...(locUi.trainerTimerMode || {}) }
         : { ...(locUi.trainerTimerMode || {}), ...(bmUi.trainerTimerMode || {}) })
       : undefined;
+    const mergedDictHistory = localWinsScalar
+      ? mergeDictHistoryArrays(bmUi.dictHistory, locUi.dictHistory, 30)
+      : mergeDictHistoryArrays(locUi.dictHistory, bmUi.dictHistory, 30);
     const uiMemory = localWinsScalar
       ? {
           ...bmUi,
@@ -1478,6 +1818,7 @@
         };
     if (mergedSrsTrack) uiMemory.srsTodayTrack = mergedSrsTrack;
     if (mergedTimerMode) uiMemory.trainerTimerMode = mergedTimerMode;
+    if (mergedDictHistory) uiMemory.dictHistory = mergedDictHistory;
 
     // Deleted Notes tombstones (merge baked + local; active local add/edit overrides baked tombstone)
     const deletedNoteSet = new Set();
@@ -1560,7 +1901,8 @@
       deletedCustomWords: Array.from(deletedCustomMap.values()),
       clearedCustomPackIds: Array.from(clearedPackSet),
       deletedKnowledgeIds: Array.from(deletedKbSet),
-      stateUpdatedAt: localTs > bakedTs ? localTs : bakedTs
+      stateUpdatedAt: localTs > bakedTs ? localTs : bakedTs,
+      lastMeaningfulEditAt: maxIsoTimestamp(bm.lastMeaningfulEditAt, loc.lastMeaningfulEditAt)
     };
   }
 
@@ -1712,7 +2054,7 @@
     Object.assign(localState.uiMemory, patch);
     localState.stateUpdatedAt = getNowIso();
     invalidateMergedCache();
-    saveLocalState();
+    saveLocalState({ uiOnly: true });
   }
 
   function flushActiveDrafts() {
@@ -1958,6 +2300,7 @@
         version: '3.0',
         notebookId: bakedNotebookId || (baseData.meta && baseData.meta.notebookId) || undefined,
         stateUpdatedAt: mergedState.stateUpdatedAt || getNowIso(),
+        lastMeaningfulEditAt: mergedState.lastMeaningfulEditAt || '',
         masteredIds: Array.from(masteredSet),
         srs: mergedState.srs,
         todayStats,
@@ -2716,12 +3059,14 @@
   }
 
   // =========================================================================
-  // IndexedDB Speaking Audio Helper (Namespaced by bakedNotebookId + 20-Topic LRU Cap)
+  // IndexedDB v2 Helper: Speaking Audio LRU + State Backup Mirror (state_backup)
   // =========================================================================
   const SPEAKING_AUDIO_LRU_CAP = 20;
   const speakingAudioDb = (function createSpeakingAudioDb() {
     const DB_NAME = `ielts_folio_audio_v1_${profileKey}`;
+    const DB_VERSION = 2;
     const STORE = 'recordings';
+    const STATE_STORE = 'state_backup';
     const KEY_PREFIX = bakedNotebookId ? `${bakedNotebookId}::` : '';
     const nsKey = topicKey => `${KEY_PREFIX}${String(topicKey)}`;
     const keyBelongsToCurrentNs = rawKey => {
@@ -2735,12 +3080,15 @@
       dbPromise = new Promise(resolve => {
         try {
           if (typeof indexedDB === 'undefined') { resolve(null); return; }
-          const req = indexedDB.open(DB_NAME, 1);
+          const req = indexedDB.open(DB_NAME, DB_VERSION);
           req.onupgradeneeded = () => {
             try {
               const db = req.result;
               if (!db.objectStoreNames.contains(STORE)) {
                 db.createObjectStore(STORE, { keyPath: 'topicId' });
+              }
+              if (!db.objectStoreNames.contains(STATE_STORE)) {
+                db.createObjectStore(STATE_STORE, { keyPath: 'key' });
               }
             } catch (e) {}
           };
@@ -2906,8 +3254,122 @@
       }
     }
 
-    return { saveLatest, loadLatest, deleteLatest, countEntries };
+    async function saveStateBackup(storageKey, stateObj) {
+      if (!storageKey || !stateObj) return false;
+      try {
+        const db = await openDb();
+        if (!db || !db.objectStoreNames.contains(STATE_STORE)) return false;
+        return await new Promise(resolve => {
+          try {
+            const tx = db.transaction(STATE_STORE, 'readwrite');
+            const st = tx.objectStore(STATE_STORE);
+            st.put({
+              key: String(storageKey),
+              notebookId: bakedNotebookId || '',
+              updatedAt: String(stateObj.stateUpdatedAt || getNowIso()),
+              savedTs: Date.now(),
+              data: stateObj
+            });
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch (e) {
+            resolve(false);
+          }
+        });
+      } catch (e) {
+        return false;
+      }
+    }
+
+    async function loadStateBackup(storageKey) {
+      if (!storageKey) return null;
+      try {
+        const db = await openDb();
+        if (!db || !db.objectStoreNames.contains(STATE_STORE)) return null;
+        return await new Promise(resolve => {
+          try {
+            const tx = db.transaction(STATE_STORE, 'readonly');
+            const req = tx.objectStore(STATE_STORE).get(String(storageKey));
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => resolve(null);
+          } catch (e) {
+            resolve(null);
+          }
+        });
+      } catch (e) {
+        return null;
+      }
+    }
+
+    async function deleteStateBackup(storageKey) {
+      if (!storageKey) return false;
+      try {
+        const db = await openDb();
+        if (!db || !db.objectStoreNames.contains(STATE_STORE)) return false;
+        return await new Promise(resolve => {
+          try {
+            const tx = db.transaction(STATE_STORE, 'readwrite');
+            tx.objectStore(STATE_STORE).delete(String(storageKey));
+            tx.oncomplete = () => resolve(true);
+            tx.onerror = () => resolve(false);
+          } catch (e) {
+            resolve(false);
+          }
+        });
+      } catch (e) {
+        return false;
+      }
+    }
+
+    return { saveLatest, loadLatest, deleteLatest, countEntries, saveStateBackup, loadStateBackup, deleteStateBackup };
   })();
+
+  let _idbRecoveryAttempted = false;
+  async function attemptIdbStateRecovery() {
+    if (_idbRecoveryAttempted || typeof indexedDB === 'undefined') return false;
+    _idbRecoveryAttempted = true;
+    try {
+      const rec = await speakingAudioDb.loadStateBackup(STORAGE_KEY);
+      if (!rec || !rec.data) return false;
+      const rawStr = typeof rec.data === 'string' ? rec.data : JSON.stringify(rec.data);
+      const idbLoc = parseLocalStateRaw(rawStr);
+      if (!idbLoc) return false;
+      const idbTs = String(idbLoc.stateUpdatedAt || rec.updatedAt || '');
+      const curTs = String((localState && localState.stateUpdatedAt) || '');
+      const bakedTs = String((baseData && baseData.meta && (baseData.meta.stateUpdatedAt || baseData.meta.lastUpdated)) || '');
+      const hasData = Boolean(
+        (idbLoc.srs && Object.keys(idbLoc.srs).length > 0) ||
+        (idbLoc.dailyLog && Object.keys(idbLoc.dailyLog).length > 0) ||
+        (idbLoc.addedNotes && idbLoc.addedNotes.length > 0) ||
+        (idbLoc.customWords && idbLoc.customWords.length > 0) ||
+        (idbLoc.mockHistory && idbLoc.mockHistory.length > 0) ||
+        idbLoc.studyPlan
+      );
+      const shouldRecover = (!_hadLocalStorageOnBoot && hasData && (!bakedTs || !idbTs || idbTs >= bakedTs)) ||
+        (Boolean(idbTs) && (!curTs || idbTs > curTs));
+      if (!shouldRecover) return false;
+
+      _applyingRemoteStorage = true;
+      try {
+        localState = mergeTwoLocalStates(localState, idbLoc);
+        resetCompactedSrsCache();
+        checkAndBumpPacksRevFromLocalState(localState);
+        invalidateMergedCache();
+      } finally {
+        _applyingRemoteStorage = false;
+      }
+      saveLocalState();
+      updateDirtyBadge();
+      if (typeof renderAll === 'function') renderAll();
+      if (typeof showToast === 'function') {
+        showToast('已从 IndexedDB 镜像兜底自动恢复最新学习进度！');
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+  if (typeof window !== 'undefined') window.attemptIdbStateRecovery = attemptIdbStateRecovery;
 
   function saveTopicAudio(topicKey, blob, durationSec) {
     return speakingAudioDb.saveLatest(topicKey, blob, durationSec);
@@ -2984,6 +3446,10 @@
       bakedTs ||
       ''
     );
+    const lastMeaningfulEditAt = maxIsoTimestamp(
+      localState && localState.lastMeaningfulEditAt,
+      d && d.meta && d.meta.lastMeaningfulEditAt
+    );
 
     return {
       storageKey: STORAGE_KEY,
@@ -3000,7 +3466,8 @@
       pendingSyncCount,
       dirty: Boolean(localState && localState.dirty),
       storageQuotaExceeded: Boolean(storageQuotaExceeded),
-      lastSavedAt
+      lastSavedAt,
+      lastMeaningfulEditAt
     };
   }
   if (typeof window !== 'undefined') window.getDataSyncHealthReport = getDataSyncHealthReport;
@@ -3026,14 +3493,37 @@
     if (cdHallBtnClone && cdHallBtnClone.parentNode) {
       cdHallBtnClone.parentNode.removeChild(cdHallBtnClone);
     }
+    // Strip runtime external scripts (papers/*.js, dict/*.js), dynamic PWA manifest link, and transient overlays/menus/toasts
+    if (typeof clone.querySelectorAll === 'function') {
+      clone.querySelectorAll('script[src], link[rel="manifest"]').forEach(s => {
+        if (s && s.parentNode) s.parentNode.removeChild(s);
+      });
+    }
+    ['#cd-exam-overlay', '#cd-hl-menu', '#dict-sel-pill', '#cd-toast'].forEach(sel => {
+      const node = clone.querySelector(sel);
+      if (node && node.parentNode) node.parentNode.removeChild(node);
+    });
     const examRoot = clone.querySelector('#exam-stage-root');
     if (examRoot) examRoot.style.display = 'none';
     const contentArea = clone.querySelector('#content-area');
     if (contentArea) contentArea.style.display = 'block';
 
-    ['add-modal', 'paste-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal', 'cmdp-modal'].forEach(mid => {
+    ['add-modal', 'paste-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal', 'cmdp-modal', 'lan-sync-modal', 'import-mode-modal'].forEach(mid => {
       const m = clone.querySelector('#' + mid);
       if (m) m.classList.remove('open');
+    });
+    const lanPillClone = clone.querySelector('#lan-sync-pill');
+    if (lanPillClone) {
+      lanPillClone.textContent = '💾 本地存储';
+      lanPillClone.classList.remove('is-synced', 'is-syncing', 'is-lan', 'is-error', 'is-offline-pending');
+    }
+    ['#lan-qr-svg', '#lan-ca-qr-svg', '#lan-pair-code-display', '#lan-url-text', '#lan-ip-url-text', '#lan-ca-url-text', '#lan-rebuild-blocked-box'].forEach(sel => {
+      const el = clone.querySelector(sel);
+      if (el) el.innerHTML = '';
+    });
+    ['#lan-progress-compare', '#lan-pwa-section', '#lan-ca-card', '#lan-qr-card', '#lan-ip-url-row', '#lan-server-actions', '#lan-advanced-details', '#lan-rebuild-blocked-box'].forEach(sel => {
+      const el = clone.querySelector(sel);
+      if (el) el.style.display = 'none';
     });
     const accPop = clone.querySelector('#accent-popover-menu');
     if (accPop) accPop.classList.remove('open');
@@ -3127,7 +3617,28 @@
       dataScript.textContent = '\n' + jsonStr.replace(/<\/(script)/gi, '<\\/$1') + '\n';
     }
 
-    const blob = new Blob(['<!DOCTYPE html>\n' + clone.outerHTML], { type: 'text/html;charset=utf-8' });
+    // Restore packed z85 CSS tag if present so exported HTML avoids +144 KiB unpacked CSS bloat
+    const packedCssTag = (typeof window !== 'undefined' && typeof window.__PACKED_CSS_TAG__ === 'string' && window.__PACKED_CSS_TAG__.trim())
+      ? window.__PACKED_CSS_TAG__
+      : '';
+    let hasPackedSlot = false;
+    if (packedCssTag) {
+      const unpackedCss = clone.querySelector('#ielts-unpacked-css');
+      if (unpackedCss && unpackedCss.parentNode) unpackedCss.parentNode.removeChild(unpackedCss);
+      const appStyle = clone.querySelector('#app-styles');
+      if (appStyle) {
+        appStyle.textContent = '';
+        appStyle.setAttribute('data-packed-css-slot', '1');
+        hasPackedSlot = true;
+      }
+    }
+
+    let finalHtml = '<!DOCTYPE html>\n' + clone.outerHTML;
+    if (packedCssTag && hasPackedSlot) {
+      finalHtml = finalHtml.replace(/<style\b[^>]*data-packed-css-slot="1"[^>]*>[\s\S]*?<\/style>/i, () => packedCssTag);
+    }
+
+    const blob = new Blob([finalHtml], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -3141,6 +3652,10 @@
     const merged = getMergedData();
     const today = getTodayIso();
     const exportTs = getNowIso();
+    const exportLme = maxIsoTimestamp(
+      localState && localState.lastMeaningfulEditAt,
+      merged.meta && merged.meta.lastMeaningfulEditAt
+    );
     const cleanPayload = {
       meta: {
         version: '3.0',
@@ -3148,6 +3663,7 @@
         notebookId: merged.meta.notebookId || generateNotebookId(),
         lastUpdated: today,
         stateUpdatedAt: exportTs,
+        ...(exportLme ? { lastMeaningfulEditAt: exportLme } : {}),
         defaultTheme: document.documentElement.getAttribute('data-style') || 'botanical',
         masteredIds: merged.meta.masteredIds,
         srs: merged.srs,
@@ -3173,7 +3689,7 @@
     localState.stateUpdatedAt = exportTs;
     localState.dirty = false;
     invalidateMergedCache();
-    saveLocalState();
+    saveLocalState({ uiOnly: true });
     updateDirtyBadge();
   }
 
@@ -3213,6 +3729,10 @@
 
   function exportBackupJson() {
     const merged = getMergedData();
+    const backupLme = maxIsoTimestamp(
+      localState && localState.lastMeaningfulEditAt,
+      merged.meta && merged.meta.lastMeaningfulEditAt
+    );
     const cleanMeta = {
       ...merged.meta,
       version: '3.0',
@@ -3224,6 +3744,8 @@
       clearedCustomPackIds: merged.meta.clearedCustomPackIds || [],
       deletedKnowledgeIds: merged.meta.deletedKnowledgeIds || []
     };
+    if (backupLme) cleanMeta.lastMeaningfulEditAt = backupLme;
+    else delete cleanMeta.lastMeaningfulEditAt;
     delete cleanMeta.examHistory;
     delete cleanMeta.speakingFeedback;
     const payload = {
@@ -3245,161 +3767,1974 @@
     if (typeof showToast === 'function') showToast('已导出精简版 JSON 备份');
   }
 
-  function importBackupJsonFile(file) {
+  function collectActiveCustomWordsList(merged) {
+    const d = merged || getMergedData();
+    const map = new Map();
+    const absorb = (cw) => {
+      if (!cw || !cw.mod || !cw.w) return;
+      const mod = String(cw.mod).trim().toLowerCase();
+      const w = String(cw.w).trim();
+      if (!w) return;
+      map.set(`${mod}::${w.toLowerCase()}`, {
+        mod,
+        tier: cw.tier || cw.t || 'T1',
+        w,
+        m: String(cw.m || ''),
+        k: cw.k || (w.includes(' ') ? 'phrase' : 'word'),
+        f: cw.f || '',
+        src: cw.src || '极速录词',
+        tip: cw.tip || ''
+      });
+    };
+    (d.packs || []).forEach(pk => {
+      if (!pk || !String(pk.id || '').endsWith('-CUSTOM') || !Array.isArray(pk.items)) return;
+      pk.items.forEach(it => absorb({ ...it, mod: pk.module, tier: it.t || pk.tier || 'T1' }));
+    });
+    (localState.customWords || []).forEach(absorb);
+    return Array.from(map.values());
+  }
+
+  function isMobileSharePreferred() {
+    if (typeof navigator === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const isIos = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+    const isAndroid = /Android/i.test(ua);
+    if (isIos || isAndroid) return true;
+    try {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function buildLightweightSyncPayload() {
+    const merged = getMergedData();
+    const nowIso = getNowIso();
+    const syncLme = maxIsoTimestamp(
+      localState && localState.lastMeaningfulEditAt,
+      merged.meta && merged.meta.lastMeaningfulEditAt
+    );
+    const cleanMeta = {
+      version: '3.0',
+      profile: (merged.meta && merged.meta.profile) || 'personal',
+      notebookId: (merged.meta && merged.meta.notebookId) || bakedNotebookId || '',
+      lastUpdated: getTodayIso(),
+      stateUpdatedAt: nowIso,
+      ...(syncLme ? { lastMeaningfulEditAt: syncLme } : {}),
+      defaultTheme: (typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute('data-style')) || 'botanical',
+      masteredIds: Array.isArray(merged.meta && merged.meta.masteredIds) ? merged.meta.masteredIds : [],
+      srs: compactSrsMap(merged.srs),
+      todayStats: merged.todayStats,
+      dailyLog: merged.dailyLog,
+      noteMemory: merged.noteMemory,
+      kbMemory: merged.kbMemory,
+      studyPlan: merged.studyPlan,
+      mockHistory: merged.mockHistory || [],
+      uiMemory: merged.uiMemory || {},
+      deletedNoteIds: (merged.meta && merged.meta.deletedNoteIds) || [],
+      deletedTipIds: (merged.meta && merged.meta.deletedTipIds) || [],
+      deletedCustomWords: (merged.meta && merged.meta.deletedCustomWords) || [],
+      clearedCustomPackIds: (merged.meta && merged.meta.clearedCustomPackIds) || [],
+      deletedKnowledgeIds: (merged.meta && merged.meta.deletedKnowledgeIds) || []
+    };
+    return {
+      schema: 'ielts-folio-sync-v1',
+      type: 'folio-sync',
+      exportedAt: nowIso,
+      meta: cleanMeta,
+      customWords: collectActiveCustomWordsList(merged),
+      editedNotes: localState.editedNotes || {},
+      addedNotes: Array.isArray(localState.addedNotes) ? localState.addedNotes : [],
+      addedKnowledge: Array.isArray(localState.addedKnowledge) ? localState.addedKnowledge : [],
+      editedKnowledge: localState.editedKnowledge || {}
+    };
+  }
+
+  function exportStateSyncJson() {
+    const payload = buildLightweightSyncPayload();
+    const jsonStr = JSON.stringify(payload);
+    const filename = `ielts-folio-sync-${getTodayIso()}.json`;
+    const kbLabel = `${Math.max(1, Math.round(jsonStr.length / 1024))} KB`;
+
+    const triggerDownload = () => {
+      const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (typeof showToast === 'function') {
+        showToast(`已导出轻量同步包（约 ${kbLabel}），可在另一台设备无损合并导入`);
+      }
+    };
+
+    try {
+      if (
+        isMobileSharePreferred() &&
+        typeof navigator !== 'undefined' &&
+        typeof navigator.share === 'function' &&
+        typeof File === 'function'
+      ) {
+        const file = new File([jsonStr], filename, { type: 'application/json' });
+        const canShareFiles = typeof navigator.canShare === 'function' ? navigator.canShare({ files: [file] }) : true;
+        if (canShareFiles) {
+          navigator.share({
+            files: [file],
+            title: 'IELTS Folio 轻量同步包',
+            text: `IELTS Folio 进度同步包（${getTodayIso()}，约 ${kbLabel}）`
+          }).then(() => {
+            if (typeof showToast === 'function') showToast(`已分享轻量同步包（约 ${kbLabel}）`);
+          }).catch(err => {
+            if (err && err.name === 'AbortError') return;
+            triggerDownload();
+          });
+          return payload;
+        }
+      }
+    } catch (e) {}
+
+    triggerDownload();
+    return payload;
+  }
+  if (typeof window !== 'undefined') window.exportStateSyncJson = exportStateSyncJson;
+
+  function buildIncomingLocalStateFromBackup(imported, opts) {
+    const o = opts || {};
+    const isSyncPack = Boolean(o.isSyncPack);
+    const stampNow = Boolean(o.stampNow);
+    const im = (imported && imported.meta && typeof imported.meta === 'object') ? imported.meta : {};
+    const rawTs = String(im.stateUpdatedAt || imported.exportedAt || im.lastUpdated || '');
+    const effTs = stampNow ? getNowIso() : (rawTs || getNowIso());
+
+    const incoming = createEmptyLocalState();
+    incoming.stateUpdatedAt = effTs;
+    incoming.lastMeaningfulEditAt = normalizeIsoTimestamp(
+      im.lastMeaningfulEditAt || (imported && imported.lastMeaningfulEditAt)
+    );
+    incoming.dirty = o.markDirty === false ? false : true;
+
+    const baseMap = new Map((baseData.notes || []).map(n => [n.id, n]));
+    const baseKbById = new Map((baseData.knowledge || []).map(k => [k.id, k]));
+
+    if (isSyncPack) {
+      if (Array.isArray(imported.addedNotes)) {
+        incoming.addedNotes = imported.addedNotes.filter(n => n && n.id && !baseMap.has(n.id));
+        imported.addedNotes.forEach(n => {
+          if (n && n.id && baseMap.has(n.id)) incoming.editedNotes[n.id] = n;
+        });
+      }
+      if (imported.editedNotes && typeof imported.editedNotes === 'object') {
+        Object.keys(imported.editedNotes).forEach(nid => {
+          const n = imported.editedNotes[nid];
+          if (n && typeof n === 'object') incoming.editedNotes[nid] = n;
+        });
+      }
+      if (Array.isArray(imported.notes)) {
+        imported.notes.forEach(n => {
+          if (!n || !n.id) return;
+          if (baseMap.has(n.id)) {
+            if (JSON.stringify(baseMap.get(n.id)) !== JSON.stringify(n)) incoming.editedNotes[n.id] = n;
+          } else if (!incoming.addedNotes.some(x => x && x.id === n.id)) {
+            incoming.addedNotes.push(n);
+          }
+        });
+      }
+      if (Array.isArray(imported.addedKnowledge)) {
+        incoming.addedKnowledge = imported.addedKnowledge.filter(k => k && k.id);
+      }
+      if (imported.editedKnowledge && typeof imported.editedKnowledge === 'object') {
+        incoming.editedKnowledge = { ...imported.editedKnowledge };
+      }
+      if (Array.isArray(imported.knowledge)) {
+        imported.knowledge.forEach(k => {
+          if (!k || !k.id) return;
+          if (baseKbById.has(k.id)) incoming.editedKnowledge[k.id] = k;
+          else if (!incoming.addedKnowledge.some(x => x && x.id === k.id)) incoming.addedKnowledge.push(k);
+        });
+      }
+      if (Array.isArray(im.deletedNoteIds)) incoming.deletedNoteIds = im.deletedNoteIds.map(String).filter(Boolean);
+      if (Array.isArray(im.deletedKnowledgeIds)) incoming.deletedKnowledgeIds = im.deletedKnowledgeIds.map(String).filter(Boolean);
+      if (Array.isArray(im.deletedTipIds)) incoming.deletedTipIds = im.deletedTipIds.map(String).filter(Boolean);
+      if (Array.isArray(imported.customWords)) {
+        incoming.customWords = imported.customWords.filter(cw => cw && cw.mod && cw.w).map(cw => ({
+          mod: String(cw.mod).trim().toLowerCase(),
+          tier: cw.tier || cw.t || 'T1',
+          w: String(cw.w).trim(),
+          m: String(cw.m || ''),
+          k: cw.k || (String(cw.w).includes(' ') ? 'phrase' : 'word'),
+          f: cw.f || '',
+          src: cw.src || '极速录词',
+          tip: cw.tip || ''
+        }));
+      }
+    } else {
+      const notesArr = Array.isArray(imported.notes) ? imported.notes : [];
+      const impIds = new Set(notesArr.map(n => n && n.id).filter(Boolean));
+      incoming.addedNotes = notesArr.filter(n => n && n.id && !baseMap.has(n.id));
+      notesArr.forEach(n => {
+        if (n && n.id && baseMap.has(n.id) && JSON.stringify(baseMap.get(n.id)) !== JSON.stringify(n)) {
+          incoming.editedNotes[n.id] = n;
+        }
+      });
+      const delNotesSet = new Set(Array.isArray(im.deletedNoteIds) ? im.deletedNoteIds.map(String) : []);
+      if (o.includeImplicitBaseDeletes) {
+        (baseData.notes || []).forEach(n => { if (n && n.id && !impIds.has(n.id)) delNotesSet.add(n.id); });
+      }
+      impIds.forEach(id => delNotesSet.delete(id));
+      incoming.deletedNoteIds = Array.from(delNotesSet);
+
+      const activeImpTipIds = new Set();
+      if (Array.isArray(imported.knowledge)) {
+        const impKbIds = new Set(imported.knowledge.map(k => k && k.id).filter(Boolean));
+        incoming.addedKnowledge = imported.knowledge.filter(k => k && k.id && !baseKbById.has(k.id));
+        imported.knowledge.forEach(k => {
+          if (k && k.type === 'tips' && Array.isArray(k.items)) {
+            k.items.forEach(it => { if (it && it.id) activeImpTipIds.add(String(it.id)); });
+          }
+          if (k && k.id && baseKbById.has(k.id) && JSON.stringify(baseKbById.get(k.id)) !== JSON.stringify(k)) {
+            incoming.editedKnowledge[k.id] = k;
+          }
+        });
+        const deletedKbSet = new Set(Array.isArray(im.deletedKnowledgeIds) ? im.deletedKnowledgeIds : []);
+        if (o.includeImplicitBaseDeletes) {
+          (baseData.knowledge || []).forEach(k => {
+            if (k && k.id && !impKbIds.has(k.id)) deletedKbSet.add(k.id);
+          });
+        }
+        impKbIds.forEach(id => deletedKbSet.delete(id));
+        incoming.deletedKnowledgeIds = Array.from(deletedKbSet);
+      } else if (Array.isArray(im.deletedKnowledgeIds)) {
+        incoming.deletedKnowledgeIds = im.deletedKnowledgeIds.map(String).filter(Boolean);
+      }
+      if (Array.isArray(im.deletedTipIds)) {
+        incoming.deletedTipIds = im.deletedTipIds.map(String).filter(id => id && !activeImpTipIds.has(id));
+      }
+
+      const extractedCustom = [];
+      if (Array.isArray(imported.packs) && imported.packs.length > 0) {
+        const basePackIdSet = new Set((baseData.packs || []).map(p => p && p.id).filter(Boolean));
+        const expandedPacks = expandPacks(imported.packs);
+        const extraNonBase = [];
+        expandedPacks.forEach(pk => {
+          if (!pk) return;
+          if (String(pk.id || '').endsWith('-CUSTOM') && Array.isArray(pk.items)) {
+            pk.items.forEach(it => extractedCustom.push({
+              mod: pk.module,
+              tier: it.t || pk.tier || 'T1',
+              w: it.w,
+              m: it.m,
+              k: it.k || 'word',
+              f: it.f || '',
+              src: it.src || '极速录词',
+              tip: it.tip || ''
+            }));
+          } else if (!basePackIdSet.has(pk.id)) {
+            extraNonBase.push(pk);
+          }
+        });
+        incoming.importedPacks = extraNonBase.length > 0 ? extraNonBase : null;
+      }
+      if (Array.isArray(imported.customWords)) {
+        imported.customWords.forEach(cw => {
+          if (cw && cw.mod && cw.w) extractedCustom.push(cw);
+        });
+      }
+      incoming.customWords = extractedCustom;
+    }
+
+    if (Array.isArray(im.masteredIds)) incoming.masteredIds = im.masteredIds.map(String);
+    if (im.srs && typeof im.srs === 'object') {
+      const expandedSrs = expandSrsMap(im.srs, effTs);
+      if (stampNow) {
+        Object.keys(expandedSrs).forEach(k => {
+          if (expandedSrs[k]) expandedSrs[k].updatedAt = effTs;
+        });
+      }
+      incoming.srs = expandedSrs;
+    }
+    if (im.todayStats && typeof im.todayStats === 'object') incoming.todayStats = im.todayStats;
+    if (im.dailyLog && typeof im.dailyLog === 'object') incoming.dailyLog = mergeDailyLogMaps(null, im.dailyLog);
+    if (im.noteMemory || im.speakingFeedback) {
+      const nm = migrateLegacySpeakingFeedbackIntoNoteMemory(im.noteMemory, im.speakingFeedback);
+      if (stampNow) {
+        Object.keys(nm).forEach(nid => {
+          const entry = nm[nid];
+          if (!entry || typeof entry !== 'object') return;
+          entry.updatedAt = effTs;
+          if (Array.isArray(entry.highlights)) entry.highlightsUpdatedAt = effTs;
+          if (entry.examinerFeedback && typeof entry.examinerFeedback === 'object') {
+            entry.examinerFeedback = { ...entry.examinerFeedback, updatedAt: effTs };
+          }
+        });
+      }
+      incoming.noteMemory = nm;
+    }
+    if (im.kbMemory && typeof im.kbMemory === 'object') {
+      const km = {};
+      Object.keys(im.kbMemory).forEach(kid => {
+        if (im.kbMemory[kid] && typeof im.kbMemory[kid] === 'object') {
+          km[kid] = stampNow ? { ...im.kbMemory[kid], updatedAt: effTs } : { ...im.kbMemory[kid] };
+        }
+      });
+      incoming.kbMemory = km;
+    }
+    if (im.studyPlan && typeof im.studyPlan === 'object') incoming.studyPlan = { ...im.studyPlan };
+    if (Array.isArray(im.mockHistory)) {
+      incoming.mockHistory = im.mockHistory.map(normalizeMockAttemptRecord).filter(Boolean).slice(-MOCK_HISTORY_MAX);
+    }
+    if (im.uiMemory && typeof im.uiMemory === 'object') {
+      const nextUi = { ...im.uiMemory };
+      if (stampNow && im.uiMemory.activeDrafts && typeof im.uiMemory.activeDrafts === 'object') {
+        const restoredDrafts = {};
+        Object.keys(im.uiMemory.activeDrafts).forEach(dk => {
+          const dv = im.uiMemory.activeDrafts[dk];
+          const txt = typeof dv === 'string' ? dv : (dv && typeof dv === 'object' ? String(dv.text || '') : '');
+          restoredDrafts[dk] = { text: txt, updatedAt: effTs };
+        });
+        nextUi.activeDrafts = restoredDrafts;
+      }
+      incoming.uiMemory = nextUi;
+    }
+
+    const activeCwKeySet = new Set((incoming.customWords || []).map(cw => `${cw.mod}|${String(cw.w).trim().toLowerCase()}`));
+    if (Array.isArray(im.deletedCustomWords)) {
+      incoming.deletedCustomWords = im.deletedCustomWords
+        .map(parseDeletedCustomEntry)
+        .filter(p => p && !activeCwKeySet.has(`${p.mod}|${p.w.toLowerCase()}`));
+    }
+    if (Array.isArray(im.clearedCustomPackIds)) {
+      incoming.clearedCustomPackIds = im.clearedCustomPackIds.map(String).filter(Boolean);
+    }
+    return incoming;
+  }
+
+  function applyImportedBackupObject(imported, mode) {
+    const chosenMode = mode === 'overwrite' ? 'overwrite' : 'merge';
+    const isSyncPack = Boolean(
+      imported &&
+      (imported.type === 'folio-sync' || imported.schema === 'ielts-folio-sync-v1' || !Array.isArray(imported.notes))
+    );
+    const incoming = buildIncomingLocalStateFromBackup(imported, {
+      isSyncPack,
+      stampNow: chosenMode === 'overwrite',
+      includeImplicitBaseDeletes: chosenMode === 'overwrite' && !isSyncPack
+    });
+
+    if (chosenMode === 'merge') {
+      const curTs = String((localState && localState.stateUpdatedAt) || '');
+      const incTs = String(incoming.stateUpdatedAt || '');
+      localState = incTs >= curTs
+        ? mergeTwoLocalStates(localState, incoming)
+        : mergeTwoLocalStates(incoming, localState);
+      if (localState.importedPacks) {
+        rebuildPackMeaningIndex([...(baseData.packs || []), ...localState.importedPacks]);
+      }
+    } else {
+      localState = incoming;
+      if (localState.importedPacks) {
+        rebuildPackMeaningIndex([...(baseData.packs || []), ...localState.importedPacks]);
+      }
+      localState.stateUpdatedAt = getNowIso();
+    }
+
+    resetCompactedSrsCache();
+    bumpPacksRev();
+    markDirty();
+    if (typeof renderAll === 'function') renderAll();
+    const srsCnt = localState.srs ? Object.keys(localState.srs).length : 0;
+    const cwCnt = Array.isArray(localState.customWords) ? localState.customWords.length : 0;
+    if (typeof showToast === 'function') {
+      showToast(
+        chosenMode === 'merge'
+          ? `无损合并导入成功（SRS ${srsCnt} 条 · 自定义词 ${cwCnt} 个 · 已保留两端最新进度）`
+          : `覆盖恢复成功（SRS ${srsCnt} 条 · 自定义词 ${cwCnt} 个）`
+      );
+    }
+    return true;
+  }
+
+  let _pendingImportPayload = null;
+  function openImportModeModal(imported, filename) {
+    const modal = document.getElementById('import-mode-modal');
+    if (!modal) {
+      applyImportedBackupObject(imported, 'merge');
+      return;
+    }
+    _pendingImportPayload = imported;
+    const sumEl = document.getElementById('imp-mode-summary');
+    if (sumEl) {
+      const isSyncPack = Boolean(imported.type === 'folio-sync' || imported.schema === 'ielts-folio-sync-v1' || !Array.isArray(imported.notes));
+      const im = (imported.meta && typeof imported.meta === 'object') ? imported.meta : {};
+      const srsCnt = (im.srs && typeof im.srs === 'object') ? Object.keys(im.srs).length : 0;
+      const daysCnt = (im.dailyLog && typeof im.dailyLog === 'object') ? Object.keys(im.dailyLog).length : 0;
+      const notesCnt = Array.isArray(imported.notes)
+        ? imported.notes.length
+        : ((Array.isArray(imported.addedNotes) ? imported.addedNotes.length : 0) + Object.keys(imported.editedNotes || {}).length);
+      const cwCnt = Array.isArray(imported.customWords) ? imported.customWords.length : 0;
+      const safeName = typeof escapeHtml === 'function' ? escapeHtml(filename || 'backup.json') : String(filename || 'backup.json');
+      sumEl.innerHTML = `文件：<strong>${safeName}</strong>（${isSyncPack ? '⚡ 轻量同步包' : '📦 完整备份包'}）<br>包含：SRS 记忆 <strong>${srsCnt}</strong> 条 · 打卡 <strong>${daysCnt}</strong> 天 · 笔记变更 <strong>${notesCnt}</strong> 篇 · 自定义词 <strong>${cwCnt}</strong> 个。`;
+    }
+    modal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
+  }
+
+  function closeImportModeModal() {
+    _pendingImportPayload = null;
+    const modal = document.getElementById('import-mode-modal');
+    if (modal) modal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
+  }
+
+  function confirmImportModeChoice(mode) {
+    const payload = _pendingImportPayload;
+    closeImportModeModal();
+    if (payload) applyImportedBackupObject(payload, mode);
+  }
+
+  function importBackupJsonFile(file, modeOpt) {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
       try {
         const imported = JSON.parse(reader.result);
-        if (!imported || typeof imported !== 'object' || !Array.isArray(imported.notes)) {
-          throw new Error('invalid');
-        }
+        const isValid = Boolean(
+          imported &&
+          typeof imported === 'object' &&
+          (Array.isArray(imported.notes) ||
+            imported.type === 'folio-sync' ||
+            imported.schema === 'ielts-folio-sync-v1' ||
+            (imported.meta && typeof imported.meta === 'object'))
+        );
+        if (!isValid) throw new Error('invalid');
 
-        const im = (imported.meta && typeof imported.meta === 'object') ? imported.meta : {};
-        const restoreTs = getNowIso();
-
-        const baseMap = new Map((baseData.notes || []).map(n => [n.id, n]));
-        const impIds = new Set(imported.notes.map(n => n.id));
-        localState.addedNotes = imported.notes.filter(n => !baseMap.has(n.id));
-        localState.editedNotes = {};
-        imported.notes.forEach(n => {
-          if (baseMap.has(n.id) && JSON.stringify(baseMap.get(n.id)) !== JSON.stringify(n)) {
-            localState.editedNotes[n.id] = n;
-          }
-        });
-        const delNotesSet = new Set(Array.isArray(im.deletedNoteIds) ? im.deletedNoteIds.map(String) : []);
-        (baseData.notes || []).forEach(n => { if (n && n.id && !impIds.has(n.id)) delNotesSet.add(n.id); });
-        impIds.forEach(id => delNotesSet.delete(id));
-        localState.deletedNoteIds = Array.from(delNotesSet);
-
-        const activeImpTipIds = new Set();
-        if (Array.isArray(imported.knowledge)) {
-          const baseKbById = new Map((baseData.knowledge || []).map(k => [k.id, k]));
-          const impKbIds = new Set(imported.knowledge.map(k => k && k.id).filter(Boolean));
-          localState.addedKnowledge = imported.knowledge.filter(k => k && k.id && !baseKbById.has(k.id));
-          localState.editedKnowledge = {};
-          imported.knowledge.forEach(k => {
-            if (k && k.type === 'tips' && Array.isArray(k.items)) {
-              k.items.forEach(it => { if (it && it.id) activeImpTipIds.add(String(it.id)); });
-            }
-            if (k && k.id && baseKbById.has(k.id) && JSON.stringify(baseKbById.get(k.id)) !== JSON.stringify(k)) {
-              localState.editedKnowledge[k.id] = k;
-            }
-          });
-          const deletedKbSet = new Set(Array.isArray(im.deletedKnowledgeIds) ? im.deletedKnowledgeIds : []);
-          (baseData.knowledge || []).forEach(k => {
-            if (k && k.id && !impKbIds.has(k.id)) deletedKbSet.add(k.id);
-          });
-          impKbIds.forEach(id => deletedKbSet.delete(id));
-          localState.deletedKnowledgeIds = Array.from(deletedKbSet);
-        } else if (Array.isArray(im.deletedKnowledgeIds)) {
-          localState.deletedKnowledgeIds = im.deletedKnowledgeIds;
+        if (modeOpt === 'merge' || modeOpt === 'overwrite') {
+          applyImportedBackupObject(imported, modeOpt);
+        } else {
+          openImportModeModal(imported, file.name);
         }
-        if (Array.isArray(im.deletedTipIds)) {
-          localState.deletedTipIds = im.deletedTipIds.map(String).filter(id => id && !activeImpTipIds.has(id));
-        }
-
-        // Preserve packs cleanly without shadowing built-in baseData.packs upgrades
-        const extractedCustom = [];
-        const activeImpCustomPackIds = new Set();
-        if (Array.isArray(imported.packs) && imported.packs.length > 0) {
-          const basePackIdSet = new Set((baseData.packs || []).map(p => p && p.id).filter(Boolean));
-          const expandedPacks = expandPacks(imported.packs);
-          const extraNonBase = [];
-          expandedPacks.forEach(pk => {
-            if (!pk) return;
-            if (String(pk.id || '').endsWith('-CUSTOM') && Array.isArray(pk.items)) {
-              if (pk.items.length > 0) activeImpCustomPackIds.add(String(pk.id));
-              pk.items.forEach(it => extractedCustom.push({
-                mod: pk.module,
-                tier: it.t || pk.tier || 'T1',
-                w: it.w,
-                m: it.m,
-                k: it.k || 'word',
-                f: it.f || '',
-                src: it.src || '极速录词',
-                tip: it.tip || ''
-              }));
-            } else if (!basePackIdSet.has(pk.id)) {
-              extraNonBase.push(pk);
-            }
-          });
-          localState.importedPacks = extraNonBase.length > 0 ? extraNonBase : null;
-          rebuildPackMeaningIndex([...(baseData.packs || []), ...extraNonBase]);
-          localState.customWords = extractedCustom;
-        }
-
-        // Intentional backup restore: stamp restored SRS & memory with restoreTs so older backups are not discarded
-        if (Array.isArray(im.masteredIds)) localState.masteredIds = im.masteredIds;
-        if (im.srs && typeof im.srs === 'object') {
-          const restoredSrs = expandSrsMap(im.srs, restoreTs);
-          Object.keys(restoredSrs).forEach(k => {
-            if (restoredSrs[k]) restoredSrs[k].updatedAt = restoreTs;
-          });
-          localState.srs = restoredSrs;
-        }
-        if (im.todayStats && typeof im.todayStats === 'object') localState.todayStats = im.todayStats;
-        if (im.dailyLog && typeof im.dailyLog === 'object') localState.dailyLog = mergeDailyLogMaps(null, im.dailyLog);
-        if (im.noteMemory || im.speakingFeedback) {
-          const restoredNm = migrateLegacySpeakingFeedbackIntoNoteMemory(im.noteMemory, im.speakingFeedback);
-          Object.keys(restoredNm).forEach(nid => {
-            const entry = restoredNm[nid];
-            if (!entry || typeof entry !== 'object') return;
-            entry.updatedAt = restoreTs;
-            if (Array.isArray(entry.highlights)) entry.highlightsUpdatedAt = restoreTs;
-            if (entry.examinerFeedback && typeof entry.examinerFeedback === 'object') {
-              entry.examinerFeedback = { ...entry.examinerFeedback, updatedAt: restoreTs };
-            }
-          });
-          localState.noteMemory = restoredNm;
-        }
-        if (im.kbMemory && typeof im.kbMemory === 'object') {
-          const restoredKb = {};
-          Object.keys(im.kbMemory).forEach(kid => {
-            if (im.kbMemory[kid] && typeof im.kbMemory[kid] === 'object') {
-              restoredKb[kid] = { ...im.kbMemory[kid], updatedAt: restoreTs };
-            }
-          });
-          localState.kbMemory = restoredKb;
-        }
-        if (im.studyPlan && typeof im.studyPlan === 'object') localState.studyPlan = im.studyPlan;
-        if (Array.isArray(im.mockHistory)) {
-          localState.mockHistory = im.mockHistory.map(normalizeMockAttemptRecord).filter(Boolean).slice(-MOCK_HISTORY_MAX);
-        }
-        if (im.uiMemory && typeof im.uiMemory === 'object') {
-          const nextUi = { ...(localState.uiMemory || {}), ...im.uiMemory };
-          if (im.uiMemory.activeDrafts && typeof im.uiMemory.activeDrafts === 'object') {
-            const restoredDrafts = {};
-            Object.keys(im.uiMemory.activeDrafts).forEach(dk => {
-              const dv = im.uiMemory.activeDrafts[dk];
-              const txt = typeof dv === 'string' ? dv : (dv && typeof dv === 'object' ? String(dv.text || '') : '');
-              restoredDrafts[dk] = { text: txt, updatedAt: restoreTs };
-            });
-            nextUi.activeDrafts = restoredDrafts;
-          }
-          localState.uiMemory = nextUi;
-        }
-        const extractedCustomKeySet = new Set(extractedCustom.map(cw => `${cw.mod}|${String(cw.w).trim().toLowerCase()}`));
-        if (Array.isArray(im.deletedCustomWords)) {
-          localState.deletedCustomWords = im.deletedCustomWords
-            .map(parseDeletedCustomEntry)
-            .filter(p => p && !extractedCustomKeySet.has(`${p.mod}|${p.w.toLowerCase()}`));
-        }
-        if (Array.isArray(im.clearedCustomPackIds)) {
-          localState.clearedCustomPackIds = im.clearedCustomPackIds
-            .map(String)
-            .filter(pid => pid && !activeImpCustomPackIds.has(pid));
-        }
-
-        localState.stateUpdatedAt = restoreTs;
-        resetCompactedSrsCache();
-        bumpPacksRev();
-        markDirty();
-        if (typeof renderAll === 'function') renderAll();
-        if (typeof showToast === 'function') showToast('JSON 导入成功（完整保留分级词库、笔记、压缩 SRS 与记忆）');
       } catch (err) {
-        if (typeof showToast === 'function') showToast('导入失败：JSON 格式不正确或缺少 notes 数组');
+        if (typeof showToast === 'function') showToast('导入失败：JSON 格式不正确（需为轻量同步包或完整备份 JSON）');
       }
     };
     reader.readAsText(file, 'utf-8');
+  }
+
+  // =========================================================================
+  // V22.1 LAN Real-Time Bidirectional Sync, Auto-Reconnect & PWA Client
+  // (Relative /api/*, /sw.js, /manifest.webmanifest Only — Zero Hardcoded URLs)
+  // =========================================================================
+  const LAN_TOKEN_KEY = 'ielts_folio_lan_token_v1';
+  const LAN_LAST_SYNC_KEY = 'ielts_folio_lan_last_sync_v1';
+  const RECONNECT_PROBE_INTERVAL_MS = 15000;
+
+  const lanSyncState = {
+    online: false,
+    lanEnabled: false,
+    mdnsHost: '',
+    lanUrl: '',
+    lanIpUrl: '',
+    caInstallUrl: '',
+    caQrSvg: '',
+    isLoopback: false,
+    authRequired: false,
+    authenticated: false,
+    pairCode: null,
+    qrSvg: '',
+    profile: '',
+    port: 0,
+    https: false,
+    diskStats: null,
+    bakedHtmlStats: null,
+    lastRebuildBlockedError: '',
+    etag: '',
+    lastSyncedAt: '',
+    status: 'offline', // 'offline' | 'synced' | 'syncing' | 'auth-required' | 'error'
+    pendingContentSync: false,
+    hasUnsyncedLocal: false,
+    rerunPushAfterFlight: false,
+    syncTimer: null,
+    reconnectTimer: null,
+    inFlight: false,
+    rebuilding: false,
+    syncingNow: false,
+    lastContentSig: ''
+  };
+
+  const pwaState = {
+    supported: false,
+    secureContext: false,
+    swRegistered: false,
+    swActive: false,
+    swError: '',
+    appCached: false,
+    dictCachedCount: 0,
+    dictTotal: 29,
+    dictCaching: false,
+    dictProgressDone: 0,
+    dictProgressTotal: 29,
+    dictLastFailed: 0,
+    lastAppCacheRefreshAt: ''
+  };
+
+  function isNetworkOriginAvailable() {
+    try {
+      return typeof location !== 'undefined' && Boolean(location && location.protocol && location.protocol !== 'file:');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isSecurePwaContext() {
+    if (!isNetworkOriginAvailable()) return false;
+    try {
+      if (typeof window !== 'undefined' && window.isSecureContext === true) return true;
+      return typeof location !== 'undefined' && location.protocol === 'https:';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function getStoredLanToken() {
+    try {
+      return String(localStorage.getItem(LAN_TOKEN_KEY) || '').trim();
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function setStoredLanToken(tok) {
+    try {
+      const clean = String(tok || '').trim();
+      if (clean) localStorage.setItem(LAN_TOKEN_KEY, clean);
+      else localStorage.removeItem(LAN_TOKEN_KEY);
+    } catch (e) {}
+  }
+
+  function getLastSyncedMeaningfulAt() {
+    try {
+      const raw = localStorage.getItem(LAN_LAST_SYNC_KEY);
+      if (!raw) return '';
+      const parsed = JSON.parse(raw);
+      return normalizeIsoTimestamp(parsed && parsed.syncedMeaningfulAt);
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function setLastSyncedMeaningfulAt(isoStr) {
+    const clean = normalizeIsoTimestamp(isoStr);
+    if (!clean) return;
+    try {
+      const prev = getLastSyncedMeaningfulAt();
+      const next = maxIsoTimestamp(prev, clean);
+      localStorage.setItem(LAN_LAST_SYNC_KEY, JSON.stringify({ syncedMeaningfulAt: next, savedAt: getNowIso() }));
+    } catch (e) {}
+  }
+
+  function extractAndStripUrlLanToken() {
+    if (!isNetworkOriginAvailable()) return '';
+    try {
+      const searchStr = typeof location !== 'undefined' ? (location.search || '') : '';
+      if (!searchStr || !searchStr.includes('token=')) return '';
+      const params = new URLSearchParams(searchStr);
+      const tok = String(params.get('token') || '').trim();
+      if (!tok) return '';
+      setStoredLanToken(tok);
+      params.delete('token');
+      const nextSearch = params.toString();
+      const cleanUrl = `${location.pathname}${nextSearch ? '?' + nextSearch : ''}${location.hash || ''}`;
+      if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+        history.replaceState(null, '', cleanUrl);
+      }
+      return tok;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // Strip ?token=... from address bar immediately on module load
+  extractAndStripUrlLanToken();
+
+  function computeLocalContentFingerprint() {
+    try {
+      return JSON.stringify({
+        an: (localState.addedNotes || []).map(n => [n && n.id, n && n.updatedAt, n && n.title]),
+        en: Object.keys(localState.editedNotes || {}).sort().map(k => [k, localState.editedNotes[k] && localState.editedNotes[k].updatedAt]),
+        dn: localState.deletedNoteIds || [],
+        ak: (localState.addedKnowledge || []).map(k => [k && k.id, k && k.updatedAt, k && Array.isArray(k.items) ? k.items.length : 0]),
+        ek: Object.keys(localState.editedKnowledge || {}).sort().map(k => [k, localState.editedKnowledge[k] && localState.editedKnowledge[k].updatedAt]),
+        dk: localState.deletedKnowledgeIds || [],
+        dt: localState.deletedTipIds || [],
+        cw: (localState.customWords || []).map(c => [c && c.mod, c && c.w, c && c.m, c && c.tip]),
+        dcw: localState.deletedCustomWords || [],
+        ccp: localState.clearedCustomPackIds || []
+      });
+    } catch (e) {
+      return String(Date.now());
+    }
+  }
+  lanSyncState.lastContentSig = computeLocalContentFingerprint();
+
+  function getLocalSyncStats(dataOpt) {
+    const d = dataOpt || getMergedData();
+    const srsMap = (d && d.srs && typeof d.srs === 'object') ? d.srs : {};
+    let srsCount = 0;
+    for (const k in srsMap) {
+      if (Object.prototype.hasOwnProperty.call(srsMap, k) && srsMap[k] && srsMap[k].w) {
+        srsCount++;
+      }
+    }
+    const dailyLog = (d && d.dailyLog && typeof d.dailyLog === 'object') ? d.dailyLog : {};
+    let dailyDays = 0;
+    for (const iso in dailyLog) {
+      if (!Object.prototype.hasOwnProperty.call(dailyLog, iso)) continue;
+      const rec = dailyLog[iso];
+      if (rec && typeof rec === 'object' && Math.max(0, Number(rec.done) || 0) > 0) {
+        dailyDays++;
+      }
+    }
+    const lastMeaningfulEditAt = maxIsoTimestamp(
+      localState && localState.lastMeaningfulEditAt,
+      d && d.meta && d.meta.lastMeaningfulEditAt
+    );
+    const hasUnsyncedLocal = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync);
+    return { srsCount, dailyDays, lastMeaningfulEditAt, hasUnsyncedLocal };
+  }
+
+  function formatSyncClockHHMM(isoStr) {
+    try {
+      const d = isoStr ? new Date(isoStr) : new Date();
+      if (isNaN(d.getTime())) return '';
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function formatMeaningfulTimeLabel(isoStr) {
+    const clean = normalizeIsoTimestamp(isoStr);
+    if (!clean) return '';
+    try {
+      const d = new Date(clean);
+      if (isNaN(d.getTime())) return '';
+      const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      if (isoTimestampToLocalDate(clean) === getTodayIso()) return hhmm;
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${mm}-${dd} ${hhmm}`;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function updateDiskStatsFromResponse(respObj) {
+    if (!respObj || typeof respObj !== 'object') return;
+    const hasSummary = (
+      respObj.srsCount !== undefined ||
+      respObj.dailyDays !== undefined ||
+      respObj.lastMeaningfulEditAt !== undefined ||
+      (respObj.meta && typeof respObj.meta === 'object')
+    );
+    if (!hasSummary) return;
+    const prev = (lanSyncState.diskStats && typeof lanSyncState.diskStats === 'object') ? lanSyncState.diskStats : {};
+    const meta = (respObj.meta && typeof respObj.meta === 'object') ? respObj.meta : {};
+    const nextDisk = {
+      srsCount: typeof respObj.srsCount === 'number'
+        ? respObj.srsCount
+        : (meta.srs && typeof meta.srs === 'object' ? Object.keys(meta.srs).length : (Number(prev.srsCount) || 0)),
+      dailyDays: typeof respObj.dailyDays === 'number'
+        ? respObj.dailyDays
+        : (Number(prev.dailyDays) || 0),
+      customWordCount: typeof respObj.customWordCount === 'number'
+        ? respObj.customWordCount
+        : (Number(prev.customWordCount) || 0),
+      lastMeaningfulEditAt: maxIsoTimestamp(
+        prev.lastMeaningfulEditAt,
+        normalizeIsoTimestamp(respObj.lastMeaningfulEditAt || meta.lastMeaningfulEditAt)
+      ),
+      stateUpdatedAt: String(respObj.stateUpdatedAt || meta.stateUpdatedAt || prev.stateUpdatedAt || '')
+    };
+    lanSyncState.diskStats = nextDisk;
+    if (lanSyncState.bakedHtmlStats && typeof lanSyncState.bakedHtmlStats === 'object') {
+      const bs = lanSyncState.bakedHtmlStats;
+      const dSrs = Number(nextDisk.srsCount) || 0;
+      const bSrs = Number(bs.srsCount) || 0;
+      const dEdit = normalizeIsoTimestamp(nextDisk.lastMeaningfulEditAt);
+      const bEdit = normalizeIsoTimestamp(bs.lastMeaningfulEditAt);
+      bs.needsRebuild = Boolean(
+        dSrs > 0 && (
+          !bs.exists ||
+          dSrs > bSrs ||
+          (dEdit && (!bEdit || Date.parse(dEdit) > Date.parse(bEdit)))
+        )
+      );
+    }
+  }
+
+  function refreshLanSyncPillUi() {
+    if (typeof document === 'undefined') return;
+    const pill = document.getElementById('lan-sync-pill');
+    if (!pill) return;
+    pill.classList.remove('is-synced', 'is-syncing', 'is-lan', 'is-error', 'is-offline-pending');
+    const hhmm = formatSyncClockHHMM(lanSyncState.lastSyncedAt);
+
+    if (!isNetworkOriginAvailable()) {
+      pill.textContent = '💾 本地存储';
+      pill.title = '当前为离线本地存储模式（点击查看跨设备同步与轻量同步包）';
+      return;
+    }
+    if (lanSyncState.status === 'syncing' || lanSyncState.syncingNow) {
+      pill.classList.add('is-syncing');
+      pill.textContent = '🔄 同步中...';
+      pill.title = '正在与电脑端实时双向同步学习进度';
+      return;
+    }
+    if (!lanSyncState.online) {
+      const hasPending = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync);
+      pill.classList.add('is-offline-pending');
+      pill.textContent = hasPending ? '🟠 离线待回传' : '🟠 离线学习中';
+      pill.title = '进度已安全存在本机缓存，连回 Wi-Fi/重启电脑服务后自动双向合并（点击查看或手动重连）';
+      return;
+    }
+    if (lanSyncState.authRequired && !lanSyncState.authenticated) {
+      pill.classList.add('is-error');
+      pill.textContent = '🔐 需输入配对码';
+      pill.title = '局域网服务在线，请点击输入 6 位配对码完成联机';
+      return;
+    }
+    if (lanSyncState.status === 'error') {
+      pill.classList.add('is-error');
+      pill.textContent = '⚠️ 同步待重试';
+      pill.title = '上次同步异常，点击立即重试双向同步或导出同步包';
+      return;
+    }
+    pill.classList.add('is-synced');
+    pill.textContent = hhmm ? `🟢 已实时同步 ${hhmm}` : '🟢 已实时同步';
+    if (lanSyncState.lanEnabled && !lanSyncState.isLoopback) {
+      pill.title = '已通过局域网与电脑端实时双向同步（点击管理同步与 PWA 离线词典）';
+    } else if (lanSyncState.lanEnabled && lanSyncState.isLoopback) {
+      pill.title = '已开启本机与局域网实时同步（点击显示扫码二维码与证书安装引导）';
+    } else {
+      pill.title = '已连接本机同步服务，进度自动落盘 data/（点击管理或查看对比）';
+    }
+  }
+
+  function refreshPwaModalSectionUi() {
+    if (typeof document === 'undefined') return;
+    const pwaSec = document.getElementById('lan-pwa-section');
+    const statusEl = document.getElementById('lan-pwa-status-text');
+    const dictBox = document.getElementById('lan-pwa-dict-box');
+    const dictCntEl = document.getElementById('lan-pwa-dict-count');
+    const dictBadgeEl = document.getElementById('lan-pwa-dict-badge');
+    const progWrap = document.getElementById('lan-pwa-progress-wrap');
+    const progFill = document.getElementById('lan-pwa-progress-fill');
+    const progLabel = document.getElementById('lan-pwa-progress-label');
+    const cacheBtn = document.getElementById('btn-pwa-cache-dict');
+
+    if (!pwaSec) return;
+    if (!isNetworkOriginAvailable()) {
+      pwaSec.style.display = 'none';
+      return;
+    }
+    pwaSec.style.display = 'block';
+
+    const isSecure = Boolean(pwaState.secureContext || isSecurePwaContext() || lanSyncState.https);
+    if (!isSecure) {
+      if (statusEl) {
+        statusEl.classList.remove('is-ready');
+        statusEl.textContent = '当前为 HTTP 联机，电脑端选模式 [3] 开启 HTTPS + PWA 即可解锁断网杀后台秒开与麦克风录音。';
+      }
+      if (dictBox) dictBox.style.display = 'none';
+      return;
+    }
+
+    if (!pwaState.swActive) {
+      if (statusEl) {
+        statusEl.classList.remove('is-ready');
+        if (pwaState.swError) {
+          statusEl.textContent = `⚠️ 离线服务初始化受限：${pwaState.swError}（若刚安装证书，重启 Safari 或刷新一次即可激活）`;
+        } else if (pwaState.supported) {
+          statusEl.textContent = '⏳ 正在激活 PWA 离线原生模式…（首次接入请稍候或刷新一次页面）';
+        } else {
+          statusEl.textContent = '当前浏览器暂不支持 Service Worker 离线原生模式，本地数据仍会安全保存在 localStorage 中。';
+        }
+      }
+      if (dictBox) dictBox.style.display = 'none';
+      return;
+    }
+
+    if (statusEl) {
+      statusEl.classList.add('is-ready');
+      statusEl.textContent = '✅ 已开启断网秒开（关网页/切飞行模式均可直接打开学习）';
+    }
+    if (dictBox) dictBox.style.display = 'block';
+
+    const total = Math.max(1, Number(pwaState.dictTotal) || 29);
+    const cached = Math.min(total, Math.max(0, Number(pwaState.dictCachedCount) || 0));
+    const allReady = !pwaState.dictCaching && cached >= total;
+
+    if (dictCntEl) dictCntEl.textContent = `牛津离线词典分片：${cached} / ${total}`;
+    if (dictBadgeEl) {
+      dictBadgeEl.style.display = allReady ? 'inline-flex' : 'none';
+      dictBadgeEl.textContent = '✅ 4.9 万牛津词条已全量离线就绪';
+    }
+
+    if (progWrap) progWrap.style.display = pwaState.dictCaching ? 'flex' : 'none';
+    if (pwaState.dictCaching) {
+      const done = Math.max(0, Number(pwaState.dictProgressDone) || 0);
+      const pTotal = Math.max(1, Number(pwaState.dictProgressTotal) || total);
+      const pct = Math.min(100, Math.round((done / pTotal) * 100));
+      if (progFill) progFill.style.width = `${pct}%`;
+      if (progLabel) progLabel.textContent = `${done} / ${pTotal}`;
+    }
+
+    if (cacheBtn) {
+      cacheBtn.disabled = Boolean(pwaState.dictCaching);
+      if (pwaState.dictCaching) {
+        const done = Math.max(0, Number(pwaState.dictProgressDone) || 0);
+        const pTotal = Math.max(1, Number(pwaState.dictProgressTotal) || total);
+        cacheBtn.textContent = `⏳ 正在预缓存牛津词典 (${done}/${pTotal})…`;
+      } else if (allReady) {
+        cacheBtn.textContent = '✅ 4.9 万牛津词条已全量离线就绪（点此校验更新）';
+      } else {
+        cacheBtn.textContent = '📥 一键预缓存全套牛津词典（~3 MiB）';
+      }
+    }
+  }
+
+  function refreshLanSyncModalUi() {
+    if (typeof document === 'undefined') return;
+    const titleEl = document.getElementById('lan-sync-status-title');
+    const descEl = document.getElementById('lan-sync-status-desc');
+    const compareGrid = document.getElementById('lan-progress-compare');
+    const localValEl = document.getElementById('lan-local-progress-val');
+    const localTimeEl = document.getElementById('lan-local-progress-time');
+    const localPendingTag = document.getElementById('lan-local-pending-tag');
+    const diskValEl = document.getElementById('lan-disk-progress-val');
+    const diskTimeEl = document.getElementById('lan-disk-progress-time');
+
+    const pairSec = document.getElementById('lan-pair-section');
+    const caCard = document.getElementById('lan-ca-card');
+    const caQrSvgEl = document.getElementById('lan-ca-qr-svg');
+    const caUrlTextEl = document.getElementById('lan-ca-url-text');
+    const qrCard = document.getElementById('lan-qr-card');
+    const qrTitleEl = document.getElementById('lan-qr-title');
+    const qrSvgEl = document.getElementById('lan-qr-svg');
+    const urlTextEl = document.getElementById('lan-url-text');
+    const ipUrlRow = document.getElementById('lan-ip-url-row');
+    const ipUrlTextEl = document.getElementById('lan-ip-url-text');
+    const pairCodeEl = document.getElementById('lan-pair-code-display');
+    const pairCodeRow = document.getElementById('lan-pair-code-row');
+    const srvActions = document.getElementById('lan-server-actions');
+    const syncNowBtn = document.getElementById('btn-lan-sync-now');
+    const advDetails = document.getElementById('lan-advanced-details');
+    const advBadge = document.getElementById('lan-advanced-summary-badge');
+    const rebuildHintEl = document.getElementById('lan-rebuild-hint');
+    const rebuildBlockedEl = document.getElementById('lan-rebuild-blocked-box');
+    const rebuildBtn = document.getElementById('btn-lan-rebuild');
+
+    const isNetOrigin = isNetworkOriginAvailable();
+    const hhmm = formatSyncClockHHMM(lanSyncState.lastSyncedAt);
+    const localStats = getLocalSyncStats();
+    const localTimeText = formatMeaningfulTimeLabel(localStats.lastMeaningfulEditAt) || '暂无记录';
+
+    if (compareGrid) {
+      compareGrid.style.display = (isNetOrigin || lanSyncState.diskStats) ? 'grid' : 'none';
+    }
+    if (localValEl) localValEl.textContent = `${localStats.srsCount} 词 · ${localStats.dailyDays} 天`;
+    if (localTimeEl) localTimeEl.textContent = `最新有效学习：${localTimeText}`;
+    if (localPendingTag) {
+      localPendingTag.style.display = (isNetOrigin && localStats.hasUnsyncedLocal) ? 'inline-flex' : 'none';
+    }
+    if (lanSyncState.diskStats && typeof lanSyncState.diskStats === 'object') {
+      const ds = lanSyncState.diskStats;
+      const dTime = formatMeaningfulTimeLabel(ds.lastMeaningfulEditAt) || '暂无记录';
+      if (diskValEl) diskValEl.textContent = `${Number(ds.srsCount) || 0} 词 · ${Number(ds.dailyDays) || 0} 天`;
+      if (diskTimeEl) {
+        diskTimeEl.textContent = `最新有效学习：${dTime}${!lanSyncState.online ? '（上次连线）' : ''}`;
+      }
+    } else if (!lanSyncState.online) {
+      if (diskValEl) diskValEl.textContent = isNetOrigin ? '离线未连接' : '本地文件模式';
+      if (diskTimeEl) diskTimeEl.textContent = isNetOrigin ? '连回 Wi-Fi / 重启电脑服务后自动读取' : '无需服务端，直接本机保存';
+    } else {
+      if (diskValEl) diskValEl.textContent = '读取中…';
+      if (diskTimeEl) diskTimeEl.textContent = '最新有效学习：—';
+    }
+
+    refreshPwaModalSectionUi();
+
+    if (!isNetOrigin) {
+      if (titleEl) titleEl.textContent = '💾 当前为纯离线本地存储模式';
+      if (descEl) descEl.textContent = '数据实时保存在浏览器 localStorage，并自动镜像备份至 IndexedDB。如需电脑与 iPhone / iPad 实时双向同步，请运行电脑端服务脚本，或直接使用下方轻量同步包。';
+      if (pairSec) pairSec.style.display = 'none';
+      if (caCard) caCard.style.display = 'none';
+      if (qrCard) qrCard.style.display = 'none';
+      if (srvActions) srvActions.style.display = 'none';
+      if (advDetails) advDetails.style.display = 'none';
+      return;
+    }
+
+    const needAuth = Boolean(lanSyncState.online && lanSyncState.authRequired && !lanSyncState.authenticated);
+    if (pairSec) pairSec.style.display = needAuth ? 'block' : 'none';
+
+    if (!lanSyncState.online) {
+      if (titleEl) {
+        titleEl.textContent = localStats.hasUnsyncedLocal
+          ? '🟠 离线待回传（学习进度已安全保存在本机）'
+          : '🟠 离线学习中（当前未连接电脑服务）';
+      }
+      if (descEl) {
+        descEl.textContent = '网络已断开或电脑端服务已关闭（如 Ctrl+C）。你现在可以照常刷词、记笔记与模考，所有进度均安全存于本机缓存；连回 Wi-Fi 或电脑重启服务后会自动重连并双向无损合并。';
+      }
+    } else if (needAuth) {
+      if (titleEl) titleEl.textContent = '🔐 局域网同步服务在线 · 等待配对';
+      if (descEl) descEl.textContent = `已连接到电脑端（${lanSyncState.profile || 'personal'}），请输入 6 位数字配对码以解锁双向实时同步。`;
+    } else if (lanSyncState.lanEnabled) {
+      if (titleEl) titleEl.textContent = lanSyncState.isLoopback ? '🟢 局域网同步主机运行中' : '🟢 局域网实时同步已连接';
+      if (descEl) {
+        const protoLabel = lanSyncState.https ? 'HTTPS 安全联机' : 'HTTP 局域网联机';
+        descEl.textContent = `当前档案：${lanSyncState.profile || 'personal'} · ${protoLabel} · ${hhmm ? '最近同步 ' + hhmm : '实时自动同步已开启'} · 每次刷词与笔记改动自动落盘。`;
+      }
+    } else {
+      if (titleEl) titleEl.textContent = '🟢 本机实时同步已连接';
+      if (descEl) {
+        descEl.textContent = `当前档案：${lanSyncState.profile || 'personal'} · ${hhmm ? '最近同步 ' + hhmm : '实时自动同步已开启'} · 如需 iPhone / iPad 扫码直连与 PWA 断网秒开，请选启动菜单模式 [3]。`;
+      }
+    }
+
+    if (srvActions) srvActions.style.display = !needAuth ? 'block' : 'none';
+    if (syncNowBtn) {
+      syncNowBtn.disabled = Boolean(lanSyncState.syncingNow);
+      if (lanSyncState.syncingNow) {
+        syncNowBtn.textContent = '⏳ 正在双向同步…';
+      } else if (!lanSyncState.online) {
+        syncNowBtn.textContent = '🔄 尝试重连并双向同步（出门前 / 回家后点这里）';
+      } else {
+        syncNowBtn.textContent = '🔄 立即双向同步（出门前 / 回家后点这里）';
+      }
+    }
+
+    const showCa = Boolean(lanSyncState.online && lanSyncState.isLoopback && lanSyncState.caInstallUrl && lanSyncState.caQrSvg);
+    if (caCard) caCard.style.display = showCa ? 'flex' : 'none';
+    if (showCa) {
+      if (caQrSvgEl) caQrSvgEl.innerHTML = lanSyncState.caQrSvg;
+      if (caUrlTextEl) caUrlTextEl.textContent = lanSyncState.caInstallUrl;
+    }
+
+    const showQr = Boolean(lanSyncState.online && lanSyncState.isLoopback && lanSyncState.lanEnabled && lanSyncState.qrSvg);
+    if (qrCard) qrCard.style.display = showQr ? 'flex' : 'none';
+    if (showQr) {
+      if (qrTitleEl) {
+        qrTitleEl.textContent = showCa
+          ? '📱 步骤 2：扫码直连学习（优先 .local 固定地址，免输配对码）'
+          : '📱 iPhone / iPad 扫码即连（免输配对码）';
+      }
+      if (qrSvgEl) qrSvgEl.innerHTML = lanSyncState.qrSvg;
+      if (urlTextEl) urlTextEl.textContent = lanSyncState.lanUrl || '';
+      const hasFallbackIp = Boolean(lanSyncState.lanIpUrl && lanSyncState.lanIpUrl !== lanSyncState.lanUrl);
+      if (ipUrlRow) ipUrlRow.style.display = hasFallbackIp ? 'flex' : 'none';
+      if (ipUrlTextEl) ipUrlTextEl.textContent = hasFallbackIp ? lanSyncState.lanIpUrl : '';
+      if (pairCodeEl) pairCodeEl.textContent = lanSyncState.pairCode || '免密';
+      if (pairCodeRow) pairCodeRow.style.display = lanSyncState.pairCode ? 'block' : 'none';
+    }
+
+    const showAdv = Boolean(lanSyncState.online && !needAuth);
+    if (advDetails) {
+      advDetails.style.display = showAdv ? 'block' : 'none';
+      if (showAdv) {
+        if (lanSyncState.lastRebuildBlockedError) {
+          advDetails.open = true;
+        } else if (!lanSyncState.isLoopback && !advDetails.dataset.userToggled) {
+          advDetails.open = false;
+        }
+      }
+    }
+
+    if (showAdv) {
+      const ds = lanSyncState.diskStats;
+      const bs = lanSyncState.bakedHtmlStats;
+      const dSrs = ds ? (Number(ds.srsCount) || 0) : 0;
+      const bSrs = bs ? (Number(bs.srsCount) || 0) : 0;
+      const bExists = Boolean(bs && bs.exists);
+      const needsRebuild = Boolean(bs && bs.needsRebuild);
+
+      if (advBadge) {
+        advBadge.classList.remove('is-needs-rebuild', 'is-blocked');
+        if (lanSyncState.lastRebuildBlockedError) {
+          advBadge.classList.add('is-blocked');
+          advBadge.textContent = '已拦截防误覆盖';
+        } else if (!bs) {
+          advBadge.textContent = '离线本固化';
+        } else if (!bExists) {
+          advBadge.classList.add('is-needs-rebuild');
+          advBadge.textContent = '待生成离线本';
+        } else if (needsRebuild) {
+          advBadge.classList.add('is-needs-rebuild');
+          advBadge.textContent = dSrs > bSrs ? `${dSrs} > ${bSrs} 词可固化` : '有更新可固化';
+        } else if (dSrs === 0 && bSrs > 0) {
+          advBadge.classList.add('is-blocked');
+          advBadge.textContent = '防空覆盖保护';
+        } else {
+          advBadge.textContent = `已是最新 ${bSrs} 词`;
+        }
+      }
+
+      if (rebuildHintEl) {
+        if (!bs) {
+          rebuildHintEl.textContent = '实时同步已自动落盘数据目录；仅当需要更新单个离线 HTML 文件时再点此固化。';
+        } else if (!bExists) {
+          rebuildHintEl.textContent = `磁盘尚未生成单个离线 HTML（当前磁盘 ${dSrs} 词），可点此一键打包固化。`;
+        } else if (needsRebuild) {
+          rebuildHintEl.textContent = dSrs > bSrs
+            ? `磁盘有更新进度 ${dSrs} 词 > 离线本 ${bSrs} 词，可点此固化到磁盘离线本。`
+            : `磁盘有较新的有效学习记录（${dSrs} 词），可点此固化更新磁盘离线本。`;
+        } else if (dSrs === 0 && bSrs > 0) {
+          rebuildHintEl.textContent = `⚠️ 磁盘当前 0 词，已有离线本含 ${bSrs} 词；直接固化将被服务端防空覆盖拦截，请先同步或导入完整进度。`;
+        } else {
+          rebuildHintEl.textContent = `离线本已是最新 ${bSrs} 词（无需重复固化）。`;
+        }
+      }
+
+      if (rebuildBlockedEl) {
+        if (lanSyncState.lastRebuildBlockedError) {
+          rebuildBlockedEl.style.display = 'block';
+          rebuildBlockedEl.textContent = lanSyncState.lastRebuildBlockedError;
+        } else {
+          rebuildBlockedEl.style.display = 'none';
+          rebuildBlockedEl.textContent = '';
+        }
+      }
+      if (rebuildBtn) {
+        rebuildBtn.disabled = Boolean(lanSyncState.rebuilding);
+        rebuildBtn.textContent = lanSyncState.rebuilding ? '⏳ 正在固化磁盘离线本…' : '📦 固化到磁盘离线本';
+      }
+    }
+  }
+
+  function openLanSyncModal(opts) {
+    refreshLanSyncModalUi();
+    const modal = document.getElementById('lan-sync-modal');
+    if (modal) modal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
+    if (pwaState.swActive) {
+      postSwMessage({ type: 'GET_CACHE_STATUS' });
+    }
+    if (isNetworkOriginAvailable() && lanSyncState.online && lanSyncState.authenticated) {
+      probeLanServer({ silentAuthPrompt: true, skipAutoPull: true });
+    }
+    if (opts && opts.focusPair) {
+      setTimeout(() => {
+        try {
+          const inp = document.getElementById('lan-pair-code-input');
+          if (inp) inp.focus();
+        } catch (e) {}
+      }, 40);
+    }
+  }
+
+  function closeLanSyncModal() {
+    const modal = document.getElementById('lan-sync-modal');
+    if (modal) modal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
+  }
+
+  function buildAuthHeaders(extraHeaders) {
+    const headers = { ...(extraHeaders || {}) };
+    const tok = getStoredLanToken();
+    if (tok) headers['X-Folio-Token'] = tok;
+    return headers;
+  }
+
+  function buildServerSyncPayload(includeContent) {
+    const merged = getMergedData();
+    const lme = maxIsoTimestamp(
+      localState && localState.lastMeaningfulEditAt,
+      merged.meta && merged.meta.lastMeaningfulEditAt
+    );
+    const cleanMeta = {
+      version: '3.0',
+      profile: (merged.meta && merged.meta.profile) || 'personal',
+      notebookId: (merged.meta && merged.meta.notebookId) || bakedNotebookId || '',
+      lastUpdated: getTodayIso(),
+      stateUpdatedAt: String(localState.stateUpdatedAt || (merged.meta && merged.meta.stateUpdatedAt) || getNowIso()),
+      lastMeaningfulEditAt: lme,
+      defaultTheme: (typeof document !== 'undefined' && document.documentElement && document.documentElement.getAttribute('data-style')) || 'botanical',
+      masteredIds: Array.isArray(merged.meta && merged.meta.masteredIds) ? merged.meta.masteredIds : [],
+      srs: compactSrsMap(merged.srs),
+      todayStats: merged.todayStats,
+      dailyLog: merged.dailyLog,
+      noteMemory: merged.noteMemory,
+      kbMemory: merged.kbMemory,
+      studyPlan: merged.studyPlan,
+      mockHistory: merged.mockHistory || [],
+      uiMemory: merged.uiMemory || {},
+      deletedNoteIds: (merged.meta && merged.meta.deletedNoteIds) || [],
+      deletedTipIds: (merged.meta && merged.meta.deletedTipIds) || [],
+      deletedCustomWords: (merged.meta && merged.meta.deletedCustomWords) || [],
+      clearedCustomPackIds: (merged.meta && merged.meta.clearedCustomPackIds) || [],
+      deletedKnowledgeIds: (merged.meta && merged.meta.deletedKnowledgeIds) || []
+    };
+    const body = { meta: cleanMeta, contentChanged: Boolean(includeContent) };
+    if (includeContent) {
+      body.customWords = collectActiveCustomWordsList(merged);
+      const changedNotes = [
+        ...(Array.isArray(localState.addedNotes) ? localState.addedNotes : []),
+        ...Object.values(localState.editedNotes || {})
+      ].filter(n => n && n.id);
+      const changedKb = [
+        ...(Array.isArray(localState.addedKnowledge) ? localState.addedKnowledge : []),
+        ...Object.values(localState.editedKnowledge || {})
+      ].filter(k => k && k.id);
+      if (changedNotes.length) body.notes = changedNotes;
+      if (changedKb.length) body.knowledge = changedKb;
+    }
+    return body;
+  }
+
+  function applyAuthoritativeServerSnapshot(serverMeta, serverCustomWords) {
+    if (!serverMeta || typeof serverMeta !== 'object') return false;
+    const incomingObj = {
+      type: 'folio-sync',
+      meta: serverMeta,
+      customWords: Array.isArray(serverCustomWords) ? serverCustomWords : []
+    };
+    const incomingLoc = buildIncomingLocalStateFromBackup(incomingObj, {
+      isSyncPack: true,
+      stampNow: false,
+      markDirty: false
+    });
+    const prevSrsCount = localState.srs ? Object.keys(localState.srs).length : 0;
+    const prevTs = String(localState.stateUpdatedAt || '');
+    const srvTs = String(incomingLoc.stateUpdatedAt || '');
+
+    _applyingRemoteStorage = true;
+    try {
+      localState = srvTs >= prevTs
+        ? mergeTwoLocalStates(localState, incomingLoc)
+        : mergeTwoLocalStates(incomingLoc, localState);
+      resetCompactedSrsCache();
+      checkAndBumpPacksRevFromLocalState(localState);
+      invalidateMergedCache();
+      saveLocalState({ uiOnly: true });
+      updateDirtyBadge();
+    } finally {
+      _applyingRemoteStorage = false;
+    }
+
+    const ae = typeof document !== 'undefined' ? document.activeElement : null;
+    const aeTag = ae && ae.tagName ? ae.tagName.toUpperCase() : '';
+    const isTyping = aeTag === 'INPUT' || aeTag === 'TEXTAREA' || aeTag === 'SELECT' || Boolean(ae && ae.isContentEditable);
+    const inExam = Boolean(
+      (typeof examState !== 'undefined' && examState && examState.active) ||
+      (typeof document !== 'undefined' && document.getElementById('cd-exam-overlay'))
+    );
+    const nextSrsCount = localState.srs ? Object.keys(localState.srs).length : 0;
+    if (!isTyping && !inExam && typeof renderAll === 'function') {
+      renderAll();
+    } else if (typeof renderSidebar === 'function') {
+      renderSidebar(getMergedData());
+    }
+    return nextSrsCount !== prevSrsCount || srvTs > prevTs;
+  }
+
+  function stopLanReconnectProbe() {
+    if (lanSyncState.reconnectTimer !== null) {
+      clearInterval(lanSyncState.reconnectTimer);
+      lanSyncState.reconnectTimer = null;
+    }
+  }
+
+  function startLanReconnectProbe() {
+    if (!isNetworkOriginAvailable() || lanSyncState.online) {
+      stopLanReconnectProbe();
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') {
+      stopLanReconnectProbe();
+      return;
+    }
+    if (lanSyncState.reconnectTimer !== null) return;
+    lanSyncState.reconnectTimer = setInterval(() => {
+      if (!isNetworkOriginAvailable() || lanSyncState.online) {
+        stopLanReconnectProbe();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') {
+        stopLanReconnectProbe();
+        return;
+      }
+      reconnectAndBidirectionalSync({ silent: true, fromProbe: true });
+    }, RECONNECT_PROBE_INTERVAL_MS);
+  }
+
+  function markLanServerOffline() {
+    if (lanSyncState.syncTimer !== null) {
+      clearTimeout(lanSyncState.syncTimer);
+      lanSyncState.syncTimer = null;
+    }
+    lanSyncState.online = false;
+    lanSyncState.status = 'offline';
+    refreshLanSyncPillUi();
+    refreshLanSyncModalUi();
+    startLanReconnectProbe();
+  }
+
+  async function pullServerState(opts) {
+    if (!isNetworkOriginAvailable() || typeof fetch !== 'function' || !lanSyncState.online) {
+      return { ok: false, offline: true };
+    }
+    const o = opts || {};
+    const headers = buildAuthHeaders();
+    if (!o.force && lanSyncState.etag) {
+      headers['If-None-Match'] = `"${lanSyncState.etag}"`;
+    }
+    try {
+      const resp = await fetch('/api/state', { method: 'GET', headers, cache: 'no-store' });
+      if (resp.status === 304) {
+        lanSyncState.lastSyncedAt = getNowIso();
+        lanSyncState.status = 'synced';
+        refreshLanSyncPillUi();
+        refreshLanSyncModalUi();
+        return { ok: true, notModified: true };
+      }
+      if (resp.status === 401) {
+        lanSyncState.authenticated = false;
+        lanSyncState.authRequired = true;
+        lanSyncState.status = 'auth-required';
+        refreshLanSyncPillUi();
+        refreshLanSyncModalUi();
+        if (!o.silentAuthPrompt) openLanSyncModal({ focusPair: true });
+        return { ok: false, unauthorized: true };
+      }
+      if (!resp.ok) {
+        lanSyncState.status = 'error';
+        refreshLanSyncPillUi();
+        return { ok: false };
+      }
+      const data = await resp.json();
+      if (!data || !data.ok) return { ok: false };
+
+      const prevStats = getLocalSyncStats();
+      const prevLocalTs = String(localState.stateUpdatedAt || '');
+      const hadLocalDirty = Boolean(localState.dirty);
+      const hadUnsynced = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync);
+      const srvTs = String(data.stateUpdatedAt || (data.meta && data.meta.stateUpdatedAt) || '');
+      const srvMeaningful = normalizeIsoTimestamp(data.lastMeaningfulEditAt || (data.meta && data.meta.lastMeaningfulEditAt));
+      const srvSrsCount = typeof data.srsCount === 'number'
+        ? data.srsCount
+        : (data.meta && data.meta.srs && typeof data.meta.srs === 'object' ? Object.keys(data.meta.srs).length : 0);
+
+      lanSyncState.authenticated = true;
+      lanSyncState.etag = String(data.etag || '');
+      lanSyncState.lastSyncedAt = getNowIso();
+      lanSyncState.status = 'synced';
+      updateDiskStatsFromResponse(data);
+
+      applyAuthoritativeServerSnapshot(data.meta, data.customWords);
+      const postStats = getLocalSyncStats();
+      const localHasNewerMeaningful = Boolean(
+        prevStats.lastMeaningfulEditAt &&
+        (!srvMeaningful || Date.parse(prevStats.lastMeaningfulEditAt) > Date.parse(srvMeaningful))
+      );
+      const mergedHasMoreWords = postStats.srsCount > srvSrsCount;
+      const shouldPushBack = Boolean(
+        hadUnsynced ||
+        hadLocalDirty ||
+        localHasNewerMeaningful ||
+        mergedHasMoreWords ||
+        (prevLocalTs && (!srvTs || prevLocalTs > srvTs))
+      );
+
+      if (!shouldPushBack && postStats.lastMeaningfulEditAt) {
+        setLastSyncedMeaningfulAt(postStats.lastMeaningfulEditAt);
+        lanSyncState.hasUnsyncedLocal = false;
+      }
+
+      refreshLanSyncPillUi();
+      refreshLanSyncModalUi();
+
+      if (o.mergeAndPush && shouldPushBack) {
+        await pushServerSync({ force: true, includeContent: lanSyncState.pendingContentSync });
+      }
+      return { ok: true, data, shouldPushBack };
+    } catch (e) {
+      markLanServerOffline();
+      return { ok: false, offline: true };
+    }
+  }
+
+  async function pushServerSync(opts) {
+    if (!isNetworkOriginAvailable() || typeof fetch !== 'function' || !lanSyncState.online) {
+      return { ok: false, offline: true };
+    }
+    if (lanSyncState.authRequired && !lanSyncState.authenticated) return { ok: false, unauthorized: true };
+    if (lanSyncState.inFlight) {
+      lanSyncState.hasUnsyncedLocal = true;
+      lanSyncState.rerunPushAfterFlight = true;
+      return { ok: false, busy: true };
+    }
+    const o = opts || {};
+    const includeContent = Boolean(o.includeContent || lanSyncState.pendingContentSync);
+    lanSyncState.inFlight = true;
+    lanSyncState.status = 'syncing';
+    refreshLanSyncPillUi();
+
+    try {
+      const payload = buildServerSyncPayload(includeContent);
+      const resp = await fetch('/api/sync', {
+        method: 'POST',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(payload)
+      });
+      if (resp.status === 401) {
+        lanSyncState.authenticated = false;
+        lanSyncState.authRequired = true;
+        lanSyncState.status = 'auth-required';
+        refreshLanSyncPillUi();
+        refreshLanSyncModalUi();
+        if (!o.silentAuthPrompt) openLanSyncModal({ focusPair: true });
+        return { ok: false, unauthorized: true };
+      }
+      if (!resp.ok) {
+        lanSyncState.status = 'error';
+        refreshLanSyncPillUi();
+        return { ok: false };
+      }
+      const data = await resp.json();
+      if (data && data.ok) {
+        const prevEtag = lanSyncState.etag;
+        lanSyncState.etag = String(data.etag || prevEtag || '');
+        lanSyncState.lastSyncedAt = String(data.syncedAt || getNowIso());
+        lanSyncState.status = 'synced';
+        lanSyncState.lastRebuildBlockedError = '';
+        updateDiskStatsFromResponse(data);
+        if (!lanSyncState.rerunPushAfterFlight) {
+          lanSyncState.hasUnsyncedLocal = false;
+        }
+        if (includeContent) {
+          lanSyncState.pendingContentSync = false;
+          lanSyncState.lastContentSig = computeLocalContentFingerprint();
+        }
+        const syncedLme = maxIsoTimestamp(
+          localState && localState.lastMeaningfulEditAt,
+          data.lastMeaningfulEditAt || (data.meta && data.meta.lastMeaningfulEditAt)
+        );
+        if (syncedLme) setLastSyncedMeaningfulAt(syncedLme);
+        if (data.meta && typeof data.meta === 'object' && data.etag && data.etag !== prevEtag && o.applyResponseMeta) {
+          applyAuthoritativeServerSnapshot(data.meta, null);
+        }
+        refreshLanSyncPillUi();
+        refreshLanSyncModalUi();
+        return { ok: true, data };
+      }
+      lanSyncState.status = 'error';
+      refreshLanSyncPillUi();
+      return { ok: false };
+    } catch (e) {
+      lanSyncState.hasUnsyncedLocal = true;
+      markLanServerOffline();
+      return { ok: false, offline: true };
+    } finally {
+      lanSyncState.inFlight = false;
+      if (lanSyncState.rerunPushAfterFlight) {
+        lanSyncState.rerunPushAfterFlight = false;
+        if (lanSyncState.online && lanSyncState.authenticated) {
+          scheduleLanSyncPush(1500);
+        }
+      }
+    }
+  }
+
+  function scheduleLanSyncPush(delayMs) {
+    if (!lanSyncState.online || (lanSyncState.authRequired && !lanSyncState.authenticated)) return;
+    if (lanSyncState.syncTimer !== null) clearTimeout(lanSyncState.syncTimer);
+    const wait = (typeof delayMs === 'number' && isFinite(delayMs)) ? delayMs : 1500;
+    lanSyncState.syncTimer = setTimeout(() => {
+      lanSyncState.syncTimer = null;
+      pushServerSync();
+    }, wait);
+  }
+
+  function notifyLanSyncLocalChange(opts) {
+    const o = opts || {};
+    const nextSig = computeLocalContentFingerprint();
+    const contentChanged = nextSig !== lanSyncState.lastContentSig;
+    if (contentChanged) {
+      lanSyncState.pendingContentSync = true;
+    }
+    if (!o.uiOnly || contentChanged) {
+      lanSyncState.hasUnsyncedLocal = true;
+    }
+    if (lanSyncState.online && lanSyncState.authenticated) {
+      scheduleLanSyncPush(1500);
+    } else if (isNetworkOriginAvailable()) {
+      refreshLanSyncPillUi();
+      refreshLanSyncModalUi();
+    }
+  }
+
+  function flushLanSyncOnPageHide() {
+    if (lanSyncState.syncTimer !== null) {
+      clearTimeout(lanSyncState.syncTimer);
+      lanSyncState.syncTimer = null;
+    }
+    if (!isNetworkOriginAvailable() || !lanSyncState.online || !lanSyncState.authenticated) return;
+    if (!lanSyncState.hasUnsyncedLocal && !lanSyncState.pendingContentSync) return;
+
+    const tok = getStoredLanToken();
+    const payload = buildServerSyncPayload(lanSyncState.pendingContentSync);
+    const body = JSON.stringify(payload);
+
+    const sendViaBeacon = () => {
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          const qs = tok ? `?token=${encodeURIComponent(tok)}` : '';
+          return navigator.sendBeacon(`/api/sync${qs}`, new Blob([body], { type: 'text/plain;charset=utf-8' }));
+        }
+      } catch (e) {}
+      return false;
+    };
+
+    if (typeof fetch === 'function' && body.length <= 60000) {
+      try {
+        fetch('/api/sync', {
+          method: 'POST',
+          keepalive: true,
+          headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+          body
+        }).catch(() => { sendViaBeacon(); });
+        return;
+      } catch (e) {}
+    }
+    sendViaBeacon();
+  }
+
+  async function probeLanServer(opts) {
+    if (!isNetworkOriginAvailable() || typeof fetch !== 'function') {
+      lanSyncState.online = false;
+      lanSyncState.status = 'offline';
+      refreshLanSyncPillUi();
+      refreshLanSyncModalUi();
+      return { ok: false, offline: true };
+    }
+    const o = opts || {};
+    try {
+      const resp = await fetch('/api/health', {
+        method: 'GET',
+        headers: buildAuthHeaders(),
+        cache: 'no-store'
+      });
+      if (!resp.ok) {
+        markLanServerOffline();
+        return { ok: false, offline: true };
+      }
+      const info = await resp.json();
+      if (!info || !info.ok) {
+        markLanServerOffline();
+        return { ok: false, offline: true };
+      }
+      stopLanReconnectProbe();
+      lanSyncState.online = true;
+      lanSyncState.lanEnabled = Boolean(info.lanEnabled);
+      lanSyncState.mdnsHost = info.mdnsHost ? String(info.mdnsHost) : '';
+      lanSyncState.lanUrl = String(info.lanUrl || '');
+      lanSyncState.lanIpUrl = info.lanIpUrl ? String(info.lanIpUrl) : '';
+      lanSyncState.caInstallUrl = info.caInstallUrl ? String(info.caInstallUrl) : '';
+      lanSyncState.caQrSvg = info.caQrSvg ? String(info.caQrSvg) : '';
+      lanSyncState.isLoopback = Boolean(info.isLoopback);
+      lanSyncState.authRequired = Boolean(info.authRequired);
+      lanSyncState.authenticated = Boolean(info.authenticated);
+      lanSyncState.pairCode = info.pairCode || null;
+      lanSyncState.qrSvg = String(info.qrSvg || '');
+      lanSyncState.profile = String(info.profile || '');
+      lanSyncState.port = Number(info.port) || 0;
+      lanSyncState.https = Boolean(info.https || isSecurePwaContext());
+      if (info.diskStats && typeof info.diskStats === 'object') {
+        lanSyncState.diskStats = { ...info.diskStats };
+      }
+      if (info.bakedHtmlStats && typeof info.bakedHtmlStats === 'object') {
+        lanSyncState.bakedHtmlStats = { ...info.bakedHtmlStats };
+      }
+
+      if (lanSyncState.authenticated) {
+        lanSyncState.status = 'synced';
+        refreshLanSyncPillUi();
+        refreshLanSyncModalUi();
+        if (!o.skipAutoPull) {
+          await pullServerState({ mergeAndPush: true, force: Boolean(o.forcePull), silentAuthPrompt: Boolean(o.silentAuthPrompt) });
+        }
+      } else if (lanSyncState.authRequired) {
+        lanSyncState.status = 'auth-required';
+        refreshLanSyncPillUi();
+        refreshLanSyncModalUi();
+        if (!o.silentAuthPrompt) {
+          openLanSyncModal({ focusPair: true });
+        }
+      }
+      return { ok: true, info };
+    } catch (e) {
+      markLanServerOffline();
+      return { ok: false, offline: true };
+    }
+  }
+
+  let _reconnectInFlight = false;
+  async function reconnectAndBidirectionalSync(opts) {
+    if (!isNetworkOriginAvailable()) return { ok: false, offline: true };
+    if (_reconnectInFlight) return { ok: false, busy: true };
+    const o = opts || {};
+    _reconnectInFlight = true;
+    const wasOffline = !lanSyncState.online;
+    const hadPending = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync);
+    try {
+      const probeRes = await probeLanServer({
+        silentAuthPrompt: Boolean(o.silent),
+        skipAutoPull: true
+      });
+      if (!probeRes || !probeRes.ok) {
+        return { ok: false, offline: true };
+      }
+      if (lanSyncState.authRequired && !lanSyncState.authenticated) {
+        return { ok: false, unauthorized: true };
+      }
+      const pullRes = await pullServerState({
+        force: true,
+        mergeAndPush: false,
+        silentAuthPrompt: Boolean(o.silent)
+      });
+      if (!pullRes || !pullRes.ok) {
+        return pullRes || { ok: false };
+      }
+      const needPush = Boolean(
+        o.alwaysPush ||
+        hadPending ||
+        pullRes.shouldPushBack ||
+        lanSyncState.hasUnsyncedLocal ||
+        lanSyncState.pendingContentSync
+      );
+      if (needPush) {
+        const pushRes = await pushServerSync({ includeContent: true, force: true, silentAuthPrompt: Boolean(o.silent) });
+        if (!pushRes || !pushRes.ok) return pushRes || { ok: false };
+      }
+      if (wasOffline && (hadPending || !o.silent) && typeof showToast === 'function') {
+        const st = getLocalSyncStats();
+        const tLabel = formatMeaningfulTimeLabel(st.lastMeaningfulEditAt);
+        showToast(
+          `已自动重连并双向合并：共 ${st.srsCount} 词 · ${st.dailyDays} 天打卡${tLabel ? ' · 最新有效学习 ' + tLabel : ''}`
+        );
+      }
+      return { ok: true, stats: getLocalSyncStats() };
+    } finally {
+      _reconnectInFlight = false;
+      refreshLanSyncPillUi();
+      refreshLanSyncModalUi();
+    }
+  }
+
+  async function bidirectionalSyncNow() {
+    if (!isNetworkOriginAvailable()) {
+      if (typeof showToast === 'function') showToast('当前为离线本地文件模式，请使用下方轻量同步包跨设备合并');
+      return { ok: false, offline: true };
+    }
+    if (lanSyncState.syncingNow) return { ok: false, busy: true };
+    lanSyncState.syncingNow = true;
+    lanSyncState.status = 'syncing';
+    refreshLanSyncPillUi();
+    refreshLanSyncModalUi();
+
+    try {
+      const probeRes = await probeLanServer({ silentAuthPrompt: false, skipAutoPull: true });
+      if (!probeRes || !probeRes.ok) {
+        if (typeof showToast === 'function') {
+          showToast('暂未连上电脑同步服务：进度已安全存在本机缓存，连回 Wi-Fi / 重启电脑服务后自动双向合并');
+        }
+        return { ok: false, offline: true };
+      }
+      if (lanSyncState.authRequired && !lanSyncState.authenticated) {
+        return { ok: false, unauthorized: true };
+      }
+
+      const pullRes = await pullServerState({ force: true, mergeAndPush: false });
+      if (!pullRes || !pullRes.ok) {
+        if (typeof showToast === 'function') showToast('双向同步拉取未完成，请稍后重试');
+        return pullRes || { ok: false };
+      }
+
+      const pushRes = await pushServerSync({ includeContent: true, force: true });
+      if (!pushRes || !pushRes.ok) {
+        if (typeof showToast === 'function') showToast('双向同步推送未完成，本地进度已安全保留');
+        return pushRes || { ok: false };
+      }
+
+      await probeLanServer({ silentAuthPrompt: true, skipAutoPull: true });
+      if (pwaState.swActive) {
+        requestSwAppCacheRefresh();
+      }
+
+      const stats = getLocalSyncStats();
+      const timeLabel = formatMeaningfulTimeLabel(stats.lastMeaningfulEditAt);
+      if (typeof showToast === 'function') {
+        showToast(
+          `已完成双向同步：共 ${stats.srsCount} 词 · ${stats.dailyDays} 天打卡${timeLabel ? ' · 最新有效学习 ' + timeLabel : ''}`
+        );
+      }
+      return { ok: true, stats };
+    } finally {
+      lanSyncState.syncingNow = false;
+      refreshLanSyncPillUi();
+      refreshLanSyncModalUi();
+    }
+  }
+
+  async function verifyLanPairCode(rawCode) {
+    const code = String(rawCode || '').trim();
+    const errEl = document.getElementById('lan-pair-error');
+    if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
+    if (!code) {
+      if (errEl) { errEl.style.display = 'block'; errEl.textContent = '请输入 6 位数字配对码'; }
+      return false;
+    }
+    setStoredLanToken(code);
+    const res = await probeLanServer({ silentAuthPrompt: true, forcePull: true });
+    if (res && res.ok && lanSyncState.authenticated) {
+      if (typeof showToast === 'function') showToast('配对成功！已开启跨设备实时双向同步');
+      refreshLanSyncPillUi();
+      refreshLanSyncModalUi();
+      return true;
+    }
+    setStoredLanToken('');
+    if (errEl) {
+      errEl.style.display = 'block';
+      errEl.textContent = '配对码无效或服务端不可达，请核对电脑端显示的 6 位配对码';
+    }
+    refreshLanSyncPillUi();
+    refreshLanSyncModalUi();
+    return false;
+  }
+
+  async function triggerServerRebuild(opts) {
+    if (!isNetworkOriginAvailable() || typeof fetch !== 'function' || !lanSyncState.online) return { ok: false, offline: true };
+    if (lanSyncState.rebuilding) return { ok: false, busy: true };
+    const o = opts || {};
+    lanSyncState.rebuilding = true;
+    lanSyncState.lastRebuildBlockedError = '';
+    refreshLanSyncModalUi();
+    try {
+      await pushServerSync({ includeContent: true });
+      const reqBody = o.force ? JSON.stringify({ force: true }) : '{}';
+      const resp = await fetch('/api/rebuild', {
+        method: 'POST',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: reqBody
+      });
+      if (resp.status === 401) {
+        lanSyncState.authenticated = false;
+        lanSyncState.authRequired = true;
+        refreshLanSyncPillUi();
+        refreshLanSyncModalUi();
+        return { ok: false, unauthorized: true };
+      }
+      let data = null;
+      try { data = await resp.json(); } catch (e) { data = null; }
+      if (data && data.diskStats && typeof data.diskStats === 'object') {
+        lanSyncState.diskStats = { ...data.diskStats };
+      }
+      if (data && data.bakedHtmlStats && typeof data.bakedHtmlStats === 'object') {
+        lanSyncState.bakedHtmlStats = { ...data.bakedHtmlStats };
+      }
+      if (resp.status === 409) {
+        if (data && data.blocked) {
+          const msg = String(data.error || '已拦截：磁盘有效进度少于已有离线本，防止误覆盖！请先同步或导入完整进度。');
+          lanSyncState.lastRebuildBlockedError = msg;
+          if (typeof showToast === 'function') showToast(msg);
+          refreshLanSyncModalUi();
+          return {
+            ok: false,
+            blocked: true,
+            error: msg,
+            diskStats: data.diskStats || null,
+            bakedHtmlStats: data.bakedHtmlStats || null
+          };
+        }
+        if (typeof showToast === 'function') {
+          showToast((data && data.error) || '磁盘离线本正在固化中，请稍候片刻');
+        }
+        return { ok: false, busy: true, conflict: true };
+      }
+      if (resp.ok && data && data.ok) {
+        lanSyncState.lastRebuildBlockedError = '';
+        const kb = data.sizeBytes ? `${(data.sizeBytes / 1024).toFixed(1)} KiB` : '';
+        if (typeof showToast === 'function') {
+          showToast(`已固化到磁盘离线本：${data.outFile || 'index.html'}${kb ? '（' + kb + '）' : ''}`);
+        }
+        return { ok: true, data };
+      }
+      if (typeof showToast === 'function') showToast('固化离线本失败：' + ((data && data.error) || '请查看服务端终端日志'));
+      return { ok: false };
+    } catch (e) {
+      markLanServerOffline();
+      if (typeof showToast === 'function') showToast('固化离线本失败：服务端未响应');
+      return { ok: false, offline: true };
+    } finally {
+      lanSyncState.rebuilding = false;
+      refreshLanSyncModalUi();
+    }
+  }
+
+  // =========================================================================
+  // PWA Dynamic Manifest Injection, Service Worker Lifecycle & Dict Pre-Cache
+  // =========================================================================
+  function injectDynamicManifestLink() {
+    if (!isNetworkOriginAvailable()) return false;
+    if (typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') return false;
+    try {
+      if (document.querySelector && document.querySelector('link[rel="manifest"]')) return true;
+      const link = document.createElement('link');
+      link.id = 'folio-pwa-manifest-link';
+      link.rel = 'manifest';
+      link.href = '/manifest.webmanifest';
+      if (typeof document.head.appendChild === 'function') {
+        document.head.appendChild(link);
+        return true;
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  async function postSwMessage(msg) {
+    if (!msg || typeof navigator === 'undefined' || !navigator.serviceWorker) return false;
+    try {
+      if (navigator.serviceWorker.controller && typeof navigator.serviceWorker.controller.postMessage === 'function') {
+        navigator.serviceWorker.controller.postMessage(msg);
+        return true;
+      }
+      if (navigator.serviceWorker.ready) {
+        const reg = await navigator.serviceWorker.ready;
+        const target = reg && (reg.active || reg.waiting || reg.installing);
+        if (target && typeof target.postMessage === 'function') {
+          target.postMessage(msg);
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  }
+
+  function requestSwAppCacheRefresh() {
+    if (!pwaState.swActive) return Promise.resolve(false);
+    return postSwMessage({ type: 'REFRESH_APP_CACHE' });
+  }
+
+  function handleSwMessage(ev) {
+    const d = ev && ev.data;
+    if (!d || typeof d !== 'object') return;
+    const msgType = String(d.type || '');
+    if (msgType === 'CACHE_STATUS') {
+      pwaState.swActive = true;
+      pwaState.appCached = Boolean(d.appCached);
+      if (typeof d.dictTotal === 'number' && d.dictTotal > 0) pwaState.dictTotal = d.dictTotal;
+      if (typeof d.dictCachedCount === 'number') pwaState.dictCachedCount = Math.max(0, d.dictCachedCount);
+      refreshPwaModalSectionUi();
+    } else if (msgType === 'DICT_CACHE_PROGRESS') {
+      pwaState.dictCaching = true;
+      const done = Math.max(0, Number(d.done) || 0);
+      const total = Math.max(1, Number(d.total) || pwaState.dictTotal || 29);
+      pwaState.dictProgressDone = done;
+      pwaState.dictProgressTotal = total;
+      pwaState.dictTotal = total;
+      pwaState.dictCachedCount = Math.max(pwaState.dictCachedCount, done);
+      refreshPwaModalSectionUi();
+    } else if (msgType === 'DICT_CACHE_DONE') {
+      pwaState.dictCaching = false;
+      const total = Math.max(1, Number(d.total) || pwaState.dictTotal || 29);
+      const cached = Math.max(0, Number(d.cached) || 0);
+      const failed = Math.max(0, Number(d.failed) || 0);
+      pwaState.dictTotal = total;
+      pwaState.dictCachedCount = cached;
+      pwaState.dictProgressDone = cached;
+      pwaState.dictProgressTotal = total;
+      pwaState.dictLastFailed = failed;
+      refreshPwaModalSectionUi();
+      if (typeof showToast === 'function') {
+        if (failed > 0) {
+          showToast(`牛津词典预缓存完成：已就绪 ${cached}/${total} 分片（${failed} 项未命中，联网后可重试）`);
+        } else {
+          showToast(`✅ 4.9 万牛津词条已全量离线就绪（${cached}/${total} 分片）`);
+        }
+      }
+    } else if (msgType === 'APP_CACHE_REFRESHED') {
+      pwaState.lastAppCacheRefreshAt = getNowIso();
+      if (d.ok) pwaState.appCached = true;
+      refreshPwaModalSectionUi();
+    }
+  }
+
+  async function triggerPreCacheAllDict() {
+    if (!isSecurePwaContext() || !pwaState.swActive) {
+      if (typeof showToast === 'function') {
+        showToast('请先在电脑端选模式 [3] 开启 HTTPS + PWA 离线模式后再预缓存词典');
+      }
+      return false;
+    }
+    if (pwaState.dictCaching) return false;
+    pwaState.dictCaching = true;
+    pwaState.dictProgressDone = 0;
+    pwaState.dictProgressTotal = pwaState.dictTotal || 29;
+    pwaState.dictLastFailed = 0;
+    refreshPwaModalSectionUi();
+
+    const sent = await postSwMessage({ type: 'CACHE_ALL_DICT' });
+    if (!sent) {
+      pwaState.dictCaching = false;
+      refreshPwaModalSectionUi();
+      if (typeof showToast === 'function') showToast('离线服务尚未激活，请刷新页面后重试');
+      return false;
+    }
+    return true;
+  }
+
+  let _pwaClientInited = false;
+  function initPwaClient() {
+    if (_pwaClientInited) return;
+    _pwaClientInited = true;
+    if (!isNetworkOriginAvailable()) return;
+
+    injectDynamicManifestLink();
+    pwaState.secureContext = isSecurePwaContext();
+    pwaState.supported = Boolean(
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      navigator.serviceWorker &&
+      typeof navigator.serviceWorker.register === 'function'
+    );
+    refreshPwaModalSectionUi();
+
+    if (!pwaState.secureContext || !pwaState.supported) return;
+
+    try {
+      if (typeof navigator.serviceWorker.addEventListener === 'function') {
+        navigator.serviceWorker.addEventListener('message', handleSwMessage);
+      }
+      navigator.serviceWorker.register('/sw.js').then(reg => {
+        pwaState.swRegistered = true;
+        pwaState.swError = '';
+        if (reg && reg.active) pwaState.swActive = true;
+        refreshPwaModalSectionUi();
+      }).catch(err => {
+        pwaState.swError = (err && err.message) ? String(err.message) : '注册失败';
+        refreshPwaModalSectionUi();
+      });
+
+      if (navigator.serviceWorker.ready && typeof navigator.serviceWorker.ready.then === 'function') {
+        navigator.serviceWorker.ready.then(reg => {
+          pwaState.swRegistered = true;
+          pwaState.swActive = Boolean((reg && reg.active) || navigator.serviceWorker.controller);
+          refreshPwaModalSectionUi();
+          if (pwaState.swActive) {
+            postSwMessage({ type: 'GET_CACHE_STATUS' });
+          }
+        }).catch(() => {});
+      }
+    } catch (e) {
+      pwaState.swError = (e && e.message) ? String(e.message) : '初始化异常';
+      refreshPwaModalSectionUi();
+    }
+  }
+
+  let _lanSyncInited = false;
+  function initLanSyncClient() {
+    if (_lanSyncInited) return;
+    _lanSyncInited = true;
+
+    if (!isNetworkOriginAvailable()) {
+      refreshLanSyncPillUi();
+      return;
+    }
+
+    // Track user manual toggle of advanced rebuild details so we don't override their choice
+    if (typeof document !== 'undefined') {
+      const advDetails = document.getElementById('lan-advanced-details');
+      if (advDetails && typeof advDetails.addEventListener === 'function') {
+        advDetails.addEventListener('toggle', () => {
+          advDetails.dataset.userToggled = '1';
+        });
+      }
+    }
+
+    // Detect unsynced local meaningful edits left over from an offline PWA session
+    const bootStats = getLocalSyncStats();
+    const lastSyncedLme = getLastSyncedMeaningfulAt();
+    if (
+      bootStats.lastMeaningfulEditAt &&
+      (!lastSyncedLme || Date.parse(bootStats.lastMeaningfulEditAt) > Date.parse(lastSyncedLme))
+    ) {
+      lanSyncState.hasUnsyncedLocal = true;
+    }
+
+    // Inject dynamic manifest + register PWA Service Worker on network origins only
+    initPwaClient();
+    refreshLanSyncPillUi();
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          if (lanSyncState.online && lanSyncState.authenticated) {
+            pullServerState().then(() => {
+              if (lanSyncState.online && lanSyncState.authenticated && (lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync)) {
+                pushServerSync({ includeContent: lanSyncState.pendingContentSync });
+              }
+            });
+          } else if (!lanSyncState.online) {
+            reconnectAndBidirectionalSync({ silent: true, fromVisibility: true }).then(res => {
+              if (!res || !res.ok) startLanReconnectProbe();
+            });
+          }
+        } else {
+          stopLanReconnectProbe();
+        }
+      });
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('online', () => {
+        reconnectAndBidirectionalSync({ silent: false, fromOnlineEvent: true });
+      });
+      window.addEventListener('offline', () => {
+        markLanServerOffline();
+      });
+      window.addEventListener('pagehide', flushLanSyncOnPageHide);
+    }
+
+    probeLanServer();
+  }
+
+  if (typeof window !== 'undefined') {
+    window.getLocalSyncStats = getLocalSyncStats;
+    window.initLanSyncClient = initLanSyncClient;
+    window.initPwaClient = initPwaClient;
+    window.bidirectionalSyncNow = bidirectionalSyncNow;
+    window.reconnectAndBidirectionalSync = reconnectAndBidirectionalSync;
+    window.triggerPreCacheAllDict = triggerPreCacheAllDict;
+    window.__IELTS_PWA__ = {
+      getState: () => ({ ...pwaState }),
+      init: initPwaClient,
+      cacheAllDict: triggerPreCacheAllDict,
+      refreshAppCache: requestSwAppCacheRefresh,
+      queryStatus: () => postSwMessage({ type: 'GET_CACHE_STATUS' })
+    };
+    window.__IELTS_LAN_SYNC__ = {
+      getState: () => ({ ...lanSyncState }),
+      getLocalStats: getLocalSyncStats,
+      probe: probeLanServer,
+      pull: pullServerState,
+      push: pushServerSync,
+      syncNow: bidirectionalSyncNow,
+      reconnect: reconnectAndBidirectionalSync,
+      rebuild: triggerServerRebuild,
+      verifyPairCode: verifyLanPairCode,
+      openModal: openLanSyncModal,
+      closeModal: closeLanSyncModal
+    };
   }

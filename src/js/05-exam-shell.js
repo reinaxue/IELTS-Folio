@@ -417,6 +417,39 @@
     return buf;
   }
 
+  function encodeAudioBufferToWavBlob(audioBufferOrSamples, sampleRate) {
+    let samples = null;
+    let sr = Math.max(8000, Math.round(Number(sampleRate) || 16000));
+    if (audioBufferOrSamples && typeof audioBufferOrSamples.getChannelData === 'function') {
+      sr = Math.max(8000, Math.round(Number(sampleRate) || audioBufferOrSamples.sampleRate || 16000));
+      const c0 = audioBufferOrSamples.getChannelData(0);
+      if (audioBufferOrSamples.numberOfChannels > 1) {
+        const c1 = audioBufferOrSamples.getChannelData(1);
+        const mixed = new Float32Array(c0.length);
+        for (let i = 0; i < c0.length; i++) mixed[i] = (c0[i] + c1[i]) * 0.5;
+        samples = mixed;
+      } else {
+        samples = c0;
+      }
+    } else if (audioBufferOrSamples && typeof audioBufferOrSamples.length === 'number') {
+      samples = audioBufferOrSamples;
+    } else {
+      samples = new Float32Array(0);
+    }
+    return new Blob([encodePcm16ToWavBuffer(samples, sr)], { type: 'audio/wav' });
+  }
+
+  function pickSupportedAudioMimeType() {
+    if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') return '';
+    const candidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        if (MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
+      } catch (e) {}
+    }
+    return '';
+  }
+
   function convertAudioBlobToWav16k(blob) {
     const fb = { blob, ext: typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(blob && blob.type) : 'webm', sampleRate: 0, converted: false };
     const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
@@ -440,9 +473,15 @@
         out[i] = v0 + (v1 - v0) * fr;
       }
       return out;
-    }).then(samples => ({ blob: new Blob([encodePcm16ToWavBuffer(samples, 16000)], { type: 'audio/wav' }), ext: 'wav', sampleRate: 16000, converted: true }))
+    }).then(samples => ({ blob: encodeAudioBufferToWavBlob(samples, 16000), ext: 'wav', sampleRate: 16000, converted: true }))
       .catch(() => fb)
       .finally(() => { if (ctx) { try { ctx.close(); } catch (e) {} } });
+  }
+
+  if (typeof window !== 'undefined') {
+    window.encodeAudioBufferToWavBlob = encodeAudioBufferToWavBlob;
+    window.convertAudioBlobToWav16k = convertAudioBlobToWav16k;
+    window.pickSupportedAudioMimeType = pickSupportedAudioMimeType;
   }
 
   async function triggerSpeakingAudioExport(slotKey) {
@@ -850,7 +889,7 @@
     const o = opts || {}, p2p = detectSpeakingPart(card) === 'P2' && sp.phase === 'prep' && sp.timerMode !== 'up';
     const tr = (sp.transcripts && sp.transcripts[slotKey]) || '', hasSR = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
     const pBtn = (!sp.isRecording && p2p) ? `<button type="button" class="btn btn-primary btn-sm" id="btn-sp-prep-start">${sp.timerRunning ? '⏸ 暂停速记' : (getSpeakingTimerElapsedSec(sp) > 0 ? '▶ 继续速记' : '⏱️ 开始 1m 速记')}</button>` : '';
-    const sBtn = supportsMic ? (!sp.isRecording ? `<button type="button" class="btn ${p2p ? '' : 'btn-primary'} btn-sm" id="${o.startId || 'btn-rec-start'}">${p2p ? '🎙️ 跳过准备 · 开录' : '🎙️ 录音并计时'}</button>` : `<button type="button" class="btn btn-sm sp-rec-stop-btn" id="${o.stopId || 'btn-rec-stop'}"><span class="rec-live-dot"></span>停止录音 (${formatTimer(sp.recSeconds)})</button>`) : '<span class="sp-faint">无麦克风</span>';
+    const sBtn = supportsMic ? (!sp.isRecording ? `<button type="button" class="btn ${p2p ? '' : 'btn-primary'} btn-sm" id="${o.startId || 'btn-rec-start'}">${p2p ? '🎙️ 跳过准备 · 开录' : '🎙️ 录音并计时'}</button>` : `<button type="button" class="btn btn-sm sp-rec-stop-btn" id="${o.stopId || 'btn-rec-stop'}"><span class="rec-live-dot"></span>停止录音 (${formatTimer(sp.recSeconds)})</button>`) : '<span class="sp-faint" title="当前环境浏览器限制麦克风，已切换为「计时 + 文字转写」模式；如需录音请使用本机访问或开启证书安全连接">🎙️ 麦克风受限 · 已切「计时 + 文字转写」</span>';
     const rBtns = sp.recAudioUrl ? `<button type="button" class="btn btn-sm" id="${o.wavId || 'btn-rec-wav'}">⬇ .wav</button><button type="button" class="btn btn-sm" id="${o.clearId || 'btn-rec-clear'}">重录</button>` : '';
     const xBtns = o.showTools !== false ? `<button type="button" class="btn btn-sm" id="${o.copyId || 'btn-sp-copy-prompt'}">📋 评审包</button>${o.topicBtnHtml || ''}<button type="button" class="btn btn-accent-soft btn-sm" data-open-sf-modal="${escapeHtml(card.id)}">📥 导入评语</button>` : '';
     const trHtml = o.showTranscript !== false ? `<div class="sp-transcript-wrap"><textarea class="prep-scratchpad sp-transcript-ta" id="${o.transcriptId || 'sp-transcript-input'}" placeholder="${hasSR ? '录音时自动转写，或用 Win+H / 键盘补录英文回答，自动点亮词块并体检...' : '可用 Win+H 或输入英文回答，自动点亮词块并体检...'}">${escapeHtml(tr)}</textarea><div class="sp-between" style="margin-top:4px;"><span class="sp-faint">${hasSR ? '🎤 自动转写 / Win+H' : '⌨️ Win+H / 手动'} · 🔒 本地 16kHz WAV</span><div class="sp-row"><button type="button" class="btn btn-sm" id="${o.checkId || 'btn-sp-run-check'}">🩺 本地体检</button>${o.extraFootHtml || ''}</div></div></div>` : '';
@@ -879,7 +918,7 @@
     sp._preloadedSlotKey = slotKey;
     if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       sp.isRecording = false;
-      sp.recError = '当前浏览器暂不支持 MediaRecorder 麦克风录音，你仍可使用计时器、文本体检与词块打卡！';
+      sp.recError = '当前环境浏览器限制麦克风，已切换为「计时 + 文字转写」模式；如需录音请使用本机访问或开启证书安全连接。';
       if (o.onRefresh) o.onRefresh();
       return;
     }
@@ -889,7 +928,12 @@
         try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
         return;
       }
-      const mr = new MediaRecorder(stream);
+      const preferredMime = pickSupportedAudioMimeType();
+      let mr = null;
+      if (preferredMime) {
+        try { mr = new MediaRecorder(stream, { mimeType: preferredMime }); } catch (e) { mr = null; }
+      }
+      if (!mr) mr = new MediaRecorder(stream);
       sp.mediaStream = stream; sp.mediaRecorder = mr; sp.recChunks = []; sp.recSeconds = 0; sp.isRecording = true;
       startSpeakingAcousticMeter(stream, sp);
       startSpeakingLiveAsr(sp, slotKey, txt => {
@@ -907,7 +951,7 @@
         sp.isRecording = false;
         const isCurrentSession = sp._recSessionSeq === myRecSeq;
         if (sp.recChunks.length) {
-          const blob = new Blob(sp.recChunks, { type: mr.mimeType || 'audio/webm' });
+          const blob = new Blob(sp.recChunks, { type: mr.mimeType || preferredMime || 'audio/webm' });
           if (typeof saveTopicAudio === 'function') saveTopicAudio(slotKey, blob, sp.recSeconds);
           if (!sp.acousticBySlot) sp.acousticBySlot = {};
           if (!sp.recordedSlots) sp.recordedSlots = {};
@@ -1807,6 +1851,15 @@
       let isOk = false;
       if (q.kind === 'gap') {
         isOk = checkSpellingMatch(userVal, q.answer).ok;
+        if (!isOk) {
+          const primaryAns = String(q.answer || '').replace(/\([^)]*\)/g, '').split('/')[0].trim();
+          if (primaryAns && /[a-zA-Z]{2,}/.test(primaryAns)) {
+            const resolvedM = (typeof window !== 'undefined' && typeof window.resolveWordMeaningQuick === 'function')
+              ? window.resolveWordMeaningQuick('reading', primaryAns, { asyncBackfill: true, merged: data })
+              : (typeof getWordMeaning === 'function' ? (getWordMeaning('reading', primaryAns) || '') : '');
+            setSrsRating('reading', primaryAns, resolvedM || '', 1, false, false, userVal);
+          }
+        }
       } else {
         isOk = userVal.toUpperCase() === String(q.answer || '').trim().toUpperCase();
       }
@@ -1961,7 +2014,11 @@
       let isOk = false;
       if (q.kind === 'blank') {
         isOk = checkSpellingMatch(userVal, q.answer).ok;
-        setSrsRating('listening', q.answer, getWordMeaning('listening', q.answer) || '听力考场考点词', isOk ? 3 : 1, false, isOk, isOk ? '' : userVal);
+        const primaryAns = String(q.answer || '').replace(/\([^)]*\)/g, '').split('/')[0].trim() || String(q.answer || '').trim();
+        const resolvedM = (typeof window !== 'undefined' && typeof window.resolveWordMeaningQuick === 'function')
+          ? window.resolveWordMeaningQuick('listening', primaryAns, { asyncBackfill: true, merged: data })
+          : (typeof getWordMeaning === 'function' ? (getWordMeaning('listening', primaryAns) || '') : '');
+        setSrsRating('listening', primaryAns, resolvedM || '', isOk ? 3 : 1, false, isOk, isOk ? '' : userVal);
         if (!isOk) {
           const tp = { expected: q.answer, got: userVal || '(未填)' };
           typos.push(tp);
@@ -2037,7 +2094,10 @@
       const w = String(t.expected || t.w || '').trim();
       if (!w || seen.has(w.toLowerCase())) return;
       seen.add(w.toLowerCase());
-      items.push({ w, m: getWordMeaning('listening', w) || '听力错词回炉', tip: t.got && t.got !== '(未填)' ? `曾误拼为：${t.got}` : '' });
+      const resolvedM = (typeof window !== 'undefined' && typeof window.resolveWordMeaningQuick === 'function')
+        ? window.resolveWordMeaningQuick('listening', w, { asyncBackfill: true })
+        : (typeof getWordMeaning === 'function' ? (getWordMeaning('listening', w) || '') : '');
+      items.push({ w, m: resolvedM || '', tip: t.got && t.got !== '(未填)' ? `曾误拼为：${t.got}` : '' });
     });
     if (!items.length) { showToast('本场全对，暂无错词需要重拼！'); return; }
     trainerState.listening.source = 'customErrors';

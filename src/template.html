@@ -2,7 +2,10 @@
 <html lang="zh-CN" data-style="botanical" data-font="md">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="IELTS Folio">
 <title>{{TITLE}}</title>
 <style>
 {{STYLES}}
@@ -85,6 +88,7 @@
       <div class="quota-banner-actions">
         <button type="button" class="btn btn-primary btn-sm" id="btn-quota-export-html">立即导出 HTML</button>
         <button type="button" class="btn btn-sm" id="btn-quota-export-json">备份 JSON</button>
+        <button type="button" class="btn btn-sm" id="btn-quota-clean-legacy" title="清理旧版重复缓存 Key 释放浏览器配额">🧹 清理旧缓存 Key</button>
       </div>
     </div>
 
@@ -105,6 +109,8 @@
         <div class="module-desc" id="module-desc"></div>
       </div>
       <div class="module-header-right header-action-bar" id="module-header-right">
+        <button type="button" class="btn btn-sm header-pill-btn mobile-dict-btn" id="btn-open-dict-global" data-open-dict data-dict-query="" title="打开离线双语词典（快捷键 Alt+D）">📖 词典</button>
+        <button type="button" class="btn btn-sm header-pill-btn lan-sync-pill" id="lan-sync-pill" title="查看跨设备同步状态、局域网扫码联机与轻量同步包">💾 本地存储</button>
         <button type="button" class="btn btn-accent-soft btn-sm header-pill-btn" id="btn-open-quick-note" title="3 秒随手记小技巧或专题笔记（快捷键 Alt+N）">💡 笔记</button>
         <button type="button" class="btn btn-sm header-pill-btn" id="btn-open-quick-word" title="3 秒极速录词到当前模块自定义词袋">⚡ 录词</button>
         <button type="button" class="btn btn-primary btn-sm header-pill-btn" id="btn-open-paste" title="智能多格式入库：JSON / Markdown / 清单 / 考官批改">📥 导入</button>
@@ -464,13 +470,23 @@
       </div>
 
       <div class="form-group">
-        <label>核心中文释义 *</label>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+          <label for="qw-meaning" style="margin:0;">核心中文释义 *</label>
+          <button type="button" class="btn btn-sm" id="btn-qw-dict-fill" title="从内置词库与离线词典自动检索并填充中文释义">🔍 查词典自动填释义</button>
+        </div>
         <input type="text" class="form-control" id="qw-meaning" placeholder="如：抑制碳排放 / 住宿（双 c 双 m）">
       </div>
 
       <div class="form-group">
         <label>拼写 / 用法 / 语境提示（可选，支持 `代码` / **加粗** / ==高光==）</label>
         <input type="text" class="form-control" id="qw-tip" placeholder="如：Task 2 环保高频动词搭配，替代 decrease">
+      </div>
+
+      <div class="quick-word-srs-row">
+        <label>
+          <input type="checkbox" id="qw-add-srs" checked>
+          <span>同时加入今日 SRS 复习 (L1)（已有进度则保留原档位不降级）</span>
+        </label>
       </div>
     </div>
     <div class="modal-foot">
@@ -641,14 +657,18 @@
         <div class="settings-section-title">数据管理与工具</div>
         <div class="settings-grid">
           <button type="button" class="btn btn-sm settings-action-btn" id="btn-open-add">📝 手动新增完整真题</button>
-          <button type="button" class="btn btn-sm settings-action-btn" id="btn-export-json">📤 备份 JSON</button>
-          <button type="button" class="btn btn-sm settings-action-btn" id="btn-import-json">📥 导入 JSON</button>
+          <button type="button" class="btn btn-sm settings-action-btn" id="btn-export-sync-json" title="仅导出学习进度、SRS、自定义词与笔记（约 20-150 KiB），适合 iPhone/iPad 隔空投送或网盘跨设备无损同步">⚡ 导出轻量同步包</button>
+          <button type="button" class="btn btn-sm settings-action-btn" id="btn-export-json">📤 备份完整 JSON</button>
+          <button type="button" class="btn btn-sm settings-action-btn" id="btn-import-json">📥 导入 / 无损合并</button>
           <button type="button" class="btn btn-sm settings-action-btn" id="btn-export-blank" title="一键下载不含示例数据的空白个人离线笔记本，双击即可开始记录">📄 下载空白个人离线本</button>
-          <button type="button" class="btn btn-sm settings-action-btn settings-action-full" id="btn-print-page">🖨️ 打印 / 导出 PDF</button>
+          <button type="button" class="btn btn-sm settings-action-btn" id="btn-print-page">🖨️ 打印 / 导出 PDF</button>
         </div>
         <div class="settings-storage-box">
           <div class="settings-storage-info" id="settings-storage-info">本地缓存状态：检测中…</div>
-          <button type="button" class="btn btn-sm settings-reset-cache-btn" id="btn-reset-local-cache" title="清空浏览器 localStorage 中未固化的临时缓存并刷新页面，已固化在离线 HTML 内的数据完好保留">🧹 重置本地缓存（保留已固化数据）</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="btn-clean-legacy-cache" title="安全清理旧版 v1 / 未绑定 notebookId 的冗余缓存 Key，释放 localStorage 配额">🧹 清理旧缓存 Key</button>
+            <button type="button" class="btn btn-sm settings-reset-cache-btn" id="btn-reset-local-cache" title="清空浏览器 localStorage 中未固化的临时缓存并刷新页面，已固化在离线 HTML 内的数据完好保留">🧹 重置本地缓存（保留已固化数据）</button>
+          </div>
         </div>
       </div>
     </div>
@@ -778,6 +798,174 @@
     <div class="cmdp-foot">
       <span><kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Esc</kbd> 关闭</span>
       <span id="cmdp-stat">Ctrl+K 随时呼出 · 不中断当前训练</span>
+    </div>
+  </div>
+</div>
+
+<!-- LAN Real-Time Sync, PWA Offline Mode & Cross-Device Hub Modal -->
+<div class="modal-backdrop lan-sync-modal" id="lan-sync-modal">
+  <div class="modal modal-compact">
+    <div class="modal-head">
+      <strong style="font-size:15px;">🔄 跨设备实时同步 &amp; 离线原生模式</strong>
+      <button type="button" class="btn btn-sm" id="btn-close-lan-sync">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div class="settings-section" id="lan-sync-status-card">
+        <div class="settings-section-title" id="lan-sync-status-title">💾 当前为离线本地存储模式</div>
+        <div id="lan-sync-status-desc" style="font-size:12.5px;color:var(--ink-muted);line-height:1.6;">
+          数据实时写入本机浏览器 localStorage，并自动在 IndexedDB 保留一份镜像兜底。
+        </div>
+        <div class="lan-compare-grid" id="lan-progress-compare" style="display:none">
+          <div class="lan-compare-box" id="lan-compare-local">
+            <div class="lan-compare-label">
+              <span>📱 本机进度</span>
+              <span class="lan-pending-dot" id="lan-local-pending-tag" style="display:none">待回传</span>
+            </div>
+            <div class="lan-compare-val" id="lan-local-progress-val">0 词 · 0 天</div>
+            <div class="lan-compare-sub" id="lan-local-progress-time">最新有效学习：暂无记录</div>
+          </div>
+          <div class="lan-compare-box" id="lan-compare-disk">
+            <div class="lan-compare-label"><span>💽 电脑磁盘</span></div>
+            <div class="lan-compare-val" id="lan-disk-progress-val">—</div>
+            <div class="lan-compare-sub" id="lan-disk-progress-time">最新有效学习：未连接</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section" id="lan-pair-section" style="display:none">
+        <div class="settings-section-title">🔐 输入局域网 6 位配对码</div>
+        <div style="font-size:12px;color:var(--ink-muted);line-height:1.55;margin-bottom:8px;">
+          为保护个人学习数据，局域网设备首次连接需输入电脑端终端或扫码弹窗中显示的 6 位数字配对码（验证通过后将记住本机）。
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input type="text" class="form-control" id="lan-pair-code-input" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="输入 6 位配对码" style="letter-spacing:0.16em;font-family:var(--font-mono);font-weight:700;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-lan-pair-submit" style="white-space:nowrap;">验证并同步</button>
+        </div>
+        <div id="lan-pair-error" style="display:none;font-size:12px;color:var(--clay);margin-top:6px;"></div>
+      </div>
+
+      <div class="settings-section" id="lan-server-actions" style="display:none">
+        <div class="settings-section-title">⚡ 双向实时同步</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button type="button" class="btn btn-primary" id="btn-lan-sync-now" style="flex:1;min-width:220px;">🔄 立即双向同步（出门前 / 回家后点这里）</button>
+        </div>
+        <div id="lan-sync-now-hint" style="font-size:11.5px;color:var(--ink-faint);margin-top:6px;line-height:1.5;">
+          先拉取电脑端最新进度无损合并，再把本机新刷进度推回磁盘，并自动更新手机本地离线壳。
+        </div>
+      </div>
+
+      <div class="settings-section lan-pwa-section" id="lan-pwa-section" style="display:none">
+        <div class="settings-section-title">📱 PWA 离线原生模式（断网杀后台秒开）</div>
+        <div id="lan-pwa-status-text" class="lan-pwa-status">正在检测离线原生能力…</div>
+        <div id="lan-pwa-dict-box" class="lan-pwa-dict-box" style="display:none">
+          <div class="lan-pwa-dict-head">
+            <span id="lan-pwa-dict-count">牛津离线词典分片：0 / 29</span>
+            <span id="lan-pwa-dict-badge" class="lan-pwa-ready-badge" style="display:none">✅ 4.9 万牛津词条已全量离线就绪</span>
+          </div>
+          <div class="lan-pwa-progress-wrap" id="lan-pwa-progress-wrap" style="display:none">
+            <div class="lan-pwa-progress-track">
+              <div class="lan-pwa-progress-fill" id="lan-pwa-progress-fill" style="width:0%"></div>
+            </div>
+            <span class="lan-pwa-progress-label" id="lan-pwa-progress-label">0 / 29</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
+            <button type="button" class="btn btn-accent-soft btn-sm" id="btn-pwa-cache-dict">📥 一键预缓存全套牛津词典（~3 MiB）</button>
+          </div>
+          <div class="lan-pwa-tip">💡 iPhone / iPad 在 Safari 点底部「分享 → 添加到主屏幕」即可像原生 App 一样脱网秒开。</div>
+        </div>
+      </div>
+
+      <div class="lan-qr-card lan-ca-card" id="lan-ca-card" style="display:none">
+        <div class="lan-qr-svg" id="lan-ca-qr-svg" aria-label="首次连接私有证书安装二维码"></div>
+        <div class="lan-qr-meta">
+          <div style="font-weight:700;font-size:13px;color:var(--ink);">🔐 首次连接 iPhone / iPad？先扫此码安装 1 次私有证书（永久通用，换 Wi-Fi/热点无需重装）</div>
+          <ol class="lan-ca-steps">
+            <li>手机相机扫码 → Safari 点击下载私有根证书描述文件</li>
+            <li>打开「设置 → 通用 → VPN 与设备管理」完成安装</li>
+            <li>打开「设置 → 通用 → 关于本机 → 证书信任设置」开启完全信任</li>
+          </ol>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
+            <code id="lan-ca-url-text" style="font-size:11.5px;word-break:break-all;"></code>
+            <button type="button" class="btn btn-sm" id="btn-lan-copy-ca-url">📋 复制证书地址</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="lan-qr-card" id="lan-qr-card" style="display:none">
+        <div class="lan-qr-svg" id="lan-qr-svg" aria-label="局域网扫码直连二维码"></div>
+        <div class="lan-qr-meta">
+          <div id="lan-qr-title" style="font-weight:700;font-size:13.5px;color:var(--ink);">📱 iPhone / iPad 扫码即连（免输配对码）</div>
+          <div style="font-size:12px;color:var(--ink-muted);line-height:1.55;margin-top:4px;">
+            用手机相机扫描左侧二维码即可在 Safari 中直连本机，自动完成配对并实时双向同步刷词、笔记与模考进度。
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;">
+            <code id="lan-url-text" style="font-size:11.5px;word-break:break-all;"></code>
+            <button type="button" class="btn btn-sm" id="btn-lan-copy-url">📋 复制地址</button>
+          </div>
+          <div id="lan-ip-url-row" style="display:none;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
+            <span style="font-size:11px;color:var(--ink-faint);">IP 备选直连：</span>
+            <code id="lan-ip-url-text" style="font-size:11px;word-break:break-all;"></code>
+            <button type="button" class="btn btn-sm" id="btn-lan-copy-ip-url">📋 复制 IP 备选</button>
+          </div>
+          <div id="lan-pair-code-row" style="font-size:12px;color:var(--ink-muted);margin-top:6px;">
+            6 位配对码：<strong id="lan-pair-code-display" style="font-family:var(--font-mono);letter-spacing:0.12em;color:var(--accent-deep);"></strong>
+          </div>
+          <div style="font-size:11.5px;color:var(--ink-faint);margin-top:6px;line-height:1.5;">
+            💡 若手机无法打开，请确认电脑与手机在同一 Wi-Fi / 热点，并在 Windows Defender 防火墙放行当前端口的专用网络入站。
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-section" id="lan-offline-actions">
+        <div class="settings-section-title">📦 跨设备轻量同步与存储维护</div>
+        <div id="lan-offline-hint" style="font-size:12px;color:var(--ink-muted);line-height:1.55;margin-bottom:8px;">
+          电脑端运行 <code>start_ielts_exam.bat</code> 选模式 [3] 可开启 HTTPS + PWA 离线原生模式与扫码联机；纯离线环境下推荐使用下方轻量同步包（约 20–150 KiB），支持 AirDrop / iCloud / 微信无损合并。
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-accent-soft btn-sm" id="btn-lan-export-sync">📤 导出轻量同步包 (AirDrop/iCloud)</button>
+          <button type="button" class="btn btn-sm" id="btn-lan-import-merge">📥 无损合并导入同步包</button>
+          <button type="button" class="btn btn-sm" id="btn-lan-clean-legacy">🧹 清理旧缓存 Key</button>
+        </div>
+      </div>
+
+      <details class="lan-advanced-details" id="lan-advanced-details" style="display:none">
+        <summary class="lan-advanced-summary">
+          <span>🛠️ 高级维护 · 固化到磁盘离线本</span>
+          <span class="lan-advanced-badge" id="lan-advanced-summary-badge">检查中</span>
+        </summary>
+        <div class="lan-advanced-body">
+          <div id="lan-rebuild-hint" style="font-size:12px;color:var(--ink-muted);line-height:1.55;">
+            实时同步已自动落盘数据目录；仅当需要更新单个可拷贝的离线 HTML 文件时再点此固化。
+          </div>
+          <div id="lan-rebuild-blocked-box" class="lan-rebuild-blocked-alert" style="display:none" role="alert"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px;">
+            <button type="button" class="btn btn-sm" id="btn-lan-rebuild" title="将电脑磁盘最新数据重新打包固化到离线 HTML 文件">📦 固化到磁盘离线本</button>
+          </div>
+        </div>
+      </details>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-primary btn-sm" id="btn-done-lan-sync">完成</button>
+    </div>
+  </div>
+</div>
+
+<!-- Dual-Mode JSON Import Choice Modal (Lossless Merge vs Overwrite) -->
+<div class="modal-backdrop" id="import-mode-modal">
+  <div class="modal modal-compact">
+    <div class="modal-head">
+      <strong style="font-size:15px;">📥 选择 JSON 导入模式</strong>
+      <button type="button" class="btn btn-sm" id="btn-close-import-mode">关闭</button>
+    </div>
+    <div class="modal-body">
+      <div id="imp-mode-summary" style="font-size:12.5px;color:var(--ink-muted);line-height:1.6;"></div>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+        <button type="button" class="btn btn-primary" id="btn-imp-mode-merge">✨ 无损合并（推荐 · 跨设备同步，保留两端最新进度）</button>
+        <button type="button" class="btn" id="btn-imp-mode-overwrite">⚠️ 覆盖恢复（用此文件内容替换当前本地修改）</button>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-sm" id="btn-cancel-import-mode">取消</button>
     </div>
   </div>
 </div>

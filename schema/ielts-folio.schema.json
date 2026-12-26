@@ -53,10 +53,14 @@
         "version": { "type": "string" },
         "profile": { "type": "string", "enum": ["demo", "personal"] },
         "lastUpdated": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
-        "defaultTheme": { "type": "string", "enum": ["botanical", "oxford", "minimal"] },
+        "defaultTheme": { "type": "string", "enum": ["botanical", "oxford", "minimal", "cdielts"] },
         "masteredIds": { "type": "array", "items": { "type": "string" } },
         "notebookId": { "type": "string" },
         "stateUpdatedAt": { "type": "string" },
+        "lastMeaningfulEditAt": {
+          "type": "string",
+          "description": "Optional ISO-8601 timestamp of the last meaningful study or content change (never advanced by empty pings or no-op heartbeats)."
+        },
         "studyPlan": {
           "type": "object",
           "properties": {
@@ -105,6 +109,17 @@
                 "reading": { "type": "string", "enum": ["auto", "T1", "T2", "T3", "T4"] },
                 "writing": { "type": "string", "enum": ["auto", "T1", "T2", "T3", "T4"] },
                 "speaking": { "type": "string", "enum": ["auto", "T1", "T2", "T3", "T4"] }
+              }
+            },
+            "moduleStages": {
+              "type": "object",
+              "description": "Optional per-module 3-stage capability override ('auto'|'foundation'|'consolidation'|'sprint').",
+              "additionalProperties": false,
+              "properties": {
+                "listening": { "type": "string", "enum": ["auto", "foundation", "consolidation", "sprint"] },
+                "reading": { "type": "string", "enum": ["auto", "foundation", "consolidation", "sprint"] },
+                "writing": { "type": "string", "enum": ["auto", "foundation", "consolidation", "sprint"] },
+                "speaking": { "type": "string", "enum": ["auto", "foundation", "consolidation", "sprint"] }
               }
             },
             "aheadStrategy": {
@@ -161,7 +176,10 @@
             },
             "studyDaysPerWeek": { "type": "integer", "minimum": 1, "maximum": 7 },
             "sprintBufferDays": { "type": "integer", "minimum": 0, "maximum": 30 },
-            "dailyMinutesBudget": { "type": "integer", "minimum": 15, "maximum": 480 }
+            "dailyMinutesBudget": { "type": "integer", "minimum": 15, "maximum": 480 },
+            "weekdayMinutes": { "type": "integer", "minimum": 15, "maximum": 480 },
+            "weekendMinutes": { "type": "integer", "minimum": 15, "maximum": 600 },
+            "dismissedAdviceSig": { "type": "string" }
           }
         },
         "srs": {
@@ -267,8 +285,64 @@
             "speaking": { "type": "array" }
           }
         },
+        "mockHistory": {
+          "type": "array",
+          "maxItems": 120,
+          "description": "Bounded recent CD-IELTS mock exam attempts driving score smoothing and post-mock path advice.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "testId": { "type": "string" },
+              "bookId": { "type": "string" },
+              "year": { "type": ["integer", "null"], "minimum": 0 },
+              "module": { "type": "string", "enum": ["listening", "reading", "writing", "speaking", "full"] },
+              "mode": { "type": "string", "enum": ["exam", "practice"] },
+              "stage": { "type": "string", "enum": ["foundation", "consolidation", "sprint"] },
+              "date": { "type": "string" },
+              "rawScore": { "type": ["number", "null"], "minimum": 0 },
+              "totalQuestions": { "type": ["integer", "null"], "minimum": 0 },
+              "band": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
+              "durationSec": { "type": "integer", "minimum": 0 },
+              "missedWords": { "type": "array", "items": { "type": "string" } },
+              "essayWordCount": { "type": ["integer", "null"], "minimum": 0 },
+              "notes": { "type": "string" },
+              "updatedAt": { "type": "string" }
+            }
+          }
+        },
         "speakingFeedback": { "type": "object" },
-        "uiMemory": { "type": "object" },
+        "uiMemory": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "dismissedAdviceSig": { "type": "string" },
+            "srsTodayTrack": {
+              "type": ["object", "null"],
+              "properties": {
+                "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+                "creditedNew": { "type": "array", "items": { "type": "string" } },
+                "creditedReview": { "type": "array", "items": { "type": "string" } },
+                "untracked": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "trainerTimerMode": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "properties": {
+                "listening": { "type": "string", "enum": ["off", "standard", "sprint"] },
+                "reading": { "type": "string", "enum": ["off", "standard", "sprint"] },
+                "writing": { "type": "string", "enum": ["off", "standard", "sprint"] },
+                "speaking": { "type": "string", "enum": ["off", "standard", "sprint"] }
+              }
+            },
+            "dictHistory": {
+              "type": "array",
+              "maxItems": 30,
+              "items": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
         "deletedCustomWords": {
           "type": "array",
           "description": "Deleted custom word tombstones (supports '{mod, w}' objects and 'module::word' or 'module|word' strings).",
