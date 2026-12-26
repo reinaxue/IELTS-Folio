@@ -535,6 +535,10 @@
     if (src && typeof src.upgradedAnswer === 'string' && src.upgradedAnswer.trim()) {
       out.upgradedAnswer = sanitizeTerms(src.upgradedAnswer.trim());
     }
+    const rawVerbatim = src && (src.verbatimTranscript || src.verbatim_transcript || src.audioTranscript);
+    if (typeof rawVerbatim === 'string' && rawVerbatim.trim()) {
+      out.verbatimTranscript = sanitizeTerms(rawVerbatim.trim()).slice(0, 4000);
+    }
     return mirrorExaminerScoresOnObj(out, scores, isWriting);
   }
 
@@ -584,6 +588,7 @@
     const strengths = [];
     const improvements = [];
     const upgradedLines = [];
+    const verbatimLines = [];
     let summary = '';
     let bucket = 'summary';
     lines.forEach(line => {
@@ -599,8 +604,21 @@
         bucket = 'upgraded';
         const rest = line.replace(/^(?:升格版|高分改写|参考改写|地道改写|范答改写|upgraded\s*answer|improved\s*version|model\s*answer)\s*[:：]?\s*/i, '').trim();
         if (rest) upgradedLines.push(sanitizeTerms(rest));
+      } else if (/^(?:考官逐字稿|录音逐字稿|原话逐字稿|逐字稿|verbatim\s*transcript|audio\s*transcript)\s*[:：]?/i.test(line)) {
+        bucket = 'verbatim';
+        const rest = line.replace(/^(?:考官逐字稿|录音逐字稿|原话逐字稿|逐字稿|verbatim\s*transcript|audio\s*transcript)\s*[:：]?\s*/i, '').trim();
+        if (rest) verbatimLines.push(sanitizeTerms(rest));
+      } else if (/^(?:总评|核心诊断|summary)\s*[:：]?/i.test(line)) {
+        bucket = 'summary';
+        const rest = line.replace(/^(?:总评|核心诊断|summary)\s*[:：]?\s*/i, '').trim();
+        if (rest) {
+          const isPureScoreHeader = /^(?:(?:Overall|Band|总分|FC|LR|GRA|PR|TR|TA|CC)\s*[:：=]?\s*\d(?:\.[05])?(?:\s*[,/|，、;；]?\s*)?)+$/i.test(summary);
+          summary = (summary && !isPureScoreHeader) ? (summary + ' ' + sanitizeTerms(rest)) : sanitizeTerms(rest);
+        }
       } else if (bucket === 'upgraded') {
         upgradedLines.push(sanitizeTerms(line.replace(/^["“”']+/, '').replace(/["“”']+$/, '').trim()));
+      } else if (bucket === 'verbatim') {
+        verbatimLines.push(sanitizeTerms(line.replace(/^["“”']+/, '').replace(/["“”']+$/, '').trim()));
       } else if (/^[-*•\d]+[.)、]?\s+/.test(line)) {
         const clean = sanitizeTerms(line.replace(/^[-*•\d]+[.)、]?\s+/, '').trim());
         if (bucket === 'strengths') strengths.push(clean);
@@ -628,6 +646,8 @@
     };
     const upgradedText = upgradedLines.filter(Boolean).join(' ').trim();
     if (upgradedText) out.upgradedAnswer = upgradedText.slice(0, 2000);
+    const verbatimText = verbatimLines.filter(Boolean).join('\n').trim();
+    if (verbatimText) out.verbatimTranscript = verbatimText.slice(0, 4000);
     return mirrorExaminerScoresOnObj(out, scores, isWriting);
   }
 
@@ -836,12 +856,20 @@
       n.module = mod;
       repairs.push(`自动补全 module: "${mod}"`);
     }
+    const expectedNotePrefix = MODULE_PREFIX[mod] || 'W';
     const hadExplicitId = typeof n.id === 'string' && n.id.trim().length > 0;
     if (!hadExplicitId) {
       n.id = allocateNextNoteId(mod, usedNoteIds);
       repairs.push(`自动分配合规 ID: ${n.id}`);
     } else {
-      n.id = n.id.trim();
+      const trimmedNoteId = n.id.trim();
+      const noteIdMatch = trimmedNoteId.match(/^([WSLR])-\d{3,}$/);
+      if (!noteIdMatch || noteIdMatch[1] !== expectedNotePrefix) {
+        n.id = allocateNextNoteId(mod, usedNoteIds);
+        repairs.push(`非法/跨模块 ID "${trimmedNoteId}" 已自动重分配为合规 ID: ${n.id}`);
+      } else {
+        n.id = trimmedNoteId;
+      }
     }
     if (!n.date) {
       n.date = today;
@@ -1024,11 +1052,19 @@
       }
     }
 
+    const expectedKbPrefix = MODULE_PREFIX[mod] || 'W';
     if (!k.id || !String(k.id).trim()) {
       k.id = allocateNextKbId(mod, usedKbIds);
       repairs.push(`自动分配知识库 ID: ${k.id}`);
     } else {
-      k.id = String(k.id).trim();
+      const trimmedKbId = String(k.id).trim();
+      const kbIdMatch = trimmedKbId.match(/^KB-([WSLR])-(?:\d{2,}|TIPS)$/);
+      if (!kbIdMatch || kbIdMatch[1] !== expectedKbPrefix) {
+        k.id = allocateNextKbId(mod, usedKbIds);
+        repairs.push(`非法/跨模块知识库 ID "${trimmedKbId}" 已自动重分配为合规 ID: ${k.id}`);
+      } else {
+        k.id = trimmedKbId;
+      }
     }
     if (!k.title) {
       k.title = k.type === 'note' ? `${mod.toUpperCase()} 专题笔记` : `${mod.toUpperCase()} 核心归纳`;
@@ -2217,6 +2253,8 @@
   // =========================================================================
   const sfModal = document.getElementById('speaking-feedback-modal');
   let activeSfMod = 'speaking';
+  const sfScoreDirty = { 'sf-fc': false, 'sf-lr': false, 'sf-gra': false, 'sf-pr': false };
+  const sfScorePrefilled = { 'sf-fc': '', 'sf-lr': '', 'sf-gra': '', 'sf-pr': '' };
 
   function openSpeakingFeedbackModal(topicId, modHint) {
     if (!sfModal) return;
@@ -2253,11 +2291,14 @@
 
     scoreIds.forEach((id, idx) => {
       const inp = document.getElementById(id);
+      const valStr = (scoreVals[idx] !== undefined && scoreVals[idx] !== null && scoreVals[idx] !== '')
+        ? String(scoreVals[idx])
+        : '';
       if (inp) {
-        inp.value = (scoreVals[idx] !== undefined && scoreVals[idx] !== null && scoreVals[idx] !== '')
-          ? String(scoreVals[idx])
-          : '';
+        inp.value = valStr;
       }
+      sfScoreDirty[id] = false;
+      sfScorePrefilled[id] = valStr;
       const lbl = document.getElementById(labelIds[idx]) || (inp && inp.parentElement && inp.parentElement.querySelector('.mini-label'));
       if (lbl) lbl.textContent = scoreLabels[idx];
     });
@@ -2282,14 +2323,15 @@
     if (rawEl) {
       rawEl.placeholder = activeSfMod === 'writing'
         ? '支持粘贴 JSON：\n{ "tr": 7.0, "cc": 7.0, "lr": 7.5, "gra": 7.0, "summary": "...", "strengths": ["..."], "improvements": ["..."] }\n或直接粘贴纯文本考官评语（若已填写上方四维分数，此处也可留空直接保存）...'
-        : '支持粘贴 JSON：\n{ "fc": 7.0, "lr": 7.5, "gra": 7.0, "pr": 7.0, "summary": "...", "strengths": ["..."], "improvements": ["..."] }\n或直接粘贴纯文本考官评语（若已填写上方四维分数，此处也可留空直接保存）...';
-      if (existing && (existing.summary || (existing.improvements && existing.improvements.length) || (existing.strengths && existing.strengths.length) || existing.upgradedAnswer)) {
+        : '支持粘贴 JSON：\n{ "fc": 7.0, "lr": 7.5, "gra": 7.0, "pr": 7.0, "verbatimTranscript": "...", "summary": "...", "strengths": ["..."], "improvements": ["..."] }\n或直接粘贴纯文本考官评语（若已填写上方四维分数，此处也可留空直接保存）...';
+      if (existing && (existing.summary || (existing.improvements && existing.improvements.length) || (existing.strengths && existing.strengths.length) || existing.upgradedAnswer || existing.verbatimTranscript)) {
         const previewObj = {
           ...sc,
           summary: existing.summary || '',
           strengths: existing.strengths || [],
           improvements: existing.improvements || []
         };
+        if (existing.verbatimTranscript) previewObj.verbatimTranscript = existing.verbatimTranscript;
         if (existing.upgradedAnswer) previewObj.upgradedAnswer = existing.upgradedAnswer;
         rawEl.value = JSON.stringify(previewObj, null, 2);
       } else {
@@ -2312,6 +2354,13 @@
     if (btnClose) btnClose.addEventListener('click', closeSpeakingFeedbackModal);
     if (btnCancel) btnCancel.addEventListener('click', closeSpeakingFeedbackModal);
     if (sfModal) sfModal.addEventListener('click', e => { if (e.target === sfModal) closeSpeakingFeedbackModal(); });
+    ['sf-fc', 'sf-lr', 'sf-gra', 'sf-pr'].forEach(id => {
+      const inp = document.getElementById(id);
+      if (!inp) return;
+      const markManual = () => { sfScoreDirty[id] = true; };
+      inp.addEventListener('input', markManual);
+      inp.addEventListener('change', markManual);
+    });
 
     if (btnSave) {
       btnSave.addEventListener('click', () => {
@@ -2325,6 +2374,10 @@
           if (!v) return undefined;
           const n = Number(v);
           return (!isNaN(n) && n >= 1 && n <= 9) ? n : undefined;
+        };
+        const isScoreEdited = id => {
+          const curStr = (document.getElementById(id) && document.getElementById(id).value || '').trim();
+          return Boolean(sfScoreDirty[id]) || curStr !== String(sfScorePrefilled[id] || '');
         };
         const s1 = readNum('sf-fc');
         const s2 = readNum('sf-lr');
@@ -2342,6 +2395,7 @@
           parsed = parseExaminerFeedbackText(rawText, activeSfMod, srcText || '外部考官 AI 批改');
           if (!parsed) { showToast('无法解析评语内容'); return; }
         } else {
+          const prevFb = typeof getExaminerFeedback === 'function' ? getExaminerFeedback(topicId) : null;
           parsed = {
             source: sanitizeTerms(srcText || (activeSfMod === 'writing' ? '写作考官四维评分' : '口语考官四维评分')),
             scores: {},
@@ -2351,25 +2405,28 @@
             modHint: activeSfMod,
             updatedAt: getNowIso()
           };
+          if (prevFb && prevFb.verbatimTranscript) parsed.verbatimTranscript = prevFb.verbatimTranscript;
         }
         if (srcText) parsed.source = sanitizeTerms(srcText);
         if (!parsed.scores || typeof parsed.scores !== 'object') parsed.scores = {};
 
         const isWriting = activeSfMod === 'writing';
-        if (isWriting) {
-          if (s1 !== undefined) parsed.scores.tr = s1;
-          if (s2 !== undefined) parsed.scores.cc = s2;
-          if (s3 !== undefined) parsed.scores.lr = s3;
-          if (s4 !== undefined) parsed.scores.gra = s4;
-          const ov = calcIeltsOverall({ listening: parsed.scores.tr, reading: parsed.scores.cc, writing: parsed.scores.lr, speaking: parsed.scores.gra });
-          if (ov) parsed.scores.overall = ov;
-        } else {
-          if (s1 !== undefined) parsed.scores.fc = s1;
-          if (s2 !== undefined) parsed.scores.lr = s2;
-          if (s3 !== undefined) parsed.scores.gra = s3;
-          if (s4 !== undefined) parsed.scores.pr = s4;
-          const ov = calcIeltsOverall({ listening: parsed.scores.fc, reading: parsed.scores.lr, writing: parsed.scores.gra, speaking: parsed.scores.pr });
-          if (ov) parsed.scores.overall = ov;
+        const dimPairs = isWriting
+          ? [['sf-fc', 'tr', s1], ['sf-lr', 'cc', s2], ['sf-gra', 'lr', s3], ['sf-pr', 'gra', s4]]
+          : [['sf-fc', 'fc', s1], ['sf-lr', 'lr', s2], ['sf-gra', 'gra', s3], ['sf-pr', 'pr', s4]];
+        let anyScoreOverridden = false;
+        dimPairs.forEach(([inpId, dimKey, manualVal]) => {
+          if (manualVal === undefined) return;
+          if (!rawText || isScoreEdited(inpId) || parsed.scores[dimKey] === undefined) {
+            if (parsed.scores[dimKey] !== manualVal) anyScoreOverridden = true;
+            parsed.scores[dimKey] = manualVal;
+          }
+        });
+        const calcOv = isWriting
+          ? calcIeltsOverall({ listening: parsed.scores.tr, reading: parsed.scores.cc, writing: parsed.scores.lr, speaking: parsed.scores.gra })
+          : calcIeltsOverall({ listening: parsed.scores.fc, reading: parsed.scores.lr, writing: parsed.scores.gra, speaking: parsed.scores.pr });
+        if (calcOv && (anyScoreOverridden || parsed.scores.overall === undefined)) {
+          parsed.scores.overall = calcOv;
         }
         mirrorExaminerScoresOnObj(parsed, parsed.scores, isWriting);
 
@@ -3675,7 +3732,10 @@
       return;
     }
 
-    if (e.isComposing || isTyping || (typeof isAnyModalOpen === 'function' && isAnyModalOpen()) || examState.active) return;
+    const cdOverlayOpen = typeof isCdExamOverlayOpen === 'function'
+      ? isCdExamOverlayOpen()
+      : Boolean(document.getElementById('cd-exam-overlay'));
+    if (e.isComposing || isTyping || (typeof isAnyModalOpen === 'function' && isAnyModalOpen()) || examState.active || cdOverlayOpen) return;
 
     // Alt+N opens Quick Note / Tips modal anywhere (outside inputs & exam)
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === 'n' || e.code === 'KeyN')) {
@@ -3717,7 +3777,8 @@
       return;
     }
 
-    // Trainer shortcuts (only active outside inputs)
+    // Trainer shortcuts (only active outside inputs and CD-IELTS exam overlay)
+    if (cdOverlayOpen) return;
     if (currentView !== 'train') return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const isTrainerHotkey = e.key === 'Enter' || e.code === 'Space' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4';

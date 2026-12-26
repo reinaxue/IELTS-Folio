@@ -262,14 +262,249 @@
     return `<div class="cue-card-box sp-shadow-card" id="sp-shadow-card"><div class="sp-between" style="margin-bottom:6px;"><div class="sp-row">${tabs}</div><div class="sp-row">${supportsTTS ? `<button type="button" class="btn btn-sm" id="btn-sh-tts-slow">🔊 0.85x</button><button type="button" class="btn btn-primary btn-sm" id="btn-sh-tts-norm">🔊 原速跟读</button>` : ''}<button type="button" class="btn btn-sm" id="btn-sh-cloze">${isCloze ? '👁 完整' : '🙈 挖空'}</button></div></div><div class="sp-shadow-text">${bodyHtml}</div>${cur.cn ? `<div class="sp-shadow-cn">${escapeHtml(cur.cn)}</div>` : ''}<div class="sp-faint" style="margin-top:4px;">💡 <code>/</code> 为自然换气停顿 · 下划线为重读词 · 录完自动逐词比对发音清晰度，导出 <code>.wav</code> 可发给 Antigravity 听音精批</div></div>`;
   }
 
-  function clearSpeakingRecordingSlot(slotKey, onRefresh) {
+  function extractSpeakingSlotParts(card, slotKey) {
+    const raw = String(slotKey || '');
+    const m = raw.match(/^(.+)#(Q\d+)$/);
+    if (m) return { topicId: m[1], qTag: m[2], isMultiQ: true };
+    const topicId = (card && card.id) ? String(card.id) : raw;
+    return { topicId, qTag: 'Q1', isMultiQ: false };
+  }
+
+  function clearSpeakingSlotActiveDraft(slotKey) {
+    if (!slotKey) return;
+    if (typeof localState !== 'undefined' && localState && localState.uiMemory && localState.uiMemory.activeDrafts) {
+      if (Object.prototype.hasOwnProperty.call(localState.uiMemory.activeDrafts, slotKey)) {
+        if (typeof setActiveDraft === 'function') {
+          setActiveDraft(slotKey, '');
+          if (typeof flushActiveDrafts === 'function') flushActiveDrafts();
+        } else {
+          delete localState.uiMemory.activeDrafts[slotKey];
+        }
+        return;
+      }
+    }
+    if (typeof getActiveDraft === 'function' && getActiveDraft(slotKey)) {
+      if (typeof setActiveDraft === 'function') {
+        setActiveDraft(slotKey, '');
+        if (typeof flushActiveDrafts === 'function') flushActiveDrafts();
+      }
+    }
+  }
+
+  function clearSpeakingSlotNoteMemory(card, slotKey) {
+    const { topicId, qTag, isMultiQ } = extractSpeakingSlotParts(card, slotKey);
+    if (!topicId || typeof getMergedData !== 'function' || typeof updateNoteMemory !== 'function') return false;
+    const merged = getMergedData();
+    const cur = merged && merged.noteMemory && merged.noteMemory[topicId];
+    if (!cur || typeof cur !== 'object') return false;
+
+    let changed = false;
+    const patch = {};
+
+    // Clear direct noteMemory[id].questionAttempts[qKey] / noteMemory[id].localDiag if present
+    let directHasSibling = false;
+    if (cur.questionAttempts && typeof cur.questionAttempts === 'object') {
+      const nextDirectQa = { ...cur.questionAttempts };
+      let directQaChanged = false;
+      if (Object.prototype.hasOwnProperty.call(nextDirectQa, qTag)) { delete nextDirectQa[qTag]; directQaChanged = true; }
+      if (slotKey !== qTag && Object.prototype.hasOwnProperty.call(nextDirectQa, slotKey)) { delete nextDirectQa[slotKey]; directQaChanged = true; }
+      directHasSibling = Object.keys(nextDirectQa).some(k => {
+        const v = nextDirectQa[k];
+        return v && (v.transcript || v.localDiag || v.durationSec);
+      });
+      if (directQaChanged) { patch.questionAttempts = nextDirectQa; changed = true; }
+    }
+    if (cur.localDiag && (!isMultiQ || !directHasSibling)) {
+      patch.localDiag = null;
+      changed = true;
+    }
+
+    // Clear noteMemory[id].lastAttempt (preserving sibling Q2/Q3 entries, examinerFeedback, reviewCount, bestScore)
+    if (cur.lastAttempt && typeof cur.lastAttempt === 'object') {
+      const la = { ...cur.lastAttempt };
+      let laChanged = false;
+      let oldSlotRec = null;
+      let hasSibling = false;
+      let matchesSibling = false;
+      if (la.questionAttempts && typeof la.questionAttempts === 'object') {
+        const nextQa = { ...la.questionAttempts };
+        if (Object.prototype.hasOwnProperty.call(nextQa, qTag)) { oldSlotRec = nextQa[qTag]; delete nextQa[qTag]; laChanged = true; }
+        if (slotKey !== qTag && Object.prototype.hasOwnProperty.call(nextQa, slotKey)) { if (!oldSlotRec) oldSlotRec = nextQa[slotKey]; delete nextQa[slotKey]; laChanged = true; }
+        const remKeys = Object.keys(nextQa).filter(k => {
+          const v = nextQa[k];
+          return v && (v.transcript || v.localDiag || v.durationSec);
+        });
+        hasSibling = remKeys.length > 0;
+        if (hasSibling && la.transcript) {
+          const oldTr = oldSlotRec ? String(oldSlotRec.transcript || '') : '';
+          matchesSibling = remKeys.some(k => {
+            const sTr = String((nextQa[k] && nextQa[k].transcript) || '');
+            return sTr && sTr === String(la.transcript) && sTr !== oldTr;
+          });
+        }
+        if (laChanged) {
+          la.questionAttempts = nextQa;
+          const prevCleared = Array.isArray(la.clearedSlots) ? la.clearedSlots : [];
+          la.clearedSlots = Array.from(new Set([...prevCleared, qTag, ...(slotKey !== qTag ? [slotKey] : [])]));
+        }
+      }
+      const belongsToOtherSlot = Boolean(isMultiQ && hasSibling && ((la.slotKey && la.slotKey !== slotKey) || matchesSibling));
+      if (!belongsToOtherSlot) {
+        if (la.localDiag !== null && la.localDiag !== undefined) { la.localDiag = null; laChanged = true; }
+        if (la.transcript) { la.transcript = ''; laChanged = true; }
+        if (la.slotKey === slotKey) { delete la.slotKey; laChanged = true; }
+      }
+      if (laChanged) {
+        la.ts = typeof getNowIso === 'function' ? getNowIso() : new Date().toISOString();
+        patch.lastAttempt = la;
+        changed = true;
+      }
+    }
+
+    if (!changed) return false;
+    if (cur.lastReviewed) patch.lastReviewed = cur.lastReviewed;
+    updateNoteMemory(topicId, patch);
+    return true;
+  }
+
+  function resetSpeakingAutoLitPhrases(card, slotKey) {
     const sp = trainerState.speaking;
+    if (!sp || !slotKey) return;
+    const oldTrLower = String((sp.transcripts && sp.transcripts[slotKey]) || '').toLowerCase();
+    const autoMap = sp.autoUsedPhrasesBySlot && typeof sp.autoUsedPhrasesBySlot === 'object' ? sp.autoUsedPhrasesBySlot : null;
+    const autoSet = autoMap && autoMap[slotKey] instanceof Set ? autoMap[slotKey] : null;
+    const manualSet = sp.manualUsedPhrases instanceof Set ? sp.manualUsedPhrases : null;
+    if (!(sp.usedPhrases instanceof Set) || !sp.usedPhrases.size) {
+      if (autoMap) delete autoMap[slotKey];
+      return;
+    }
+
+    const { topicId, isMultiQ } = extractSpeakingSlotParts(card, slotKey);
+    const siblingPrefix = `${topicId}#`;
+    const isKeptBySibling = phrase => {
+      if (!isMultiQ) return false;
+      if (autoMap) {
+        for (const k of Object.keys(autoMap)) {
+          if (k !== slotKey && k.startsWith(siblingPrefix) && autoMap[k] instanceof Set && autoMap[k].has(phrase)) {
+            return true;
+          }
+        }
+      }
+      if (sp.transcripts && typeof sp.transcripts === 'object') {
+        for (const k of Object.keys(sp.transcripts)) {
+          if (k !== slotKey && k.startsWith(siblingPrefix)) {
+            const sibLower = String(sp.transcripts[k] || '').toLowerCase();
+            if (sibLower && matchPhraseInTranscript(phrase, sibLower)) return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const toRemove = [];
+    sp.usedPhrases.forEach(w => {
+      if (manualSet && manualSet.has(w)) return;
+      const wasAutoForSlot = Boolean(autoSet && autoSet.has(w));
+      const matchedOldTr = Boolean(oldTrLower && matchPhraseInTranscript(w, oldTrLower));
+      if ((wasAutoForSlot || matchedOldTr) && !isKeptBySibling(w)) {
+        toRemove.push(w);
+      }
+    });
+
+    toRemove.forEach(w => sp.usedPhrases.delete(w));
+    if (autoMap) delete autoMap[slotKey];
+
+    if (toRemove.length && typeof document !== 'undefined') {
+      const scope = spScope();
+      const chips = scope && typeof scope.querySelectorAll === 'function' ? scope.querySelectorAll('[data-use-phrase]') : [];
+      chips.forEach(chip => {
+        const w = chip && chip.dataset ? chip.dataset.usePhrase : '';
+        if (w && toRemove.includes(w)) {
+          chip.classList.remove('is-used');
+          const enEl = chip.querySelector('.phrase-chip-en');
+          if (enEl) enEl.textContent = '○ ' + w;
+        }
+      });
+      const cntEl = (scope && typeof scope.querySelector === 'function' ? scope.querySelector('#sp-used-count') : null) || document.getElementById('sp-used-count');
+      if (cntEl && Array.isArray(sp.activePhrases)) {
+        cntEl.textContent = String(sp.activePhrases.filter(p => sp.usedPhrases.has(p.w)).length);
+      }
+    }
+  }
+
+  function resetSpeakingSlotForNewAttempt(card, slotKey, opts) {
+    const o = opts || {};
+    const sp = trainerState.speaking;
+    const activeCard = card || sp._activeCardRef || null;
+    const part = activeCard ? detectSpeakingPart(activeCard) : 'P2';
+    const scope = typeof document !== 'undefined' ? spScope() : null;
+
+    // 1. Stop any running timer & telemetry (including previous Web Speech API session)
+    if (typeof stopSpeakingTelemetry === 'function') stopSpeakingTelemetry(sp);
+    if (sp.recTimerHandle) { clearInterval(sp.recTimerHandle); sp.recTimerHandle = null; }
+    stopSpeakingClock();
+
+    // 2. Reset auto-lit phrase chips for this slot BEFORE clearing old transcript
+    resetSpeakingAutoLitPhrases(activeCard, slotKey);
+
+    // 3. Clear old audio (memory, DOM playback element, IndexedDB) & prevent stale preload race
+    sp._preloadSeq = (sp._preloadSeq || 0) + 1;
+    sp._preloadedSlotKey = o.keepPreloadedSlot !== false ? slotKey : null;
     if (sp.recAudioUrl) { try { URL.revokeObjectURL(sp.recAudioUrl); } catch (e) {} sp.recAudioUrl = null; }
-    sp.recAudioBlob = null; sp.recAudioTopicId = null; sp._preloadedSlotKey = null;
+    sp.recAudioBlob = null;
+    sp.recAudioTopicId = null;
+    if (!o.keepRecChunks) sp.recChunks = [];
+    sp.recSeconds = 0;
+    sp.recError = '';
+    if (sp._recExamLoggedKey && String(sp._recExamLoggedKey).startsWith(`${slotKey}|`)) {
+      sp._recExamLoggedKey = null;
+    }
+    if (scope && typeof scope.querySelector === 'function') {
+      const audioEl = scope.querySelector('#speak-rec-audio');
+      if (audioEl) {
+        try { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); } catch (e) {}
+      }
+    }
     if (sp.recordedSlots) delete sp.recordedSlots[slotKey];
     if (sp.acousticBySlot) delete sp.acousticBySlot[slotKey];
-    if (sp.localDiagBySlot) delete sp.localDiagBySlot[slotKey];
     if (typeof deleteTopicAudio === 'function') deleteTopicAudio(slotKey);
+
+    // 4. Clear old transcript (memory, DOM textarea, activeDraft if present)
+    if (sp.transcripts) delete sp.transcripts[slotKey];
+    clearSpeakingSlotActiveDraft(slotKey);
+    const taId = o.transcriptId || (sp._isExamContext ? 'exam-sp-transcript' : 'sp-transcript-input');
+    if (typeof document !== 'undefined' && taId) {
+      const ta = document.getElementById(taId);
+      if (ta) ta.value = '';
+    }
+
+    // 5. Clear old local diagnostic (memory, DOM precheck card, noteMemory current slot only)
+    if (sp.localDiagBySlot) delete sp.localDiagBySlot[slotKey];
+    if (scope && typeof scope.querySelector === 'function') {
+      const diagCard = scope.querySelector('#sp-local-precheck-card');
+      if (diagCard && diagCard.parentNode) diagCard.parentNode.removeChild(diagCard);
+    }
+    clearSpeakingSlotNoteMemory(activeCard, slotKey);
+
+    // 6. Reset timer fresh to current preset (or 00:00 in count-up; P2 prep -> speak full speakSec)
+    sp.timerOvertime = 0;
+    if (part === 'P2' && sp.phase === 'prep' && sp.timerMode !== 'up') {
+      const spec = getSpeakingTimerSpec(activeCard);
+      sp.phase = 'speak';
+      sp.timerPreset = Number(sp.speakSecTarget) || spec.speakSec;
+      sp.timerLeft = sp.timerPreset;
+      sp.timerElapsed = 0;
+    } else if (sp.timerMode === 'up') {
+      sp.timerElapsed = 0;
+    } else {
+      sp.timerLeft = sp.timerPreset;
+      sp.timerElapsed = 0;
+    }
+    updateSpeakingTimerDom(activeCard);
+  }
+
+  function clearSpeakingRecordingSlot(slotKey, onRefresh, cardOpt) {
+    resetSpeakingSlotForNewAttempt(cardOpt || trainerState.speaking._activeCardRef, slotKey, { keepPreloadedSlot: true });
     if (onRefresh) onRefresh();
   }
 
@@ -376,7 +611,7 @@
     const sp = trainerState.speaking, spec = getSpeakingTimerSpec(card);
     const isEx = Boolean((opts && opts.isExam) || (typeof examState !== 'undefined' && examState.active));
     if (sp.timerHandle) { clearInterval(sp.timerHandle); sp.timerHandle = null; }
-    sp.timerRunning = sp._timerLinkedToRec = sp.shadowCloze = sp.qTextRevealed = sp.hintsOpen = false;
+    sp.timerRunning = sp._timerLinkedToRec = sp.shadowCloze = sp.qTextRevealed = sp.hintsOpen = sp.localSelfCheckOpen = false;
     sp.activeCardId = card.id; sp.timerMode = 'down'; sp.timerElapsed = sp.timerOvertime = 0; sp.speakSecTarget = spec.speakSec;
     if (!(opts && opts.keepQuestion)) sp.qIdx = 0;
     sp.shadowStanceIdx = 0; sp.shadowPeeked = new Set();
@@ -482,6 +717,9 @@
     window.encodeAudioBufferToWavBlob = encodeAudioBufferToWavBlob;
     window.convertAudioBlobToWav16k = convertAudioBlobToWav16k;
     window.pickSupportedAudioMimeType = pickSupportedAudioMimeType;
+    window.resetSpeakingSlotForNewAttempt = resetSpeakingSlotForNewAttempt;
+    window.clearSpeakingRecordingSlot = clearSpeakingRecordingSlot;
+    window.startSpeakingRecordingSession = startSpeakingRecordingSession;
   }
 
   async function triggerSpeakingAudioExport(slotKey) {
@@ -537,17 +775,18 @@
     const SR = sp && sp.asrEnabled && typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition);
     if (!SR) return;
     try {
-      const rec = new SR(), pre = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
+      const rec = new SR();
       let fin = '';
       rec.lang = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
       rec.continuous = true; rec.interimResults = true;
       rec.onresult = ev => {
+        if (sp._speechRec !== rec || !sp.isRecording) return;
         let inter = '';
         for (let i = ev.resultIndex; i < ev.results.length; i++) {
           const t = ev.results[i][0] ? ev.results[i][0].transcript : '';
           if (ev.results[i].isFinal) fin += (fin ? ' ' : '') + t.trim(); else inter += t;
         }
-        const merged = [pre, fin, inter.trim()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+        const merged = [fin, inter.trim()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
         if (!sp.transcripts) sp.transcripts = {};
         sp.transcripts[slotKey] = merged;
         if (onUpdate) onUpdate(merged);
@@ -690,21 +929,22 @@
   function renderLocalPrecheckCardHtml(diag) {
     if (!diag) return '';
     const durT = diag.durationSec > 0 ? `${diag.durationSec}s` : '—';
-    const wpmT = diag.wpm !== null ? `${diag.wpm}` : '—';
-    const pT = (diag.acoustic && diag.acoustic.speechPct !== null) ? `${diag.acoustic.hesitationPauses}次` : '—';
+    const wpmT = (diag.wpm !== null && diag.wpm !== undefined) ? `${diag.wpm}` : '—';
+    const pT = (diag.acoustic && diag.acoustic.speechPct !== null && diag.acoustic.speechPct !== undefined) ? `${diag.acoustic.hesitationPauses}次` : '—';
     const cT = diag.shadowAlign ? `${diag.shadowAlign.accuracyPct}%` : `${(diag.matchedChunks || []).length}个`;
     const cLbl = diag.shadowAlign ? '跟读清晰度' : '词块命中';
     const alignHtml = (diag.shadowAlign && diag.shadowAlign.tokens && diag.shadowAlign.tokens.length)
       ? `<div class="sp-align-strip" title="绿=识别清晰命中；琥珀=漏读或发音听偏">${diag.shadowAlign.tokens.map(t => `<span class="sp-aw sp-aw-${t.status}"${t.heard ? ` title="听成: ${escapeHtml(t.heard)}"` : ''}>${escapeHtml(t.word)}${t.heard ? `<em>→${escapeHtml(t.heard)}</em>` : ''}</span>`).join('')}</div>`
       : '';
-    const chkHtml = diag.checks.length
-      ? `<div class="sp-check-list">${diag.checks.map(c => `<div class="sp-check-item is-${escapeHtml(c.status)}"><span class="sp-check-dim">${escapeHtml(c.dim)}</span><div class="sp-check-body"><strong>${escapeHtml(c.label)}</strong> · ${escapeHtml(c.detail)}</div></div>`).join('')}</div>`
+    const checks = Array.isArray(diag.checks) ? diag.checks : [];
+    const chkHtml = checks.length
+      ? `<div class="sp-check-list">${checks.map(c => `<div class="sp-check-item is-${escapeHtml(c.status)}"><span class="sp-check-dim">${escapeHtml(c.dim)}</span><div class="sp-check-body"><strong>${escapeHtml(c.label)}</strong> · ${escapeHtml(c.detail)}</div></div>`).join('')}</div>`
       : '<div class="sp-faint">录完音或输入文本后自动生成初步体检。</div>';
     const prHtml = (diag.prChecklist && diag.prChecklist.length)
       ? `<div class="sp-pr-check"><span class="sp-check-dim">PR</span><span>自查：${diag.prChecklist.map(t => formatRich(t)).join(' · ')}</span></div>`
       : '';
     const m = (l, v) => `<div class="sp-metric-pill"><span>${l}</span><strong>${v}</strong></div>`;
-    return `<div class="sp-precheck-card" id="sp-local-precheck-card"><div class="sp-precheck-head"><strong style="font-size:12.5px;">🩺 ${escapeHtml(diag.disclaimer)}</strong><span class="sp-precheck-hint">${escapeHtml(diag.overallBandHint)}</span></div><div class="sp-precheck-metrics">${m('时长', durT)}${m('语速 WPM', wpmT)}${m('停顿&gt;1.5s', pT)}${m(cLbl, cT)}</div>${alignHtml}${chkHtml}${prHtml}</div>`;
+    return `<div class="sp-precheck-card" id="sp-local-precheck-card"><div class="sp-precheck-head"><strong style="font-size:12.5px;">🩺 ${escapeHtml(diag.disclaimer || '本地初步体检（非官方打分）')}</strong><span class="sp-precheck-hint">${escapeHtml(diag.overallBandHint || '')}</span></div><div class="sp-precheck-metrics">${m('时长', durT)}${m('语速 WPM', wpmT)}${m('停顿&gt;1.5s', pT)}${m(cLbl, cT)}</div>${alignHtml}${chkHtml}${prHtml}</div>`;
   }
 
   function renderSpeakingPromptStageHtml(card, sp, opts) {
@@ -888,11 +1128,21 @@
   function renderSpeakingRecorderBoxHtml(card, sp, slotKey, opts) {
     const o = opts || {}, p2p = detectSpeakingPart(card) === 'P2' && sp.phase === 'prep' && sp.timerMode !== 'up';
     const tr = (sp.transcripts && sp.transcripts[slotKey]) || '', hasSR = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    const hasPrevContent = Boolean(sp.recAudioUrl || String(tr).trim() || (sp.localDiagBySlot && sp.localDiagBySlot[slotKey]) || (sp.recordedSlots && sp.recordedSlots[slotKey]));
+    const startTitle = hasPrevContent
+      ? '点击开始新一轮录音并计时（将自动覆盖本题旧录音、转写与本地体检）'
+      : '点击开始录音并同步计时（再次点击将自动覆盖本题旧内容）';
     const pBtn = (!sp.isRecording && p2p) ? `<button type="button" class="btn btn-primary btn-sm" id="btn-sp-prep-start">${sp.timerRunning ? '⏸ 暂停速记' : (getSpeakingTimerElapsedSec(sp) > 0 ? '▶ 继续速记' : '⏱️ 开始 1m 速记')}</button>` : '';
-    const sBtn = supportsMic ? (!sp.isRecording ? `<button type="button" class="btn ${p2p ? '' : 'btn-primary'} btn-sm" id="${o.startId || 'btn-rec-start'}">${p2p ? '🎙️ 跳过准备 · 开录' : '🎙️ 录音并计时'}</button>` : `<button type="button" class="btn btn-sm sp-rec-stop-btn" id="${o.stopId || 'btn-rec-stop'}"><span class="rec-live-dot"></span>停止录音 (${formatTimer(sp.recSeconds)})</button>`) : '<span class="sp-faint" title="当前环境浏览器限制麦克风，已切换为「计时 + 文字转写」模式；如需录音请使用本机访问或开启证书安全连接">🎙️ 麦克风受限 · 已切「计时 + 文字转写」</span>';
-    const rBtns = sp.recAudioUrl ? `<button type="button" class="btn btn-sm" id="${o.wavId || 'btn-rec-wav'}">⬇ .wav</button><button type="button" class="btn btn-sm" id="${o.clearId || 'btn-rec-clear'}">重录</button>` : '';
-    const xBtns = o.showTools !== false ? `<button type="button" class="btn btn-sm" id="${o.copyId || 'btn-sp-copy-prompt'}">📋 评审包</button>${o.topicBtnHtml || ''}<button type="button" class="btn btn-accent-soft btn-sm" data-open-sf-modal="${escapeHtml(card.id)}">📥 导入评语</button>` : '';
-    const trHtml = o.showTranscript !== false ? `<div class="sp-transcript-wrap"><textarea class="prep-scratchpad sp-transcript-ta" id="${o.transcriptId || 'sp-transcript-input'}" placeholder="${hasSR ? '录音时自动转写，或用 Win+H / 键盘补录英文回答，自动点亮词块并体检...' : '可用 Win+H 或输入英文回答，自动点亮词块并体检...'}">${escapeHtml(tr)}</textarea><div class="sp-between" style="margin-top:4px;"><span class="sp-faint">${hasSR ? '🎤 自动转写 / Win+H' : '⌨️ Win+H / 手动'} · 🔒 本地 16kHz WAV</span><div class="sp-row"><button type="button" class="btn btn-sm" id="${o.checkId || 'btn-sp-run-check'}">🩺 本地体检</button>${o.extraFootHtml || ''}</div></div></div>` : '';
+    const sBtn = supportsMic ? (!sp.isRecording ? `<button type="button" class="btn ${p2p ? '' : 'btn-primary'} btn-sm" id="${o.startId || 'btn-rec-start'}" title="${escapeHtml(startTitle)}">${p2p ? '🎙️ 跳过准备 · 开录' : '🎙️ 录音并计时'}</button>` : `<button type="button" class="btn btn-sm sp-rec-stop-btn" id="${o.stopId || 'btn-rec-stop'}"><span class="rec-live-dot"></span>⏹ 停止录音并保存 (${formatTimer(sp.recSeconds)})</button>`) : '<span class="sp-faint" title="当前环境浏览器限制麦克风，已切换为「计时 + 文字转写」模式；如需录音请使用本机访问或开启证书安全连接">🎙️ 麦克风受限 · 已切「计时 + 文字转写」</span>';
+    const rBtns = sp.recAudioUrl ? `<button type="button" class="btn btn-sm" id="${o.wavId || 'btn-rec-wav'}">⬇ .wav</button>` : '';
+    const mainFootHtml = o.mainToolHtml || o.extraFootHtml || '';
+    const xBtns = o.showTools !== false ? `<button type="button" class="btn btn-sm" id="${o.copyId || 'btn-sp-copy-prompt'}">📋 评审包</button>${o.topicBtnHtml || ''}<button type="button" class="btn btn-accent-soft btn-sm" data-open-sf-modal="${escapeHtml(card.id)}">📥 导入评语</button>${mainFootHtml}` : mainFootHtml;
+    const localDiag = o.localDiag !== undefined ? o.localDiag : ((sp.localDiagBySlot && sp.localDiagBySlot[slotKey]) || null);
+    const diagHtml = localDiag ? renderLocalPrecheckCardHtml(localDiag, card.id) : '';
+    const selfCheckOpen = Boolean(sp && sp.localSelfCheckOpen);
+    const trHtml = o.showTranscript !== false
+      ? `<details class="sp-local-selfcheck" id="${o.selfCheckId || 'sp-local-selfcheck-details'}"${selfCheckOpen ? ' open' : ''}><summary class="sp-local-selfcheck-summary">▸ 展开本地转写与体检（仅本地自查，不发给 AI 考官）</summary><div class="sp-local-selfcheck-body"><div class="sp-transcript-wrap"><textarea class="prep-scratchpad sp-transcript-ta" id="${o.transcriptId || 'sp-transcript-input'}" placeholder="${hasSR ? '录音时后台自动转写（仅本地自查，不会发给 AI 考官），或用 Win+H / 键盘补录英文回答进行词块匹配与体检...' : '可用 Win+H 或输入英文回答，仅本地自查词块匹配与体检（不会发给 AI 考官）...'}">${escapeHtml(tr)}</textarea><div class="sp-between" style="margin-top:4px;"><span class="sp-faint">${hasSR ? '🎤 后台自动转写 / Win+H' : '⌨️ Win+H / 手动'} · 🔒 本地 16kHz WAV</span><div class="sp-row"><button type="button" class="btn btn-sm" id="${o.checkId || 'btn-sp-run-check'}">🩺 本地体检</button></div></div></div>${diagHtml}</div></details>`
+      : '';
     const em = (!sp.recAudioUrl && o.emptyHint) ? `<div class="sp-faint">${o.emptyHint}${o.showTranscript === false ? ' · 🔒 本地 16kHz WAV' : ''}</div>` : '';
     return `<div class="recorder-box is-unified"><div class="sp-row">${pBtn}${sBtn}${rBtns}${xBtns}</div>${sp.isRecording ? '<div class="sp-level-track"><div class="sp-level-bar" id="sp-live-level-bar" style="width:8%"></div></div>' : ''}${sp.recError ? `<div class="rec-fallback">${escapeHtml(sp.recError)}</div>` : ''}${sp.recAudioUrl ? `<audio id="speak-rec-audio" controls src="${escapeHtml(sp.recAudioUrl)}"></audio>` : em}${trHtml}</div>`;
   }
@@ -909,21 +1159,21 @@
   async function startSpeakingRecordingSession(card, slotKey, opts) {
     const o = opts || {};
     const sp = trainerState.speaking;
+    if (sp.isRecording) return;
     const part = detectSpeakingPart(card);
     sp.recError = '';
     if (typeof stopAllAudio === 'function') stopAllAudio();
     try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
     const myRecSeq = (sp._recSessionSeq = (sp._recSessionSeq || 0) + 1);
-    sp._preloadSeq = (sp._preloadSeq || 0) + 1;
-    sp._preloadedSlotKey = slotKey;
     if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
       sp.isRecording = false;
       sp.recError = '当前环境浏览器限制麦克风，已切换为「计时 + 文字转写」模式；如需录音请使用本机访问或开启证书安全连接。';
       if (o.onRefresh) o.onRefresh();
       return;
     }
+    let stream = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (sp._recSessionSeq !== myRecSeq || (o.isStillActive && !o.isStillActive())) {
         try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
         return;
@@ -934,14 +1184,8 @@
         try { mr = new MediaRecorder(stream, { mimeType: preferredMime }); } catch (e) { mr = null; }
       }
       if (!mr) mr = new MediaRecorder(stream);
-      sp.mediaStream = stream; sp.mediaRecorder = mr; sp.recChunks = []; sp.recSeconds = 0; sp.isRecording = true;
-      startSpeakingAcousticMeter(stream, sp);
-      startSpeakingLiveAsr(sp, slotKey, txt => {
-        const ta = o.transcriptId ? document.getElementById(o.transcriptId) : null;
-        if (ta && document.activeElement !== ta) ta.value = txt;
-        if (o.onTranscriptLive) o.onTranscriptLive(txt);
-      });
-      mr.ondataavailable = ev => { if (ev.data && ev.data.size > 0) sp.recChunks.push(ev.data); };
+      const sessionChunks = [];
+      mr.ondataavailable = ev => { if (ev.data && ev.data.size > 0) sessionChunks.push(ev.data); };
       mr.onstop = () => {
         if (sp.recTimerHandle) { clearInterval(sp.recTimerHandle); sp.recTimerHandle = null; }
         const acStats = finalizeSpeakingAcousticStats(sp, sp.recSeconds);
@@ -950,8 +1194,8 @@
         if (sp.mediaStream) { try { sp.mediaStream.getTracks().forEach(t => t.stop()); } catch (e) {} sp.mediaStream = null; }
         sp.isRecording = false;
         const isCurrentSession = sp._recSessionSeq === myRecSeq;
-        if (sp.recChunks.length) {
-          const blob = new Blob(sp.recChunks, { type: mr.mimeType || preferredMime || 'audio/webm' });
+        if (sessionChunks.length) {
+          const blob = new Blob(sessionChunks, { type: mr.mimeType || preferredMime || 'audio/webm' });
           if (typeof saveTopicAudio === 'function') saveTopicAudio(slotKey, blob, sp.recSeconds);
           if (!sp.acousticBySlot) sp.acousticBySlot = {};
           if (!sp.recordedSlots) sp.recordedSlots = {};
@@ -982,19 +1226,27 @@
         }
         if (isCurrentSession && (!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
       };
+      // Start recorder FIRST so failed mic/recorder init never wipes previous content
       mr.start();
-      const wasRunningSpeak = Boolean(sp.timerRunning && !(part === 'P2' && sp.phase === 'prep'));
-      if (part === 'P2' && sp.phase === 'prep' && sp.timerMode !== 'up') {
-        sp.phase = 'speak';
-        sp.timerPreset = Number(sp.speakSecTarget) || getSpeakingTimerSpec(card).speakSec;
-        sp.timerLeft = sp.timerPreset;
-      }
-      startSpeakingClock(card, { badgeId: o.badgeId, isExam: Boolean(o.isExam), linkedToRec: true, resetFresh: !wasRunningSpeak });
+      // Confirmed new recording session: atomically clear old audio, transcript, localDiag, auto-lit chips & reset timer
+      resetSpeakingSlotForNewAttempt(card, slotKey, {
+        transcriptId: o.transcriptId,
+        keepPreloadedSlot: true,
+        keepRecChunks: true
+      });
+      sp.mediaStream = stream; sp.mediaRecorder = mr; sp.recChunks = sessionChunks; sp.recSeconds = 0; sp.isRecording = true;
+      startSpeakingAcousticMeter(stream, sp);
+      startSpeakingLiveAsr(sp, slotKey, txt => {
+        const ta = o.transcriptId ? document.getElementById(o.transcriptId) : null;
+        if (ta && document.activeElement !== ta) ta.value = txt;
+        if (o.onTranscriptLive) o.onTranscriptLive(txt);
+      });
+      startSpeakingClock(card, { badgeId: o.badgeId, isExam: Boolean(o.isExam), linkedToRec: true, resetFresh: true });
       const baseEl = getSpeakingTimerElapsedSec(sp);
       sp.recTimerHandle = setInterval(() => {
         sp.recSeconds += 1;
         const sb = o.stopBtnId ? document.getElementById(o.stopBtnId) : null;
-        if (sb) sb.innerHTML = `<span class="rec-live-dot"></span>停止录音 (${formatTimer(sp.recSeconds)})`;
+        if (sb) sb.innerHTML = `<span class="rec-live-dot"></span>⏹ 停止录音并保存 (${formatTimer(sp.recSeconds)})`;
         if (sp.timerMode === 'down' && !sp.timerRunning && (Number(sp.timerLeft) || 0) <= 0) {
           const ov = Math.max(0, baseEl + sp.recSeconds - (Number(sp.timerPreset) || 0));
           if (ov !== sp.timerOvertime) { sp.timerOvertime = ov; updateSpeakingTimerDom(card); }
@@ -1002,6 +1254,7 @@
       }, 1000);
       if (o.onRefresh) o.onRefresh();
     } catch (err) {
+      if (stream) { try { stream.getTracks().forEach(t => t.stop()); } catch (e) {} }
       if (sp._recSessionSeq !== myRecSeq) return;
       sp.isRecording = false;
       sp.recError = '无法访问麦克风（未授权或未检测到设备）。计时器与文本体检仍可正常使用！';
@@ -1016,25 +1269,22 @@
     const qaMap = {};
     questions.forEach((_, qi) => {
       const qk = getSpeakingAudioSlotKey(card, qi);
-      const tr = (sp.transcripts && sp.transcripts[qk]) || '';
       const rec = (sp.recordedSlots && sp.recordedSlots[qk]) || null;
       const ac = (sp.acousticBySlot && sp.acousticBySlot[qk]) || null;
-      if (tr || rec) qaMap[`Q${qi + 1}`] = { transcript: tr, durationSec: rec ? rec.durationSec : 0, acoustic: ac };
+      if (rec || ac) qaMap[`Q${qi + 1}`] = { durationSec: rec ? rec.durationSec : ((ac && ac.durationSec) || 0), acoustic: ac };
     });
     const effScope = scope === 'auto' ? (Object.keys(qaMap).length > 1 ? 'topic' : 'single') : (scope || 'single');
     const dur = (sp.recordedSlots && sp.recordedSlots[slotKey] && sp.recordedSlots[slotKey].durationSec)
       || sp.recSeconds
       || getSpeakingTimerElapsedSec(sp);
     const refSc = sp.practiceMode === 'shadow' ? getActiveShadowScript(card, sp) : null;
-    const promptStr = buildSpeakingGradingPrompt(card, sp.prepNotes[card.id] || '', Array.from(sp.usedPhrases), {
+    const promptStr = buildSpeakingGradingPrompt(card, sp.prepNotes[card.id] || '', [], {
       part, activeQuestion: activeQ, allQuestions: questions, qIdx: sp.qIdx, scope: effScope,
       questionAttempts: qaMap, durationSec: dur,
       acousticStats: (sp.acousticBySlot && sp.acousticBySlot[slotKey]) || null,
-      transcript: (sp.transcripts && sp.transcripts[slotKey]) || '',
-      localDiag: (sp.localDiagBySlot && sp.localDiagBySlot[slotKey]) || null,
       referenceScript: refSc
     });
-    copyTextToClipboard(promptStr, effScope === 'topic' ? `已复制整题 ${questions.length} 问完整评审包！` : '已复制口语评审包！附带导出的 .wav 发给 Antigravity 即可直接听音批改');
+    copyTextToClipboard(promptStr, effScope === 'topic' ? `已复制整题 ${questions.length} 问纯净听音评审包！` : '已复制纯净听音评审包！附带导出的 .wav 发给 Antigravity 即可直接盲听批改');
   }
 
   function saveSpeakingAttemptSession(card, slotKey, questions, opts) {
@@ -1044,13 +1294,26 @@
     const overall = calcIeltsOverall({
       listening: sp.selfRatings.fc, reading: sp.selfRatings.lr, writing: sp.selfRatings.gra, speaking: sp.selfRatings.pr
     }) || 7.0;
+    const prevMem = (typeof getMergedData === 'function' && getMergedData().noteMemory && getMergedData().noteMemory[card.id]) || null;
+    const prevLa = (prevMem && prevMem.lastAttempt && typeof prevMem.lastAttempt === 'object') ? prevMem.lastAttempt : null;
+    const prevClearedSet = new Set(Array.isArray(prevLa && prevLa.clearedSlots) ? prevLa.clearedSlots : []);
     const qAttempts = {};
+    if (prevLa && prevLa.questionAttempts && typeof prevLa.questionAttempts === 'object') {
+      Object.keys(prevLa.questionAttempts).forEach(k => {
+        if (!prevClearedSet.has(k) && prevLa.questionAttempts[k]) qAttempts[k] = prevLa.questionAttempts[k];
+      });
+    }
     questions.forEach((_, qi) => {
       const qk = getSpeakingAudioSlotKey(card, qi);
+      const qTag = `Q${qi + 1}`;
       const tr = (sp.transcripts && sp.transcripts[qk]) || '';
       const rec = (sp.recordedSlots && sp.recordedSlots[qk]) || null;
       const dg = (sp.localDiagBySlot && sp.localDiagBySlot[qk]) || null;
-      if (tr || rec || dg) qAttempts[`Q${qi + 1}`] = { durationSec: rec ? rec.durationSec : 0, transcript: tr, localDiag: dg };
+      if (tr || rec || dg) {
+        qAttempts[qTag] = { durationSec: rec ? rec.durationSec : 0, transcript: tr, localDiag: dg };
+        prevClearedSet.delete(qTag);
+        prevClearedSet.delete(qk);
+      }
     });
     const actualDur = (sp.recordedSlots && sp.recordedSlots[slotKey] && sp.recordedSlots[slotKey].durationSec)
       || sp.recSeconds
@@ -1066,12 +1329,15 @@
       if (!sp.localDiagBySlot) sp.localDiagBySlot = {};
       sp.localDiagBySlot[slotKey] = activeDiag;
     }
+    const remainingCleared = Array.from(prevClearedSet);
     const attemptObj = {
       date: getTodayIso(), ts: getNowIso(), part: card.part || part,
+      slotKey,
       prepNotes: part === 'P2' ? (sp.prepNotes[card.id] || '') : '',
       transcript: activeTr,
       localDiag: activeDiag,
       questionAttempts: Object.keys(qAttempts).length ? qAttempts : undefined,
+      ...(remainingCleared.length ? { clearedSlots: remainingCleared } : {}),
       usedPhrases: Array.from(sp.usedPhrases), durationSec: actualDur,
       scores: { ...sp.selfRatings, overall }
     };
@@ -1093,13 +1359,24 @@
     showToast(`已保存本次口语记录（自评 Overall ${overall.toFixed(1)}）！`);
   }
 
-  function buildSpeakingGradingPrompt(card, prepText, usedPhrasesArr, opts) {
+  function buildSpeakingGradingPrompt(card, prepText, _usedPhrasesArr, opts) {
     const o = opts || {}, part = o.part || detectSpeakingPart(card);
     const allQs = Array.isArray(o.allQuestions) && o.allQuestions.length ? o.allQuestions : parseSpeakingQuestions(card);
+    const fmtAcoustic = (dur, ac) => {
+      const sec = Math.round(Number(dur) || (ac && Number(ac.durationSec)) || 0);
+      const parts = [];
+      if (sec > 0) parts.push(`时长 ${sec}s`);
+      if (ac && ac.speechPct !== null && ac.speechPct !== undefined) {
+        parts.push(`发声 ${ac.speechPct}%`);
+        parts.push(`>1.5s 停顿 ${Number(ac.hesitationPauses) || 0} 次`);
+        parts.push(`最长静音 ${Number(ac.maxSilenceSec) || 0}s`);
+      }
+      return parts.join('，');
+    };
     const lines = [
       o.referenceScript
-        ? '你是 IELTS Speaking 发音与流利度考官（Band 9.0），请直接听取附带的 16kHz `.wav` 录音，逐词对照下方「跟读目标例句」，重点诊断发音准确性（元音/辅音/尾音）、连读弱读、重音与意群停顿、语调自然度，给出最关键的 2–3 条具体纠音动作与口语评级。'
-        : '你是 IELTS Speaking Band 9.0 考官，请结合附带的 16kHz `.wav` 录音与下方记录，按官方四维（FC/LR/GRA/PR）精准打分、诊断并给出自然口语升格版。',
+        ? '你是 IELTS Speaking 发音与流利度考官（Band 9.0）。请直接盲听附带的 16kHz `.wav` 原声，绝不受外部转写干扰；先在 `verbatimTranscript` 中忠实还原考生真实开口逐字稿（保留停顿、uh/um、自我修正与真实语法/发音细节），再逐词对照下方「跟读目标例句」，重点诊断发音准确性（元音/辅音/尾音）、连读弱读、重音与意群停顿、语调自然度，给出最关键的 2–3 条具体纠音动作与口语评级。'
+        : '你是 IELTS Speaking Band 9.0 考官。请直接盲听附带的 16kHz `.wav` 原声，绝不受外部转写干扰；先在 `verbatimTranscript` 中忠实还原考生真实开口逐字稿（保留停顿、uh/um、自我修正与真实语法/发音细节），再按官方四维（FC/LR/GRA/PR）精准打分、诊断并给出自然口语升格版。',
       '', `【口语题号】：${card.id} (${card.part || part})`
     ];
     if (o.referenceScript && o.referenceScript.text) {
@@ -1110,32 +1387,20 @@
       allQs.forEach((q, i) => {
         const qa = o.questionAttempts && o.questionAttempts[`Q${i + 1}`];
         lines.push(`- Q${i + 1}: ${q}`);
-        if (qa && qa.durationSec) lines.push(`  · 时长:${qa.durationSec}s${qa.acoustic && qa.acoustic.speechPct !== null ? ` | 发声${qa.acoustic.speechPct}% | 停顿${qa.acoustic.hesitationPauses}次` : ''}`);
-        if (qa && qa.transcript) lines.push(`  · 转写:${qa.transcript}`);
+        const stats = qa ? fmtAcoustic(qa.durationSec, qa.acoustic) : '';
+        if (stats) lines.push(`  · 音频波形统计：${stats}`);
       });
     } else {
       lines.push(`【题目${allQs.length > 1 ? ` Q${(Number(o.qIdx) || 0) + 1}` : ''}】：${o.activeQuestion || allQs[o.qIdx || 0] || card.prompt || card.title}`);
       if (part === 'P2' && card.cuePoints && card.cuePoints.length) lines.push('【题卡要点】：' + card.cuePoints.map(stripRich).join(' ; '));
-      if (Number(o.durationSec) > 0) {
-        const ac = o.acousticStats;
-        lines.push(`【录音时长】：${Math.round(o.durationSec)}s${ac && ac.speechPct !== null ? `（发声 ${ac.speechPct}%，>1.5s 停顿 ${ac.hesitationPauses} 次，最长静音 ${ac.maxSilenceSec}s）` : ''}`);
-      }
-      if (o.transcript && String(o.transcript).trim()) lines.push('【回答转写】：\n' + String(o.transcript).trim());
+      const stats = fmtAcoustic(o.durationSec, o.acousticStats);
+      if (stats) lines.push(`【音频波形统计】：${stats}`);
     }
     if (part === 'P2' && prepText && prepText.trim()) lines.push('【1分钟关键词】：\n' + prepText.trim());
-    if (usedPhrasesArr && usedPhrasesArr.length) lines.push('【调用词块】：' + usedPhrasesArr.join(', '));
-    if (o.localDiag) {
-      if (o.localDiag.shadowAlign) {
-        const sa = o.localDiag.shadowAlign;
-        lines.push(`【本地识别对照】：清晰度 ${sa.accuracyPct}%（${sa.matched}/${sa.total}词）${sa.missedWords.length ? `；疑似漏/偏词：${sa.missedWords.slice(0, 8).join(', ')}` : ''}`);
-      }
-      const fl = [...(o.localDiag.cliches || []).map(c => `书面腔:${c}`), ...(o.localDiag.chinglishFlags || []).map(f => `中式:${f.match}`)];
-      if (fl.length) lines.push('【本地体检线索】：' + fl.join(' ; '));
-    }
     lines.push(
       '', '请返回标准 UTF-8 JSON（粘贴回 IELTS Folio「📥 导入评语」）：',
       '```json',
-      '{"source":"Antigravity Examiner","overall":7.0,"fc":7.0,"lr":7.5,"gra":7.0,"pr":7.0,"summary":"核心总评","strengths":["亮点1"],"improvements":["提分动作1（含替换例句）"],"upgradedAnswer":"Natural Band 8.0+ spoken version with contractions and idioms."}',
+      '{"source":"Antigravity Examiner","verbatimTranscript":"Faithful verbatim transcript heard directly from the .wav audio (preserving pauses, uh/um, self-corrections, and exact wording).","overall":7.0,"fc":7.0,"lr":7.5,"gra":7.0,"pr":7.0,"summary":"核心总评","strengths":["亮点1"],"improvements":["提分动作1（含替换例句）"],"upgradedAnswer":"Natural Band 8.0+ spoken version with contractions and idioms."}',
       '```',
       '（若你是 Antigravity 且已听取 `.wav` 录音，批改后请顺便询问是否用 `scripts/add_note.py` 将本题范答与评语永久写入 `S-NNN` 个人笔记。）'
     );
@@ -1211,6 +1476,7 @@
         ].filter(Boolean).join('');
 
     const titleLabel = isWritingFb ? '📌 写作考官评语参考卡' : '📌 口语考官评语参考卡';
+    const verbatim = String(fb.verbatimTranscript || fb.verbatim_transcript || fb.audioTranscript || '').trim();
     return `
       <div class="speaking-ref-card">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
@@ -1222,6 +1488,12 @@
         </div>
         ${scoreChips ? `<div class="speaking-ref-scores">${scoreChips}</div>` : ''}
         ${fb.summary ? `<div style="line-height:1.6;"><strong>核心诊断：</strong>${formatRich(fb.summary)}</div>` : ''}
+        ${(!compact && verbatim) ? `
+          <div class="sf-verbatim-box">
+            <div class="sf-verbatim-head">🎧 考官听音真实逐字稿</div>
+            <div class="sf-verbatim-text">${escapeHtml(verbatim)}</div>
+          </div>
+        ` : ''}
         ${(!compact && fb.improvements && fb.improvements.length) ? `
           <div>
             <div class="mini-label" style="color:var(--ochre);">${isWritingFb ? '下次写作重点提分动作：' : '下次开口重点提分提示：'}</div>
@@ -2728,12 +3000,12 @@
                 ${renderSpeakingTimerBoxHtml(card, sp, { badgeId: 'exam-sp-phase-badge', presetAttr: 'data-sp-preset', isExam: true, examStrict: true, slotKey })}
                 ${renderSpeakingRecorderBoxHtml(card, sp, slotKey, {
                   startId: 'exam-rec-start', stopId: 'exam-rec-stop', wavId: 'exam-rec-wav',
-                  clearId: 'exam-rec-clear', copyId: 'exam-sp-copy-prompt', transcriptId: 'exam-sp-transcript',
+                  copyId: 'exam-sp-copy-prompt', transcriptId: 'exam-sp-transcript',
                   checkId: 'exam-sp-run-check', showTools: isReview, showTranscript: isReview,
+                  localDiag: isReview ? localDiag : null,
                   emptyHint: isReview ? '' : '每题位独立保存最新录音，开录自动静音读题并同步计时'
                 })}
               </div>
-              ${isReview ? renderLocalPrecheckCardHtml(localDiag, card.id) : ''}
               ${isReview ? renderSpeakingSelfRatingBoxHtml(sp, { overallId: 'exam-sp-overall-val', saveBtnId: 'exam-sp-save-run', rateAttr: 'data-sp-rate' }) : ''}
             </div>
           </div>
@@ -3283,10 +3555,15 @@
       if (prepEl) prepEl.addEventListener('input', () => { sp.prepNotes[card.id] = prepEl.value; });
       const trEl = document.getElementById('exam-sp-transcript');
       if (trEl) trEl.addEventListener('input', () => { if (!sp.transcripts) sp.transcripts = {}; sp.transcripts[slotKey] = trEl.value; });
+      const selfCheckDetails = document.getElementById('sp-local-selfcheck-details');
+      if (selfCheckDetails) {
+        selfCheckDetails.addEventListener('toggle', () => { sp.localSelfCheckOpen = selfCheckDetails.open; });
+      }
       b('exam-sp-run-check', () => {
         const dur = (sp.recordedSlots && sp.recordedSlots[slotKey] && sp.recordedSlots[slotKey].durationSec) || sp.recSeconds || getSpeakingTimerElapsedSec(sp);
         if (!sp.localDiagBySlot) sp.localDiagBySlot = {};
         sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({ card, part, transcript: (sp.transcripts && sp.transcripts[slotKey]) || '', durationSec: dur, acousticStats: (sp.acousticBySlot && sp.acousticBySlot[slotKey]) || null, targetPhrases: card.idioms || sp.activePhrases || [] });
+        sp.localSelfCheckOpen = true;
         if (!sp.isRecording) renderExamShell(getMergedData());
         showToast(sp.isRecording ? '录音进行中，停止后将显示本地体检结果' : '🩺 本地初步体检已更新！');
       });
@@ -3294,7 +3571,6 @@
       b('exam-rec-start', () => startSpeakingRecordingSession(card, slotKey, { badgeId: 'exam-sp-phase-badge', isExam: true, stopBtnId: 'exam-rec-stop', transcriptId: 'exam-sp-transcript', targetPhrases: card.idioms || sp.activePhrases || [], isStillActive: () => examState.active && examState.module === 'speaking', onRefresh: () => renderExamShell(getMergedData()) }));
       b('exam-rec-stop', () => { if (sp.mediaRecorder && sp.mediaRecorder.state !== 'inactive') { try { sp.mediaRecorder.stop(); } catch (e) {} } });
       b('exam-rec-wav', () => triggerSpeakingAudioExport(slotKey));
-      b('exam-rec-clear', () => clearSpeakingRecordingSlot(slotKey, () => renderExamShell(getMergedData())));
       const copySpPrompt = () => copySpeakingGradingBundle(card, slotKey, questions, 'auto');
       b('exam-sp-copy-prompt', copySpPrompt);
       b('exam-sp-copy-prompt-2', copySpPrompt);

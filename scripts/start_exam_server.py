@@ -1,30 +1,34 @@
 #!/usr/bin/env python3
-"""Local & LAN HTTP/HTTPS exam, PWA, and real-time sync server for IELTS Folio V22.1.
+"""Local & LAN HTTP/HTTPS exam, PWA, and real-time sync server for IELTS Folio V23.
 
 Pure Python 3 standard library only (zero third-party dependencies; auto-discovers local `openssl` CLI for HTTPS).
 
 Features:
     - Secure by default: binds 127.0.0.1 unless `--lan` (0.0.0.0) or explicit `--host` is passed.
-    - LAN mode (`--lan`): auto-detects preferred LAN IPv4 via UDP socket connect (no packets sent),
-      generates a 6-digit pairing code (or accepts `--pair-code`), passwordless for loopback
-      (127.0.0.1 / ::1), token-authenticated for LAN peers via `X-Folio-Token` header,
-      `?token=` query param (for iOS Safari `navigator.sendBeacon()`), or JSON body `token`.
+    - LAN mode (`--lan`): auto-detects preferred LAN IPv4 (192.168 -> 10 -> 172 -> 100),
+      generates a 6-digit pairing code (or accepts validated 4-16 alnum `--pair-code`), passwordless for
+      loopback (127.0.0.1 / ::1), Cookie (`folio_auth` HttpOnly HMAC) + token authenticated for LAN peers,
+      with IP brute-force rate limiting (429), POST CSRF protection (Origin / Sec-Fetch-Site -> 403),
+      and personal HTML pairing gate on non-loopback LAN clients.
     - Zero-third-party-app local HTTPS (`--https`, e.g. `--lan --https`):
         * Auto-generates long-lived local Root CA (`<profile_dir>/.certs/ca.crt`, 3650d, iOS 13+ compliant)
+          with POSIX 0600 private key permissions
         * Auto-signs/re-signs 825-day SAN leaf cert (`<hostname>.local`, `localhost`, `127.0.0.1`, all active private IPv4s)
           silently whenever the active IP/SAN set changes (Wi-Fi <-> phone hotspot) without reinstalling Root CA
         * Minimal stdlib mDNS responder thread (UDP 224.0.0.251:5353) with silent OS fallback
-        * Companion HTTP CA install server (`--ca-port`, default port + 1) serving `/ca.crt` & `/install` guide
-    - Standard PWA endpoints: `/manifest.webmanifest`, `/icon.svg`, `/sw.js` (Network-first HTML with 2.5s timeout,
-      Cache-first `/dict/*.js` + batch `CACHE_ALL_DICT`, never caches `/api/*` or MP3 Range audio).
+        * Companion HTTP CA install server (`--ca-port`, default port + 1) serving `/ca.crt` & token-free `/install` guide
+    - Standard PWA endpoints: `/manifest.webmanifest`, `/icon.svg`, pure-stdlib `/icon-180.png`, `/sw.js`
+      (Network-first HTML with 2.5s timeout, Cache-first `/dict/*.js` with 2.5s timeout + batch `CACHE_ALL_DICT`,
+      `ielts-folio-papers-v1` + batch `CACHE_ALL_PAPERS`, never caches `/api/*` or MP3 Range audio).
     - Pure Python stdlib ISO/IEC 18004 QR Code generator (Byte mode, Versions 2-6, ECC M/L,
       8-mask penalty selection) outputting compact crisp SVG (`/api/qr.svg` & loopback `/api/health`).
     - Real-time bidirectional sync REST API protected by `threading.Lock`:
-        * GET  /api/health   (includes `diskStats`, `bakedHtmlStats`, `mdnsHost`, `lanIpUrl`, loopback `caInstallUrl`/`caQrSvg`)
+        * GET  /api/health   (minimal unauthenticated LAN response; full disk/baked stats when authenticated)
         * GET  /api/qr.svg
-        * GET  /api/state    (ETag + If-None-Match 304)
-        * POST /api/sync     (<10ms meta fast-path vs content+meta path)
-        * POST /api/rebuild  (re-entrancy-locked + 409 anti-empty/anti-downgrade guardrail)
+        * GET  /api/state    (ETag + If-None-Match 304, `?includeContent=1&since=...` content pull)
+        * POST /api/sync     (<10ms meta/delta fast-path vs validated content+meta path)
+        * POST /api/rebuild  (application/json required + re-entrancy-locked + 409 anti-empty/anti-downgrade guardrail)
+        * POST /api/pair     (LAN 6-digit pair code -> HttpOnly `folio_auth` Cookie)
     - On-the-fly cached gzip compression + ETag/304 for `.html`/`.js`/`.json`/`.css`/`.svg`
       with strong cache-revalidation headers on `dict/*.js` and `papers/*.js`.
     - Strict non-compressed HTTP 206 Partial Content Range streaming for `.mp3`/`.wav`/`.m4a`/`.ogg`.
@@ -45,8 +49,10 @@ import argparse
 from datetime import datetime, timezone
 import gzip
 import hashlib
+import hmac
 import html
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -67,6 +73,7 @@ import time
 from typing import Any
 import urllib.parse
 import webbrowser
+import zlib
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT_DIR = SCRIPT_DIR.parent
@@ -115,6 +122,12 @@ MDNS_PORT = 5353
 CERT_RENEW_THRESHOLD_SEC = 30 * 86400  # Renew if expiring within 30 days
 ROOT_CA_DAYS = 3650
 LEAF_CERT_DAYS = 825  # Apple iOS/macOS TLS server cert hard limit (<= 825 days)
+PAIR_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
+AUTH_COOKIE_NAME = "folio_auth"
+AUTH_RATE_LIMIT_MAX_FAILURES = 8
+AUTH_RATE_LIMIT_WINDOW_SEC = 60.0
+_LAN_PREFIX_PRIORITY = ("192.168.", "10.", "172.", "100.")
+_PWA_ICON_PNG_CACHE: dict[int, bytes] = {}
 _DICT_SW_FILES = (
     "/dict/manifest.js",
     *[f"/dict/{chr(c)}.js" for c in range(ord("a"), ord("z") + 1)],
@@ -547,13 +560,16 @@ def detect_lan_ipv4() -> str:
     try:
         _, _, ips = socket.gethostbyname_ex(socket.gethostname())
         usable = [ip for ip in ips if _is_usable_lan_ipv4(ip)]
-        # Prefer active private NICs (non-.1 avoids VMware/VirtualBox host-only adapters)
-        for ip in usable:
-            if ip.startswith(("192.168.", "10.", "172.", "100.")) and not ip.endswith(".1"):
-                return ip
-        for ip in usable:
-            if ip.startswith(("192.168.", "10.", "172.", "100.")):
-                return ip
+        # Prefer active private NICs in strict priority: 192.168. -> 10. -> 172. -> 100.
+        # (non-.1 first avoids VMware/VirtualBox/WSL host-only adapters preempting real Wi-Fi)
+        for pref in _LAN_PREFIX_PRIORITY:
+            for ip in usable:
+                if ip.startswith(pref) and not ip.endswith(".1"):
+                    return ip
+        for pref in _LAN_PREFIX_PRIORITY:
+            for ip in usable:
+                if ip.startswith(pref):
+                    return ip
         if usable:
             return usable[0]
     except OSError:
@@ -819,22 +835,21 @@ def ensure_local_https_certs(
         )
         if not ca_ok:
             ca_cnf = tmp_dir / "ca.cnf"
-            ca_cnf.write_text(
-                "[req]\n"
-                "distinguished_name = req_dn\n"
-                "x509_extensions = v3_ca\n"
-                "prompt = no\n\n"
-                "[req_dn]\n"
-                "CN = IELTS Folio Local Root CA\n"
-                "O = IELTS Folio Local\n\n"
-                "[v3_ca]\n"
-                "subjectKeyIdentifier = hash\n"
-                "authorityKeyIdentifier = keyid:always,issuer\n"
-                "basicConstraints = critical, CA:TRUE, pathlen:0\n"
-                "keyUsage = critical, digitalSignature, cRLSign, keyCertSign\n",
-                encoding="utf-8",
-                newline="\n",
-            )
+            with ca_cnf.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(
+                    "[req]\n"
+                    "distinguished_name = req_dn\n"
+                    "x509_extensions = v3_ca\n"
+                    "prompt = no\n\n"
+                    "[req_dn]\n"
+                    "CN = IELTS Folio Local Root CA\n"
+                    "O = IELTS Folio Local\n\n"
+                    "[v3_ca]\n"
+                    "subjectKeyIdentifier = hash\n"
+                    "authorityKeyIdentifier = keyid:always,issuer\n"
+                    "basicConstraints = critical, CA:TRUE, pathlen:0\n"
+                    "keyUsage = critical, digitalSignature, cRLSign, keyCertSign\n"
+                )
             tmp_ca_key = tmp_dir / "ca.key"
             tmp_ca_crt = tmp_dir / "ca.crt"
             _run_openssl(
@@ -858,6 +873,11 @@ def ensure_local_https_certs(
                 ],
                 cwd=tmp_dir,
             )
+            if os.name != "nt":
+                try:
+                    os.chmod(tmp_ca_key, 0o600)
+                except OSError:
+                    pass
             os.replace(tmp_ca_key, ca_key)
             os.replace(tmp_ca_crt, ca_crt)
             ca_regenerated = True
@@ -892,36 +912,39 @@ def ensure_local_https_certs(
             if not server_key.is_file():
                 tmp_srv_key = tmp_dir / "server.key"
                 _run_openssl(openssl_exe, ["genrsa", "-out", str(tmp_srv_key), "2048"], cwd=tmp_dir)
+                if os.name != "nt":
+                    try:
+                        os.chmod(tmp_srv_key, 0o600)
+                    except OSError:
+                        pass
                 os.replace(tmp_srv_key, server_key)
 
             srv_req_cnf = tmp_dir / "server_req.cnf"
-            srv_req_cnf.write_text(
-                "[req]\n"
-                "distinguished_name = req_dn\n"
-                "prompt = no\n\n"
-                "[req_dn]\n"
-                f"CN = {host_local}\n"
-                "O = IELTS Folio Local\n",
-                encoding="utf-8",
-                newline="\n",
-            )
+            with srv_req_cnf.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(
+                    "[req]\n"
+                    "distinguished_name = req_dn\n"
+                    "prompt = no\n\n"
+                    "[req_dn]\n"
+                    f"CN = {host_local}\n"
+                    "O = IELTS Folio Local\n"
+                )
 
             alt_lines = [f"DNS.{i} = {d}" for i, d in enumerate(dns_names, start=1)]
             alt_lines.extend(f"IP.{i} = {ip}" for i, ip in enumerate(ip_addrs, start=1))
             srv_ext_cnf = tmp_dir / "server_ext.cnf"
-            srv_ext_cnf.write_text(
-                "basicConstraints = critical, CA:FALSE\n"
-                "keyUsage = critical, digitalSignature, keyEncipherment\n"
-                "extendedKeyUsage = serverAuth\n"
-                "subjectKeyIdentifier = hash\n"
-                "authorityKeyIdentifier = keyid,issuer\n"
-                "subjectAltName = @alt_names\n\n"
-                "[alt_names]\n"
-                + "\n".join(alt_lines)
-                + "\n",
-                encoding="utf-8",
-                newline="\n",
-            )
+            with srv_ext_cnf.open("w", encoding="utf-8", newline="\n") as fh:
+                fh.write(
+                    "basicConstraints = critical, CA:FALSE\n"
+                    "keyUsage = critical, digitalSignature, keyEncipherment\n"
+                    "extendedKeyUsage = serverAuth\n"
+                    "subjectKeyIdentifier = hash\n"
+                    "authorityKeyIdentifier = keyid,issuer\n"
+                    "subjectAltName = @alt_names\n\n"
+                    "[alt_names]\n"
+                    + "\n".join(alt_lines)
+                    + "\n"
+                )
 
             tmp_csr = tmp_dir / "server.csr"
             tmp_srv_crt = tmp_dir / "server.crt"
@@ -975,6 +998,14 @@ def ensure_local_https_certs(
                 },
             )
             server_regenerated = True
+
+    if os.name != "nt":
+        for key_file in (ca_key, server_key):
+            if key_file.is_file():
+                try:
+                    os.chmod(key_file, 0o600)
+                except OSError:
+                    pass
 
     return {
         "certs_dir": certs_dir,
@@ -1181,8 +1212,139 @@ class MdnsResponder:
 
 
 # =============================================================================
-# PWA Static Assets (/manifest.webmanifest, /icon.svg, /sw.js)
+# PWA Static Assets (/manifest.webmanifest, /icon.svg, /icon-180.png, /sw.js)
 # =============================================================================
+
+
+def _png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+    crc = zlib.crc32(chunk_type)
+    crc = zlib.crc32(data, crc) & 0xFFFFFFFF
+    return struct.pack("!I", len(data)) + chunk_type + data + struct.pack("!I", crc)
+
+
+def generate_pwa_icon_png(size: int = 180) -> bytes:
+    """Generate a valid RGB PNG icon (botanical green rounded-book 'IF' emblem) using pure stdlib."""
+    dim = max(32, int(size))
+    cached = _PWA_ICON_PNG_CACHE.get(dim)
+    if cached is not None:
+        return cached
+
+    # Canvas RGB buffer
+    buf = bytearray(dim * dim * 3)
+
+    def _blend_pixel(x: int, y: int, r: int, g: int, b: int, alpha: float = 1.0) -> None:
+        if x < 0 or x >= dim or y < 0 or y >= dim or alpha <= 0.0:
+            return
+        idx = (y * dim + x) * 3
+        if alpha >= 0.999:
+            buf[idx] = r
+            buf[idx + 1] = g
+            buf[idx + 2] = b
+        else:
+            inv = 1.0 - alpha
+            buf[idx] = int(buf[idx] * inv + r * alpha + 0.5)
+            buf[idx + 1] = int(buf[idx + 1] * inv + g * alpha + 0.5)
+            buf[idx + 2] = int(buf[idx + 2] * inv + b * alpha + 0.5)
+
+    def _fill_rect(x0: int, y0: int, x1: int, y1: int, rgb: tuple[int, int, int], alpha: float = 1.0) -> None:
+        r, g, b = rgb
+        xa = max(0, x0)
+        xb = min(dim, x1)
+        ya = max(0, y0)
+        yb = min(dim, y1)
+        for py in range(ya, yb):
+            for px in range(xa, xb):
+                _blend_pixel(px, py, r, g, b, alpha)
+
+    def _fill_rounded_rect(
+        x0: int, y0: int, x1: int, y1: int, radius: int, rgb: tuple[int, int, int], alpha: float = 1.0
+    ) -> None:
+        r, g, b = rgb
+        rad = max(0, min(radius, (x1 - x0) // 2, (y1 - y0) // 2))
+        r2 = rad * rad
+        for py in range(max(0, y0), min(dim, y1)):
+            for px in range(max(0, x0), min(dim, x1)):
+                cx = x0 + rad if px < x0 + rad else (x1 - rad - 1 if px >= x1 - rad else px)
+                cy = y0 + rad if py < y0 + rad else (y1 - rad - 1 if py >= y1 - rad else py)
+                dx = px - cx
+                dy = py - cy
+                if dx * dx + dy * dy <= r2:
+                    _blend_pixel(px, py, r, g, b, alpha)
+
+    # 1. Botanical green diagonal gradient background (#357b57 -> #215038)
+    denom = float(max(1, 2 * (dim - 1)))
+    for y in range(dim):
+        row_off = y * dim * 3
+        for x in range(dim):
+            t = (x + y) / denom
+            idx = row_off + x * 3
+            buf[idx] = int(53 + (33 - 53) * t + 0.5)
+            buf[idx + 1] = int(123 + (80 - 123) * t + 0.5)
+            buf[idx + 2] = int(87 + (56 - 87) * t + 0.5)
+
+    # Scale helper from 512 SVG coordinate system -> `dim`
+    def _s(v: float) -> int:
+        return int(round(v * dim / 512.0))
+
+    # 2. Subtle inner rounded frame shadow + open book cream card (#f6f8f5)
+    _fill_rounded_rect(_s(92), _s(114), _s(420), _s(414), _s(28), (20, 48, 34), alpha=0.22)
+    _fill_rounded_rect(_s(92), _s(106), _s(420), _s(406), _s(28), (246, 248, 245), alpha=0.97)
+
+    # 3. Book center spine divider (#2f6f4e at 28%)
+    _fill_rect(_s(251), _s(116), _s(261), _s(396), (47, 111, 78), alpha=0.28)
+
+    # 4. Warm amber bookmark ribbon (#c97b36) with bottom V-notch
+    bm_x0, bm_x1 = _s(332), _s(384)
+    bm_y0, bm_y1 = _s(106), _s(210)
+    bm_mid_x = (bm_x0 + bm_x1) / 2.0
+    bm_notch_h = max(4, _s(20))
+    bm_half_w = max(1.0, (bm_x1 - bm_x0) / 2.0)
+    for py in range(bm_y0, bm_y1):
+        for px in range(bm_x0, bm_x1):
+            dist_center = abs(px - bm_mid_x) / bm_half_w
+            notch_y = bm_y1 - bm_notch_h * (1.0 - dist_center)
+            if py <= notch_y:
+                _blend_pixel(px, py, 201, 123, 54, 1.0)
+
+    # 5. Crisp geometric serif 'I' on left page (#234f38)
+    ink_left = (35, 79, 56)
+    _fill_rect(_s(146), _s(192), _s(206), _s(210), ink_left)   # top serif
+    _fill_rect(_s(166), _s(210), _s(186), _s(284), ink_left)   # stem
+    _fill_rect(_s(146), _s(284), _s(206), _s(302), ink_left)   # bottom serif
+
+    # 6. Crisp geometric serif 'F' on right page (#2f6f4e)
+    ink_right = (47, 111, 78)
+    _fill_rect(_s(296), _s(192), _s(366), _s(212), ink_right)  # top bar
+    _fill_rect(_s(296), _s(212), _s(316), _s(302), ink_right)  # vertical stem
+    _fill_rect(_s(316), _s(242), _s(354), _s(260), ink_right)  # middle bar
+    _fill_rect(_s(288), _s(286), _s(326), _s(302), ink_right)  # bottom foot
+
+    # 7. Decorative ruled lines at bottom of both pages (#2f6f4e at 32%)
+    _fill_rounded_rect(_s(130), _s(344), _s(222), _s(358), _s(6), (47, 111, 78), alpha=0.32)
+    _fill_rounded_rect(_s(290), _s(344), _s(382), _s(358), _s(6), (47, 111, 78), alpha=0.32)
+
+    # 8. Encode valid 8-bit RGB PNG (filter type 0 per scanline)
+    row_bytes = dim * 3
+    raw_scanlines = bytearray((row_bytes + 1) * dim)
+    src_mv = memoryview(buf)
+    dst_pos = 0
+    for y in range(dim):
+        raw_scanlines[dst_pos] = 0
+        dst_pos += 1
+        src_start = y * row_bytes
+        raw_scanlines[dst_pos : dst_pos + row_bytes] = src_mv[src_start : src_start + row_bytes]
+        dst_pos += row_bytes
+
+    ihdr = struct.pack("!IIBBBBB", dim, dim, 8, 2, 0, 0, 0)
+    idat = zlib.compress(bytes(raw_scanlines), level=9)
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", idat)
+        + _png_chunk(b"IEND", b"")
+    )
+    _PWA_ICON_PNG_CACHE[dim] = png_bytes
+    return png_bytes
 
 
 def build_pwa_manifest_bytes(entry_file: str) -> bytes:
@@ -1197,11 +1359,17 @@ def build_pwa_manifest_bytes(entry_file: str) -> bytes:
         "background_color": "#f6f8f5",
         "icons": [
             {
+                "src": "/icon-180.png",
+                "sizes": "180x180",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
                 "src": "/icon.svg",
                 "sizes": "any",
                 "type": "image/svg+xml",
                 "purpose": "any maskable",
-            }
+            },
         ],
     }
     return json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
@@ -1227,27 +1395,36 @@ PWA_ICON_SVG_BYTES = (
 ).encode("utf-8")
 
 
-def build_pwa_sw_bytes(entry_file: str) -> bytes:
+def build_pwa_sw_bytes(entry_file: str, paper_files: list[str] | None = None) -> bytes:
     entry_json = json.dumps(entry_file)
     dict_files_json = json.dumps(list(_DICT_SW_FILES))
-    js = f"""/* IELTS Folio V22.1 PWA Service Worker (auto-generated by start_exam_server.py) */
+    default_papers = [
+        p for p in (paper_files or [])
+        if isinstance(p, str) and p.startswith("/papers/") and p.endswith(".js")
+    ]
+    default_papers_json = json.dumps(default_papers)
+    js = f"""/* IELTS Folio V23 PWA Service Worker (auto-generated by start_exam_server.py) */
 'use strict';
 
 const APP_CACHE = 'ielts-folio-app-v1';
 const DICT_CACHE = 'ielts-folio-dict-v1';
-const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE]);
+const PAPERS_CACHE = 'ielts-folio-papers-v1';
+const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE]);
 const ENTRY_FILE = {entry_json};
 const ENTRY_PATH = '/' + ENTRY_FILE;
 const NAV_TIMEOUT_MS = 2500;
+const DICT_TIMEOUT_MS = 2500;
 const DICT_FILES = {dict_files_json};
 const DICT_FILE_SET = new Set(DICT_FILES);
-const AUDIO_PATH_RE = /^\\/papers\\/.+\\.(?:mp3|wav|m4a|ogg)$/i;
+const DEFAULT_PAPER_FILES = {default_papers_json};
+const AUDIO_PATH_RE = /^\\/papers\\/.+\\.(?:mp3|wav|m4a|ogg|opus|aac|m4b)$/i;
+const PAPER_JS_RE = /^\\/papers\\/(?:index|cam[a-z0-9_-]*)\\.js$/i;
 
 self.addEventListener('install', (event) => {{
   event.waitUntil((async () => {{
     try {{
       const appCache = await caches.open(APP_CACHE);
-      const appUrls = [ENTRY_PATH, '/', '/manifest.webmanifest', '/icon.svg'];
+      const appUrls = [ENTRY_PATH, '/', '/manifest.webmanifest', '/icon.svg', '/icon-180.png'];
       await Promise.all(appUrls.map((u) => fetch(u, {{ cache: 'no-cache' }})
         .then((res) => (res && res.ok ? appCache.put(u, res.clone()) : null))
         .catch(() => null)));
@@ -1286,6 +1463,27 @@ async function fetchWithTimeout(request, timeoutMs) {{
   }}
 }}
 
+function extractPaperFilesFromIndexText(jsText) {{
+  const found = ['/papers/index.js'];
+  const seen = new Set(found);
+  if (typeof jsText === 'string' && jsText) {{
+    const addPath = (raw) => {{
+      const clean = String(raw || '').trim().replace(/^\\.?\\/+/, '');
+      if (!clean) return;
+      const p = clean.startsWith('papers/') ? ('/' + clean) : ('/papers/' + clean);
+      if (AUDIO_PATH_RE.test(p) || !PAPER_JS_RE.test(p) || seen.has(p)) return;
+      seen.add(p);
+      found.push(p);
+    }};
+    const scriptRe = /scriptFile\\s*:\\s*["']([^"']+\\.js)["']/gi;
+    let m;
+    while ((m = scriptRe.exec(jsText)) !== null) addPath(m[1]);
+    const camRe = /(?:\\/?papers\\/)?(cam[a-z0-9_-]+\\.js)\\b/gi;
+    while ((m = camRe.exec(jsText)) !== null) addPath(m[1]);
+  }}
+  return found;
+}}
+
 async function handleNavigationNetworkFirst(request) {{
   const appCache = await caches.open(APP_CACHE);
   try {{
@@ -1313,7 +1511,7 @@ async function handleNavigationNetworkFirst(request) {{
 async function handleDictCacheFirst(request, pathname, event) {{
   const dictCache = await caches.open(DICT_CACHE);
   const cached = (await dictCache.match(pathname)) || (await dictCache.match(request));
-  const bgFetch = fetch(request)
+  const bgFetch = fetchWithTimeout(request, DICT_TIMEOUT_MS)
     .then((res) => {{
       if (res && res.ok) dictCache.put(pathname, res.clone()).catch(() => null);
       return res;
@@ -1329,16 +1527,19 @@ async function handleDictCacheFirst(request, pathname, event) {{
 }}
 
 async function handlePaperNetworkFirst(request, pathname) {{
-  const appCache = await caches.open(APP_CACHE);
+  const papersCache = await caches.open(PAPERS_CACHE);
   try {{
     const netRes = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
     if (netRes && netRes.ok) {{
-      appCache.put(pathname, netRes.clone()).catch(() => null);
+      papersCache.put(pathname, netRes.clone()).catch(() => null);
       return netRes;
     }}
   }} catch (_e) {{}}
-  const cached = (await appCache.match(pathname)) || (await appCache.match(request));
+  const cached = (await papersCache.match(pathname)) || (await papersCache.match(request));
   if (cached) return cached;
+  const appCache = await caches.open(APP_CACHE);
+  const legacyCached = (await appCache.match(pathname)) || (await appCache.match(request));
+  if (legacyCached) return legacyCached;
   return new Response('', {{ status: 503 }});
 }}
 
@@ -1369,11 +1570,11 @@ self.addEventListener('fetch', (event) => {{
     return;
   }}
 
-  if (p === '/manifest.webmanifest' || p === '/icon.svg') {{
+  if (p === '/manifest.webmanifest' || p === '/icon.svg' || p === '/icon-180.png') {{
     event.respondWith((async () => {{
       const appCache = await caches.open(APP_CACHE);
       const cached = await appCache.match(p);
-      const bg = fetch(req).then((res) => {{
+      const bg = fetchWithTimeout(req, DICT_TIMEOUT_MS).then((res) => {{
         if (res && res.ok) appCache.put(p, res.clone()).catch(() => null);
         return res;
       }}).catch(() => null);
@@ -1441,6 +1642,75 @@ async function handleCacheAllDict(event) {{
   await notifyClients(event, {{ type: 'DICT_CACHE_DONE', cached, total, failed }});
 }}
 
+async function handleCacheAllPapers(event) {{
+  const papersCache = await caches.open(PAPERS_CACHE);
+  let paperFiles = [];
+  let indexOk = false;
+  try {{
+    const idxRes = await fetch('/papers/index.js', {{ cache: 'no-cache' }});
+    if (idxRes && idxRes.ok) {{
+      const text = await idxRes.clone().text();
+      await papersCache.put('/papers/index.js', idxRes.clone());
+      indexOk = true;
+      paperFiles = extractPaperFilesFromIndexText(text);
+    }}
+  }} catch (_e) {{}}
+
+  if (paperFiles.length <= 1) {{
+    const fallback = DEFAULT_PAPER_FILES.length > 0
+      ? DEFAULT_PAPER_FILES.slice()
+      : ['/papers/index.js', '/papers/cam17.js', '/papers/cam18.js', '/papers/cam19.js', '/papers/cam20.js', '/papers/cam21.js'];
+    const merged = [];
+    const seen = new Set();
+    for (const p of [...paperFiles, ...fallback]) {{
+      if (!AUDIO_PATH_RE.test(p) && PAPER_JS_RE.test(p) && !seen.has(p)) {{
+        seen.add(p);
+        merged.push(p);
+      }}
+    }}
+    paperFiles = merged;
+  }}
+
+  const total = paperFiles.length;
+  let done = indexOk ? 1 : 0;
+  let cached = indexOk ? 1 : 0;
+  let failed = 0;
+  const remaining = paperFiles.filter((p) => !(indexOk && p === '/papers/index.js'));
+
+  if (indexOk) {{
+    await notifyClients(event, {{ type: 'PAPERS_CACHE_PROGRESS', done, total }});
+  }}
+
+  let nextIdx = 0;
+  async function worker() {{
+    while (nextIdx < remaining.length) {{
+      const path = remaining[nextIdx++];
+      if (AUDIO_PATH_RE.test(path) || !path.endsWith('.js')) continue;
+      try {{
+        const res = await fetch(path, {{ cache: 'no-cache' }});
+        if (res && res.ok) {{
+          await papersCache.put(path, res.clone());
+          cached += 1;
+        }} else {{
+          failed += 1;
+        }}
+      }} catch (_e) {{
+        failed += 1;
+      }}
+      done += 1;
+      await notifyClients(event, {{ type: 'PAPERS_CACHE_PROGRESS', done, total }});
+    }}
+  }}
+
+  const workers = [];
+  const concurrency = Math.min(3, Math.max(1, remaining.length));
+  if (remaining.length > 0) {{
+    for (let i = 0; i < concurrency; i++) workers.push(worker());
+    await Promise.all(workers);
+  }}
+  await notifyClients(event, {{ type: 'PAPERS_CACHE_DONE', cached, total, failed }});
+}}
+
 async function handleRefreshAppCache(event) {{
   let ok = false;
   try {{
@@ -1460,6 +1730,8 @@ async function handleRefreshAppCache(event) {{
 async function handleGetCacheStatus(event) {{
   let appCached = false;
   let dictCachedCount = 0;
+  let papersCachedCount = 0;
+  let papersTotal = DEFAULT_PAPER_FILES.length;
   try {{
     const appCache = await caches.open(APP_CACHE);
     appCached = Boolean((await appCache.match(ENTRY_PATH)) || (await appCache.match('/')));
@@ -1476,11 +1748,33 @@ async function handleGetCacheStatus(event) {{
     }}
     dictCachedCount = hit.size;
   }} catch (_e) {{}}
+  try {{
+    const papersCache = await caches.open(PAPERS_CACHE);
+    const keys = await papersCache.keys();
+    const pHit = new Set();
+    for (const req of keys) {{
+      try {{
+        const p = new URL(req.url).pathname;
+        if (!AUDIO_PATH_RE.test(p) && PAPER_JS_RE.test(p)) pHit.add(p);
+      }} catch (_e) {{}}
+    }}
+    papersCachedCount = pHit.size;
+    const idxCached = await papersCache.match('/papers/index.js');
+    if (idxCached) {{
+      const txt = await idxCached.clone().text();
+      const parsed = extractPaperFilesFromIndexText(txt);
+      if (parsed.length > 0) papersTotal = Math.max(parsed.length, papersCachedCount);
+    }} else if (papersCachedCount > papersTotal) {{
+      papersTotal = papersCachedCount;
+    }}
+  }} catch (_e) {{}}
   await notifyClients(event, {{
     type: 'CACHE_STATUS',
     appCached,
     dictCachedCount,
-    dictTotal: DICT_FILES.length
+    dictTotal: DICT_FILES.length,
+    papersCachedCount,
+    papersTotal
   }});
 }}
 
@@ -1489,6 +1783,8 @@ self.addEventListener('message', (event) => {{
   if (!data || typeof data !== 'object') return;
   if (data.type === 'CACHE_ALL_DICT') {{
     event.waitUntil(handleCacheAllDict(event));
+  }} else if (data.type === 'CACHE_ALL_PAPERS') {{
+    event.waitUntil(handleCacheAllPapers(event));
   }} else if (data.type === 'REFRESH_APP_CACHE') {{
     event.waitUntil(handleRefreshAppCache(event));
   }} else if (data.type === 'GET_CACHE_STATUS') {{
@@ -1500,23 +1796,21 @@ self.addEventListener('message', (event) => {{
 
 
 # =============================================================================
-# Companion HTTP Root CA Install Guide Server (--lan --https)
+# Companion HTTP Root CA Install Guide Server (--lan --https) & LAN Pair Gate
 # =============================================================================
 
 
 def build_ca_install_html(cfg: FolioServerConfig) -> bytes:
-    """Render clean, zero-external-URL Chinese iPhone/iPad Root CA onboarding page."""
-    primary_url = cfg.qr_target_url
+    """Render clean, zero-external-URL Chinese iPhone/iPad Root CA onboarding page (NEVER exposes pair code)."""
+    primary_url = cfg.lan_url or cfg.local_url
     fallback_ip_url = cfg.lan_ip_url or ""
-    if fallback_ip_url and cfg.pair_code:
-        fallback_ip_url = f"{fallback_ip_url}?token={urllib.parse.quote(cfg.pair_code, safe='')}"
 
     esc_primary = html.escape(primary_url, quote=True)
     esc_host = html.escape(cfg.mdns_host or cfg.lan_ip)
     esc_fallback = html.escape(fallback_ip_url, quote=True)
     fallback_block = (
         f'<p class="fallback">若当前网络屏蔽 <code>.local</code> 域名，也可点此备选 IP 入口：'
-        f'<a href="{esc_fallback}">{html.escape(cfg.lan_ip_url or "")}</a></p>'
+        f'<a href="{esc_fallback}">{html.escape(fallback_ip_url)}</a></p>'
         if fallback_ip_url and fallback_ip_url != primary_url
         else ""
     )
@@ -1574,7 +1868,7 @@ def build_ca_install_html(cfg: FolioServerConfig) -> bytes:
 
   <div class="card">
     <div class="step-hd"><span class="num">4</span>进入 HTTPS 安全学习空间</div>
-    <p class="desc">完成信任后点击下方按钮，将自动携带配对码进入 <code>{esc_host}</code>：</p>
+    <p class="desc">完成信任后点击下方按钮访问 <code>{esc_host}</code>，按页面提示输入电脑端显示的 6 位配对码（或直接扫电脑端主二维码免输）即可进入：</p>
     <a class="btn btn-enter" href="{esc_primary}">🚀 进入 IELTS Folio HTTPS</a>
     {fallback_block}
   </div>
@@ -1589,10 +1883,118 @@ def build_ca_install_html(cfg: FolioServerConfig) -> bytes:
     return page.encode("utf-8")
 
 
+def build_lan_pair_gate_html(
+    cfg: FolioServerConfig,
+    *,
+    error_msg: str = "",
+    rate_limited: bool = False,
+    retry_after: int = 0,
+    next_path: str | None = None,
+) -> bytes:
+    """Render a zero-external-URL Chinese 6-digit pairing gate protecting personal HTML over LAN."""
+    target_path = next_path if (next_path and next_path.startswith("/") and not next_path.startswith("//")) else f"/{cfg.entry_file}"
+    esc_target = html.escape(target_path, quote=True)
+    esc_err = html.escape(error_msg)
+    if rate_limited:
+        err_text = esc_err or f"输错次数过多，已暂时锁定（请 {max(1, int(retry_after))} 秒后再试）。"
+    else:
+        err_text = esc_err
+    err_block = f'<div class="err" id="pair-err" role="alert">{err_text}</div>' if err_text else '<div class="err" id="pair-err" role="alert" style="display:none"></div>'
+    disabled_attr = " disabled" if rate_limited else ""
+
+    page = f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>IELTS Folio · 局域网安全配对</title>
+<style>
+  :root {{ --bg:#f6f8f5; --card:#ffffff; --ink:#1d2b22; --muted:#5a6b60; --accent:#2f6f4e; --accent-d:#22543a; --border:#dce5de; --err-bg:#fef2f2; --err-bd:#fecaca; --err-ink:#991b1b; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px 16px; font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Helvetica Neue",sans-serif; background:var(--bg); color:var(--ink); line-height:1.55; }}
+  .card {{ width:100%; max-width:420px; background:var(--card); border:1px solid var(--border); border-radius:20px; padding:26px 22px 24px; box-shadow:0 12px 32px rgba(33,80,56,.10); }}
+  .badge {{ display:inline-flex; align-items:center; gap:6px; background:#eaf3ee; color:var(--accent); font-size:12.5px; font-weight:700; padding:4px 10px; border-radius:999px; margin-bottom:12px; }}
+  h1 {{ margin:0 0 8px; font-size:21px; font-weight:700; }}
+  .desc {{ margin:0 0 18px; font-size:14px; color:var(--muted); }}
+  label {{ display:block; font-size:13px; font-weight:600; margin-bottom:8px; color:var(--ink); }}
+  input {{ width:100%; font-size:22px; letter-spacing:4px; text-align:center; padding:12px 14px; border:1.5px solid var(--border); border-radius:12px; outline:none; background:#fbfdfb; color:var(--ink); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }}
+  input:focus {{ border-color:var(--accent); background:#fff; box-shadow:0 0 0 3px rgba(47,111,78,.14); }}
+  button {{ width:100%; margin-top:14px; border:none; border-radius:12px; padding:13px 16px; font-size:16px; font-weight:700; background:var(--accent); color:#fff; cursor:pointer; }}
+  button:hover:not(:disabled) {{ background:var(--accent-d); }}
+  button:disabled {{ opacity:.55; cursor:not-allowed; }}
+  .err {{ margin-top:12px; background:var(--err-bg); border:1px solid var(--err-bd); color:var(--err-ink); border-radius:10px; padding:10px 12px; font-size:13.5px; }}
+  .foot {{ margin-top:16px; font-size:12.5px; color:var(--muted); text-align:center; }}
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="badge">🔐 个人学习档案保护</div>
+  <h1>请输入 6 位局域网配对码</h1>
+  <p class="desc">为防止同网段陌生设备直接读取你的个人雅思笔记与词库，请输入电脑终端或同步弹窗中显示的 6 位配对码（验证一次后本设备自动保持登录）。</p>
+  <form id="pair-form" method="GET" action="{esc_target}">
+    <label for="pair-code-input">6 位配对码</label>
+    <input id="pair-code-input" name="token" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="16" placeholder="例如 123456" autofocus required{disabled_attr}>
+    <button id="pair-submit-btn" type="submit"{disabled_attr}>验证并进入 IELTS Folio</button>
+    {err_block}
+  </form>
+  <p class="foot">💡 也可直接使用手机相机扫描电脑端主二维码免输直连。</p>
+</main>
+<script>
+(function(){{
+  var form = document.getElementById('pair-form');
+  var inp = document.getElementById('pair-code-input');
+  var btn = document.getElementById('pair-submit-btn');
+  var errEl = document.getElementById('pair-err');
+  var targetUrl = {json.dumps(target_path)};
+  if (!form || !inp || typeof fetch !== 'function') return;
+  form.addEventListener('submit', function(ev) {{
+    ev.preventDefault();
+    var code = (inp.value || '').trim();
+    if (!code) {{
+      errEl.textContent = '请输入配对码';
+      errEl.style.display = 'block';
+      return;
+    }}
+    btn.disabled = true;
+    errEl.style.display = 'none';
+    fetch('/api/pair', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ token: code, next: targetUrl }})
+    }}).then(function(res) {{
+      return res.json().catch(function() {{ return {{ ok: false }}; }}).then(function(data) {{
+        return {{ status: res.status, data: data }};
+      }});
+    }}).then(function(out) {{
+      if (out.status === 200 && out.data && out.data.ok) {{
+        window.location.replace((out.data.redirect || targetUrl));
+        return;
+      }}
+      errEl.textContent = (out.data && out.data.error) ? out.data.error : (out.status === 429 ? '输错次数过多，请稍后再试' : '配对码不正确，请核对电脑端显示的 6 位配对码');
+      errEl.style.display = 'block';
+      if (out.status !== 429) {{
+        btn.disabled = false;
+        inp.focus();
+        inp.select();
+      }}
+    }}).catch(function() {{
+      errEl.textContent = '网络请求失败，请确认电脑端服务正在运行';
+      errEl.style.display = 'block';
+      btn.disabled = false;
+    }});
+  }});
+}})();
+</script>
+</body>
+</html>
+"""
+    return page.encode("utf-8")
+
+
 class CaInstallRequestHandler(BaseHTTPRequestHandler):
     """Lightweight companion HTTP handler serving Root CA certificate and install wizard."""
 
-    server_version = "IELTSFolioCAInstall/22.1"
+    server_version = "IELTSFolioCAInstall/23.0"
     protocol_version = "HTTP/1.1"
 
     @property
@@ -1652,6 +2054,29 @@ class CaInstallRequestHandler(BaseHTTPRequestHandler):
         self._dispatch(head_only=True)
 
 
+_BENIGN_SOCKET_ERRNOS = {32, 54, 104, 10053, 10054}
+
+
+def _is_benign_disconnect_exc(exc: BaseException | None) -> bool:
+    if exc is None:
+        return False
+    if isinstance(
+        exc,
+        (
+            ConnectionResetError,
+            ConnectionAbortedError,
+            BrokenPipeError,
+            TimeoutError,
+            socket.timeout,
+            ssl.SSLError,
+        ),
+    ):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) in _BENIGN_SOCKET_ERRNOS:
+        return True
+    return False
+
+
 class CaInstallHTTPServer(ThreadingHTTPServer):
     """Companion plain-HTTP server for one-time Root CA download on iOS/iPadOS."""
 
@@ -1661,6 +2086,12 @@ class CaInstallHTTPServer(ThreadingHTTPServer):
     def __init__(self, server_address: tuple[str, int], config: FolioServerConfig) -> None:
         self.folio_config = config
         super().__init__(server_address, CaInstallRequestHandler)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        _, exc, _ = sys.exc_info()
+        if _is_benign_disconnect_exc(exc):
+            return
+        super().handle_error(request, client_address)
 
 
 def is_loopback_ip(ip_str: str) -> bool:
@@ -1680,6 +2111,16 @@ def is_loopback_ip(ip_str: str) -> bool:
 def generate_pair_code() -> str:
     """Generate a cryptographically secure 6-digit numeric pairing code."""
     return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def validate_pair_code(raw_code: str) -> str:
+    """Validate `--pair-code` (4..16 ASCII alphanumeric chars) so QR payload stays safely <=134B."""
+    cleaned = str(raw_code or "").strip()
+    if not PAIR_CODE_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid --pair-code {raw_code!r}: must be 4-16 ASCII letters/digits (e.g. 123456)"
+        )
+    return cleaned
 
 
 def format_http_etag(raw_etag: str) -> str:
@@ -1807,6 +2248,18 @@ def _fallback_get_profile_state_snapshot(profile_dir: Path) -> dict[str, Any]:
     etag = _compute_fallback_etag(snap_core)
     srs = meta.get("srs") if isinstance(meta.get("srs"), dict) else {}
     daily = meta.get("dailyLog") if isinstance(meta.get("dailyLog"), dict) else {}
+    daily_days = sum(
+        1
+        for rec in daily.values()
+        if isinstance(rec, dict)
+        and (
+            (isinstance(rec.get("done"), (int, float)) and not isinstance(rec.get("done"), bool) and rec["done"] > 0)
+            or any(
+                isinstance(rec.get(k), (int, float)) and not isinstance(rec.get(k), bool) and rec[k] > 0
+                for k in ("examDone", "vocabDone", "notesReviewed", "examsCompleted")
+            )
+        )
+    )
     return {
         "meta": meta,
         "customWords": custom_words,
@@ -1814,7 +2267,7 @@ def _fallback_get_profile_state_snapshot(profile_dir: Path) -> dict[str, Any]:
         "stateUpdatedAt": str(meta.get("stateUpdatedAt") or meta.get("lastUpdated") or ""),
         "lastMeaningfulEditAt": str(meta.get("lastMeaningfulEditAt") or ""),
         "srsCount": len(srs),
-        "dailyDays": len(daily),
+        "dailyDays": daily_days,
         "customWordCount": len(custom_words),
         "notebookId": str(meta.get("notebookId") or ""),
         "etag": etag,
@@ -1925,24 +2378,56 @@ def _fallback_sync_content_and_meta(profile_dir: Path, payload: dict[str, Any]) 
     }
 
 
-def call_get_profile_state_snapshot(profile_dir: Path) -> dict[str, Any]:
+def call_get_profile_state_snapshot(
+    profile_dir: Path,
+    *,
+    include_content: bool = False,
+    since: str | None = None,
+    note_ids: set[str] | list[str] | None = None,
+    kb_ids: set[str] | list[str] | None = None,
+) -> dict[str, Any]:
     fn = getattr(sync_state_mod, "get_profile_state_snapshot", None) if sync_state_mod is not None else None
     if callable(fn):
-        return fn(profile_dir)
+        try:
+            return fn(
+                profile_dir,
+                include_content=include_content,
+                since=since,
+                note_ids=note_ids,
+                kb_ids=kb_ids,
+            )
+        except TypeError:
+            return fn(profile_dir)
     return _fallback_get_profile_state_snapshot(profile_dir)
 
 
-def call_sync_meta_fast_path(profile_dir: Path, incoming_meta: dict[str, Any]) -> dict[str, Any]:
+def call_sync_meta_fast_path(
+    profile_dir: Path,
+    incoming_meta: dict[str, Any],
+    *,
+    delta: bool = False,
+) -> dict[str, Any]:
     fn = getattr(sync_state_mod, "sync_meta_fast_path", None) if sync_state_mod is not None else None
     if callable(fn):
-        return fn(profile_dir, incoming_meta)
+        try:
+            return fn(profile_dir, incoming_meta, delta=delta)
+        except TypeError:
+            return fn(profile_dir, incoming_meta)
     return _fallback_sync_meta_fast_path(profile_dir, incoming_meta)
 
 
-def call_sync_content_and_meta(profile_dir: Path, payload: dict[str, Any]) -> dict[str, Any]:
+def call_sync_content_and_meta(
+    profile_dir: Path,
+    payload: dict[str, Any],
+    *,
+    delta: bool = False,
+) -> dict[str, Any]:
     fn = getattr(sync_state_mod, "sync_content_and_meta", None) if sync_state_mod is not None else None
     if callable(fn):
-        return fn(profile_dir, payload)
+        try:
+            return fn(profile_dir, payload, delta=delta)
+        except TypeError:
+            return fn(profile_dir, payload)
     return _fallback_sync_content_and_meta(profile_dir, payload)
 
 
@@ -1952,7 +2437,7 @@ def call_sync_content_and_meta(profile_dir: Path, payload: dict[str, Any]) -> di
 
 
 class FolioServerConfig:
-    """Shared runtime state for IELTS Folio V22.1 local/LAN HTTP(S) & PWA server."""
+    """Shared runtime state for IELTS Folio V23 local/LAN HTTP(S) & PWA server."""
 
     def __init__(
         self,
@@ -1980,7 +2465,7 @@ class FolioServerConfig:
         self.host = host
         self.port = int(port)
         self.lan_enabled = bool(lan_enabled)
-        self.pair_code = str(pair_code).strip() if pair_code else None
+        self.pair_code = validate_pair_code(pair_code) if pair_code else None
         self.https_enabled = bool(https_enabled)
         self.scheme = "https" if self.https_enabled else "http"
         self.lan_ip = lan_ip or (detect_lan_ipv4() if self.lan_enabled else "127.0.0.1")
@@ -1988,6 +2473,23 @@ class FolioServerConfig:
         self.ca_crt_path = ca_crt_path.resolve() if ca_crt_path else None
         self.ca_port = int(ca_port) if ca_port is not None else None
         self.cert_info = cert_info or {}
+
+        # Per-process HMAC secret for HttpOnly `folio_auth` session cookie
+        self._auth_secret = secrets.token_bytes(32)
+        if self.pair_code:
+            self.auth_cookie_value = hmac.new(
+                self._auth_secret,
+                f"folio-auth:{self.profile}:{self.pair_code}".encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+        else:
+            self.auth_cookie_value = ""
+
+        # IP-based auth failure rate limiter (default: 8 failures in 60s -> 429)
+        self.auth_rate_limit_max = AUTH_RATE_LIMIT_MAX_FAILURES
+        self.auth_rate_limit_window_sec = AUTH_RATE_LIMIT_WINDOW_SEC
+        self._auth_fail_lock = threading.Lock()
+        self._auth_failures: dict[str, list[float]] = {}
 
         self.local_url = f"{self.scheme}://127.0.0.1:{self.port}/{self.entry_file}"
         self.lan_ip_url = (
@@ -2023,13 +2525,72 @@ class FolioServerConfig:
 
         self.pwa_manifest_bytes = build_pwa_manifest_bytes(self.entry_file)
         self.pwa_icon_bytes = PWA_ICON_SVG_BYTES
-        self.pwa_sw_bytes = build_pwa_sw_bytes(self.entry_file)
+        self.pwa_icon_png_bytes = generate_pwa_icon_png(180)
+        self.pwa_sw_bytes = build_pwa_sw_bytes(self.entry_file, paper_files=self.discover_paper_files())
 
         self.state_lock = threading.Lock()
         self.rebuild_lock = threading.Lock()
         self._gzip_lock = threading.Lock()
         self._gzip_cache: dict[tuple[str, int, int], bytes] = {}
         self._gzip_cache_bytes = 0
+
+    def discover_paper_files(self) -> list[str]:
+        """Discover Cambridge paper JS files (`/papers/index.js` + `/papers/cam*.js`, NEVER audio)."""
+        papers_dir = self.serve_dir / "papers"
+        if not papers_dir.is_dir():
+            return []
+        out: list[str] = []
+        if (papers_dir / "index.js").is_file():
+            out.append("/papers/index.js")
+        for p in sorted(papers_dir.glob("cam*.js")):
+            if p.is_file():
+                out.append(f"/papers/{p.name}")
+        return out
+
+    def is_ip_rate_limited(self, client_ip: str, now: float | None = None) -> tuple[bool, int]:
+        if not client_ip or is_loopback_ip(client_ip):
+            return False, 0
+        ts = time.monotonic() if now is None else float(now)
+        cutoff = ts - self.auth_rate_limit_window_sec
+        with self._auth_fail_lock:
+            hist = self._auth_failures.get(client_ip)
+            if not hist:
+                return False, 0
+            recent = [t for t in hist if t > cutoff]
+            if not recent:
+                self._auth_failures.pop(client_ip, None)
+                return False, 0
+            self._auth_failures[client_ip] = recent
+            if len(recent) >= self.auth_rate_limit_max:
+                retry_after = max(1, int(recent[0] + self.auth_rate_limit_window_sec - ts + 0.99))
+                return True, retry_after
+            return False, 0
+
+    def record_auth_failure(self, client_ip: str, now: float | None = None) -> tuple[bool, int]:
+        if not client_ip or is_loopback_ip(client_ip):
+            return False, 0
+        ts = time.monotonic() if now is None else float(now)
+        cutoff = ts - self.auth_rate_limit_window_sec
+        with self._auth_fail_lock:
+            if len(self._auth_failures) > 1024 and client_ip not in self._auth_failures:
+                stale_ips = [ip for ip, vals in self._auth_failures.items() if not vals or vals[-1] <= cutoff]
+                for sip in stale_ips:
+                    self._auth_failures.pop(sip, None)
+                if len(self._auth_failures) > 1024:
+                    self._auth_failures.pop(next(iter(self._auth_failures)), None)
+            recent = [t for t in self._auth_failures.get(client_ip, []) if t > cutoff]
+            recent.append(ts)
+            self._auth_failures[client_ip] = recent
+            if len(recent) >= self.auth_rate_limit_max:
+                retry_after = max(1, int(recent[0] + self.auth_rate_limit_window_sec - ts + 0.99))
+                return True, retry_after
+            return False, 0
+
+    def clear_auth_failures(self, client_ip: str) -> None:
+        if not client_ip:
+            return
+        with self._auth_fail_lock:
+            self._auth_failures.pop(client_ip, None)
 
     def build_disk_and_baked_stats(
         self,
@@ -2139,7 +2700,7 @@ class FolioHTTPServer(ThreadingHTTPServer):
             try:
                 request.settimeout(10.0)
                 tls_sock = self.ssl_context.wrap_socket(request, server_side=True)
-                tls_sock.settimeout(None)
+                tls_sock.settimeout(25.0)
                 request = tls_sock
             except (ssl.SSLError, OSError):
                 try:
@@ -2148,6 +2709,12 @@ class FolioHTTPServer(ThreadingHTTPServer):
                     pass
                 return
         super().process_request_thread(request, client_address)
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        _, exc, _ = sys.exc_info()
+        if _is_benign_disconnect_exc(exc):
+            return
+        super().handle_error(request, client_address)
 
     def server_close(self) -> None:
         mdns = self.mdns_responder
@@ -2182,10 +2749,11 @@ class FolioHTTPServer(ThreadingHTTPServer):
 
 
 class RangeExamRequestHandler(SimpleHTTPRequestHandler):
-    """Static + API + PWA handler with Range 206 MP3 streaming, gzip+ETag caching, and LAN sync API."""
+    """Static + API + PWA handler with Range 206 MP3 streaming, gzip+ETag caching, and hardened LAN sync API."""
 
-    server_version = "IELTSFolioExamServer/22.1"
+    server_version = "IELTSFolioExamServer/23.0"
     protocol_version = "HTTP/1.1"
+    timeout = 25.0
 
     def __init__(self, *args: Any, directory: str | None = None, **kwargs: Any) -> None:
         super().__init__(*args, directory=directory, **kwargs)
@@ -2196,23 +2764,68 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         msg = format % args
-        if any(code in msg for code in (" 200 ", " 206 ", " 204 ", " 304 ")):
+        if any(code in msg for code in (" 200 ", " 206 ", " 204 ", " 304 ", " 302 ")) or msg.startswith("Request timed out:"):
             return
         sys.stderr.write(f"[exam-server] {self.address_string()} - {msg}\n")
+
+    def _client_ip(self) -> str:
+        raw = self.client_address[0] if self.client_address else ""
+        cleaned = raw.split("%", 1)[0].strip()
+        try:
+            addr = ipaddress.ip_address(cleaned)
+            if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+                return str(addr.ipv4_mapped)
+            return str(addr)
+        except ValueError:
+            return cleaned
 
     def _client_is_loopback(self) -> bool:
         return is_loopback_ip(self.client_address[0] if self.client_address else "")
 
+    def _effective_scheme(self) -> str:
+        xff_proto = (self.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
+        return "https" if (self.cfg.https_enabled or xff_proto == "https") else "http"
+
     def _accepts_gzip(self) -> bool:
         ae = (self.headers.get("Accept-Encoding") or "").lower()
         return "gzip" in ae
+
+    def _extract_auth_cookie(self) -> str:
+        cookie_hdr = self.headers.get("Cookie")
+        if not cookie_hdr:
+            return ""
+        try:
+            jar = SimpleCookie()
+            jar.load(cookie_hdr)
+            morsel = jar.get(AUTH_COOKIE_NAME)
+            if morsel is not None:
+                return str(morsel.value or "").strip()
+        except Exception:
+            pass
+        for part in cookie_hdr.split(";"):
+            k, sep, v = part.strip().partition("=")
+            if sep and k.strip() == AUTH_COOKIE_NAME:
+                return v.strip().strip('"')
+        return ""
+
+    def _build_auth_set_cookie_header(self) -> str:
+        parts = [
+            f"{AUTH_COOKIE_NAME}={self.cfg.auth_cookie_value}",
+            "HttpOnly",
+            "SameSite=Lax",
+            "Path=/",
+            "Max-Age=2592000",
+        ]
+        if self._effective_scheme() == "https":
+            parts.append("Secure")
+        return "; ".join(parts)
 
     def _extract_token(self, query_params: dict[str, list[str]], body_obj: dict[str, Any] | None = None) -> str:
         # 1. X-Folio-Token header (fetch / fetch keepalive)
         hdr = (self.headers.get("X-Folio-Token") or "").strip()
         if hdr:
             return hdr
-        # 2. URL query param ?token=... (iOS Safari navigator.sendBeacon fallback)
+        # 2. URL query param ?token=... (iOS Safari navigator.sendBeacon fallback or QR code)
         q_vals = query_params.get("token")
         if q_vals and q_vals[0].strip():
             return q_vals[0].strip()
@@ -2223,18 +2836,110 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
                 return bt.strip()
         return ""
 
-    def _is_authorized(self, query_params: dict[str, list[str]], body_obj: dict[str, Any] | None = None) -> bool:
+    def _check_auth_status(
+        self,
+        query_params: dict[str, list[str]],
+        body_obj: dict[str, Any] | None = None,
+    ) -> tuple[str, int, bool]:
+        """Evaluate LAN auth with HttpOnly Cookie + token + per-IP brute-force rate limiting.
+
+        Returns `(status, retry_after_sec, should_set_cookie)` where status is
+        `'ok'`, `'unauthorized'`, or `'rate_limited'`.
+        """
         if not self.cfg.lan_enabled:
-            return True
+            return "ok", 0, False
         if self._client_is_loopback():
-            return True
+            return "ok", 0, False
         expected = self.cfg.pair_code
         if not expected:
-            return True
+            return "ok", 0, False
+
+        client_ip = self._client_ip()
+        limited, retry_after = self.cfg.is_ip_rate_limited(client_ip)
+        if limited:
+            return "rate_limited", retry_after, False
+
+        cookie_val = self._extract_auth_cookie()
+        if (
+            cookie_val
+            and self.cfg.auth_cookie_value
+            and secrets.compare_digest(cookie_val, self.cfg.auth_cookie_value)
+        ):
+            self.cfg.clear_auth_failures(client_ip)
+            return "ok", 0, False
+
         provided = self._extract_token(query_params, body_obj=body_obj)
-        if not provided:
-            return False
-        return secrets.compare_digest(provided, expected)
+        if provided:
+            if secrets.compare_digest(provided, expected):
+                self.cfg.clear_auth_failures(client_ip)
+                return "ok", 0, True
+            now_limited, retry_after = self.cfg.record_auth_failure(client_ip)
+            if now_limited:
+                return "rate_limited", retry_after, False
+            return "unauthorized", 0, False
+
+        return "unauthorized", 0, False
+
+    def _is_authorized(self, query_params: dict[str, list[str]], body_obj: dict[str, Any] | None = None) -> bool:
+        status, _retry_after, _set_cookie = self._check_auth_status(query_params, body_obj=body_obj)
+        return status == "ok"
+
+    def _parse_origin_tuple(self, origin_val: str) -> tuple[str, str, int] | None:
+        raw = origin_val.strip()
+        if not raw or raw.lower() == "null":
+            return None
+        try:
+            sp = urllib.parse.urlsplit(raw)
+        except ValueError:
+            return None
+        scheme = (sp.scheme or "").lower()
+        host = (sp.hostname or "").lower()
+        if scheme not in ("http", "https") or not host:
+            return None
+        try:
+            port = sp.port
+        except ValueError:
+            return None
+        if port is None:
+            port = 443 if scheme == "https" else 80
+        return scheme, host, int(port)
+
+    def _expected_host_tuple(self) -> tuple[str, str, int] | None:
+        scheme = self._effective_scheme()
+        host_hdr = (self.headers.get("Host") or "").strip()
+        if not host_hdr:
+            return scheme, ("127.0.0.1" if self._client_is_loopback() else self.cfg.lan_ip.lower()), self.cfg.port
+        parsed = self._parse_origin_tuple(f"{scheme}://{host_hdr}")
+        if parsed is not None:
+            return parsed
+        return scheme, host_hdr.lower(), self.cfg.port
+
+    def _check_post_csrf(self) -> tuple[bool, str]:
+        """Protect all `POST /api/*` endpoints against cross-site browser CSRF attacks.
+
+        Allows same-origin browser requests and non-browser/CLI requests without Origin/Sec-Fetch-Site.
+        Rejects cross-site `Sec-Fetch-Site` or mismatched/`null` `Origin` with 403 Forbidden.
+        """
+        sfs = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        origin_hdr = self.headers.get("Origin")
+
+        if sfs:
+            if sfs == "cross-site":
+                return False, "Forbidden: cross-site POST rejected by CSRF guard"
+            if sfs == "same-site":
+                # Different port on localhost/LAN is `same-site` (not `same-origin`); require exact Origin match
+                if not origin_hdr:
+                    return False, "Forbidden: cross-origin same-site POST rejected by CSRF guard"
+            elif sfs not in ("same-origin", "none"):
+                return False, f"Forbidden: unsupported Sec-Fetch-Site '{sfs}'"
+
+        if origin_hdr is not None and origin_hdr.strip() != "":
+            orig_tuple = self._parse_origin_tuple(origin_hdr)
+            exp_tuple = self._expected_host_tuple()
+            if orig_tuple is None or exp_tuple is None or orig_tuple != exp_tuple:
+                return False, "Forbidden: cross-origin POST rejected by CSRF guard"
+
+        return True, ""
 
     def _send_bytes_response(
         self,
@@ -2302,6 +3007,28 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             allow_gzip=False,
         )
 
+    def _send_rate_limited(self, retry_after: int) -> None:
+        wait_sec = max(1, int(retry_after))
+        self._send_json(
+            HTTPStatus.TOO_MANY_REQUESTS,
+            {
+                "ok": False,
+                "error": f"Too many failed pairing attempts; retry in {wait_sec}s",
+                "retryAfter": wait_sec,
+            },
+            extra_headers={"Retry-After": str(wait_sec)},
+            allow_gzip=False,
+        )
+
+    def _send_csrf_forbidden(self, reason: str) -> None:
+        self.close_connection = True
+        self._send_json(
+            HTTPStatus.FORBIDDEN,
+            {"ok": False, "error": reason},
+            extra_headers={"Connection": "close"},
+            allow_gzip=False,
+        )
+
     def _read_json_body(self) -> tuple[dict[str, Any] | None, str | None, int]:
         cl_hdr = self.headers.get("Content-Length")
         if cl_hdr is None:
@@ -2313,6 +3040,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         if length < 0:
             return None, "Negative Content-Length header", HTTPStatus.BAD_REQUEST
         if length > MAX_API_BODY_BYTES:
+            self.close_connection = True
             return None, f"Payload too large (max {MAX_API_BODY_BYTES} bytes)", HTTPStatus.REQUEST_ENTITY_TOO_LARGE
         if length == 0:
             return {}, None, HTTPStatus.OK
@@ -2332,10 +3060,31 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
     def _handle_api_health(self, query_params: dict[str, list[str]], head_only: bool = False) -> None:
         is_lb = self._client_is_loopback()
         auth_required = bool(self.cfg.lan_enabled and not is_lb)
-        authenticated = self._is_authorized(query_params)
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        authenticated = auth_status == "ok"
+        effective_https = self._effective_scheme() == "https"
+
+        # Unauthenticated non-loopback LAN clients get minimal fields only & skip multi-MiB disk reads
+        if not is_lb and not authenticated:
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "lanEnabled": self.cfg.lan_enabled,
+                    "authRequired": auth_required,
+                    "authenticated": False,
+                    "https": effective_https,
+                    "port": self.cfg.port,
+                },
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
         has_dict, has_papers, has_mp3 = self.cfg.detect_assets()
-        xff_proto = (self.headers.get("X-Forwarded-Proto") or "").split(",", 1)[0].strip().lower()
-        effective_https = bool(self.cfg.https_enabled or xff_proto == "https")
 
         notebook_id = ""
         state_updated_at = ""
@@ -2384,23 +3133,95 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             if self.cfg.ca_qr_svg:
                 resp["caQrSvg"] = self.cfg.ca_qr_svg
 
-        self._send_json(HTTPStatus.OK, resp, head_only=head_only)
+        extra_hdrs = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
+        self._send_json(HTTPStatus.OK, resp, extra_headers=extra_hdrs, head_only=head_only)
+
+    def _handle_api_pair(self, query_params: dict[str, list[str]]) -> None:
+        ct = (self.headers.get("Content-Type") or "").lower()
+        body_obj: dict[str, Any] = {}
+        is_form = "application/x-www-form-urlencoded" in ct
+        if is_form:
+            cl_hdr = self.headers.get("Content-Length") or "0"
+            try:
+                length = int(cl_hdr.strip())
+            except ValueError:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length"}, allow_gzip=False)
+                return
+            if length < 0 or length > 4096:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid form payload size"}, allow_gzip=False)
+                return
+            raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else ""
+            form_qs = urllib.parse.parse_qs(raw)
+            body_obj = {k: (v[0] if v else "") for k, v in form_qs.items()}
+        else:
+            parsed, err, err_status = self._read_json_body()
+            if err is not None or parsed is None:
+                self._send_json(err_status, {"ok": False, "error": err or "Invalid request"}, allow_gzip=False)
+                return
+            body_obj = parsed
+
+        auth_status, retry_after, _should_set_cookie = self._check_auth_status(query_params, body_obj=body_obj)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        if auth_status != "ok":
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"ok": False, "error": "配对码不正确，请核对电脑端显示的 6 位配对码", "authRequired": True},
+                allow_gzip=False,
+            )
+            return
+
+        next_raw = str(body_obj.get("next") or "").strip()
+        redirect_path = (
+            next_raw
+            if next_raw.startswith("/") and not next_raw.startswith("//")
+            else f"/{self.cfg.entry_file}"
+        )
+        cookie_hdr = self._build_auth_set_cookie_header() if self.cfg.auth_cookie_value else ""
+        if is_form:
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", redirect_path)
+            if cookie_hdr:
+                self.send_header("Set-Cookie", cookie_hdr)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        extra = {"Set-Cookie": cookie_hdr} if cookie_hdr else None
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True, "authenticated": True, "redirect": redirect_path},
+            extra_headers=extra,
+            allow_gzip=False,
+        )
 
     def _handle_api_qr_svg(self, query_params: dict[str, list[str]], head_only: bool = False) -> None:
-        if not self._is_authorized(query_params):
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        if auth_status != "ok":
             self._send_unauthorized()
             return
+        extra = {"Cache-Control": "no-store"}
+        if should_set_cookie:
+            extra["Set-Cookie"] = self._build_auth_set_cookie_header()
         self._send_bytes_response(
             HTTPStatus.OK,
             self.cfg.qr_svg.encode("utf-8"),
             "image/svg+xml; charset=utf-8",
-            extra_headers={"Cache-Control": "no-store"},
+            extra_headers=extra,
             allow_gzip=True,
             head_only=head_only,
         )
 
     def _handle_api_state(self, query_params: dict[str, list[str]], head_only: bool = False) -> None:
-        if not self._is_authorized(query_params):
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        if auth_status != "ok":
             self._send_unauthorized()
             return
         if not (self.cfg.profile_dir / "meta.json").is_file():
@@ -2410,9 +3231,24 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
                 allow_gzip=False,
             )
             return
+
+        inc_content_raw = (query_params.get("includeContent") or [""])[0].strip().lower()
+        include_content = inc_content_raw in ("1", "true", "yes")
+        since_raw = (query_params.get("since") or [""])[0].strip() or None
+        note_ids_raw = (query_params.get("noteIds") or [""])[0].strip()
+        kb_ids_raw = (query_params.get("kbIds") or [""])[0].strip()
+        note_ids = [x.strip() for x in note_ids_raw.split(",") if x.strip()] if note_ids_raw else None
+        kb_ids = [x.strip() for x in kb_ids_raw.split(",") if x.strip()] if kb_ids_raw else None
+
         try:
             with self.cfg.state_lock:
-                snap = call_get_profile_state_snapshot(self.cfg.profile_dir)
+                snap = call_get_profile_state_snapshot(
+                    self.cfg.profile_dir,
+                    include_content=include_content,
+                    since=since_raw,
+                    note_ids=note_ids,
+                    kb_ids=kb_ids,
+                )
         except Exception as exc:
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -2422,11 +3258,22 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             return
 
         raw_etag = str(snap.get("etag") or "")
-        http_etag = format_http_etag(raw_etag)
-        if http_etag and etag_matches_if_none_match(self.headers.get("If-None-Match"), raw_etag):
+        etag_for_http = raw_etag
+        if raw_etag and include_content:
+            if since_raw or note_ids or kb_ids:
+                flt_sig = hashlib.sha256(
+                    f"{since_raw or ''}|{','.join(sorted(note_ids or []))}|{','.join(sorted(kb_ids or []))}".encode("utf-8")
+                ).hexdigest()[:8]
+                etag_for_http = f"{raw_etag}-c-{flt_sig}"
+            else:
+                etag_for_http = f"{raw_etag}-c"
+        http_etag = format_http_etag(etag_for_http)
+        if http_etag and etag_matches_if_none_match(self.headers.get("If-None-Match"), etag_for_http):
             self.send_response(HTTPStatus.NOT_MODIFIED)
             self.send_header("ETag", http_etag)
             self.send_header("Cache-Control", "no-cache")
+            if should_set_cookie:
+                self.send_header("Set-Cookie", self._build_auth_set_cookie_header())
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
@@ -2435,6 +3282,8 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         extra = {"Cache-Control": "no-cache"}
         if http_etag:
             extra["ETag"] = http_etag
+        if should_set_cookie:
+            extra["Set-Cookie"] = self._build_auth_set_cookie_header()
         self._send_json(HTTPStatus.OK, body, extra_headers=extra, head_only=head_only)
 
     def _handle_api_sync(self, query_params: dict[str, list[str]]) -> None:
@@ -2443,7 +3292,11 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             self._send_json(err_status, {"ok": False, "error": err or "Invalid request"}, allow_gzip=False)
             return
 
-        if not self._is_authorized(query_params, body_obj=payload):
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params, body_obj=payload)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        if auth_status != "ok":
             self._send_unauthorized()
             return
 
@@ -2457,6 +3310,8 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
         # Strip auth token before passing into sync_state
         clean_payload = {k: v for k, v in payload.items() if k != "token"}
+        is_delta = bool(clean_payload.get("delta") is True)
+        return_meta = bool(clean_payload.get("returnMeta") is True)
         incoming_meta = clean_payload.get("meta")
         has_content_flag = bool(clean_payload.get("contentChanged"))
         has_nonempty_content = any(
@@ -2472,13 +3327,25 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             return
 
         use_content_path = has_content_flag or has_nonempty_content
+        sync_val_err_cls = getattr(sync_state_mod, "SyncValidationError", None) if sync_state_mod is not None else None
         try:
             with self.cfg.state_lock:
                 if use_content_path:
-                    res = call_sync_content_and_meta(self.cfg.profile_dir, clean_payload)
+                    res = call_sync_content_and_meta(self.cfg.profile_dir, clean_payload, delta=is_delta)
                 else:
-                    res = call_sync_meta_fast_path(self.cfg.profile_dir, incoming_meta or {})
+                    res = call_sync_meta_fast_path(self.cfg.profile_dir, incoming_meta or {}, delta=is_delta)
         except Exception as exc:
+            if sync_val_err_cls is not None and isinstance(exc, sync_val_err_cls):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "ok": False,
+                        "error": f"Sync content validation failed: {exc}",
+                        "validationErrors": list(getattr(exc, "errors", []))[:10],
+                    },
+                    allow_gzip=False,
+                )
+                return
             self._send_json(
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 {"ok": False, "error": f"Sync failed: {exc}"},
@@ -2491,8 +3358,27 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         extra: dict[str, str] = {"Cache-Control": "no-store"}
         if http_etag:
             extra["ETag"] = http_etag
+        if should_set_cookie:
+            extra["Set-Cookie"] = self._build_auth_set_cookie_header()
 
-        resp: dict[str, Any] = {
+        if is_delta and not use_content_path and not return_meta:
+            resp: dict[str, Any] = {
+                "ok": True,
+                "delta": True,
+                "mode": "delta",
+                "changed": bool(res.get("changed", True)),
+                "etag": raw_etag,
+                "stateUpdatedAt": res.get("stateUpdatedAt") or "",
+                "lastMeaningfulEditAt": res.get("lastMeaningfulEditAt") or "",
+                "srsCount": int(res.get("srsCount") or 0),
+                "dailyDays": int(res.get("dailyDays") or 0),
+                "customWordCount": int(res.get("customWordCount") or 0),
+                "syncedAt": _utc_now_iso(),
+            }
+            self._send_json(HTTPStatus.OK, resp, extra_headers=extra, allow_gzip=False)
+            return
+
+        resp = {
             "ok": True,
             "stateUpdatedAt": res.get("stateUpdatedAt") or "",
             "lastMeaningfulEditAt": res.get("lastMeaningfulEditAt") or "",
@@ -2502,20 +3388,39 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             "etag": raw_etag,
             "meta": res.get("meta") or {},
             "syncedAt": _utc_now_iso(),
-            "mode": "content" if use_content_path else "meta",
+            "mode": "content" if use_content_path else ("delta" if is_delta else "meta"),
             "changed": bool(res.get("changed", True)),
         }
+        if is_delta:
+            resp["delta"] = True
+        if "customWords" in res:
+            resp["customWords"] = res["customWords"]
         if "changedModules" in res:
             resp["changedModules"] = res["changedModules"]
         self._send_json(HTTPStatus.OK, resp, extra_headers=extra)
 
     def _handle_api_rebuild(self, query_params: dict[str, list[str]]) -> None:
+        ct = (self.headers.get("Content-Type") or "").lower()
+        if "application/json" not in ct:
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {"ok": False, "error": "POST /api/rebuild requires Content-Type: application/json"},
+                extra_headers={"Connection": "close"},
+                allow_gzip=False,
+            )
+            return
+
         payload, err, err_status = self._read_json_body()
         if err is not None:
             self._send_json(err_status, {"ok": False, "error": err}, allow_gzip=False)
             return
 
-        if not self._is_authorized(query_params, body_obj=payload):
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params, body_obj=payload)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        if auth_status != "ok":
             self._send_unauthorized()
             return
 
@@ -2588,6 +3493,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             size_bytes = target_path.stat().st_size if target_path.is_file() else 0
             with self.cfg.state_lock:
                 disk_after, baked_after = self.cfg.build_disk_and_baked_stats(use_html_cache=False)
+            extra = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
             self._send_json(
                 HTTPStatus.OK,
                 {
@@ -2599,6 +3505,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
                     "diskStats": disk_after,
                     "bakedHtmlStats": baked_after,
                 },
+                extra_headers=extra,
             )
         except Exception as exc:
             self._send_json(
@@ -2635,6 +3542,8 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             return "public, max-age=86400, must-revalidate"
         if ext in (".mp3", ".wav", ".m4a", ".ogg"):
             return "public, max-age=86400"
+        if ext in (".html", ".htm") and self.cfg.lan_enabled and self.cfg.profile == "personal":
+            return "private, no-cache"
         return "no-cache"
 
     def _send_range_or_full(self, head_only: bool = False) -> None:
@@ -2786,6 +3695,93 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
     # HTTP Method Routing
     # -------------------------------------------------------------------------
 
+    def _clean_redirect_without_token(self, parsed: urllib.parse.SplitResult) -> str:
+        route = parsed.path or "/"
+        pairs = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        filtered = [(k, v) for k, v in pairs if k != "token"]
+        qs = urllib.parse.urlencode(filtered)
+        return f"{route}?{qs}" if qs else route
+
+    def _maybe_handle_personal_html_gate(
+        self,
+        parsed: urllib.parse.SplitResult,
+        query_params: dict[str, list[str]],
+        head_only: bool,
+    ) -> bool:
+        """Gate personal HTML on non-loopback LAN clients behind HttpOnly Cookie / 6-digit pair code.
+
+        Returns True if the request has been handled (302 redirect, 401 gate page, or 429 lockout).
+        Loopback (127.0.0.1 / ::1) and non-personal profiles always bypass with zero friction.
+        """
+        if not (
+            self.cfg.lan_enabled
+            and self.cfg.profile == "personal"
+            and self.cfg.pair_code
+            and not self._client_is_loopback()
+        ):
+            return False
+
+        route = parsed.path
+        target, _rel_posix = self._safe_resolve_file()
+        is_html_route = (
+            route in ("/", f"/{self.cfg.entry_file}")
+            or (target is not None and target.suffix.lower() in (".html", ".htm"))
+        )
+        if not is_html_route:
+            return False
+
+        has_query_token = "token" in query_params and any(v.strip() for v in query_params.get("token") or [])
+        auth_status, retry_after, _should_set_cookie = self._check_auth_status(query_params)
+
+        if auth_status == "rate_limited":
+            gate_bytes = build_lan_pair_gate_html(
+                self.cfg,
+                rate_limited=True,
+                retry_after=retry_after,
+                next_path=self._clean_redirect_without_token(parsed),
+            )
+            self._send_bytes_response(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                gate_bytes,
+                "text/html; charset=utf-8",
+                extra_headers={
+                    "Cache-Control": "no-store",
+                    "Retry-After": str(max(1, int(retry_after))),
+                },
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return True
+
+        if auth_status == "ok":
+            if has_query_token:
+                clean_loc = self._clean_redirect_without_token(parsed)
+                self.send_response(HTTPStatus.FOUND)
+                self.send_header("Location", clean_loc)
+                if self.cfg.auth_cookie_value:
+                    self.send_header("Set-Cookie", self._build_auth_set_cookie_header())
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return True
+            return False
+
+        err_msg = "配对码不正确，请核对电脑端显示的 6 位配对码" if has_query_token else ""
+        gate_bytes = build_lan_pair_gate_html(
+            self.cfg,
+            error_msg=err_msg,
+            next_path=self._clean_redirect_without_token(parsed),
+        )
+        self._send_bytes_response(
+            HTTPStatus.UNAUTHORIZED,
+            gate_bytes,
+            "text/html; charset=utf-8",
+            extra_headers={"Cache-Control": "no-store"},
+            allow_gzip=False,
+            head_only=head_only,
+        )
+        return True
+
     def _dispatch_get_head(self, head_only: bool) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         route = parsed.path
@@ -2820,6 +3816,16 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
                 head_only=head_only,
             )
             return
+        if route == "/icon-180.png":
+            self._send_bytes_response(
+                HTTPStatus.OK,
+                self.cfg.pwa_icon_png_bytes,
+                "image/png",
+                extra_headers={"Cache-Control": "public, max-age=86400"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
         if route == "/sw.js":
             self._send_bytes_response(
                 HTTPStatus.OK,
@@ -2842,6 +3848,9 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        if self._maybe_handle_personal_html_gate(parsed, query_params, head_only=head_only):
+            return
+
         self._send_range_or_full(head_only=head_only)
 
     def do_GET(self) -> None:  # noqa: N802
@@ -2855,11 +3864,20 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         route = parsed.path
         query_params = urllib.parse.parse_qs(parsed.query)
 
+        if route.startswith("/api/"):
+            csrf_ok, csrf_err = self._check_post_csrf()
+            if not csrf_ok:
+                self._send_csrf_forbidden(csrf_err)
+                return
+
         if route == "/api/sync":
             self._handle_api_sync(query_params)
             return
         if route == "/api/rebuild":
             self._handle_api_rebuild(query_params)
+            return
+        if route == "/api/pair":
+            self._handle_api_pair(query_params)
             return
         if route.startswith("/api/"):
             self._send_json(
@@ -2928,7 +3946,7 @@ def create_server(
     lan_ip: str | None = None,
 ) -> tuple[FolioHTTPServer, FolioServerConfig]:
     """Build and bind a `FolioHTTPServer` (with optional auto Root CA TLS, companion CA HTTP server, and mDNS)."""
-    effective_pair_code = pair_code
+    effective_pair_code = validate_pair_code(pair_code) if pair_code else None
     if lan_enabled and not effective_pair_code:
         effective_pair_code = generate_pair_code()
 
@@ -3011,7 +4029,7 @@ def create_server(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Start IELTS Folio V22.1 local/LAN HTTP(S) exam, PWA, & real-time sync server."
+        description="Start IELTS Folio V23 local/LAN HTTP(S) exam, PWA, & real-time sync server."
     )
     parser.add_argument("--profile", choices=("personal", "demo"), default=None, help="Target build profile")
     parser.add_argument("--dir", default=None, help="Explicit directory to serve")
@@ -3029,7 +4047,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="Companion HTTP port for one-time Root CA install guide (default: port + 1)",
     )
-    parser.add_argument("--pair-code", default=None, help="Explicit 6-digit pairing code for LAN mode")
+    parser.add_argument("--pair-code", default=None, help="Explicit 4-16 alnum pairing code for LAN mode (default: random 6 digits)")
     parser.add_argument("--port", type=int, default=8765, help="Preferred port (default: 8765)")
     parser.add_argument("--cert", default=None, help="Explicit TLS certificate file (.pem) to enable HTTPS")
     parser.add_argument("--key", default=None, help="Explicit TLS private key file (.pem) to enable HTTPS")
@@ -3079,6 +4097,12 @@ def main(argv: list[str] | None = None) -> int:
         lan_enabled = False
 
     pair_code = args.pair_code.strip() if args.pair_code else None
+    if pair_code is not None:
+        try:
+            pair_code = validate_pair_code(pair_code)
+        except ValueError as exc:
+            print(f"[FAIL] {exc}", file=sys.stderr)
+            return 1
     try:
         httpd, cfg = create_server(
             serve_dir=serve_dir,
@@ -3109,7 +4133,7 @@ def main(argv: list[str] | None = None) -> int:
     proto_label = "HTTPS (Auto Root CA TLS)" if (cfg.https_enabled and cfg.ca_crt_path) else ("HTTPS (TLS)" if cfg.https_enabled else "HTTP")
 
     print("=" * 72)
-    print(f"  IELTS Folio V22.1 · 考场、PWA 与实时同步中心 [{mode_label}]")
+    print(f"  IELTS Folio V23 · 考场、PWA 与实时同步中心 [{mode_label}]")
     print("=" * 72)
     print(f"  Profile   : {cfg.profile} ({proto_label})")
     print(f"  Directory : {cfg.serve_dir}")
@@ -3122,6 +4146,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  IP 备选直连地址       : {cfg.lan_ip_url}")
             if cfg.ca_install_url:
                 print(f"  首次证书安装地址      : {cfg.ca_install_url}  (仅首次装1次，换Wi-Fi/热点永久免重装)")
+            if cfg.ca_crt_path:
+                print(f'  Windows 本机信任根证书 : certutil -user -addstore Root "{cfg.ca_crt_path}"')
         else:
             print(f"  LAN URL   : {cfg.lan_url}")
         print(f"  Pair Code : {cfg.pair_code}  (iPhone / iPad 6位配对码，本机免密)")
@@ -3131,16 +4157,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  mDNS Host : {cfg.mdns_host} ({mdns_state})")
         print("-" * 72)
         fw_ports = f"{cfg.port},{cfg.ca_port}" if cfg.ca_port else f"{cfg.port}"
-        print("  [Windows 防火墙放行指引] 若 iPhone/iPad 无法打开上述地址：")
-        print("    1. 首次弹出 Windows Defender 防火墙提示时勾选「专用网络」并允许；")
-        print("    2. 或以管理员打开 PowerShell 运行：")
+        print("  [Windows 防火墙放行指引] 若 iPhone/iPad 无法打开上述地址（含手机热点公用网络与 mDNS）：")
+        print("    1. 首次弹出 Windows Defender 防火墙提示时勾选「专用/公用网络」并允许；")
+        print("    2. 或以管理员打开 PowerShell 运行（放行 TCP 同步端口 + UDP 5353 mDNS）：")
         print(
             f'       New-NetFirewallRule -DisplayName "IELTS Folio LAN" '
-            f"-Direction Inbound -Protocol TCP -LocalPort {fw_ports} -Action Allow -Profile Private"
+            f"-Direction Inbound -Protocol TCP -LocalPort {fw_ports} -Action Allow -Profile Private,Public"
+        )
+        print(
+            '       New-NetFirewallRule -DisplayName "IELTS Folio mDNS" '
+            "-Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow -Profile Private,Public"
         )
     print("-" * 72)
-    print("  Sync API  : GET /api/health | /api/state | /api/qr.svg | POST /api/sync | /api/rebuild")
-    print("  PWA       : /manifest.webmanifest | /sw.js | /icon.svg")
+    print("  Sync API  : GET /api/health | /api/state | /api/qr.svg | POST /api/sync | /api/rebuild | /api/pair")
+    print("  PWA       : /manifest.webmanifest | /sw.js | /icon.svg | /icon-180.png")
     print("  Streaming : Gzip+ETag (HTML/JS/CSS/JSON/SVG) | Range 206 (MP3/Audio)")
     print("  Press Ctrl+C to stop the server.")
     print("=" * 72)

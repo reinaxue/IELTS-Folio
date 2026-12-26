@@ -283,22 +283,40 @@
     return loadDictShardScript('phrases.js', () => Boolean(dictState.phrasesIdx)).then(ok => (ok ? dictState.phrasesIdx : null));
   }
 
+  function resetFailedShards(opts) {
+    dictState.failed = Object.create(null);
+    dictState.manifestFailed = false;
+    if (opts && opts.refreshOpen && cmdpState.open && cmdpState.scope === 'dict') {
+      try { renderCommandPaletteResults(); } catch (e) {}
+    }
+    return true;
+  }
+
   function isStrictExamActive() {
     if (typeof examState !== 'undefined' && examState && examState.active) return true;
     if (typeof window !== 'undefined' && window.__CD_IELTS_STRICT_ACTIVE__) return true;
     try {
       if (typeof window !== 'undefined' && typeof window.getCdIeltsViewSnapshot === 'function') {
         const snap = window.getCdIeltsViewSnapshot();
-        if (snap && snap.activeSession && (snap.activeSession.strictMode === true || snap.activeSession.mode === 'exam')) {
-          return true;
+        if (snap && snap.activeSession) {
+          if (snap.activeSession.submitted) return false;
+          if (snap.activeSession.strictMode === true || snap.activeSession.mode === 'exam') {
+            return true;
+          }
+          return false;
         }
       }
     } catch (e) {}
     if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
-      if (document.querySelector('.cd-exam-root.is-strict')) return true;
-      const ov = document.getElementById('cd-exam-overlay');
-      if (ov && typeof ov.querySelector === 'function') {
-        if (ov.querySelector('#cd-btn-submit') && ov.querySelector('.cd-mode-tag:not(.is-practice)')) {
+      const ov = typeof document.getElementById === 'function' ? document.getElementById('cd-exam-overlay') : null;
+      const hasSubmitBtn = Boolean(
+        (ov && typeof ov.querySelector === 'function' && ov.querySelector('#cd-btn-submit')) ||
+        (typeof document.getElementById === 'function' && document.getElementById('cd-btn-submit')) ||
+        document.querySelector('#cd-btn-submit')
+      );
+      if (hasSubmitBtn) {
+        if (document.querySelector('.cd-exam-root.is-strict')) return true;
+        if (ov && typeof ov.querySelector === 'function' && ov.querySelector('.cd-mode-tag:not(.is-practice)')) {
           return true;
         }
       }
@@ -1405,6 +1423,9 @@
     if (typeof compactMode !== 'undefined' && compactMode && typeof expandedCompactIds !== 'undefined' && expandedCompactIds) {
       expandedCompactIds.add(noteId);
     }
+    if (typeof ensureNoteVisibleInList === 'function') {
+      ensureNoteVisibleInList(noteId);
+    }
     navigateTo(mod, 'notes');
     setTimeout(() => {
       const cards = document.querySelectorAll('.note-card');
@@ -1471,6 +1492,36 @@
         keywords: 'focus today dashboard plan 今日 待攻克 首页 作战板 节奏 alt+0',
         featured: true,
         run: () => navigateTo('focus', 'notes')
+      },
+      {
+        id: 'cmd-cdielts-hall',
+        icon: '🖥️',
+        title: '进入 1:1 剑雅真卷考场 (CD-IELTS)',
+        meta: 'Inspera 仿真分屏机考 · 剑雅真题库 · 考后自动归档与 AI 精批闭环',
+        keywords: 'cd-ielts cdielts mock exam cambridge hall 考场 真卷 剑雅 机考 模考 大厅',
+        featured: true,
+        run: () => {
+          if (typeof openCdIeltsExamHall === 'function') openCdIeltsExamHall({});
+          else if (typeof navigateTo === 'function') navigateTo('mock', 'notes');
+        }
+      },
+      {
+        id: 'cmd-lan-sync',
+        icon: '🔄',
+        title: '跨设备实时同步 / PWA 离线设置',
+        meta: 'PC ↔ 手机/平板局域网同步 · HTTPS 扫码配对 · 词典与真卷离线预缓存',
+        keywords: 'sync lan pwa offline https qr mobile ipad iphone 同步 跨设备 局域网 离线 预缓存 二维码 配对',
+        featured: true,
+        run: () => {
+          if (typeof openLanSyncModal === 'function') {
+            openLanSyncModal();
+          } else if (typeof window !== 'undefined' && window.__IELTS_LAN_SYNC__ && typeof window.__IELTS_LAN_SYNC__.openModal === 'function') {
+            window.__IELTS_LAN_SYNC__.openModal();
+          } else {
+            const modal = document.getElementById('lan-sync-modal');
+            if (modal) modal.classList.add('open');
+          }
+        }
       },
       {
         id: 'cmd-train-listening',
@@ -2451,6 +2502,7 @@
       ensureDictLetter,
       ensureDictCn,
       ensureDictPhrases,
+      resetFailedShards,
       searchOfflineDict,
       parseDictExchange,
       parseDictTags,
@@ -2459,6 +2511,23 @@
       openDictLookup,
       isStrictExamActive
     };
+    if (typeof window.addEventListener === 'function') {
+      window.addEventListener('online', () => {
+        resetFailedShards({ refreshOpen: true });
+      });
+    }
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.serviceWorker &&
+      typeof navigator.serviceWorker.addEventListener === 'function'
+    ) {
+      navigator.serviceWorker.addEventListener('message', ev => {
+        const d = ev && ev.data;
+        if (d && typeof d === 'object' && d.type === 'DICT_CACHE_DONE') {
+          resetFailedShards({ refreshOpen: true });
+        }
+      });
+    }
   }
 
   let cmdpInputDebounceTimer = null;

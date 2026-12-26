@@ -4,6 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#2f6f4e">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="IELTS Folio">
 <title>{{TITLE}}</title>
@@ -573,6 +575,21 @@
           <input type="number" min="0" max="30" class="form-control" id="sp-sprint-days" value="7">
         </div>
       </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label for="sp-daily-review-cap">每科每日复习软上限（8–40 词，默认 16）</label>
+          <input type="number" min="8" max="40" step="1" class="form-control" id="sp-daily-review-cap" value="16">
+          <div style="font-size:11.5px;color:var(--ink-faint);margin-top:4px;line-height:1.45;">L1/L2 错词与模糊词永不跳过；超出软上限的 L3+ 稳固词自动归入温和缓冲池，不挤占新词预算。</div>
+        </div>
+        <div class="form-group" id="sp-smooth-peaks-box" style="display:flex;flex-direction:column;justify-content:space-between;gap:6px;">
+          <label>存量复习波峰智能平摊</label>
+          <div id="sp-smooth-peaks-status" style="font-size:11.5px;color:var(--ink-muted);line-height:1.45;">检测未来 7 天四科到期分布中…</div>
+          <div>
+            <button type="button" class="btn btn-accent-soft btn-sm" id="btn-sp-smooth-peaks">🌊 一键错峰平摊未来复习波峰</button>
+          </div>
+        </div>
+      </div>
     </div>
     <div class="modal-foot">
       <button type="button" class="btn" id="btn-cancel-plan">取消</button>
@@ -870,6 +887,17 @@
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
             <button type="button" class="btn btn-accent-soft btn-sm" id="btn-pwa-cache-dict">📥 一键预缓存全套牛津词典（~3 MiB）</button>
+            <button type="button" class="btn btn-sm" id="btn-pwa-cache-papers">📥 预缓存剑雅真卷文本 (~1.5 MiB，不含音频)</button>
+          </div>
+          <div class="lan-pwa-dict-head" id="lan-pwa-papers-head" style="margin-top:8px;">
+            <span id="lan-pwa-papers-count">剑雅真卷文本分片：未检测</span>
+            <span id="lan-pwa-papers-badge" class="lan-pwa-ready-badge" style="display:none">✅ 剑雅真卷文本已全量离线就绪</span>
+          </div>
+          <div class="lan-pwa-progress-wrap" id="lan-pwa-papers-progress-wrap" style="display:none">
+            <div class="lan-pwa-progress-track">
+              <div class="lan-pwa-progress-fill" id="lan-pwa-papers-progress-fill" style="width:0%"></div>
+            </div>
+            <span class="lan-pwa-progress-label" id="lan-pwa-papers-progress-label">0 / 0</span>
           </div>
           <div class="lan-pwa-tip">💡 iPhone / iPad 在 Safari 点底部「分享 → 添加到主屏幕」即可像原生 App 一样脱网秒开。</div>
         </div>

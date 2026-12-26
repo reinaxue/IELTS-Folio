@@ -2549,23 +2549,13 @@ def encode_css_z85_tag(css: str) -> str:
 
 
 def encode_js_z85_script(js: str) -> str:
-    """Pack minified JS via raw deflate + safe Base85 reusing `window.__IF_INFLATE_B85__`.
+    """Pack minified JS (including LCP-encoded WORD_FAMILY_CLUSTERS) via raw deflate + safe Base85.
 
-    Preserves the LCP-encoded `const WORD_FAMILY_CLUSTERS=...;` statement verbatim outside the
-    compressed stream (keeping `tests/test_core.mjs` assertions 100% compatible), enforces Python
-    roundtrip verification, and executes synchronously.
+    Reuses `window.__IF_INFLATE_B85__`, enforces Python roundtrip verification, and executes
+    synchronously while saving ~30 KiB over leaving WORD_FAMILY_CLUSTERS outside the stream.
     """
-    m_wf = _WF_ENCODED_STMT_RE.search(js)
-    if m_wf:
-        wf_stmt = m_wf.group(0)
-        prev_ch = js[m_wf.start() - 1] if m_wf.start() > 0 else ""
-        sep = "" if prev_ch in ("", ";", "{", "}", "\n") else ";"
-        inner_js = js[: m_wf.start()] + sep + js[m_wf.end() :]
-        z_js = compress_z85_text(inner_js)
-        packed = f'(function(){{{wf_stmt}(new Function("WORD_FAMILY_CLUSTERS",window.__IF_INFLATE_B85__("{z_js}")))(WORD_FAMILY_CLUSTERS)}})();'
-    else:
-        z_js = compress_z85_text(js)
-        packed = f'(function(){{(new Function(window.__IF_INFLATE_B85__("{z_js}")))()}})();'
+    z_js = compress_z85_text(js)
+    packed = f'(function(){{(new Function(window.__IF_INFLATE_B85__("{z_js}")))()}})();'
 
     if len(packed.encode("utf-8")) + 256 < len(js.encode("utf-8")):
         return packed

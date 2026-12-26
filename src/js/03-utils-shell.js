@@ -2514,12 +2514,35 @@
     ? savedUi.trainerTimerMode
     : {};
   const initTimerMode = m => (['off', 'standard', 'sprint'].includes(savedTimerModes[m]) ? savedTimerModes[m] : 'standard');
+  const _bootSnapTr = (bootViewSnap && bootViewSnap.trainers && typeof bootViewSnap.trainers === 'object') ? bootViewSnap.trainers : {};
+  const _bootLi = (_bootSnapTr.listening && typeof _bootSnapTr.listening === 'object') ? _bootSnapTr.listening : {};
+  const _bootRe = (_bootSnapTr.reading && typeof _bootSnapTr.reading === 'object') ? _bootSnapTr.reading : {};
+  const _bootWr = (_bootSnapTr.writing && typeof _bootSnapTr.writing === 'object') ? _bootSnapTr.writing : {};
+  const _bootSp = (_bootSnapTr.speaking && typeof _bootSnapTr.speaking === 'object') ? _bootSnapTr.speaking : {};
+  const _initDueSize = (bootVal) => {
+    const bv = Number(bootVal);
+    if ([5, 8, 10].includes(bv)) return bv;
+    const sv = Number(savedUi && savedUi.dueChunkSize);
+    return [5, 8, 10].includes(sv) ? sv : 8;
+  };
+  const _initSpFlashSize = (bootVal) => {
+    const bv = Number(bootVal);
+    if (bootVal !== undefined && bootVal !== null && [5, 8, 10, 0].includes(bv)) return bv;
+    const sv = savedUi && savedUi.speakingFlashChunkSize;
+    if (sv !== undefined && sv !== null && [5, 8, 10, 0].includes(Number(sv))) return Number(sv);
+    return 8;
+  };
   const trainerState = {
     listening: {
       source: 'starter60',
       starterBatch: '0-20',
       packId: null,
       customErrorItems: [],
+      dueChunkSize: _initDueSize(_bootLi.dueChunkSize),
+      dueChunkIdx: typeof _bootLi.dueChunkIdx === 'number' && _bootLi.dueChunkIdx >= 0 ? _bootLi.dueChunkIdx : 0,
+      dueIncludeBuffered: Boolean(_bootLi.dueIncludeBuffered),
+      dueFullPool: [],
+      dueChunks: [],
       speed: 1.0,
       showHintCn: false,
       queue: [],
@@ -2545,6 +2568,11 @@
       subMode: 'mcq',
       source: 'pack',
       packId: null,
+      dueChunkSize: _initDueSize(_bootRe.dueChunkSize),
+      dueChunkIdx: typeof _bootRe.dueChunkIdx === 'number' && _bootRe.dueChunkIdx >= 0 ? _bootRe.dueChunkIdx : 0,
+      dueIncludeBuffered: Boolean(_bootRe.dueIncludeBuffered),
+      dueFullPool: [],
+      dueChunks: [],
       items: [],
       idx: 0,
       mcqOptions: [],
@@ -2579,6 +2607,8 @@
       mode: 'collocation',
       source: 'pack',
       packId: null,
+      dueChunkSize: _initDueSize(_bootWr.dueChunkSize),
+      dueIncludeBuffered: Boolean(_bootWr.dueIncludeBuffered),
       items: [],
       idx: 0,
       checked: false,
@@ -2607,6 +2637,26 @@
       transTiming: null
     },
     speaking: {
+      mode: _bootSp.mode === 'studio' ? 'studio' : 'flash',
+      flashSource: _bootSp.flashSource === 'due' ? 'due' : 'pack',
+      flashPackId: _bootSp.flashPackId || null,
+      flashChunkSize: _initSpFlashSize(_bootSp.flashChunkSize),
+      flashChunkIdx: typeof _bootSp.flashChunkIdx === 'number' && _bootSp.flashChunkIdx >= 0 ? _bootSp.flashChunkIdx : 0,
+      flashIdx: typeof _bootSp.flashIdx === 'number' && _bootSp.flashIdx >= 0 ? _bootSp.flashIdx : 0,
+      flashRevealed: false,
+      flashPreviewOpen: typeof _bootSp.flashPreviewOpen === 'boolean' ? _bootSp.flashPreviewOpen : true,
+      flashPreviewHideEn: typeof _bootSp.flashPreviewHideEn === 'boolean' ? _bootSp.flashPreviewHideEn : true,
+      flashRetryQueue: [],
+      flashSessionDone: false,
+      flashDueIncludeBuffered: Boolean(_bootSp.flashDueIncludeBuffered),
+      flashFullPool: [],
+      flashChunks: [],
+      flashItems: [],
+      flashRoundStats: { fast: 0, fuzzy: 0, forgot: 0, total: 0 },
+      flashHistory: [],
+      flashResumeInfo: null,
+      _flashBootCurWord: typeof _bootSp.flashCurWord === 'string' ? _bootSp.flashCurWord : null,
+      _flashBootRestored: Boolean(_bootSp && Object.keys(_bootSp).length > 0),
       cardIdx: 0,
       activeCardId: null,
       qIdx: 0,
@@ -2615,6 +2665,8 @@
       phraseSource: 'topic',
       activePhrases: [],
       usedPhrases: new Set(),
+      manualUsedPhrases: new Set(),
+      autoUsedPhrasesBySlot: {},
       wrongRetryMap: {},
       showPhraseCn: true,
       practiceMode: 'shadow',
@@ -2749,6 +2801,9 @@
           source: lSt.source || 'starter60',
           starterBatch: lSt.starterBatch || '0-20',
           packId: lSt.packId || null,
+          dueChunkSize: [5, 8, 10].includes(Number(lSt.dueChunkSize)) ? Number(lSt.dueChunkSize) : 8,
+          dueChunkIdx: Number(lSt.dueChunkIdx) || 0,
+          dueIncludeBuffered: Boolean(lSt.dueIncludeBuffered),
           manualSourceLock: Boolean(lSt.manualSourceLock),
           showHintCn: Boolean(lSt.showHintCn),
           previewOpen: Boolean(lSt.previewOpen),
@@ -2761,6 +2816,9 @@
           subMode: rSt.subMode || 'mcq',
           source: rSt.source || 'pack',
           packId: rSt.packId || null,
+          dueChunkSize: [5, 8, 10].includes(Number(rSt.dueChunkSize)) ? Number(rSt.dueChunkSize) : 8,
+          dueChunkIdx: Number(rSt.dueChunkIdx) || 0,
+          dueIncludeBuffered: Boolean(rSt.dueIncludeBuffered),
           manualSourceLock: Boolean(rSt.manualSourceLock),
           idx: Number(rSt.idx) || 0,
           curWord: (Array.isArray(rSt.items) && rSt.items[rSt.idx] && rSt.items[rSt.idx].w) ? rSt.items[rSt.idx].w : null,
@@ -2773,6 +2831,8 @@
           mode: wSt.mode || 'collocation',
           source: wSt.source || 'pack',
           packId: wSt.packId || null,
+          dueChunkSize: [5, 8, 10].includes(Number(wSt.dueChunkSize)) ? Number(wSt.dueChunkSize) : 8,
+          dueIncludeBuffered: Boolean(wSt.dueIncludeBuffered),
           manualSourceLock: Boolean(wSt.manualSourceLock),
           chunkSize: typeof wSt.chunkSize === 'number' ? wSt.chunkSize : 5,
           chunkIdx: Number(wSt.chunkIdx) || 0,
@@ -2784,6 +2844,18 @@
           _isReadyLobby: Boolean(wSt._isReadyLobby)
         },
         speaking: {
+          mode: sSt.mode === 'studio' ? 'studio' : 'flash',
+          flashSource: sSt.flashSource === 'due' ? 'due' : 'pack',
+          flashPackId: sSt.flashPackId || null,
+          flashChunkSize: [5, 8, 10, 0].includes(Number(sSt.flashChunkSize)) ? Number(sSt.flashChunkSize) : 8,
+          flashChunkIdx: Number(sSt.flashChunkIdx) || 0,
+          flashIdx: Number(sSt.flashIdx) || 0,
+          flashPreviewOpen: Boolean(sSt.flashPreviewOpen),
+          flashPreviewHideEn: sSt.flashPreviewHideEn !== false,
+          flashDueIncludeBuffered: Boolean(sSt.flashDueIncludeBuffered),
+          flashCurWord: (Array.isArray(sSt.flashItems) && sSt.flashItems[sSt.flashIdx] && sSt.flashItems[sSt.flashIdx].w)
+            ? sSt.flashItems[sSt.flashIdx].w
+            : (sSt._flashBootCurWord || null),
           cardIdx: Number(sSt.cardIdx) || 0,
           activeCardId: sSt.activeCardId || null,
           qIdx: Number(sSt.qIdx) || 0,
@@ -2934,6 +3006,12 @@
       } else {
         sp.usedPhrases = new Set();
       }
+      if (sp.manualUsedPhrases && typeof sp.manualUsedPhrases.clear === 'function') {
+        sp.manualUsedPhrases.clear();
+      } else {
+        sp.manualUsedPhrases = new Set();
+      }
+      sp.autoUsedPhrasesBySlot = {};
     }
     if (sp.recAudioUrl) {
       try { URL.revokeObjectURL(sp.recAudioUrl); } catch (e) {}
@@ -2995,6 +3073,19 @@
   const btnSidebarReopen = document.getElementById('btn-sidebar-reopen');
   if (btnSidebarReopen) btnSidebarReopen.addEventListener('click', () => applySidebarMode(preExamSidebarMode || 'expanded', false));
 
+  function isCdExamOverlayOpen() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return false;
+    const ov = document.getElementById('cd-exam-overlay');
+    if (!ov) return false;
+    return Boolean(
+      ov.isConnected === true ||
+      ov.parentNode ||
+      ov.className ||
+      ov.innerHTML ||
+      !document.getElementById('__if_cd_probe_absent__')
+    );
+  }
+
   // Global Sidebar Collapse Shortcuts: '[' (outside inputs/modals) & 'Ctrl+\' (anytime!) + Esc for core modals
   document.addEventListener('keydown', e => {
     if (e.key === 'Escape') {
@@ -3006,6 +3097,7 @@
       if (typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
       return;
     }
+    if (isCdExamOverlayOpen()) return;
     if ((e.ctrlKey || e.metaKey) && (e.key === '\\' || e.code === 'Backslash')) {
       e.preventDefault();
       toggleSidebarMode();
@@ -3809,6 +3901,7 @@
     const btnLanSyncNow = document.getElementById('btn-lan-sync-now');
     const btnLanRebuild = document.getElementById('btn-lan-rebuild');
     const btnPwaCacheDict = document.getElementById('btn-pwa-cache-dict');
+    const btnPwaCachePapers = document.getElementById('btn-pwa-cache-papers');
     const btnLanExpSync = document.getElementById('btn-lan-export-sync');
     const btnLanImpMerge = document.getElementById('btn-lan-import-merge');
     const btnLanCleanLegacy = document.getElementById('btn-lan-clean-legacy');
@@ -3870,8 +3963,10 @@
         if (typeof bidirectionalSyncNow === 'function') {
           bidirectionalSyncNow();
         } else if (typeof pullServerState === 'function') {
-          pullServerState({ force: true }).then(() => {
-            if (typeof pushServerSync === 'function') pushServerSync({ includeContent: true });
+          pullServerState({ force: true, mergeAndPush: false }).then(res => {
+            if (res && res.ok && typeof pushServerSync === 'function') {
+              pushServerSync({ includeContent: true, force: true });
+            }
           });
         }
       });
@@ -3879,6 +3974,11 @@
     if (btnPwaCacheDict) {
       btnPwaCacheDict.addEventListener('click', () => {
         if (typeof triggerPreCacheAllDict === 'function') triggerPreCacheAllDict();
+      });
+    }
+    if (btnPwaCachePapers) {
+      btnPwaCachePapers.addEventListener('click', () => {
+        if (typeof triggerPreCacheAllPapers === 'function') triggerPreCacheAllPapers();
       });
     }
     if (btnLanRebuild) {
@@ -3988,9 +4088,12 @@
     renderSidebarCountdown(data);
     const nav = document.getElementById('sidebar-nav');
     if (!nav) return;
-    const dueSrsCount = typeof countDueSrs === 'function' ? countDueSrs(data) : getDueSrsList(data).length;
-    const pendingNotes = data.notes.filter(n => !data.masteredSet.has(n.id)).length;
     const snapSide = typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot(data) : null;
+    const dueSrsCount = (snapSide && typeof snapSide.dueReviewCount === 'number')
+      ? snapSide.dueReviewCount
+      : (typeof countDueSrs === 'function' ? countDueSrs(data) : getDueSrsList(data).length);
+    const dueBufCount = (snapSide && typeof snapSide.dueBufferedCount === 'number') ? snapSide.dueBufferedCount : 0;
+    const pendingNotes = data.notes.filter(n => !data.masteredSet.has(n.id)).length;
     const doneModsCnt = (snapSide && snapSide.checkpoints)
       ? MODULE_ORDER.filter(m => snapSide.checkpoints[m] && snapSide.checkpoints[m].todayCompleted).length
       : 0;
@@ -3998,7 +4101,7 @@
     const focusBadgeText = remModsCnt > 0
       ? `剩${remModsCnt}科`
       : (dueSrsCount > 0 ? `复${dueSrsCount}` : '✓');
-    const focusBadgeTitle = `今日节奏：已完成 ${doneModsCnt}/4 科（剩 ${remModsCnt} 科）· 到期 SRS ${dueSrsCount} 词 · 未掌握笔记 ${pendingNotes} 篇`;
+    const focusBadgeTitle = `今日节奏：已完成 ${doneModsCnt}/4 科（剩 ${remModsCnt} 科）· 今日急需复习 ${dueSrsCount} 词${dueBufCount > 0 ? `（另有 ${dueBufCount} 词温和缓冲）` : ''} · 未掌握笔记 ${pendingNotes} 篇`;
 
     const mockHistCount = Array.isArray(data.mockHistory) ? data.mockHistory.length : 0;
     const mockIconSvg = (typeof NAV_ICONS !== 'undefined' && NAV_ICONS.mock)

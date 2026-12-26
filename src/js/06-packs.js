@@ -115,7 +115,7 @@
       partPage: ui.partPage
     };
     if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
-    saveLocalState();
+    saveLocalState({ uiOnly: true });
   }
 
   function getModulePacksFiltered(data, mod, tierFilter) {
@@ -656,26 +656,36 @@
       pulsePackRow(row);
     });
 
-    // Bug 9 Fix + V22 Orphan SRS Cleanup: Delete custom words cleanly with tombstone & clean orphan SRS
+    // Bug 9 Fix + V22/V23 Orphan SRS Cleanup: Delete custom words cleanly with tombstone & clean orphan SRS
     regionEl.querySelectorAll('[data-del-custom-w]').forEach(btn => {
       btn.addEventListener('click', e => {
         e.stopPropagation();
-        const w = btn.dataset.delCustomW;
-        if (!window.confirm(`确认从自定义词袋删除「${w}」吗？`)) return;
-        const low = String(w).trim().toLowerCase();
+        const rawW = btn.dataset.delCustomW;
+        const cleanW = String(rawW || '').trim();
+        if (!cleanW) return;
+        if (!window.confirm(`确认从自定义词袋删除「${cleanW}」吗？`)) return;
+        const low = cleanW.toLowerCase();
         const curData = getMergedData();
         const existsInBuiltIn = (curData.packs || []).some(pk =>
           pk && pk.module === mod && !String(pk.id || '').endsWith('-CUSTOM') &&
           Array.isArray(pk.items) && pk.items.some(it => it && String(it.w || '').trim().toLowerCase() === low)
         );
-        localState.customWords = (localState.customWords || []).filter(cw => !(cw.mod === mod && String(cw.w).trim().toLowerCase() === low));
+        localState.customWords = (localState.customWords || []).filter(cw => !(cw && cw.mod === mod && String(cw.w || '').trim().toLowerCase() === low));
         if (!Array.isArray(localState.deletedCustomWords)) localState.deletedCustomWords = [];
-        if (!localState.deletedCustomWords.some(d => d && d.mod === mod && String(d.w || '').trim().toLowerCase() === low)) {
-          localState.deletedCustomWords.push({ mod, w });
+        const alreadyTombstoned = localState.deletedCustomWords.some(d => {
+          if (!d) return false;
+          if (typeof d === 'string') {
+            const dl = d.trim().toLowerCase();
+            return dl === `${mod}::${low}` || dl === `${mod}|${low}`;
+          }
+          return d.mod === mod && String(d.w || '').trim().toLowerCase() === low;
+        });
+        if (!alreadyTombstoned) {
+          localState.deletedCustomWords.push({ mod, w: cleanW });
         }
         let cleanedSrs = false;
         if (!existsInBuiltIn) {
-          const sKey = srsKey(mod, w);
+          const sKey = srsKey(mod, cleanW);
           const legacyKey = `${mod}::${low}`;
           if (localState.srs && typeof localState.srs === 'object') {
             if (Object.prototype.hasOwnProperty.call(localState.srs, sKey)) {
@@ -688,11 +698,18 @@
             }
           }
           if (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.srs && typeof baseData.meta.srs === 'object') {
+            let bakedChanged = false;
             if (Object.prototype.hasOwnProperty.call(baseData.meta.srs, sKey)) {
               delete baseData.meta.srs[sKey];
               cleanedSrs = true;
-              if (typeof invalidateBakedSrsCache === 'function') invalidateBakedSrsCache();
+              bakedChanged = true;
             }
+            if (Object.prototype.hasOwnProperty.call(baseData.meta.srs, legacyKey)) {
+              delete baseData.meta.srs[legacyKey];
+              cleanedSrs = true;
+              bakedChanged = true;
+            }
+            if (bakedChanged && typeof invalidateBakedSrsCache === 'function') invalidateBakedSrsCache();
           }
           if (localState.uiMemory && localState.uiMemory.srsTodayTrack && typeof localState.uiMemory.srsTodayTrack === 'object') {
             const tr = localState.uiMemory.srsTodayTrack;
@@ -713,7 +730,7 @@
         if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
         markDirty();
         renderAll();
-        showToast(cleanedSrs ? `已移除自定义词条「${w}」并同步清理孤立 SRS 记录` : `已移除自定义词条「${w}」`);
+        showToast(cleanedSrs ? `已移除自定义词条「${cleanW}」并同步清理孤立 SRS 记录` : `已移除自定义词条「${cleanW}」`);
       });
     });
 

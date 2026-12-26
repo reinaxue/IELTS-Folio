@@ -62,6 +62,330 @@
   };
   const scopeDoneHtml = (sc, lbl, cls) => sc ? (cls ? `<div class="${cls}">` : `<p style="font-size:12.5px;color:var(--accent-deep);font-weight:600;">`) + `🎯 当前计划范围（${escapeHtml(sc)}）内${lbl}词包已全部完成！如需进阶更高分级，可在学习计划扩展范围或上方下拉切换。${cls ? '</div>' : '</p>'}` : '';
 
+  // =========================================================================
+  // V24 Unified 4-Module 8-Word Micro-Chunk Due Review & Soft-Cap Partition
+  // =========================================================================
+  const DUE_CHUNK_SIZES = [5, 8, 10];
+  const SPEAKING_FLASH_CHUNK_SIZES = [5, 8, 10, 0];
+
+  function normalizeDueChunkSize(raw) {
+    const n = Number(raw);
+    return DUE_CHUNK_SIZES.includes(n) ? n : 8;
+  }
+
+  function normalizeSpeakingFlashChunkSize(raw) {
+    if (raw === 0 || raw === '0') return 0;
+    const n = Number(raw);
+    return SPEAKING_FLASH_CHUNK_SIZES.includes(n) ? n : 8;
+  }
+
+  function sliceItemsIntoChunks(pool, size) {
+    const list = Array.isArray(pool) ? pool : [];
+    if (!list.length) return [];
+    const sz = Number(size) || 0;
+    if (sz <= 0 || list.length <= sz) return [list.slice()];
+    const out = [];
+    for (let i = 0; i < list.length; i += sz) out.push(list.slice(i, i + sz));
+    return out;
+  }
+
+  function formatChunkRangeLabel(chunks, chunkIdx) {
+    if (!Array.isArray(chunks) || !chunks.length) return '';
+    const idx = Math.max(0, Math.min(chunks.length - 1, Number(chunkIdx) || 0));
+    let offset = 0;
+    for (let i = 0; i < idx; i++) offset += Array.isArray(chunks[i]) ? chunks[i].length : 0;
+    const len = Array.isArray(chunks[idx]) ? chunks[idx].length : 0;
+    if (!len) return '';
+    const s1 = offset + 1;
+    const e1 = offset + len;
+    return s1 === e1 ? `${s1}` : `${s1}–${e1}`;
+  }
+
+  function getSafeDailyReviewPartition(data, mod) {
+    if (typeof window !== 'undefined' && typeof window.getDailyReviewPartition === 'function') {
+      return window.getDailyReviewPartition(data, mod);
+    }
+    if (typeof getDailyReviewPartition === 'function') {
+      return getDailyReviewPartition(data, mod);
+    }
+    const rawCap = (typeof getDailyReviewCap === 'function')
+      ? getDailyReviewCap(data)
+      : Number(data && data.studyPlan && data.studyPlan.dailyReviewCap);
+    const cap = (isFinite(rawCap) && rawCap >= 8 && rawCap <= 40) ? Math.round(rawCap) : 16;
+    const rawDue = typeof getDueSrsList === 'function' ? getDueSrsList(data, mod) : [];
+    const fullOrderedList = rawDue.slice().sort((a, b) => {
+      const la = Math.min(3, Math.max(1, Number(a && a.level) || 1));
+      const lb = Math.min(3, Math.max(1, Number(b && b.level) || 1));
+      if (la !== lb) return la - lb;
+      if (la === 1) {
+        if ((Number(b.wrong) || 0) !== (Number(a.wrong) || 0)) return (Number(b.wrong) || 0) - (Number(a.wrong) || 0);
+        return String(a.updated || '').localeCompare(String(b.updated || ''));
+      }
+      if (la === 2) {
+        const dc = String(a.due || '').localeCompare(String(b.due || ''));
+        if (dc !== 0) return dc;
+        return (Number(b.wrong) || 0) - (Number(a.wrong) || 0);
+      }
+      const dc = String(a.due || '').localeCompare(String(b.due || ''));
+      if (dc !== 0) return dc;
+      return (Number(a.level) || 3) - (Number(b.level) || 3);
+    });
+    const today = typeof getTodayIso === 'function' ? getTodayIso() : '';
+    let reviewedToday = 0;
+    const track = data && data.uiMemory && data.uiMemory.srsTodayTrack;
+    if (track && track.date === today && Array.isArray(track.creditedReview)) {
+      const prefix = `w:${mod}:`;
+      reviewedToday = track.creditedReview.filter(k => String(k || '').startsWith(prefix)).length;
+    }
+    const urgentL1L2 = fullOrderedList.filter(e => (Number(e && e.level) || 1) <= 2);
+    const l3Plus = fullOrderedList.filter(e => (Number(e && e.level) || 1) >= 3);
+    const l3Allowance = Math.max(0, cap - reviewedToday - urgentL1L2.length);
+    const requiredList = [...urgentL1L2, ...l3Plus.slice(0, l3Allowance)];
+    const bufferedList = l3Plus.slice(l3Allowance);
+    return {
+      cap,
+      reviewedToday,
+      totalDue: fullOrderedList.length,
+      urgentL1L2Count: urgentL1L2.length,
+      requiredCount: requiredList.length,
+      bufferedCount: bufferedList.length,
+      requiredList,
+      bufferedList,
+      fullOrderedList,
+      reviewQuotaMet: requiredList.length === 0
+    };
+  }
+
+  function getTodayNewPackTarget(data, mod) {
+    const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+    const cpPart = typeof resolveCheckpointPackForModule === 'function'
+      ? resolveCheckpointPackForModule(data, mod, cp)
+      : ((cp && cp.activePart) || null);
+    const modPacks = (data && Array.isArray(data.packs))
+      ? data.packs.filter(p => p && p.module === mod && Array.isArray(p.items) && p.items.length > 0)
+      : [];
+    const pack = cpPart || modPacks[0] || null;
+    const partLabel = pack
+      ? (pack.part || pack.title || `${pack.tier || ''}`.trim())
+      : (mod === 'listening' ? '高频起步包' : (mod === 'writing' ? '范文高分搭配' : (mod === 'reading' ? '核心词汇表' : '口语核心词块')));
+    const fullLabel = pack ? `${pack.tier || 'T1'} · ${pack.part || pack.title}` : partLabel;
+    return { cp, pack, partLabel, fullLabel };
+  }
+
+  function resumeTodayNewWordsFromDue(dataOpt, mod) {
+    const freshData = typeof getMergedData === 'function' ? getMergedData() : dataOpt;
+    const st = trainerState && trainerState[mod];
+    if (!st) return false;
+    const target = getTodayNewPackTarget(freshData, mod);
+    const cp = target.cp;
+    const pk = target.pack;
+    st.manualSourceLock = false;
+    st._cpAutoAligned = true;
+    st._cpNeedsRefresh = false;
+    if (typeof buildPackPlanSignature === 'function' && cp) {
+      st._cpPlanSig = buildPackPlanSignature(freshData, mod, cp);
+    }
+    if (typeof alignPackUiToCheckpoint === 'function' && cp) {
+      alignPackUiToCheckpoint(freshData, mod, { force: true, checkpoint: cp });
+    }
+    if (mod === 'listening') {
+      st.dueIncludeBuffered = false;
+      st.dueChunkIdx = 0;
+      if (pk) { st.source = 'pack'; st.packId = pk.id; }
+      else { st.source = 'starter60'; }
+      initListeningQueue(freshData, { preservePreview: false });
+      st.previewOpen = false;
+      st._isReadyLobby = false;
+    } else if (mod === 'reading') {
+      st.dueIncludeBuffered = false;
+      st.dueChunkIdx = 0;
+      st.mode = 'vocab';
+      if (pk) { st.source = 'pack'; st.packId = pk.id; }
+      else { st.source = 'kb'; }
+      initReadingVocab(freshData, { preservePreview: false });
+      st.previewOpen = false;
+      st._isReadyLobby = false;
+    } else if (mod === 'writing') {
+      st.dueIncludeBuffered = false;
+      st.mode = 'collocation';
+      if (pk) { st.source = 'pack'; st.packId = pk.id; }
+      else { st.source = 'notes'; }
+      initWritingCollocations(freshData, { preservePreview: false });
+      st.previewOpen = false;
+      st._isReadyLobby = false;
+    } else if (mod === 'speaking') {
+      st.mode = 'flash';
+      st.flashDueIncludeBuffered = false;
+      st.flashSource = 'pack';
+      if (pk) { st.flashPackId = pk.id; st.packId = pk.id; }
+      initSpeakingFlashQueue(freshData, { openPreview: false });
+    }
+    renderAll();
+    if (mod === 'listening') focusNoScroll(byId('listen-spell-input'));
+    else if (mod === 'writing') focusNoScroll(byId('write-cloze-input'));
+    showToast(`🎉 今日急需复习已达标！已顺滑切入今日新词（${target.fullLabel}）`);
+    return true;
+  }
+
+  function getModDueChunkMeta(mod, st) {
+    if (mod === 'speaking') {
+      const sz = [5, 8, 10].includes(Number(st.flashChunkSize)) ? Number(st.flashChunkSize) : 8;
+      return {
+        chunkSize: sz,
+        chunkIdx: Number(st.flashChunkIdx) || 0,
+        chunks: Array.isArray(st.flashChunks) ? st.flashChunks : [],
+        includeBuffered: Boolean(st.flashDueIncludeBuffered)
+      };
+    }
+    if (mod === 'writing') {
+      return {
+        chunkSize: normalizeDueChunkSize(st.dueChunkSize),
+        chunkIdx: Number(st.chunkIdx) || 0,
+        chunks: Array.isArray(st.chunks) ? st.chunks : [],
+        includeBuffered: Boolean(st.dueIncludeBuffered)
+      };
+    }
+    return {
+      chunkSize: normalizeDueChunkSize(st.dueChunkSize),
+      chunkIdx: Number(st.dueChunkIdx) || 0,
+      chunks: Array.isArray(st.dueChunks) ? st.dueChunks : [],
+      includeBuffered: Boolean(st.dueIncludeBuffered)
+    };
+  }
+
+  function renderDueSoftCapBarHtml(data, mod, st) {
+    const part = getSafeDailyReviewPartition(data, mod);
+    const meta = getModDueChunkMeta(mod, st);
+    const statusText = part.requiredCount > 0
+      ? `📌 今日急需复习：剩余 <strong>${part.requiredCount}</strong> 词（每块 ${meta.chunkSize} 词 · 每日软上限 ${part.cap} 词${part.urgentL1L2Count > 0 ? ` · 含高危 L1/L2 ${part.urgentL1L2Count}` : ''}）`
+      : `✅ 今日急需复习已达标（今日已复 <strong>${part.reviewedToday}</strong>/${part.cap} 词${meta.includeBuffered && part.bufferedCount > 0 ? ` · 正在顺手巩固缓冲词` : ''}）`;
+
+    const sizeBtnsHtml = `
+      <div class="due-size-group" role="group" aria-label="待复习每小块词数">
+        <span class="due-size-lbl">每块：</span>
+        ${DUE_CHUNK_SIZES.map(sz => `<button type="button" class="w-chunk-size-btn ${meta.chunkSize === sz ? 'active' : ''}" data-due-mod="${escapeHtml(mod)}" data-due-size="${sz}">${sz}</button>`).join('')}
+      </div>
+    `;
+
+    const chunkPillsHtml = meta.chunks.length > 1 ? `
+      <div class="due-chunk-pills" role="tablist" aria-label="待复习微块列表">
+        ${meta.chunks.map((ch, ci) => {
+          const rStr = formatChunkRangeLabel(meta.chunks, ci);
+          const isAct = ci === meta.chunkIdx;
+          return `<button type="button" role="tab" aria-selected="${isAct ? 'true' : 'false'}" class="w-chunk-pill ${isAct ? 'active' : ''}" data-due-mod="${escapeHtml(mod)}" data-due-chunk="${ci}">块${ci + 1} (${escapeHtml(rStr)})</button>`;
+        }).join('')}
+      </div>
+    ` : '';
+
+    const bufToggleHtml = part.bufferedCount > 0 ? `
+      <button type="button" class="due-buf-toggle ${meta.includeBuffered ? 'active' : ''}" data-due-toggle-buf="${escapeHtml(mod)}" title="软上限以外的 L3+ 稳固词默认温和缓冲，不占新词预算，随时可点此展开加练">
+        另有 ${part.bufferedCount} 词 L3+ 温和缓冲 · <span class="due-buf-cta">${meta.includeBuffered ? '已展开加练 ✓' : '顺手加练'}</span>
+      </button>
+    ` : '';
+
+    return `
+      <div class="due-softcap-bar ${part.reviewQuotaMet ? 'is-met' : ''}" id="due-softcap-bar-${escapeHtml(mod)}" role="region" aria-label="今日急需复习软上限状态条">
+        <div class="due-sc-top">
+          <span class="due-sc-status">${statusText}</span>
+          ${bufToggleHtml}
+        </div>
+        <div class="due-sc-sub">
+          ${sizeBtnsHtml}
+          ${chunkPillsHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderDueDoneActionsHtml(data, mod) {
+    const part = getSafeDailyReviewPartition(data, mod);
+    const target = getTodayNewPackTarget(data, mod);
+    const st = trainerState && trainerState[mod];
+    const meta = getModDueChunkMeta(mod, st || {});
+    const isMet = part.requiredCount === 0 || part.reviewQuotaMet;
+    if (isMet) {
+      return `
+        <button type="button" class="btn btn-primary btn-sm" id="btn-due-resume-new-${escapeHtml(mod)}" data-due-resume-new="${escapeHtml(mod)}">▶ 今日急需复习已达标！顺滑续刷今日新词（${escapeHtml(target.partLabel)}）</button>
+        ${part.bufferedCount > 0 ? `<button type="button" class="btn btn-sm" id="btn-due-continue-buf-${escapeHtml(mod)}" data-due-continue-buf="${escapeHtml(mod)}">${meta.includeBuffered ? `继续下一小块缓冲词（剩 ${part.bufferedCount} 词）` : `继续顺手巩固缓冲词（${part.bufferedCount} 词）`}</button>` : ''}
+      `;
+    }
+    return `
+      <button type="button" class="btn btn-primary btn-sm" id="btn-due-next-chunk-${escapeHtml(mod)}" data-due-next-chunk="${escapeHtml(mod)}">▶ 继续下一小块急需复习（剩余 ${part.requiredCount} 词）</button>
+    `;
+  }
+
+  function reinitModuleDueQueue(dataOpt, mod, opts) {
+    const freshData = typeof getMergedData === 'function' ? getMergedData() : dataOpt;
+    const o = opts || {};
+    const st = trainerState && trainerState[mod];
+    if (!st) return;
+    if (mod === 'listening') {
+      if (typeof o.chunkIdx === 'number') st.dueChunkIdx = o.chunkIdx;
+      initListeningQueue(freshData, { preservePreview: Boolean(o.preservePreview), dueChunkIdx: o.chunkIdx });
+    } else if (mod === 'reading') {
+      if (typeof o.chunkIdx === 'number') st.dueChunkIdx = o.chunkIdx;
+      initReadingVocab(freshData, { preservePreview: Boolean(o.preservePreview), dueChunkIdx: o.chunkIdx });
+    } else if (mod === 'writing') {
+      initWritingCollocations(freshData, { preservePreview: Boolean(o.preservePreview), chunkIdx: o.chunkIdx });
+    } else if (mod === 'speaking') {
+      initSpeakingFlashQueue(freshData, { preservePreview: Boolean(o.preservePreview), chunkIdx: o.chunkIdx, openPreview: o.openPreview });
+    }
+  }
+
+  function bindDueSoftCapControls(container, data, mod) {
+    const st = trainerState && trainerState[mod];
+    if (!st) return;
+    container.querySelectorAll(`[data-due-size][data-due-mod="${mod}"]`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextSz = normalizeDueChunkSize(btn.dataset.dueSize);
+        if (mod === 'speaking') st.flashChunkSize = nextSz;
+        else st.dueChunkSize = nextSz;
+        if (typeof saveUiMemory === 'function') {
+          saveUiMemory(mod === 'speaking' ? { speakingFlashChunkSize: nextSz, dueChunkSize: nextSz } : { dueChunkSize: nextSz });
+        }
+        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: 0, preservePreview: true });
+        renderAll();
+        showToast(`已切换待复习微块大小：每块 ${nextSz} 词`);
+      });
+    });
+    container.querySelectorAll(`[data-due-chunk][data-due-mod="${mod}"]`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        const ci = Math.max(0, Number(btn.dataset.dueChunk) || 0);
+        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: ci, preservePreview: true });
+        renderAll();
+        showToast(`已切至待复习 第 ${ci + 1} 小块`);
+      });
+    });
+    container.querySelectorAll(`[data-due-toggle-buf="${mod}"]`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextVal = mod === 'speaking' ? !st.flashDueIncludeBuffered : !st.dueIncludeBuffered;
+        if (mod === 'speaking') st.flashDueIncludeBuffered = nextVal;
+        else st.dueIncludeBuffered = nextVal;
+        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: 0, preservePreview: false, openPreview: false });
+        renderAll();
+        showToast(nextVal ? '已展开 L3+ 温和缓冲词（仍按微块切分）' : '已收起缓冲词，专注今日急需复习');
+      });
+    });
+    container.querySelectorAll(`[data-due-resume-new="${mod}"]`).forEach(btn => {
+      btn.addEventListener('click', () => resumeTodayNewWordsFromDue(data, mod));
+    });
+    container.querySelectorAll(`[data-due-continue-buf="${mod}"]`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (mod === 'speaking') st.flashDueIncludeBuffered = true;
+        else st.dueIncludeBuffered = true;
+        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: 0, preservePreview: false, openPreview: false });
+        renderAll();
+        showToast('已装载下一小块 L3+ 缓冲词，轻松加练！');
+      });
+    });
+    container.querySelectorAll(`[data-due-next-chunk="${mod}"]`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: 0, preservePreview: false, openPreview: false });
+        renderAll();
+      });
+    });
+  }
+
   function isAnyModalOpen() {
     if (typeof document === 'undefined') return false;
     return Boolean(document.querySelector('.modal-backdrop.open, .cmdp-modal.open'));
@@ -639,6 +963,15 @@
         initWritingCollocations(data);
       }
     } else if (mod === 'speaking') {
+      if (cpPart) {
+        const flashChanged = st.flashSource !== 'pack' || st.flashPackId !== cpPart.id || !Array.isArray(st.flashItems) || !st.flashItems.length;
+        st.flashSource = 'pack';
+        st.flashPackId = cpPart.id;
+        if (forceMode && st.mode !== 'studio') st.mode = 'flash';
+        if (flashChanged || forceReinit) initSpeakingFlashQueue(data);
+      } else if (forceReinit) {
+        initSpeakingFlashQueue(data);
+      }
       if (!st.isRecording) {
         const prevPk = st.packId;
         if (cpPart) st.packId = cpPart.id;
@@ -668,8 +1001,11 @@
       return cp;
     }
 
-    // Never clobber an active Listening exam wrong-words re-drill
+    // Never clobber an active Listening exam wrong-words re-drill or explicit due review session
     if (mod === 'listening' && st.source === 'customErrors' && Array.isArray(st.customErrorItems) && st.customErrorItems.length) {
+      return cp;
+    }
+    if ((mod !== 'speaking' && st.source === 'due') || (mod === 'speaking' && (st.flashSource === 'due' || st.phraseSource === 'due'))) {
       return cp;
     }
 
@@ -678,7 +1014,7 @@
     const midSession = (mod === 'listening' && st.sessionTotal > 0 && st.queue.length > 0) ||
       (mod === 'reading' && st.mode === 'vocab' && (st.idx > 0 || st.mcqPicked !== null || st.flipped || st.roundDone)) ||
       (mod === 'writing' && st.mode === 'collocation' && (st.idx > 0 || st.checked || st.roundDone || st.chunkIdx > 0)) ||
-      (mod === 'speaking' && Boolean(st.isRecording));
+      (mod === 'speaking' && (Boolean(st.isRecording) || (st.mode === 'flash' && (st.flashIdx > 0 || st.flashRevealed || st.flashSessionDone || st.flashChunkIdx > 0))));
 
     if (!st.manualSourceLock && (!st._cpAutoAligned || (planChanged && !midSession) || (st._cpNeedsRefresh && !midSession))) {
       applyTrainerCheckpoint(data, mod, cp, { forceMode: false, forceReinit: planChanged });
@@ -915,6 +1251,7 @@
       return false;
     }
     st.previewOpen = true;
+    if (mod === 'speaking' && st.mode === 'flash') st.flashPreviewOpen = true;
     st._isReadyLobby = true;
     st._pendingLobby = true;
     stopDrillTimer();
@@ -935,6 +1272,9 @@
       return (st.transRevealed || String(st.transDraft || '').trim().length > 0) ? 1 : 0;
     }
     if (mod === 'speaking') {
+      if (st.mode === 'flash') {
+        return (st.flashRoundStats && Number(st.flashRoundStats.total)) || 0;
+      }
       let spCount = (st.usedPhrases ? st.usedPhrases.size : 0) + (st.isRecording ? 1 : 0);
       if (st.timerRunning || st._wasTimerRunningBeforeExit) spCount += 1;
       if (String(st.draft || '').trim().length > 0) spCount += 1;
@@ -1024,8 +1364,13 @@
     }
     cancelTts();
     const answered = getTrainerSessionAnsweredCount(mod);
-    const isRoundOver = Boolean(st.roundDone || (mod === 'listening' && (!st.queue || !st.queue.length)));
-    if (st.previewOpen || isRoundOver || answered === 0) {
+    const isRoundOver = Boolean(
+      st.roundDone
+      || (mod === 'listening' && (!st.queue || !st.queue.length))
+      || (mod === 'speaking' && st.mode === 'flash' && (st.flashSessionDone || !st.flashItems || !st.flashItems.length))
+    );
+    const inPreview = Boolean(mod === 'speaking' && st.mode === 'flash' ? st.flashPreviewOpen : st.previewOpen);
+    if (inPreview || isRoundOver || answered === 0) {
       st._wasTimerRunningBeforeExit = false;
       performTrainerExit(mod);
       return;
@@ -1039,7 +1384,7 @@
     if (!st || !st.exitConfirmOpen) return '';
     const answered = getTrainerSessionAnsweredCount(mod);
     const rt = trainerReturnTarget || { label: '今日待攻克' };
-    const canPreview = mod !== 'speaking' || Boolean(st.activePhrases && st.activePhrases.length);
+    const canPreview = mod !== 'speaking' || (st.mode === 'flash' ? Boolean(st.flashItems && st.flashItems.length) : Boolean(st.activePhrases && st.activePhrases.length));
     return `
       <div class="trainer-exit-bar" id="trainer-exit-bar" role="region" aria-label="暂停与退出练习">
         <div class="teb-left">
@@ -1267,7 +1612,9 @@
       const shortTag = cpPartText ? `${cp.activeTier} · ${cpPartText}` : cp.activeTier;
       let isSynced = false;
       if (mod === 'speaking') {
-        isSynced = Boolean(st && (!cpPartId || st.packId === cpPartId));
+        isSynced = st && st.mode === 'flash'
+          ? Boolean(st.flashSource === 'pack' && (!cpPartId || st.flashPackId === cpPartId))
+          : Boolean(st && (!cpPartId || st.packId === cpPartId));
       } else {
         isSynced = Boolean(st && st.source === 'pack' && (!cpPartId || st.packId === cpPartId));
       }
@@ -1372,8 +1719,12 @@
         const m = btn.dataset.exitPreview || mod;
         if (trainerState && trainerState[m]) {
           trainerState[m].exitConfirmOpen = false;
-          trainerState[m].previewOpen = true;
-          trainerState[m]._isReadyLobby = false;
+          if (m === 'speaking' && trainerState[m].mode === 'flash') {
+            trainerState[m].flashPreviewOpen = true;
+          } else {
+            trainerState[m].previewOpen = true;
+            trainerState[m]._isReadyLobby = false;
+          }
         }
         renderAll();
       });
@@ -1438,7 +1789,9 @@
         const key = String(it.w || '').trim().toLowerCase();
         if (key && !packLookup.has(key)) packLookup.set(key, { ...it, _packTier: pk.tier || 'T2' });
       }));
-      rawList = getDueSrsList(data, 'listening').map(e => {
+      const part = getSafeDailyReviewPartition(data, 'listening');
+      const srcEntries = st.dueIncludeBuffered ? part.fullOrderedList : part.requiredList;
+      const mappedPool = srcEntries.map(e => {
         const ref = packLookup.get(String(e.w || '').trim().toLowerCase()) || null;
         const typoNote = (e.recentTypos && e.recentTypos.length) ? `历史误拼：${e.recentTypos.join(' / ')}` : '';
         const combinedTip = [typoNote, ref && ref.tip].filter(Boolean).join(' · ') || '来自 6 档艾宾浩斯待攻克队列';
@@ -1452,6 +1805,15 @@
           usage: (ref && ref.usage) || null
         };
       });
+      const dueSz = normalizeDueChunkSize(st.dueChunkSize);
+      st.dueChunkSize = dueSz;
+      st.dueFullPool = mappedPool;
+      st.dueChunks = sliceItemsIntoChunks(mappedPool, dueSz);
+      const reqChunkIdx = (opts && typeof opts.dueChunkIdx === 'number' && !isNaN(opts.dueChunkIdx))
+        ? opts.dueChunkIdx
+        : (st.dueChunkIdx || 0);
+      st.dueChunkIdx = st.dueChunks.length ? Math.max(0, Math.min(st.dueChunks.length - 1, reqChunkIdx)) : 0;
+      rawList = st.dueChunks[st.dueChunkIdx] || [];
     } else if (st.source === 'pack') {
       const pk = modPacks.find(p => p.id === st.packId) || modPacks[0];
       if (pk) {
@@ -1574,13 +1936,14 @@
       <span><span class="kbd-key">1</span><span class="kbd-key">2</span><span class="kbd-key">3</span>微调艾宾浩斯评级</span>
     `;
 
+    const lDuePart = getSafeDailyReviewPartition(data, 'listening');
     const sourceOptionsHtml = `
       <select class="filter-select" id="listen-source-sel">
         ${st.customErrorItems.length ? `<option value="customErrors" ${st.source === 'customErrors' ? 'selected' : ''}>本场错词专项回炉（${st.customErrorItems.length} 词）</option>` : ''}
         <option value="starter60" ${st.source === 'starter60' ? 'selected' : ''}>内置起步包：雅思听力高频易错拼写 60 词</option>
         <option value="pack" ${st.source === 'pack' ? 'selected' : ''}>当前模块分级词包（${modPacks.length} 组）</option>
         <option value="radar" ${st.source === 'radar' ? 'selected' : ''}>个人拼写雷达（KB-L-* & 听力笔记）</option>
-        <option value="due" ${st.source === 'due' ? 'selected' : ''}>听力待攻克错词本（${getDueSrsList(data, 'listening').length} 词）</option>
+        <option value="due" ${st.source === 'due' ? 'selected' : ''}>听力待攻克错词本（急需 ${lDuePart.requiredCount} 词${lDuePart.bufferedCount > 0 ? ` / 共 ${lDuePart.totalDue}` : ''}）</option>
       </select>
       ${st.source === 'starter60' ? `
         <select class="filter-select" id="listen-batch-sel">
@@ -1661,19 +2024,34 @@
       const nextPack = (st.source === 'pack' && st.packId) ? getNextPackForModule(data, 'listening', st.packId) : null;
       const completedScope = (!nextPack && st.source === 'pack' && st.packId) ? hasOutOfScopePacksAfter(data, 'listening', st.packId) : null;
       const curPackObj = findCurPack(st, modPacks);
+      const isDueMode = st.source === 'due';
+      const dueMet = isDueMode && (lDuePart.requiredCount === 0 || lDuePart.reviewQuotaMet);
+      const doneHeading = isDueMode
+        ? (dueMet
+          ? '🎉 听力今日急需复习已达标！'
+          : (st.sessionTotal > 0 ? `🎉 本小块听力待复习已清关！（剩余急需 ${lDuePart.requiredCount} 词）` : '当前待复习小块暂无词条'))
+        : (st.sessionTotal > 0 ? `🎉 ${curPackObj ? `${escapeHtml(curPackObj.tier)} · ${escapeHtml(curPackObj.part)} ` : '本组'}盲拼已全部清关！` : '当前词源暂无词条');
+      const doneDesc = isDueMode
+        ? (dueMet
+          ? (st.sessionTotal > 0
+            ? `本轮共作答 ${st.sessionTotal} 次，正确率 ${rate}%。今日听力急需复习已完成，可一键顺滑续刷今日新词！`
+            : `今日听力急需复习队列已清零${lDuePart.bufferedCount > 0 ? `（另有 ${lDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，直接进入今日新词继续推进！`)
+          : `本小块共作答 ${st.sessionTotal} 次，正确率 ${rate}%。所有拼错过的词条均已连续拼对 2 次彻底攻克！`)
+        : (st.sessionTotal > 0
+          ? `本轮共作答 ${st.sessionTotal} 次，正确率 ${rate}%。所有拼错过的词条均已连续拼对 2 次彻底攻克！`
+          : '请切换到「内置 60 词高频易错拼写起步包」或选择其他听力词包开始训练。');
       stageHtml = `
         <div class="empty-state" style="padding:30px 20px;">
-          <h3>${st.sessionTotal > 0 ? `🎉 ${curPackObj ? `${escapeHtml(curPackObj.tier)} · ${escapeHtml(curPackObj.part)} ` : '本组'}盲拼已全部清关！` : '当前词源暂无词条'}</h3>
-          <p>${st.sessionTotal > 0
-            ? `本轮共作答 ${st.sessionTotal} 次，正确率 ${rate}%。所有拼错过的词条均已连续拼对 2 次彻底攻克！`
-            : '请切换到「内置 60 词高频易错拼写起步包」或选择其他听力词包开始训练。'}</p>
+          <h3>${doneHeading}</h3>
+          <p>${doneDesc}</p>
           ${st.sessionTotal > 0 ? renderRoundSpeedSummaryHtml(st) : ''}
           ${st.sessionTotal > 0 ? scopeDoneHtml(completedScope, '听力') : ''}
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-            ${st.sessionTotal > 0 && nextPack ? `<button type="button" class="btn btn-primary btn-sm" id="btn-listen-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>` : ''}
+            ${isDueMode ? renderDueDoneActionsHtml(data, 'listening') : ''}
+            ${!isDueMode && st.sessionTotal > 0 && nextPack ? `<button type="button" class="btn btn-primary btn-sm" id="btn-listen-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>` : ''}
             ${st.history.length ? `<button type="button" class="btn btn-sm" id="btn-listen-prev">← 回看已练词 (${st.history.length})</button>` : ''}
-            <button type="button" class="btn ${st.sessionTotal > 0 && nextPack ? '' : 'btn-primary '}btn-sm" id="btn-listen-again">↻ 再刷一遍本组</button>
-            ${st.source !== 'starter60' ? `<button type="button" class="btn btn-sm" id="btn-listen-use-starter">切换到内置高频 60 词</button>` : ''}
+            ${!isDueMode ? `<button type="button" class="btn ${st.sessionTotal > 0 && nextPack ? '' : 'btn-primary '}btn-sm" id="btn-listen-again">↻ 再刷一遍本组</button>` : ''}
+            ${!isDueMode && st.source !== 'starter60' ? `<button type="button" class="btn btn-sm" id="btn-listen-use-starter">切换到内置高频 60 词</button>` : ''}
           </div>
         </div>
       `;
@@ -1787,6 +2165,7 @@
           extraRightHtml: '<button type="button" class="btn btn-primary btn-sm" id="btn-listen-enter-exam">🎓 听力考场</button>'
         })}
         <div class="trainer-source-bar">${sourceOptionsHtml}</div>
+        ${st.source === 'due' ? renderDueSoftCapBarHtml(data, 'listening', st) : ''}
         ${stageHtml}
       </div>
     `;
@@ -1906,6 +2285,7 @@
     bindTrainerStageBadge(container, 'listening');
     bindTrainerGroupPreview(container, 'listening', st, 'listen-spell-input');
     bindDrillTimerGear(container, 'listening');
+    bindDueSoftCapControls(container, data, 'listening');
     const lCurItem = st.queue[0] || null;
     const lKey = getListeningItemKey(st, lCurItem);
     const lBudget = lCurItem ? getDrillBudgetSec('listening', 'spell', lCurItem) : 0;
@@ -2148,7 +2528,9 @@
         const key = String(it.w || '').trim().toLowerCase();
         if (key && !packLookup.has(key)) packLookup.set(key, { ...it, _packTier: pk.tier || 'T2' });
       }));
-      list = getDueSrsList(data, 'reading').map(e => {
+      const part = getSafeDailyReviewPartition(data, 'reading');
+      const srcEntries = st.dueIncludeBuffered ? part.fullOrderedList : part.requiredList;
+      const mappedPool = srcEntries.map(e => {
         const ref = packLookup.get(String(e.w || '').trim().toLowerCase()) || null;
         const resolvedM = e.m || (ref && ref.m) || (typeof resolveWordMeaningQuick === 'function' ? resolveWordMeaningQuick('reading', e.w, { asyncBackfill: true, merged: data }) : '');
         return {
@@ -2160,6 +2542,15 @@
           usage: (ref && ref.usage) || null
         };
       });
+      const dueSz = normalizeDueChunkSize(st.dueChunkSize);
+      st.dueChunkSize = dueSz;
+      st.dueFullPool = mappedPool;
+      st.dueChunks = sliceItemsIntoChunks(mappedPool, dueSz);
+      const reqChunkIdx = (opts && typeof opts.dueChunkIdx === 'number' && !isNaN(opts.dueChunkIdx))
+        ? opts.dueChunkIdx
+        : (st.dueChunkIdx || 0);
+      st.dueChunkIdx = st.dueChunks.length ? Math.max(0, Math.min(st.dueChunks.length - 1, reqChunkIdx)) : 0;
+      list = st.dueChunks[st.dueChunkIdx] || [];
     }
 
     if (st.source === 'pack' && list.length) {
@@ -2189,7 +2580,9 @@
     applyInitLobby(st, lob);
     st._resumeNoticeDismissed = false;
     st._checkedAt = 0;
-    const fallbackPool = extractReadingKbVocab(data);
+    const fallbackPool = st.source === 'due'
+      ? [...(st.dueFullPool || []), ...extractReadingKbVocab(data), ...modPacks.slice(0, 2).flatMap(p => p.items || [])]
+      : extractReadingKbVocab(data);
     st.mcqOptions = buildReadingMcqChoices(st.items, 0, fallbackPool);
   }
 
@@ -2235,12 +2628,13 @@
     let bodyHtml = '';
     if (st.mode === 'vocab') {
       const cur = st.items[st.idx] || null;
+      const rDuePart = getSafeDailyReviewPartition(data, 'reading');
       const sourceBar = `
         <div class="trainer-source-bar">
           <select class="filter-select" id="read-source-sel">
             <option value="pack" ${st.source === 'pack' ? 'selected' : ''}>阅读分级词包（${modPacks.length} 组）</option>
             <option value="kb" ${st.source === 'kb' ? 'selected' : ''}>阅读核心词汇表 KB-R-*（${kbVocab.length} 词）</option>
-            <option value="due" ${st.source === 'due' ? 'selected' : ''}>阅读待攻克队列（${getDueSrsList(data, 'reading').length} 词）</option>
+            <option value="due" ${st.source === 'due' ? 'selected' : ''}>阅读待攻克队列（急需 ${rDuePart.requiredCount} 词${rDuePart.bufferedCount > 0 ? ` / 共 ${rDuePart.totalDue}` : ''}）</option>
           </select>
           ${st.source === 'pack' && modPacks.length ? `
             <select class="filter-select" id="read-pack-sel">
@@ -2254,15 +2648,21 @@
             <button type="button" class="speed-btn ${st.subMode === 'flash' ? 'active' : ''}" data-r-sub="flash">极速翻卡秒认</button>
           </div>
         </div>
+        ${st.source === 'due' ? renderDueSoftCapBarHtml(data, 'reading', st) : ''}
       `;
 
       if (!st.items.length) {
+        const isDueEmpty = st.source === 'due';
         bodyHtml = sourceBar + `
           <div class="empty-state">
-            <h3>当前词源暂无阅读词条</h3>
-            <p>可切换其他词包、录入自定义阅读词汇，或直接开启内置「同义替换速配」起步训练。</p>
+            <h3>${isDueEmpty ? '🎉 阅读今日急需复习已达标！' : '当前词源暂无阅读词条'}</h3>
+            <p>${isDueEmpty
+              ? `今日阅读急需复习队列已清零${rDuePart.bufferedCount > 0 ? `（另有 ${rDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，可一键顺滑续刷今日新词！`
+              : '可切换其他词包、录入自定义阅读词汇，或直接开启内置「同义替换速配」起步训练。'}</p>
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px;">
-              <button type="button" class="btn btn-primary btn-sm" id="btn-read-fallback-match">🎯 开启同义替换速配（内置起步题）</button>
+              ${isDueEmpty
+                ? renderDueDoneActionsHtml(data, 'reading')
+                : '<button type="button" class="btn btn-primary btn-sm" id="btn-read-fallback-match">🎯 开启同义替换速配（内置起步题）</button>'}
             </div>
           </div>
         `;
@@ -2278,22 +2678,27 @@
         const totalCnt = st.roundTotal || st.items.length;
         const rightCnt = Math.min(totalCnt, st.roundRight || 0);
         const rate = totalCnt ? Math.round((rightCnt / totalCnt) * 100) : 100;
+        const isDueDone = st.source === 'due';
+        const isDueMet = isDueDone && (rDuePart.requiredCount === 0 || rDuePart.reviewQuotaMet);
         const titlePrefix = st.isRetryWrong
           ? '本组错词回炉'
-          : (curPackObj ? `${curPackObj.tier} · ${curPackObj.part}` : '本组阅读词条');
+          : (isDueDone
+            ? (isDueMet ? '阅读今日急需复习已达标' : '本小块阅读待复习')
+            : (curPackObj ? `${curPackObj.tier} · ${curPackObj.part}` : '本组阅读词条'));
         bodyHtml = sourceBar +
           ((st.idx === 0 && st.roundTotal === 0 && st.mcqPicked === null && !st.flipped) ? renderTrainerPreStartStrip(st.items.length, '阅读词') : '') + `
           <div class="trainer-stage reading-vocab-stage">
             <div class="empty-state" style="padding:28px 18px;border:none;background:transparent;box-shadow:none;">
-              <h3>🎉 ${escapeHtml(titlePrefix)} 已全部刷完！（${totalCnt} / ${totalCnt}）</h3>
+              <h3>🎉 ${escapeHtml(titlePrefix)}${isDueMet ? '！' : ` 已全部刷完！（${totalCnt} / ${totalCnt}）`}</h3>
               <p>本轮共检验 <strong>${totalCnt}</strong> 词，秒认/答对 <strong>${rightCnt}</strong> 词（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 词曾选错，均已回炉成功选对 2 次彻底通关！` : '，本组全对通关！'}</p>
               ${renderRoundSpeedSummaryHtml(st)}
               ${scopeDoneHtml(completedScope, '阅读')}
               <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
-                ${nextPack ? `<button type="button" class="btn btn-primary btn-sm" id="btn-read-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>` : ''}
-                ${wrongCnt ? `<button type="button" class="btn ${nextPack ? 'btn-accent-soft' : 'btn-primary'} btn-sm" id="btn-read-retry-wrong">🔁 仅回炉本组 ${wrongCnt} 个错词</button>` : ''}
+                ${isDueDone ? renderDueDoneActionsHtml(data, 'reading') : ''}
+                ${!isDueDone && nextPack ? `<button type="button" class="btn btn-primary btn-sm" id="btn-read-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>` : ''}
+                ${wrongCnt ? `<button type="button" class="btn ${(nextPack || isDueDone) ? 'btn-accent-soft' : 'btn-primary'} btn-sm" id="btn-read-retry-wrong">🔁 仅回炉本组 ${wrongCnt} 个错词</button>` : ''}
                 <button type="button" class="btn btn-sm" id="btn-read-prev">← 回看本组词条</button>
-                <button type="button" class="btn ${(!nextPack && !wrongCnt) ? 'btn-primary ' : ''}btn-sm" id="btn-read-restart">↻ 再刷一遍本组</button>
+                ${!isDueDone ? `<button type="button" class="btn ${(!nextPack && !wrongCnt) ? 'btn-primary ' : ''}btn-sm" id="btn-read-restart">↻ 再刷一遍本组</button>` : ''}
               </div>
             </div>
           </div>
@@ -2813,6 +3218,16 @@
   function startReadingNextOrRestart(data) {
     const st = trainerState.reading;
     if (!st.roundDone) return;
+    if (st.source === 'due') {
+      const rPart = getSafeDailyReviewPartition(data, 'reading');
+      if (rPart.requiredCount === 0 || rPart.reviewQuotaMet) {
+        resumeTodayNewWordsFromDue(data, 'reading');
+      } else {
+        initReadingVocab(data, { dueChunkIdx: 0 });
+        renderAll();
+      }
+      return;
+    }
     const np = (st.source === 'pack' && st.packId) ? getNextPackForModule(data, 'reading', st.packId) : null;
     if (np) {
       advanceTrainerToPack(data, 'reading', np);
@@ -2827,6 +3242,7 @@
     bindTrainerStageBadge(container, 'reading');
     bindTrainerGroupPreview(container, 'reading', st, '');
     bindDrillTimerGear(container, 'reading');
+    bindDueSoftCapControls(container, data, 'reading');
     if (st.mode === 'vocab') {
       const rCur = st.items[st.idx] || null;
       const rKey = rCur ? `R:${st.subMode}:${st.idx}:${rCur.w}` : '';
@@ -3043,9 +3459,13 @@
   }
   ensureWritingChunkState();
 
-  function sliceWritingChunks(pool, source, chunkSize) {
+  function sliceWritingChunks(pool, source, chunkSize, dueChunkSize) {
     const list = Array.isArray(pool) ? pool : [];
     if (!list.length) return [];
+    if (source === 'due') {
+      const dSize = normalizeDueChunkSize(dueChunkSize);
+      return sliceItemsIntoChunks(list, dSize);
+    }
     const size = normalizeWritingChunkSize(chunkSize);
     if (source !== 'pack' || size <= 0 || list.length <= size) {
       return [list.slice()];
@@ -3178,7 +3598,7 @@
     if (!st.fullPool.length) {
       initWritingCollocations(freshData, { preservePreview: true });
     } else {
-      st.chunks = sliceWritingChunks(st.fullPool, st.source, st.chunkSize);
+      st.chunks = sliceWritingChunks(st.fullPool, st.source, st.chunkSize, st.dueChunkSize);
       const targetIdx = findFirstUnfinishedWritingChunkIdx(st.chunks, (freshData && freshData.srs) || {});
       selectWritingChunk(freshData, targetIdx, { preservePreview: true });
     }
@@ -3227,7 +3647,10 @@
         const key = String(it.w || '').trim().toLowerCase();
         if (key && !packLookup.has(key)) packLookup.set(key, it);
       }));
-      list = getDueSrsList(data, 'writing').map(e => {
+      const part = getSafeDailyReviewPartition(data, 'writing');
+      const srcEntries = st.dueIncludeBuffered ? part.fullOrderedList : part.requiredList;
+      st.dueChunkSize = normalizeDueChunkSize(st.dueChunkSize);
+      list = srcEntries.map(e => {
         const ref = packLookup.get(String(e.w || '').trim().toLowerCase()) || null;
         const resolvedM = e.m || (ref && ref.m) || (typeof resolveWordMeaningQuick === 'function' ? resolveWordMeaningQuick('writing', e.w, { asyncBackfill: true, merged: data }) : '');
         return {
@@ -3241,7 +3664,7 @@
     }
 
     st.fullPool = list.map(it => ({ ...it }));
-    st.chunks = sliceWritingChunks(st.fullPool, st.source, st.chunkSize);
+    st.chunks = sliceWritingChunks(st.fullPool, st.source, st.chunkSize, st.dueChunkSize);
 
     if (!st.chunks.length) {
       st.chunkIdx = 0;
@@ -3477,13 +3900,14 @@
     let bodyHtml = '';
     if (st.mode === 'collocation') {
       const cur = st.items[st.idx] || null;
+      const wDuePart = getSafeDailyReviewPartition(data, 'writing');
       const showInlineSizeSwitcher = Boolean(st.source === 'pack' && st.fullPool.length > 5 && !hasChunks);
       const sourceBar = `
         <div class="trainer-source-bar">
           <select class="filter-select" id="write-source-sel">
             <option value="pack" ${st.source === 'pack' ? 'selected' : ''}>写作分级词包（${modPacks.length} 组）</option>
             <option value="notes" ${st.source === 'notes' ? 'selected' : ''}>范文自动抽取高分搭配（${noteCollocs.length} 条）</option>
-            <option value="due" ${st.source === 'due' ? 'selected' : ''}>写作待攻克队列（${getDueSrsList(data, 'writing').length} 条）</option>
+            <option value="due" ${st.source === 'due' ? 'selected' : ''}>写作待攻克队列（急需 ${wDuePart.requiredCount} 条${wDuePart.bufferedCount > 0 ? ` / 共 ${wDuePart.totalDue}` : ''}）</option>
           </select>
           ${st.source === 'pack' && modPacks.length ? `
             <select class="filter-select" id="write-pack-sel">
@@ -3499,22 +3923,53 @@
           </label>
         </div>
       `;
-      const chunkBarHtml = hasChunks ? renderWritingChunkBarHtml(st, data.srs || {}) : '';
+      const chunkBarHtml = st.source === 'due'
+        ? renderDueSoftCapBarHtml(data, 'writing', st)
+        : (hasChunks ? renderWritingChunkBarHtml(st, data.srs || {}) : '');
       const topControlsHtml = sourceBar + chunkBarHtml;
 
       if (!st.items.length) {
-        bodyHtml = topControlsHtml + `<div class="empty-state"><h3>当前词源暂无写作搭配</h3><p>切换写作分级词包或「范文自动抽取高分搭配」即可开始手敲拼写训练。</p></div>`;
+        const isDueEmpty = st.source === 'due';
+        bodyHtml = topControlsHtml + `
+          <div class="empty-state">
+            <h3>${isDueEmpty ? '🎉 写作今日急需复习已达标！' : '当前词源暂无写作搭配'}</h3>
+            <p>${isDueEmpty
+              ? `今日写作急需复习队列已清零${wDuePart.bufferedCount > 0 ? `（另有 ${wDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，可一键顺滑续刷今日新词！`
+              : '切换写作分级词包或「范文自动抽取高分搭配」即可开始手敲拼写训练。'}</p>
+            ${isDueEmpty ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px;">${renderDueDoneActionsHtml(data, 'writing')}</div>` : ''}
+          </div>
+        `;
       } else if (st.previewOpen) {
         const curPackObj = findCurPack(st, modPacks);
         const chunkRange = hasChunks ? formatWritingChunkRange(st.chunks, st.chunkIdx) : '';
         const chunkSuffix = hasChunks ? ` · 小块 ${st.chunkIdx + 1}/${st.chunks.length}（第 ${chunkRange} 词）` : '';
-        const pkLbl = (curPackObj ? `${curPackObj.tier} · ${curPackObj.part} · ${curPackObj.title}` : '写作本组词组/词条') + chunkSuffix;
+        const pkLbl = (curPackObj ? `${curPackObj.tier} · ${curPackObj.part} · ${curPackObj.title}` : (st.source === 'due' ? '写作待复习微块' : '写作本组词组/词条')) + chunkSuffix;
         bodyHtml = topControlsHtml + renderTrainerGroupPreviewPanel('writing', st.items, st, pkLbl);
       } else if (st.roundDone) {
         const nextPack = (st.source === 'pack' && st.packId) ? getNextPackForModule(data, 'writing', st.packId) : null;
         const completedScope = (!nextPack && st.source === 'pack' && st.packId) ? hasOutOfScopePacksAfter(data, 'writing', st.packId) : null;
         const curPackObj = findCurPack(st, modPacks);
-        if (hasChunks) {
+        if (st.source === 'due') {
+          const wrongCnt = Array.isArray(st.roundWrongItems) ? st.roundWrongItems.length : 0;
+          const totalCnt = st.roundTotal || st.items.length;
+          const rightCnt = Math.min(totalCnt, st.roundRight || 0);
+          const rate = totalCnt ? Math.round((rightCnt / totalCnt) * 100) : 100;
+          const isDueMet = wDuePart.requiredCount === 0 || wDuePart.reviewQuotaMet;
+          bodyHtml = topControlsHtml + `
+            <div class="trainer-stage">
+              <div class="empty-state" style="padding:28px 18px;border:none;background:transparent;box-shadow:none;">
+                <h3>${isDueMet ? '🎉 写作今日急需复习已达标！' : `🎉 本小块写作待复习已清关！（${totalCnt} / ${totalCnt}）`}</h3>
+                <p>本小块共手敲 <strong>${totalCnt}</strong> 条，首轮精准 <strong>${rightCnt}</strong> 条（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 条曾答错，均已回炉连续答对 2 次彻底通关！` : '，全部精准通关！'}</p>
+                ${renderRoundSpeedSummaryHtml(st)}
+                <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
+                  ${renderDueDoneActionsHtml(data, 'writing')}
+                  ${wrongCnt ? `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-write-retry-wrong">🔁 仅巩固本小块 ${wrongCnt} 个错词</button>` : ''}
+                  <button type="button" class="btn btn-sm" id="btn-write-prev">← 回看本小块搭配</button>
+                </div>
+              </div>
+            </div>
+          `;
+        } else if (hasChunks) {
           bodyHtml = topControlsHtml + renderWritingChunkRecapCardHtml(data, st, curPackObj, nextPack, completedScope);
         } else {
           const wrongCnt = Array.isArray(st.roundWrongItems) ? st.roundWrongItems.length : 0;
@@ -4025,6 +4480,16 @@
   function startWritingNextOrRestart(data) {
     const st = ensureWritingChunkState(data);
     if (!st || !st.roundDone) return;
+    if (st.source === 'due') {
+      const wPart = getSafeDailyReviewPartition(data, 'writing');
+      if (wPart.requiredCount === 0 || wPart.reviewQuotaMet) {
+        resumeTodayNewWordsFromDue(data, 'writing');
+      } else {
+        initWritingCollocations(data, { chunkIdx: 0 });
+        renderAll();
+      }
+      return;
+    }
     if (Array.isArray(st.chunks) && st.chunks.length > 1 && st.chunkIdx + 1 < st.chunks.length) {
       advanceWritingToNextChunk(data);
       return;
@@ -4043,6 +4508,7 @@
     bindTrainerStageBadge(container, 'writing');
     bindTrainerGroupPreview(container, 'writing', st, 'write-cloze-input');
     bindDrillTimerGear(container, 'writing');
+    bindDueSoftCapControls(container, data, 'writing');
     if (st.mode === 'collocation') {
       const wCur = st.items[st.idx] || null;
       const wKey = wCur ? `W:col:${st.packId || st.source}:${st.chunkIdx}:${st.idx}:${wCur.w}` : '';
@@ -4274,6 +4740,10 @@
     const tip = (ph && ph.tip) || '';
     map[kLow] = { w, m, k, tip, okCount: 0 };
     if (st.usedPhrases instanceof Set) st.usedPhrases.delete(w);
+    if (st.manualUsedPhrases instanceof Set) st.manualUsedPhrases.delete(w);
+    if (st.autoUsedPhrasesBySlot && typeof st.autoUsedPhrasesBySlot === 'object') {
+      Object.values(st.autoUsedPhrasesBySlot).forEach(s => { if (s instanceof Set) s.delete(w); });
+    }
     if (st.sessionAwardedPhrases instanceof Set) st.sessionAwardedPhrases.delete(kLow);
     setSrsRating('speaking', w, m, 1, false, false);
     if (!silent) showToast(`已标错入队「${w}」· 需连续成功调用 2 次通关 (0/2)`);
@@ -4348,7 +4818,10 @@
         const key = String(it.w || '').trim().toLowerCase();
         if (key && !packLookup.has(key)) packLookup.set(key, it);
       }));
-      const dueRaw = getDueSrsList(data, 'speaking');
+      const part = getSafeDailyReviewPartition(data, 'speaking');
+      const dueRaw = (st.flashDueIncludeBuffered || (!part.requiredList.length && part.fullOrderedList.length))
+        ? part.fullOrderedList
+        : part.requiredList;
       const dueItems = [];
       const seenDue = new Set();
       dueRaw.forEach(e => {
@@ -4375,7 +4848,13 @@
       st._phrasesSourceActual = 'due';
       st.resumeInfo = null;
       st.usedPhrases = new Set();
+      st.manualUsedPhrases = new Set();
+      st.autoUsedPhrasesBySlot = {};
       if (!(st.sessionAwardedPhrases instanceof Set)) st.sessionAwardedPhrases = new Set();
+      if (st.mode === 'flash' && !st._restoredFromSnap && st.flashSource !== 'due') {
+        st.flashSource = 'due';
+        st._flashNeedsInit = true;
+      }
       return;
     }
 
@@ -4414,6 +4893,8 @@
       st._phrasesSourceActual = 'topic';
       st.resumeInfo = null;
       st.usedPhrases = new Set();
+      st.manualUsedPhrases = new Set();
+      st.autoUsedPhrasesBySlot = {};
       if (!(st.sessionAwardedPhrases instanceof Set)) st.sessionAwardedPhrases = new Set();
       return;
     }
@@ -4487,7 +4968,920 @@
     st._phrasesCardId = activeCard ? activeCard.id : null;
     st._phrasesSourceActual = 'pack';
     st.usedPhrases = new Set();
+    st.manualUsedPhrases = new Set();
+    st.autoUsedPhrasesBySlot = {};
     if (!(st.sessionAwardedPhrases instanceof Set)) st.sessionAwardedPhrases = new Set();
+    if (st.mode === 'flash' && !st._restoredFromSnap && st.packId && st.flashSource === 'pack' && st.flashPackId !== st.packId) {
+      st.flashPackId = st.packId;
+      st._flashNeedsInit = true;
+    }
+  }
+
+  // =========================================================================
+  // V24 Speaking Dual-Track: Fast Oral Chunk Recall (⚡ 极速口语词块快刷)
+  // =========================================================================
+  function getSpeakingChunkProgress(chunkItems, srsMap) {
+    const list = Array.isArray(chunkItems) ? chunkItems : [];
+    const srs = srsMap || {};
+    let unseenCount = 0;
+    let weakCount = 0;
+    let consolidatedCount = 0;
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i];
+      if (!it || !it.w) continue;
+      const rec = srs[srsKey('speaking', it.w)];
+      const lv = rec ? (Number(rec.level) || 0) : 0;
+      if (lv === 0) unseenCount++;
+      else if (lv === 1) weakCount++;
+      else consolidatedCount++;
+    }
+    const total = list.length;
+    const remainingCount = unseenCount + weakCount;
+    return { total, unseenCount, weakCount, consolidatedCount, remainingCount, isCleared: total > 0 && remainingCount === 0 };
+  }
+
+  function findFirstUnfinishedSpeakingChunkIdx(chunks, srsMap) {
+    if (!Array.isArray(chunks) || !chunks.length) return 0;
+    for (let i = 0; i < chunks.length; i++) {
+      if (getSpeakingChunkProgress(chunks[i], srsMap).remainingCount > 0) return i;
+    }
+    return 0;
+  }
+
+  function speakSpeakingFlashWord(word) {
+    const w = String(word || '').trim();
+    if (!w) return;
+    const spoken = typeof formatPhraseForTts === 'function' ? (formatPhraseForTts(w) || w) : w;
+    if (typeof speakText === 'function') speakText(spoken, { rate: 1.0, word: w });
+    else if (typeof speakWord === 'function') speakWord(w, { rate: 1.0 });
+  }
+
+  function selectSpeakingFlashChunk(data, chunkIdx, opts) {
+    const st = trainerState.speaking;
+    const o = opts || {};
+    const chunks = Array.isArray(st.flashChunks) ? st.flashChunks : [];
+    if (!chunks.length) {
+      st.flashChunkIdx = 0;
+      st.flashItems = [];
+      st.flashIdx = 0;
+      st.flashRevealed = false;
+      st.flashRetryQueue = [];
+      st.flashSessionDone = false;
+      st.flashRoundStats = { fast: 0, fuzzy: 0, forgot: 0, total: 0 };
+      st.flashHistory = [];
+      st.flashResumeInfo = null;
+      return false;
+    }
+    const clamped = Math.max(0, Math.min(chunks.length - 1, Number(chunkIdx) || 0));
+    st.flashChunkIdx = clamped;
+    let itemsList = (chunks[clamped] || []).map(it => ({ ...it, _isFlashRetry: false }));
+    if (st.flashSource === 'pack' && itemsList.length) {
+      const prio = prioritizeUnfinishedPackItems(itemsList, 'speaking', (data && data.srs) || {});
+      itemsList = prio.items.map(it => ({ ...it, _isFlashRetry: false }));
+      st.flashResumeInfo = prio.meta;
+    } else {
+      st.flashResumeInfo = null;
+    }
+    st.flashItems = itemsList;
+    st.flashIdx = 0;
+    st.flashRevealed = false;
+    st.flashRetryQueue = [];
+    st.flashSessionDone = false;
+    st.flashRoundStats = { fast: 0, fuzzy: 0, forgot: 0, total: 0 };
+    st.flashHistory = [];
+    st._flashPeekSet = new Set();
+    if (o.openPreview === true) st.flashPreviewOpen = true;
+    else if (o.openPreview === false) st.flashPreviewOpen = false;
+    else if (!o.preservePreview) st.flashPreviewOpen = typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true;
+    return true;
+  }
+
+  function initSpeakingFlashQueue(dataOpt, opts) {
+    const data = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    const st = trainerState.speaking;
+    const o = opts || {};
+    if (!st || !data) return false;
+
+    const modPacks = (data.packs || []).filter(p => p && p.module === 'speaking' && Array.isArray(p.items) && p.items.length > 0);
+    const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, 'speaking') : null;
+    const cpPartId = getCpPartId(cp);
+
+    st.flashSource = st.flashSource === 'due' ? 'due' : 'pack';
+    st.flashChunkSize = normalizeSpeakingFlashChunkSize(st.flashChunkSize);
+    st._flashNeedsInit = false;
+
+    let pool = [];
+    if (st.flashSource === 'due') {
+      const packLookup = new Map();
+      modPacks.forEach(pk => (pk.items || []).forEach(it => {
+        const key = String(it.w || '').trim().toLowerCase();
+        if (key && !packLookup.has(key)) packLookup.set(key, { ...it, _packTier: pk.tier || 'T2' });
+      }));
+      const part = getSafeDailyReviewPartition(data, 'speaking');
+      const srcEntries = st.flashDueIncludeBuffered ? part.fullOrderedList : part.requiredList;
+      pool = srcEntries.map(e => {
+        const ref = packLookup.get(String(e.w || '').trim().toLowerCase()) || null;
+        const resolvedM = e.m || (ref && ref.m) || (typeof resolveWordMeaningQuick === 'function' ? resolveWordMeaningQuick('speaking', e.w, { asyncBackfill: true, merged: data }) : '');
+        return {
+          w: e.w,
+          m: resolvedM,
+          k: e.k || (ref && ref.k) || (String(e.w || '').includes(' ') ? 'phrase' : 'word'),
+          t: (ref && (ref.t || ref._packTier)) || 'T2',
+          f: (ref && ref.f) || '',
+          tip: (ref && ref.tip) || '',
+          usage: (ref && ref.usage) || null,
+          isDueSrs: true
+        };
+      });
+    } else {
+      if (!st.flashPackId || !modPacks.some(p => p.id === st.flashPackId)) {
+        if (cpPartId && modPacks.some(p => p.id === cpPartId)) st.flashPackId = cpPartId;
+        else if (st.packId && modPacks.some(p => p.id === st.packId)) st.flashPackId = st.packId;
+        else st.flashPackId = modPacks.length ? modPacks[0].id : null;
+      }
+      const pk = modPacks.find(p => p.id === st.flashPackId) || modPacks[0] || null;
+      if (pk) {
+        st.flashPackId = pk.id;
+        pool = (pk.items || []).map(it => ({
+          w: it.w,
+          m: it.m || '',
+          k: it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word'),
+          t: it.t || pk.tier || 'T1',
+          f: it.f || '',
+          tip: it.tip || '',
+          usage: it.usage || null
+        }));
+      } else {
+        pool = SPEAKING_STARTER_CHUNKS.map(c => ({
+          w: c.w,
+          m: c.m || '',
+          k: c.k || (String(c.w || '').includes(' ') ? 'phrase' : 'word'),
+          t: 'T1',
+          f: '高频',
+          tip: c.tip || '',
+          usage: null
+        }));
+      }
+    }
+
+    const effChunkSz = st.flashSource === 'due'
+      ? normalizeDueChunkSize(st.flashChunkSize)
+      : normalizeSpeakingFlashChunkSize(st.flashChunkSize);
+    st.flashFullPool = pool;
+    st.flashChunks = sliceItemsIntoChunks(pool, effChunkSz);
+
+    if (!st.flashChunks.length) {
+      selectSpeakingFlashChunk(data, 0, o);
+      return true;
+    }
+
+    const isBootRestore = Boolean(st._flashBootRestored && o.fromBoot);
+    let targetChunkIdx = 0;
+    if (typeof o.chunkIdx === 'number' && !isNaN(o.chunkIdx)) {
+      targetChunkIdx = Math.max(0, Math.min(st.flashChunks.length - 1, o.chunkIdx));
+    } else if (isBootRestore) {
+      targetChunkIdx = Math.max(0, Math.min(st.flashChunks.length - 1, Number(st.flashChunkIdx) || 0));
+    } else if (st.flashSource === 'pack' && st.flashChunks.length > 1) {
+      targetChunkIdx = findFirstUnfinishedSpeakingChunkIdx(st.flashChunks, data.srs || {});
+    }
+
+    const savedBootIdx = isBootRestore ? (Number(st.flashIdx) || 0) : 0;
+    const savedBootPreview = isBootRestore ? Boolean(st.flashPreviewOpen) : undefined;
+    const savedBootWord = isBootRestore ? st._flashBootCurWord : null;
+    selectSpeakingFlashChunk(data, targetChunkIdx, isBootRestore ? { openPreview: savedBootPreview } : o);
+    if (isBootRestore) {
+      let restoredPos = -1;
+      if (savedBootWord && st.flashItems.length) {
+        const wLow = String(savedBootWord).toLowerCase();
+        restoredPos = st.flashItems.findIndex(it => it && String(it.w || '').toLowerCase() === wLow);
+      }
+      if (restoredPos < 0 && st.flashItems.length) {
+        restoredPos = Math.max(0, Math.min(st.flashItems.length - 1, savedBootIdx));
+      }
+      if (restoredPos >= 0) st.flashIdx = restoredPos;
+      st._flashBootRestored = false;
+      st._flashBootCurWord = null;
+    }
+    return true;
+  }
+  if (typeof window !== 'undefined') window.initSpeakingFlashQueue = initSpeakingFlashQueue;
+
+  function revealSpeakingFlashCard() {
+    const st = trainerState.speaking;
+    if (!st || st.mode !== 'flash' || st.flashPreviewOpen || st.flashSessionDone) return false;
+    const cur = st.flashItems && st.flashItems[st.flashIdx];
+    if (!cur) return false;
+    st.flashRevealed = true;
+    // Trigger speech synchronously inside user gesture for iOS Safari compatibility
+    speakSpeakingFlashWord(cur.w);
+    renderAll();
+    return true;
+  }
+
+  function rateSpeakingFlashCard(choice) {
+    const st = trainerState.speaking;
+    if (!st || st.mode !== 'flash' || st.flashPreviewOpen || st.flashSessionDone) return false;
+    const cur = st.flashItems && st.flashItems[st.flashIdx];
+    if (!cur) return false;
+    const rating = choice === 1 ? 1 : (choice === 2 ? 2 : 3);
+    const freshData = getMergedData();
+    const curRec = (freshData.srs && freshData.srs[srsKey('speaking', cur.w)]) || null;
+    const curLv = curRec ? (Number(curRec.level) || 0) : 0;
+    const targetLv = rating === 1 ? 1 : (rating === 2 ? 2 : Math.min(6, Math.max(3, curLv + 1)));
+
+    // Always pass trackProgress = true so daily review soft cap & new-word quotas credit accurately
+    setSrsRating('speaking', cur.w, cur.m, targetLv, true, rating >= 2);
+
+    if (!st.flashRoundStats || typeof st.flashRoundStats !== 'object') {
+      st.flashRoundStats = { fast: 0, fuzzy: 0, forgot: 0, total: 0 };
+    }
+    if (!cur._isFlashRetry) {
+      st.flashRoundStats.total += 1;
+      if (rating === 1) st.flashRoundStats.forgot += 1;
+      else if (rating === 2) st.flashRoundStats.fuzzy += 1;
+      else st.flashRoundStats.fast += 1;
+    }
+    if (!Array.isArray(st.flashHistory)) st.flashHistory = [];
+    st.flashHistory[st.flashIdx] = { w: cur.w, m: cur.m, rating, isRetry: Boolean(cur._isFlashRetry) };
+
+    if (rating === 1 && !cur._isFlashRetry) {
+      if (!Array.isArray(st.flashRetryQueue)) st.flashRetryQueue = [];
+      const wLow = String(cur.w || '').trim().toLowerCase();
+      if (!st.flashRetryQueue.some(r => String(r && r.w || '').trim().toLowerCase() === wLow)) {
+        const retryClone = { ...cur, _isFlashRetry: true };
+        st.flashRetryQueue.push(retryClone);
+        st.flashItems.push(retryClone);
+      }
+    }
+
+    st.flashRevealed = false;
+    if (st.flashIdx + 1 >= st.flashItems.length) {
+      st.flashSessionDone = true;
+    } else {
+      st.flashIdx += 1;
+    }
+    renderAll();
+    return true;
+  }
+
+  function goPrevSpeakingFlashCard() {
+    const st = trainerState.speaking;
+    if (!st || st.mode !== 'flash' || !Array.isArray(st.flashItems) || !st.flashItems.length) return false;
+    if (st.flashSessionDone) {
+      st.flashSessionDone = false;
+      st.flashIdx = st.flashItems.length - 1;
+      st.flashRevealed = true;
+      renderAll();
+      return true;
+    }
+    if (st.flashIdx <= 0) return false;
+    st.flashIdx -= 1;
+    st.flashRevealed = true;
+    renderAll();
+    return true;
+  }
+
+  function handoffSpeakingFlashToStudio(dataOpt) {
+    const data = dataOpt || getMergedData();
+    const st = trainerState.speaking;
+    if (!st) return false;
+    cancelTts();
+    const cards = getSpeakingCuePool(data);
+    if (st.cardIdx >= cards.length) st.cardIdx = 0;
+    const card = cards[st.cardIdx] || cards[0] || null;
+    if (card && st.activeCardId !== card.id && typeof applySpeakingCardDefaults === 'function') {
+      applySpeakingCardDefaults(card);
+    }
+    if (st.flashPackId) st.packId = st.flashPackId;
+    const uniqueAmmo = [];
+    const seen = new Set();
+    (st.flashItems || []).forEach(it => {
+      const k = String(it && it.w || '').trim().toLowerCase();
+      if (!k || seen.has(k)) return;
+      seen.add(k);
+      uniqueAmmo.push({
+        w: it.w,
+        m: it.m || '',
+        k: it.k || (String(it.w).includes(' ') ? 'phrase' : 'word'),
+        tip: it.tip || ''
+      });
+    });
+    st.mode = 'studio';
+    st.previewOpen = false;
+    st.phraseSource = st.flashSource === 'due' ? 'due' : 'pack';
+    if (uniqueAmmo.length) {
+      st.activePhrases = uniqueAmmo.slice(0, 8);
+      st._phrasesCardId = card ? card.id : null;
+      st._phrasesSourceActual = st.flashSource === 'due' ? 'due' : 'pack';
+      st.usedPhrases = new Set();
+      st.manualUsedPhrases = new Set();
+      st.autoUsedPhrasesBySlot = {};
+    } else {
+      drawSpeakingPhrases(data, card);
+    }
+    renderAll();
+    showToast('🎙️ 已带着本组口语词块进入开口实战录音室，直接点亮调用！');
+    return true;
+  }
+
+  function advanceSpeakingFlashAfterDone(dataOpt) {
+    const data = dataOpt || getMergedData();
+    const st = trainerState.speaking;
+    if (!st || !st.flashSessionDone) return false;
+    if (st.flashSource === 'due') {
+      const part = getSafeDailyReviewPartition(data, 'speaking');
+      if (part.requiredCount === 0 || part.reviewQuotaMet) {
+        return resumeTodayNewWordsFromDue(data, 'speaking');
+      }
+      initSpeakingFlashQueue(data, { chunkIdx: 0, openPreview: false });
+      renderAll();
+      return true;
+    }
+    if (Array.isArray(st.flashChunks) && st.flashChunkIdx + 1 < st.flashChunks.length) {
+      selectSpeakingFlashChunk(data, st.flashChunkIdx + 1, { openPreview: typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true });
+      renderAll();
+      showToast(`已切入 块 ${st.flashChunkIdx + 1}/${st.flashChunks.length}`);
+      return true;
+    }
+    const nextPack = st.flashPackId ? getNextPackForModule(data, 'speaking', st.flashPackId) : null;
+    if (nextPack) {
+      st.flashPackId = nextPack.id;
+      st.packId = nextPack.id;
+      initSpeakingFlashQueue(data, { chunkIdx: 0, openPreview: typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true });
+      renderAll();
+      showToast(`已切入下一组口语词包：${nextPack.tier} · ${nextPack.part}`);
+      return true;
+    }
+    selectSpeakingFlashChunk(data, st.flashChunkIdx, { openPreview: false });
+    renderAll();
+    return true;
+  }
+
+  function renderSpeakingTrackSwitcherHtml(st) {
+    const isFlash = st.mode !== 'studio';
+    return `
+      <div class="sp-track-switch" role="tablist" aria-label="口语轻重双轨切换">
+        <button type="button" role="tab" aria-selected="${isFlash ? 'true' : 'false'}" class="sp-track-btn ${isFlash ? 'active' : ''}" id="btn-sp-mode-flash">⚡ 极速词块快刷</button>
+        <button type="button" role="tab" aria-selected="${!isFlash ? 'true' : 'false'}" class="sp-track-btn ${!isFlash ? 'active' : ''}" id="btn-sp-mode-studio">🎙️ 开口实战录音室</button>
+      </div>
+    `;
+  }
+
+  function renderSpeakingFlashPreviewHtml(data, st, labelText) {
+    const list = Array.isArray(st.flashItems) ? st.flashItems : [];
+    const hideEn = st.flashPreviewHideEn !== false;
+    const srsMap = (data && data.srs) || {};
+    const rt = trainerReturnTarget || { label: '今日待攻克' };
+    if (!(st._flashPeekSet instanceof Set)) st._flashPeekSet = new Set();
+    let unseenCnt = 0, weakCnt = 0, solidCnt = 0;
+    const rowsHtml = list.map((it, idx) => {
+      const k = it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word');
+      const rec = srsMap[srsKey('speaking', it.w)];
+      const lv = rec ? (Number(rec.level) || 0) : 0;
+      if (lv === 0) unseenCnt++;
+      else if (lv === 1) weakCnt++;
+      else if (lv >= 3) solidCnt++;
+      const dotCls = lv >= 3 ? 'lv-3' : `lv-${lv}`;
+      const dotTitle = lv === 0 ? '未学' : (lv === 1 ? 'L1 生疏' : (lv === 2 ? 'L2 模糊' : `L${lv} 已巩固`));
+      const meanHtml = typeof formatVocabMeaning === 'function'
+        ? formatVocabMeaning(it.m || '', 'inline', { w: it.w, word: it.w, tip: it.tip, k, kind: k, showCountability: false })
+        : escapeHtml(it.m || '');
+      const isPk = hideEn && st._flashPeekSet.has(idx);
+      const isMask = hideEn && !isPk;
+      const wc = String(it.w || '').trim().split(/\s+/).filter(Boolean).length;
+      const ttsBtn = (supportsTTS || typeof speakText === 'function')
+        ? `<button type="button" class="tts-btn tp-tts" data-sp-flash-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>`
+        : '';
+      const dictBtn = `<button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>`;
+      const kindPill = `<span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>`;
+      const ansHtml = isMask
+        ? `<div class="tp-en-ans"><button type="button" class="tp-peek-pill" data-sp-flash-peek="${idx}">${wc > 1 ? `👁 英文 · ${wc}词` : '👁 英文'}</button></div>`
+        : `<div class="tp-en-ans"><span class="tp-en-reveal"${hideEn ? ` data-sp-flash-peek="${idx}" title="点此收起"` : ''}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPill}</span>${dictBtn}</div>`;
+      return `<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}" data-sp-flash-card-w="${escapeHtml(it.w)}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><div class="tp-mean tp-prompt-cn">${meanHtml}</div>${ttsBtn}</div>${ansHtml}</div>`;
+    }).join('');
+    const badgeBits = [`共 ${list.length} 条`];
+    if (unseenCnt) badgeBits.push(`未学 ${unseenCnt}`);
+    if (weakCnt) badgeBits.push(`生疏 ${weakCnt}`);
+    if (solidCnt) badgeBits.push(`已巩固 ${solidCnt}`);
+    const midFlash = Boolean(st.flashIdx > 0 || (st.flashRoundStats && st.flashRoundStats.total > 0));
+    return `
+      <div class="trainer-stage tp-panel trainer-preview-card is-lobby" id="sp-flash-preview-panel">
+        <div class="tp-head">
+          <div style="min-width:0;">
+            <div class="tp-title-row">
+              <strong class="tp-title">⚡ 练前预热 · ${escapeHtml(labelText)}</strong>
+              <span class="tp-lobby-badge">零打字 · 纯开口主动回忆</span>
+            </div>
+            <div class="tp-sub">${escapeHtml(badgeBits.join(' · '))} · 看中文默念英文，点击 👁 核对或直接开始刷卡</div>
+          </div>
+          <div class="trainer-nav-inline">
+            <button type="button" class="btn btn-sm" id="btn-sp-flash-toggle-en">${hideEn ? '👁 显英文' : '🙈 遮英文'}</button>
+            <button type="button" class="btn btn-sm" id="btn-sp-flash-preview-exit">${midFlash ? '← 返回当前卡' : `← 返回${escapeHtml(rt.label || '今日待攻克')}`}</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sp-flash-start">▶ ${midFlash ? '继续快刷 (Enter)' : '开始本组快刷 (Enter)'}</button>
+          </div>
+        </div>
+        <div class="tp-grid">${rowsHtml}</div>
+        <div class="tp-foot">
+          <span style="font-size:12px;color:var(--ink-muted);">快捷键：<span class="kbd-key">Space</span> 揭示并朗读 · <span class="kbd-key">1</span> 忘了 · <span class="kbd-key">2</span> 想了下 · <span class="kbd-key">3</span> / <span class="kbd-key">Enter</span> 秒出</span>
+          <div class="trainer-nav-inline">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sp-flash-start-foot">▶ ${midFlash ? '继续快刷 (Enter)' : '开始本组快刷 (Enter)'} →</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderSpeakingFlashTrack(data, modPacks, cp, cpPartId) {
+    const st = trainerState.speaking;
+    if (st._flashBootRestored || st._flashNeedsInit || (!st.flashItems.length && !st.flashSessionDone && !st.flashFullPool.length)) {
+      initSpeakingFlashQueue(data, { fromBoot: Boolean(st._flashBootRestored), preservePreview: true });
+    }
+    const spDuePart = getSafeDailyReviewPartition(data, 'speaking');
+    const isDue = st.flashSource === 'due';
+    const curPackObj = !isDue ? (modPacks.find(p => p.id === st.flashPackId) || modPacks[0] || null) : null;
+    const hasChunks = Array.isArray(st.flashChunks) && st.flashChunks.length > 1;
+    const chunkRange = hasChunks ? formatChunkRangeLabel(st.flashChunks, st.flashChunkIdx) : '';
+    const packLabel = isDue
+      ? `口语待复习队列${hasChunks ? ` · 块 ${st.flashChunkIdx + 1}/${st.flashChunks.length}（第 ${chunkRange} 词）` : ''}`
+      : `${curPackObj ? `${curPackObj.tier} · ${curPackObj.part} · ${curPackObj.title}` : '口语核心词块'}${hasChunks ? ` · 块 ${st.flashChunkIdx + 1}/${st.flashChunks.length}（第 ${chunkRange} 词）` : ''}`;
+
+    const sourceBarHtml = `
+      <div class="trainer-source-bar">
+        <select class="filter-select" id="sp-flash-source-sel">
+          <option value="pack" ${!isDue ? 'selected' : ''}>口语分级词包（全部 ${modPacks.length} 词包）</option>
+          <option value="due" ${isDue ? 'selected' : ''}>口语待复习队列（急需 ${spDuePart.requiredCount} 词${spDuePart.bufferedCount > 0 ? ` / 共 ${spDuePart.totalDue}` : ''}）</option>
+        </select>
+        ${!isDue && modPacks.length ? `
+          <select class="filter-select" id="sp-flash-pack-sel">
+            ${packOptsHtml(modPacks, st.flashPackId, cpPartId)}
+          </select>
+        ` : ''}
+        <button type="button" class="btn btn-sm" id="btn-sp-flash-shuffle">🎲 洗牌本块</button>
+        ${st.flashItems.length ? `<button type="button" class="btn btn-sm ${st.flashPreviewOpen ? 'btn-primary' : ''}" id="btn-sp-flash-preview-toggle">${st.flashPreviewOpen ? '← 返回快刷' : `👀 预热词表 (${st.flashItems.length})`}</button>` : ''}
+      </div>
+    `;
+
+    const curFlashSz = normalizeSpeakingFlashChunkSize(st.flashChunkSize);
+    const packChunkBarHtml = !isDue && (hasChunks || st.flashFullPool.length > 5) ? `
+      <div class="w-chunk-bar sp-flash-chunk-bar" id="sp-flash-chunk-bar" role="region" aria-label="口语快刷分小块切换">
+        <div class="w-chunk-size-group" role="group" aria-label="每块词数">
+          <span class="w-chunk-size-lbl">每块：</span>
+          ${[{ v: 5, l: '5' }, { v: 8, l: '8' }, { v: 10, l: '10' }, { v: 0, l: '整组' }].map(o => `<button type="button" class="w-chunk-size-btn ${curFlashSz === o.v ? 'active' : ''}" data-sp-flash-size="${o.v}">${o.l}</button>`).join('')}
+        </div>
+        ${hasChunks ? `
+          <div class="w-chunk-pills" role="tablist" aria-label="口语快刷小块列表">
+            ${st.flashChunks.map((ch, ci) => {
+              const prog = getSpeakingChunkProgress(ch, data.srs || {});
+              const rStr = formatChunkRangeLabel(st.flashChunks, ci);
+              const isAct = ci === st.flashChunkIdx;
+              return `<button type="button" role="tab" aria-selected="${isAct ? 'true' : 'false'}" class="w-chunk-pill ${isAct ? 'active' : ''} ${prog.isCleared ? 'is-done' : ''}" data-sp-flash-chunk="${ci}">${prog.isCleared ? '<span class="wcp-check" aria-hidden="true">✓</span>' : ''}<span class="wcp-name">块${ci + 1} (${escapeHtml(rStr)})</span><span class="wcp-prog">· ${prog.consolidatedCount}/${prog.total}</span></button>`;
+            }).join('')}
+          </div>
+        ` : `<span style="font-size:11.5px;color:var(--ink-faint);">本组共 ${st.flashFullPool.length} 词</span>`}
+      </div>
+    ` : '';
+
+    const topBarHtml = sourceBarHtml + (isDue ? renderDueSoftCapBarHtml(data, 'speaking', st) : packChunkBarHtml);
+
+    let stageHtml = '';
+    if (!st.flashItems.length) {
+      stageHtml = `
+        <div class="empty-state" style="padding:32px 20px;">
+          <h3>${isDue ? '🎉 口语今日急需复习已达标！' : '当前词包暂无口语词块'}</h3>
+          <p>${isDue
+            ? `今日口语急需复习队列已清零${spDuePart.bufferedCount > 0 ? `（另有 ${spDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，可一键顺滑续刷今日新词，或切进实战录音室开口练！`
+            : '请选择其他口语分级词包，或点击下方一键切换至「开口实战录音室」。'}</p>
+          <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px;">
+            ${isDue ? renderDueDoneActionsHtml(data, 'speaking') : ''}
+            <button type="button" class="btn btn-sm" id="btn-sp-flash-to-studio">🎙️ 进入开口实战录音室</button>
+          </div>
+        </div>
+      `;
+    } else if (st.flashPreviewOpen) {
+      stageHtml = renderSpeakingFlashPreviewHtml(data, st, packLabel);
+    } else if (st.flashSessionDone) {
+      const stats = st.flashRoundStats || { fast: 0, fuzzy: 0, forgot: 0, total: 0 };
+      const uniqueMap = new Map();
+      st.flashItems.forEach((it, idx) => {
+        const k = String(it && it.w || '').trim().toLowerCase();
+        const h = (st.flashHistory && st.flashHistory[idx]) || null;
+        if (!uniqueMap.has(k)) uniqueMap.set(k, { item: it, rating: h ? h.rating : 3, retried: Boolean(it._isFlashRetry) });
+        else {
+          const prev = uniqueMap.get(k);
+          prev.retried = true;
+          if (h) prev.finalRating = h.rating;
+        }
+      });
+      const doneRows = Array.from(uniqueMap.values()).map((entry, idx) => {
+        const it = entry.item;
+        const badgeCls = entry.rating === 1 ? 'is-bad' : 'is-ok';
+        const badgeTxt = entry.rating === 1 ? (entry.retried ? '🔁 回炉过关' : '忘了') : (entry.rating === 2 ? '🤔 想了下' : '⚡ 秒出');
+        return `
+          <div class="w-chunk-recap-item ${entry.rating === 1 ? 'is-wrong' : 'is-ok'}">
+            <span class="wcr-idx">${idx + 1}</span>
+            <strong class="wcr-word">${escapeHtml(it.w)}</strong>
+            <span class="wcr-mean">${escapeHtml(it.m || '')}</span>
+            <div class="wcr-right">
+              <button type="button" class="tts-btn wcr-tts" data-sp-flash-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>
+              <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>
+              <span class="wcr-badge ${badgeCls}">${badgeTxt}</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+      const hasNextChunk = !isDue && Array.isArray(st.flashChunks) && st.flashChunkIdx + 1 < st.flashChunks.length;
+      const nextPack = (!isDue && !hasNextChunk && st.flashPackId) ? getNextPackForModule(data, 'speaking', st.flashPackId) : null;
+      const isDueMet = isDue && (spDuePart.requiredCount === 0 || spDuePart.reviewQuotaMet);
+      stageHtml = `
+        <div class="trainer-stage sp-flash-done-card" id="sp-flash-done-card">
+          <div class="sp-flash-done-head">
+            <div>
+              <h3 class="wcr-title">${isDueMet ? '🎉 口语今日急需复习已达标！' : `🎉 本块口语词块快刷完成！（${escapeHtml(packLabel)}）`}</h3>
+              <div class="wcr-sub">零打字主动开口回忆闭环完成 · 可顺手进实战录音室把刚刷的词块真正说出口！</div>
+            </div>
+          </div>
+          <div class="sp-flash-stat-grid">
+            <div class="sp-flash-stat is-fast"><span>⚡ 秒出</span><strong>${stats.fast}</strong></div>
+            <div class="sp-flash-stat is-fuzzy"><span>🤔 想了下</span><strong>${stats.fuzzy}</strong></div>
+            <div class="sp-flash-stat is-forgot"><span>🔁 忘了（已回炉）</span><strong>${stats.forgot}</strong></div>
+          </div>
+          <div class="w-chunk-recap-list sp-flash-done-list">${doneRows}</div>
+          <div class="sp-flash-done-actions">
+            ${isDue ? renderDueDoneActionsHtml(data, 'speaking') : ''}
+            ${hasNextChunk ? `<button type="button" class="btn btn-primary btn-sm" id="btn-sp-flash-next-chunk">▶ 下一小块：块 ${st.flashChunkIdx + 2}/${st.flashChunks.length} (Enter) →</button>` : ''}
+            ${!isDue && !hasNextChunk && nextPack ? `<button type="button" class="btn btn-primary btn-sm" id="btn-sp-flash-next-pack">▶ 下一组词包：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>` : ''}
+            <button type="button" class="btn btn-accent-soft btn-sm" id="btn-sp-flash-to-studio">🎙️ 带本组词块进实战录音室开口练</button>
+            <button type="button" class="btn btn-sm" id="btn-sp-flash-again">↻ 再刷一遍本块</button>
+          </div>
+        </div>
+      `;
+    } else {
+      const cur = st.flashItems[st.flashIdx];
+      const curKind = cur.k || (String(cur.w || '').includes(' ') ? 'phrase' : 'word');
+      const srsRec = (data.srs && data.srs[srsKey('speaking', cur.w)]) || null;
+      const curLv = srsRec ? (Number(srsRec.level) || 0) : 0;
+      const lvLabel = curLv === 0 ? '新词' : (curLv === 1 ? 'L1 生疏' : (curLv === 2 ? 'L2 模糊' : `L${curLv} 已巩固`));
+      const lvCls = curLv === 1 ? 'is-l1' : (curLv === 2 ? 'is-l2' : (curLv >= 3 ? 'is-solid' : 'is-new'));
+      const stats = st.flashRoundStats || { fast: 0, fuzzy: 0, forgot: 0, total: 0 };
+      const pctProg = st.flashItems.length ? Math.round(((st.flashIdx + 1) / st.flashItems.length) * 100) : 0;
+      const cnMeaningHtml = typeof formatVocabMeaning === 'function'
+        ? formatVocabMeaning(cur.m || '', 'full', { w: cur.w, word: cur.w, tip: cur.tip, k: curKind, kind: curKind, showCountability: false })
+        : escapeHtml(cur.m || '');
+      const usageStripHtml = st.flashRevealed && typeof renderVocabUsageStrip === 'function'
+        ? renderVocabUsageStrip(cur.w, cur.m, cur.tip, curKind, false)
+        : '';
+      const firstEx = (cur.usage && Array.isArray(cur.usage.examples) && cur.usage.examples.find(e => e && e.en)) || null;
+
+      stageHtml = `
+        <div class="trainer-stage sp-flash-stage">
+          <div class="rv-progress-wrap">
+            <div class="trainer-meta-row">
+              <span class="trainer-nav-inline">
+                <button type="button" class="btn-xs-nav" id="btn-sp-flash-prev" ${st.flashIdx > 0 ? '' : 'disabled'}>← 上一词</button>
+                <span>${hasChunks ? `块 <strong>${st.flashChunkIdx + 1}/${st.flashChunks.length}</strong> · ` : ''}进度 <strong>${st.flashIdx + 1}</strong> / ${st.flashItems.length}</span>
+                ${cur._isFlashRetry ? '<span class="kind-pill is-fuzzy-retry">🔁 本块回炉 · 过关即走</span>' : ''}
+              </span>
+              <span class="trainer-nav-inline sp-flash-live-tally">
+                <span>⚡${stats.fast}</span>
+                <span>🤔${stats.fuzzy}</span>
+                <span>🔁${stats.forgot}</span>
+              </span>
+            </div>
+            <div class="rv-progress-track"><div class="rv-progress-fill" style="width:${pctProg}%"></div></div>
+          </div>
+
+          <div class="sp-flash-card ${st.flashRevealed ? 'is-revealed' : 'is-front'}" id="sp-flash-card" ${!st.flashRevealed ? 'role="button" tabindex="0" aria-label="点击揭示英文并朗读"' : ''}>
+            <div class="sp-flash-badges">
+              ${cur.t ? `<span class="pack-tier-tag t-${escapeHtml(cur.t)}">${escapeHtml(cur.t)}</span>` : ''}
+              <span class="kind-pill ${curKind === 'phrase' ? 'k-phrase' : ''}">${curKind === 'phrase' ? '口语词块' : '口语高频词'}</span>
+              ${cur.f ? `<span class="sp-flash-freq-pill">${escapeHtml(cur.f)}</span>` : ''}
+              <span class="sp-flash-lv-pill ${lvCls}">${escapeHtml(lvLabel)}</span>
+            </div>
+
+            <div class="sp-flash-cn">${cnMeaningHtml}</div>
+
+            ${!st.flashRevealed ? `
+              <div class="sp-flash-cue">🗣️ 先开口说出英文表达，再按 <span class="kbd-key">Space</span> 或点击卡片核对</div>
+              <div class="sp-flash-reveal-wrap">
+                <button type="button" class="btn btn-primary sp-flash-reveal-btn" id="btn-sp-flash-reveal">👁 揭示并朗读 (Space)</button>
+              </div>
+            ` : `
+              <div class="sp-flash-en-wrap">
+                <div class="sp-flash-en">${escapeHtml(cur.w)}</div>
+                <div class="sp-flash-en-tools">
+                  <button type="button" class="btn btn-sm" id="btn-sp-flash-replay">🔊 再听 (R)</button>
+                  <button type="button" class="dict-inline-btn sp-flash-dict-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖 查词</button>
+                </div>
+              </div>
+              ${(cur.tip || firstEx || usageStripHtml) ? `
+                <div class="sp-flash-details">
+                  ${cur.tip ? `<div class="sp-flash-tip">💬 <strong>口语场景：</strong>${formatRich(cur.tip)}</div>` : ''}
+                  ${firstEx ? `
+                    <div class="sp-flash-ex">
+                      <div class="sp-flash-ex-en">${escapeHtml(firstEx.en)} <button type="button" class="tts-btn" data-speak-sentence="${escapeHtml(firstEx.en)}" title="朗读例句">🔊</button></div>
+                      ${firstEx.cn ? `<div class="sp-flash-ex-cn">${escapeHtml(firstEx.cn)}</div>` : ''}
+                    </div>
+                  ` : ''}
+                  ${usageStripHtml}
+                </div>
+              ` : ''}
+            `}
+          </div>
+
+          ${st.flashRevealed ? `
+            <div class="sp-flash-actions" role="group" aria-label="口语回忆流畅度自评">
+              <button type="button" class="sp-flash-rate-btn is-l1" id="btn-sp-flash-rate-1" data-sp-flash-rate="1">
+                <span class="sfr-key">1</span>
+                <span class="sfr-main">忘了 (L1)</span>
+                <span class="sfr-sub">${cur._isFlashRetry ? '记 L1 推进' : '本块末尾回炉 1 遍'}</span>
+              </button>
+              <button type="button" class="sp-flash-rate-btn is-l2" id="btn-sp-flash-rate-2" data-sp-flash-rate="2">
+                <span class="sfr-key">2</span>
+                <span class="sfr-main">想了下 (L2)</span>
+                <span class="sfr-sub">2 天后再巩固</span>
+              </button>
+              <button type="button" class="sp-flash-rate-btn is-l3" id="btn-sp-flash-rate-3" data-sp-flash-rate="3">
+                <span class="sfr-key">3 · Enter</span>
+                <span class="sfr-main">秒出 (L3+)</span>
+                <span class="sfr-sub">自动进阶艾宾浩斯</span>
+              </button>
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    const kbdTips = `
+      <span><span class="kbd-key">Space</span>揭示并自动朗读 / 重播原音</span>
+      <span><span class="kbd-key">R</span>重播原音</span>
+      <span><span class="kbd-key">1</span>忘了 · <span class="kbd-key">2</span>想了下 · <span class="kbd-key">3</span>/<span class="kbd-key">Enter</span>秒出</span>
+      <span><span class="kbd-key">←</span>回看上一词</span>
+    `;
+
+    return `
+      <div class="trainer-shell sp-flash-shell">
+        ${renderTrainerCompactHead(data, 'speaking', cp, {
+          title: '🗣️ 口语训练',
+          modeTabsHtml: renderSpeakingTrackSwitcherHtml(st),
+          kbdTips,
+          extraRightHtml: '<button type="button" class="btn btn-primary btn-sm" id="btn-speak-enter-exam">🎓 口语考场 (P1→P3)</button>'
+        })}
+        ${topBarHtml}
+        ${stageHtml}
+      </div>
+    `;
+  }
+
+  function bindSpeakingTrackSwitcher(container, data) {
+    const st = trainerState.speaking;
+    onClickId('btn-sp-mode-flash', () => {
+      if (st.mode === 'flash') return;
+      if (st.isRecording) { showToast('录音进行中，请先停止后再切到极速快刷'); return; }
+      cleanupSpeakingResources({ keepUsedPhrases: true });
+      st.mode = 'flash';
+      if (!st.flashItems.length && !st.flashSessionDone) {
+        initSpeakingFlashQueue(
+          getMergedData(),
+          st._flashBootRestored ? { fromBoot: true, preservePreview: true } : undefined
+        );
+      }
+      renderAll();
+    });
+    onClickId('btn-sp-mode-studio', () => {
+      if (st.mode === 'studio') return;
+      cancelTts();
+      st.mode = 'studio';
+      renderAll();
+    });
+  }
+
+  function bindSpeakingFlashTrack(container, data) {
+    const st = trainerState.speaking;
+    bindTrainerStageBadge(container, 'speaking');
+    bindSpeakingTrackSwitcher(container, data);
+    bindDueSoftCapControls(container, data, 'speaking');
+    bindTrainerSpeakBtns(container);
+
+    const cards = getSpeakingCuePool(data);
+    const card = cards[st.cardIdx] || cards[0];
+    const enterEx = byId('btn-speak-enter-exam');
+    if (enterEx && card) enterEx.addEventListener('click', () => openExamSession('speaking', 'bundle', card.id));
+
+    const srcSel = byId('sp-flash-source-sel');
+    if (srcSel) {
+      srcSel.addEventListener('change', () => {
+        const fresh = getMergedData();
+        st.flashSource = srcSel.value === 'due' ? 'due' : 'pack';
+        const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(fresh, 'speaking') : null;
+        const cpId = getCpPartId(cp);
+        st.manualSourceLock = st.flashSource === 'due' || Boolean(cpId && st.flashPackId !== cpId);
+        initSpeakingFlashQueue(fresh, { chunkIdx: 0, preservePreview: true });
+        renderAll();
+      });
+    }
+    const pkSel = byId('sp-flash-pack-sel');
+    if (pkSel) {
+      pkSel.addEventListener('change', () => {
+        const fresh = getMergedData();
+        st.flashPackId = pkSel.value;
+        st.packId = pkSel.value;
+        const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(fresh, 'speaking') : null;
+        const cpId = getCpPartId(cp);
+        st.manualSourceLock = Boolean(cpId && st.flashPackId !== cpId);
+        initSpeakingFlashQueue(fresh, { preservePreview: true });
+        renderAll();
+      });
+    }
+    onClickId('btn-sp-flash-shuffle', () => {
+      if (!st.flashItems.length) return;
+      st.flashItems = shuffleArray(st.flashItems.filter(it => !it._isFlashRetry)).map(it => ({ ...it, _isFlashRetry: false }));
+      st.flashIdx = 0;
+      st.flashRevealed = false;
+      st.flashRetryQueue = [];
+      st.flashSessionDone = false;
+      st.flashRoundStats = { fast: 0, fuzzy: 0, forgot: 0, total: 0 };
+      st.flashHistory = [];
+      renderAll();
+      showToast('已洗牌本块口语词块顺序');
+    });
+    onClickId('btn-sp-flash-preview-toggle', () => {
+      st.flashPreviewOpen = !st.flashPreviewOpen;
+      renderAll();
+    });
+    container.querySelectorAll('[data-sp-flash-size]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextSz = normalizeSpeakingFlashChunkSize(btn.dataset.spFlashSize);
+        st.flashChunkSize = nextSz;
+        if (typeof saveUiMemory === 'function') saveUiMemory({ speakingFlashChunkSize: nextSz });
+        initSpeakingFlashQueue(getMergedData(), { preservePreview: true });
+        renderAll();
+        showToast(nextSz === 0 ? `已切换为整组模式（共 ${st.flashFullPool.length} 词）` : `已切换口语快刷小块：每块 ${nextSz} 词`);
+      });
+    });
+    container.querySelectorAll('[data-sp-flash-chunk]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const ci = Math.max(0, Number(btn.dataset.spFlashChunk) || 0);
+        selectSpeakingFlashChunk(getMergedData(), ci, { preservePreview: true });
+        renderAll();
+        showToast(`已切至 块 ${ci + 1}/${st.flashChunks.length}`);
+      });
+    });
+
+    // Preview panel interactions
+    onClickId('btn-sp-flash-toggle-en', () => {
+      st.flashPreviewHideEn = !(st.flashPreviewHideEn !== false);
+      st._flashPeekSet = new Set();
+      renderAll();
+    });
+    onClickId('btn-sp-flash-preview-exit', () => {
+      if (st.flashIdx > 0 || (st.flashRoundStats && st.flashRoundStats.total > 0)) {
+        st.flashPreviewOpen = false;
+        renderAll();
+      } else {
+        performTrainerExit('speaking');
+      }
+    });
+    const startFlash = () => {
+      st.flashPreviewOpen = false;
+      renderAll();
+    };
+    onClickId('btn-sp-flash-start', startFlash);
+    onClickId('btn-sp-flash-start-foot', startFlash);
+    container.querySelectorAll('[data-sp-flash-peek]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const idx = Number(btn.dataset.spFlashPeek);
+        if (isNaN(idx)) return;
+        if (!(st._flashPeekSet instanceof Set)) st._flashPeekSet = new Set();
+        if (st._flashPeekSet.has(idx)) st._flashPeekSet.delete(idx);
+        else {
+          st._flashPeekSet.add(idx);
+          const item = st.flashItems[idx];
+          if (item && item.w) speakSpeakingFlashWord(item.w);
+        }
+        renderAll();
+      });
+    });
+    container.querySelectorAll('[data-sp-flash-speak]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const w = btn.dataset.spFlashSpeak || '';
+        if (w) speakSpeakingFlashWord(w);
+      });
+    });
+    container.querySelectorAll('.tp-item[data-sp-flash-card-w]').forEach(cardEl => {
+      cardEl.addEventListener('click', e => {
+        if (e.target.closest('button, a, [data-open-dict], [data-sp-flash-peek], [data-sp-flash-speak]')) return;
+        if (cardEl.hasAttribute('data-tp-en-hidden')) return;
+        const w = cardEl.dataset.spFlashCardW || '';
+        if (w) { speakSpeakingFlashWord(w); pulseSpeakingCard(cardEl, container); }
+      });
+    });
+
+    // Active card interactions
+    const cardBox = byId('sp-flash-card');
+    if (cardBox && !st.flashRevealed) {
+      cardBox.addEventListener('click', e => {
+        if (e.target && e.target.closest('button, a, [data-open-dict]')) return;
+        revealSpeakingFlashCard();
+      });
+    }
+    onClickId('btn-sp-flash-reveal', revealSpeakingFlashCard);
+    onClickId('btn-sp-flash-replay', () => {
+      const cur = st.flashItems && st.flashItems[st.flashIdx];
+      if (cur) speakSpeakingFlashWord(cur.w);
+    });
+    onClickId('btn-sp-flash-prev', goPrevSpeakingFlashCard);
+    container.querySelectorAll('[data-sp-flash-rate]').forEach(btn => {
+      btn.addEventListener('click', () => rateSpeakingFlashCard(Number(btn.dataset.spFlashRate)));
+    });
+
+    // Completion actions
+    onClickId('btn-sp-flash-next-chunk', () => advanceSpeakingFlashAfterDone(getMergedData()));
+    onClickId('btn-sp-flash-next-pack', () => advanceSpeakingFlashAfterDone(getMergedData()));
+    onClickId('btn-sp-flash-to-studio', () => handoffSpeakingFlashToStudio(getMergedData()));
+    onClickId('btn-sp-flash-again', () => {
+      selectSpeakingFlashChunk(getMergedData(), st.flashChunkIdx, { openPreview: false });
+      renderAll();
+    });
+  }
+
+  // Dedicated Keyboard Shortcuts for Speaking Fast-Track (Space / R / 1 / 2 / 3 / Enter / ArrowLeft)
+  if (typeof document !== 'undefined' && !window.__folioSpFlashKeyBound) {
+    window.__folioSpFlashKeyBound = true;
+    document.addEventListener('keydown', e => {
+      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (typeof currentModule === 'undefined' || currentModule !== 'speaking' || currentView !== 'train') return;
+      const st = typeof trainerState !== 'undefined' && trainerState && trainerState.speaking;
+      if (!st || st.mode !== 'flash' || st.exitConfirmOpen) return;
+      if (typeof examState !== 'undefined' && examState && examState.active) return;
+      const cdOpen = typeof isCdExamOverlayOpen === 'function'
+        ? isCdExamOverlayOpen()
+        : Boolean(document.getElementById('cd-exam-overlay'));
+      if (cdOpen) return;
+      if (typeof isAnyModalOpen === 'function' && isAnyModalOpen()) return;
+      const ae = document.activeElement;
+      const tag = (ae && ae.tagName) ? ae.tagName.toUpperCase() : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(ae && ae.isContentEditable)) return;
+
+      if (st.flashPreviewOpen) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          st.flashPreviewOpen = false;
+          renderAll();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (st.flashIdx > 0 || (st.flashRoundStats && st.flashRoundStats.total > 0)) {
+            st.flashPreviewOpen = false;
+            renderAll();
+          } else {
+            performTrainerExit('speaking');
+          }
+        }
+        return;
+      }
+
+      if (st.flashSessionDone) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          advanceSpeakingFlashAfterDone(getMergedData());
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          goPrevSpeakingFlashCard();
+        }
+        return;
+      }
+
+      const cur = st.flashItems && st.flashItems[st.flashIdx];
+      if (!cur) return;
+
+      if (e.code === 'Space' || e.key === ' ') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (!st.flashRevealed) revealSpeakingFlashCard();
+        else speakSpeakingFlashWord(cur.w);
+      } else if ((e.key === 'r' || e.key === 'R') && st.flashRevealed) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        speakSpeakingFlashWord(cur.w);
+      } else if (st.flashRevealed && ['1', '2', '3'].includes(e.key)) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        rateSpeakingFlashCard(Number(e.key));
+      } else if (st.flashRevealed && e.key === 'Enter') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        rateSpeakingFlashCard(3);
+      } else if (e.key === 'ArrowLeft' && st.flashIdx > 0) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        goPrevSpeakingFlashCard();
+      }
+    });
   }
 
   function renderSpeakingTrainer(data) {
@@ -4495,6 +5889,11 @@
     const modPacks = data.packs.filter(p => p.module === 'speaking');
     const cp = ensureTrainerAutoAligned(data, 'speaking');
     const cpPartId = getCpPartId(cp);
+
+    if (st.mode !== 'studio') {
+      return renderSpeakingFlashTrack(data, modPacks, cp, cpPartId);
+    }
+
     const cards = getSpeakingCuePool(data);
     if (st.cardIdx >= cards.length) st.cardIdx = 0;
     const card = cards[st.cardIdx];
@@ -4515,8 +5914,9 @@
     if (st.recAudioTopicId !== slotKey && st._preloadedSlotKey !== slotKey) preloadSpeakingTopicAudio(slotKey);
 
     const usedCnt = st.activePhrases.filter(p => st.usedPhrases.has(p.w)).length;
-    const spDueList = getDueSrsList(data, 'speaking');
-    const spDueCount = spDueList.length;
+    const spDuePart = getSafeDailyReviewPartition(data, 'speaking');
+    const spDueList = spDuePart.fullOrderedList;
+    const spDueCount = spDuePart.requiredCount;
     const hasUserCards = data.notes.some(n => n.module === 'speaking');
     const hasCardIdioms = Boolean(card.idioms && card.idioms.length);
     const refHintHtml = renderSpeakingRefHintCard(card.id, data, false);
@@ -4538,13 +5938,15 @@
 
     const recorderHtml = renderSpeakingRecorderBoxHtml(card, st, slotKey, {
       topicBtnHtml: (!isP2 && questions.length > 1) ? `<button type="button" class="btn btn-sm" id="btn-sp-copy-topic-prompt" title="打包 Q1..Q${questions.length} 全部回答">📦 全话题包</button>` : '',
-      extraFootHtml: '<button type="button" class="btn btn-sm" id="btn-sp-save-session" title="保存本次录音转写与进度">✓ 保存记录</button>'
+      extraFootHtml: '<button type="button" class="btn btn-sm" id="btn-sp-save-session" title="保存本次录音与进度">✓ 保存记录</button>',
+      localDiag
     });
 
     return `
       <div class="trainer-shell">
         ${renderTrainerCompactHead(data, 'speaking', cp, {
-          title: '🗣️ 口语全真训练室',
+          title: '🗣️ 口语训练',
+          modeTabsHtml: renderSpeakingTrackSwitcherHtml(st),
           kbdTips: '<span>Part 1/3 默认全真盲听单题步进 · Part 2 真题题卡+1m速记 · 离线 16kHz WAV 导出供 Antigravity 听音精批</span>',
           extraRightHtml: `
             <button type="button" class="btn btn-primary btn-sm" id="btn-speak-enter-exam">🎓 口语考场 (P1→P3)</button>
@@ -4639,7 +6041,6 @@
               ${renderSpeakingTimerBoxHtml(card, st, { badgeId: 'sp-phase-pill', presetAttr: 'data-timer-preset', slotKey })}
               ${recorderHtml}
             </div>
-            ${renderLocalPrecheckCardHtml(localDiag, card.id)}
             ${fbObj && !st.studyDrawerOpen ? `
               <div class="sp-fb-banner">
                 <span>📌 本题已有考官评语（Overall <strong>${Number((fbObj.scores && fbObj.scores.overall) || fbObj.overall || 7.0).toFixed(1)}</strong>）</span>
@@ -4656,7 +6057,12 @@
 
   function bindSpeakingTrainer(container, data) {
     const st = trainerState.speaking;
+    if (st.mode !== 'studio') {
+      bindSpeakingFlashTrack(container, data);
+      return;
+    }
     bindTrainerStageBadge(container, 'speaking');
+    bindSpeakingTrackSwitcher(container, data);
     bindTrainerGroupPreview(container, 'speaking', st, '');
     const cards = getSpeakingCuePool(data);
     const card = cards[st.cardIdx] || cards[0];
@@ -4822,16 +6228,29 @@
     };
     const autoLightChunksFromText = txt => {
       const lower = String(txt || '').toLowerCase();
-      if (lower) st.activePhrases.forEach(ph => { if (matchPhraseInTranscript(ph.w, lower)) markPhraseUsedInDom(ph.w, ph.m, true); });
+      if (!lower) return;
+      if (!st.autoUsedPhrasesBySlot || typeof st.autoUsedPhrasesBySlot !== 'object') st.autoUsedPhrasesBySlot = {};
+      if (!(st.autoUsedPhrasesBySlot[slotKey] instanceof Set)) st.autoUsedPhrasesBySlot[slotKey] = new Set();
+      st.activePhrases.forEach(ph => {
+        if (matchPhraseInTranscript(ph.w, lower)) {
+          st.autoUsedPhrasesBySlot[slotKey].add(ph.w);
+          markPhraseUsedInDom(ph.w, ph.m, true);
+        }
+      });
     };
     const trInput = byId('sp-transcript-input');
     if (trInput) trInput.addEventListener('input', () => { if (!st.transcripts) st.transcripts = {}; st.transcripts[slotKey] = trInput.value; autoLightChunksFromText(trInput.value); });
+    const selfCheckDetails = byId('sp-local-selfcheck-details');
+    if (selfCheckDetails) {
+      selfCheckDetails.addEventListener('toggle', () => { st.localSelfCheckOpen = selfCheckDetails.open; });
+    }
     onClick('btn-sp-run-check', () => {
       const tr = (st.transcripts && st.transcripts[slotKey]) || '';
       autoLightChunksFromText(tr);
       const dur = (st.recordedSlots && st.recordedSlots[slotKey] && st.recordedSlots[slotKey].durationSec) || st.recSeconds || getSpeakingTimerElapsedSec(st);
       if (!st.localDiagBySlot) st.localDiagBySlot = {};
       st.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({ card, part, transcript: tr, durationSec: dur, acousticStats: (st.acousticBySlot && st.acousticBySlot[slotKey]) || null, targetPhrases: st.activePhrases, referenceScript: st.practiceMode === 'shadow' ? getActiveShadowScript(card, st) : null });
+      st.localSelfCheckOpen = true;
       if (!st.isRecording) renderAll();
       showToast(st.isRecording ? '录音进行中，停止后将显示本地体检结果' : '🩺 本地初步体检已更新！');
     });
@@ -4841,10 +6260,16 @@
       const w = btn.dataset.usePhrase, m = btn.dataset.useM || '', enEl = btn.querySelector('.phrase-chip-en');
       if (st.usedPhrases.has(w)) {
         st.usedPhrases.delete(w); btn.classList.remove('is-used');
+        if (st.manualUsedPhrases instanceof Set) st.manualUsedPhrases.delete(w);
+        if (st.autoUsedPhrasesBySlot && st.autoUsedPhrasesBySlot[slotKey] instanceof Set) st.autoUsedPhrasesBySlot[slotKey].delete(w);
         if (enEl) enEl.textContent = '○ ' + w;
         const cntEl = byId('sp-used-count');
         if (cntEl) cntEl.textContent = String(st.activePhrases.filter(p => st.usedPhrases.has(p.w)).length);
-      } else markPhraseUsedInDom(w, m, false);
+      } else {
+        if (!(st.manualUsedPhrases instanceof Set)) st.manualUsedPhrases = new Set();
+        st.manualUsedPhrases.add(w);
+        markPhraseUsedInDom(w, m, false);
+      }
     };
     container.querySelectorAll('[data-miss-phrase]').forEach(btn => {
       btn.addEventListener('click', e => {
@@ -4877,7 +6302,6 @@
     }));
     onClick('btn-rec-stop', () => { if (st.mediaRecorder && st.mediaRecorder.state !== 'inactive') { try { st.mediaRecorder.stop(); } catch (e) {} } });
     onClick('btn-rec-wav', () => triggerSpeakingAudioExport(slotKey));
-    if (card) onClick('btn-rec-clear', () => clearSpeakingRecordingSlot(slotKey, () => renderAll()));
     if (card) onClick('btn-sp-copy-prompt', () => copySpeakingGradingBundle(card, slotKey, questions, 'single'));
     if (card) onClick('btn-sp-copy-topic-prompt', () => copySpeakingGradingBundle(card, slotKey, questions, 'topic'));
     container.querySelectorAll('[data-open-sf-modal]').forEach(btn => btn.addEventListener('click', () => openSpeakingFeedbackModal(btn.dataset.openSfModal, 'speaking')));

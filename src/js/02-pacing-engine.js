@@ -19,6 +19,7 @@
     weekdayMinutes: 120,
     weekendMinutes: 240,
     dailyMinutesBudget: 154,
+    dailyReviewCap: 16,
     dismissedAdviceSig: ''
   };
 
@@ -525,7 +526,9 @@
     }
     const avgFirstPassMin = Math.round((sumFirst / sumW) * 1000) / 1000;
     const avgSrsReserveMin = Math.round((sumSrs / sumW) * 1000) / 1000;
-    const avgLifecycleMin = Math.round((avgFirstPassMin + avgSrsReserveMin) * 1000) / 1000;
+    const capDeltaRatio = (plan.dailyReviewCap - DEFAULT_STUDY_PLAN.dailyReviewCap) / DEFAULT_STUDY_PLAN.dailyReviewCap;
+    const effSrsReserveMin = Math.round(Math.max(0.25, avgSrsReserveMin * (1 + capDeltaRatio * 0.28)) * 1000) / 1000;
+    const avgLifecycleMin = Math.round((avgFirstPassMin + effSrsReserveMin) * 1000) / 1000;
     const newShareRatio = avgLifecycleMin > 0 ? (avgFirstPassMin / avgLifecycleMin) : 0.63;
 
     const newMin = Math.round(vocabPoolWk * newShareRatio);
@@ -572,6 +575,7 @@
       weekendStudyDays,
       weekdayMinutes: plan.weekdayMinutes,
       weekendMinutes: plan.weekendMinutes,
+      dailyReviewCap: plan.dailyReviewCap,
       buckets: { newMin, srsMin, mockMin, drillMin },
       vocabPoolWk,
       avgFirstPassMin,
@@ -781,6 +785,9 @@
     const d = data || (typeof getMergedData === 'function' ? getMergedData() : { packs: [], srs: {} });
     const today = getTodayIso();
     const srsMap = d.srs || {};
+    const uiMem = (d && d.uiMemory && typeof d.uiMemory === 'object') ? d.uiMemory : {};
+    const track = (uiMem.srsTodayTrack && uiMem.srsTodayTrack.date === today) ? uiMem.srsTodayTrack : null;
+    const untrackedSet = new Set(Array.isArray(track && track.untracked) ? track.untracked : []);
     const out = {};
     MODULE_ORDER.forEach(m => {
       const modObj = {};
@@ -794,8 +801,9 @@
             const wKey = String(it.w || '').trim().toLowerCase();
             if (!wKey || seen.has(wKey)) return;
             seen.add(wKey);
-            const rec = srsMap[srsKey(m, it.w)];
-            if (rec && (Number(rec.level) || 0) >= 1 && rec.updated !== today) {
+            const fullKey = srsKey(m, it.w);
+            const rec = srsMap[fullKey];
+            if (rec && (Number(rec.level) || 0) >= 1 && (rec.updated !== today || untrackedSet.has(fullKey))) {
               priorTouched++;
             }
           });
@@ -920,6 +928,9 @@
       weekdayMinutes,
       weekendMinutes,
       dailyMinutesBudget,
+      dailyReviewCap: _hasFinitePlanNum(raw.dailyReviewCap)
+        ? Math.min(40, Math.max(8, Math.round(Number(raw.dailyReviewCap))))
+        : DEFAULT_STUDY_PLAN.dailyReviewCap,
       dismissedAdviceSig: typeof raw.dismissedAdviceSig === 'string' ? raw.dismissedAdviceSig.trim() : ''
     };
   }
@@ -1054,6 +1065,14 @@
       nextStoredPlan.dailyMinutesBudget = prevNorm.dailyMinutesBudget;
       delete nextStoredPlan.weekdayMinutes;
       delete nextStoredPlan.weekendMinutes;
+    }
+
+    if (_hasFinitePlanNum(src.dailyReviewCap)) {
+      nextStoredPlan.dailyReviewCap = nextNormPreview.dailyReviewCap;
+    } else if (_hasFinitePlanNum(prevRaw.dailyReviewCap)) {
+      nextStoredPlan.dailyReviewCap = prevNorm.dailyReviewCap;
+    } else {
+      nextStoredPlan.dailyReviewCap = DEFAULT_STUDY_PLAN.dailyReviewCap;
     }
 
     localState.studyPlan = nextStoredPlan;
@@ -1633,7 +1652,7 @@
       }
     });
 
-    const dueReviewCount = dueInScopeCount + dueOutOfScopeCount;
+    const dueTotalCount = dueInScopeCount + dueOutOfScopeCount;
     const srsUpdatedTodayByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
     Object.keys(srsMap).forEach(k => {
       if (untrackedSet.has(k)) return;
@@ -1703,6 +1722,7 @@
 
     // 5. Pass A: Per-Module Stage State, Sliding Window, Frozen Start-of-Day Target, Ahead Waiver & L1/L2 Minutes
     const modDraft = {};
+    const dForPartition = planOpt ? { ...d, studyPlan: plan } : d;
     const daysToSprint = roadmap.hasSchedule && roadmap.sprintStartDate
       ? Math.max(0, daysBetweenIso(today, roadmap.sprintStartDate))
       : null;
@@ -1829,9 +1849,17 @@
       const effectiveReviewToday = hasGranularSchema ? reviewedToday : 0;
       const effectiveVocabToday = hasGranularSchema ? (effectiveNewToday + reviewedToday) : legacyModDone;
 
-      const dueMod = dueByMod[m] || 0;
-      const reviewStillDue = Math.min(effectiveReviewToday, stillDueReviewedTodayByMod[m] || 0);
-      const dueAtStartOfDay = dueMod + Math.max(0, effectiveReviewToday - reviewStillDue);
+      const revPart = typeof getDailyReviewPartition === 'function'
+        ? getDailyReviewPartition(dForPartition, m)
+        : null;
+      const dueTotalMod = revPart ? revPart.totalDue : (dueByMod[m] || 0);
+      const dueMod = revPart ? revPart.requiredCount : dueTotalMod;
+      const dueBufferedMod = revPart ? revPart.bufferedCount : 0;
+      const dueUrgentL1L2Mod = revPart ? revPart.urgentL1L2Count : 0;
+      const reviewQuotaMet = revPart ? revPart.reviewQuotaMet : (dueMod === 0);
+      const effRevTodayForDue = revPart ? Math.max(effectiveReviewToday, revPart.reviewedToday) : effectiveReviewToday;
+      const reviewStillDue = Math.min(effRevTodayForDue, stillDueReviewedTodayByMod[m] || 0);
+      const dueAtStartOfDay = dueMod + Math.max(0, effRevTodayForDue - reviewStillDue);
 
       // Reconstruct start-of-day touched & unseen (Fixes #3: 50% premature completion bug!)
       const unseenAtStartOfDay = Math.min(totalStageItems, unseenInStage + effectiveNewToday);
@@ -2135,9 +2163,13 @@
         projectedSlipDays,
         exceedsSprintCapacity,
         dueMod,
+        dueBufferedMod,
+        dueTotalMod,
+        dueUrgentL1L2Mod,
+        reviewQuotaMet,
         dueAtStartOfDay,
         newTouchedToday: effectiveNewToday,
-        reviewedToday: effectiveReviewToday,
+        reviewedToday: effRevTodayForDue,
         examDoneToday,
         noteDoneToday,
         todayVocabDone,
@@ -2156,6 +2188,8 @@
     });
 
     // 6. Pass B: 3-Layer Additive Time Budget & Layer-3 Score-Gap + Rebalance Distribution (V20 Workday/Weekend Budget)
+    const dueReviewCount = PACING_MOD_ORDER.reduce((a, m) => a + (modDraft[m].dueMod || 0), 0);
+    const dueBufferedCount = PACING_MOD_ORDER.reduce((a, m) => a + (modDraft[m].dueBufferedMod || 0), 0);
     const budget = Math.max(20, Number(todayBudgetMinutes) || Number(plan.dailyMinutesBudget) || 120);
     const dueReviewMinutes = PACING_MOD_ORDER.reduce((a, m) => a + modDraft[m].layer1Minutes, 0);
     const vocabNewMinutes = PACING_MOD_ORDER.reduce((a, m) => a + modDraft[m].layer2Minutes, 0);
@@ -2322,6 +2356,12 @@
         mandatoryNew: md.mandatoryNew,
         optionalStretchNew: md.optionalStretchNew,
         dueMod: md.dueMod,
+        dueRequiredMod: md.dueMod,
+        dueBufferedMod: md.dueBufferedMod,
+        dueTotalMod: md.dueTotalMod,
+        dueUrgentL1L2Mod: md.dueUrgentL1L2Mod,
+        reviewQuotaMet: md.reviewQuotaMet,
+        dailyReviewCap: plan.dailyReviewCap,
         isAheadWaived: md.isAheadWaived,
         isAheadCovered: md.isAheadCovered,
         rebalanceMode: md.rebalanceMode,
@@ -2393,6 +2433,12 @@
         mandatoryNew: md.mandatoryNew,
         optionalStretchNew: md.optionalStretchNew,
         dueMod: md.dueMod,
+        dueRequiredMod: md.dueMod,
+        dueBufferedMod: md.dueBufferedMod,
+        dueTotalMod: md.dueTotalMod,
+        dueUrgentL1L2Mod: md.dueUrgentL1L2Mod,
+        reviewQuotaMet: md.reviewQuotaMet,
+        dailyReviewCap: plan.dailyReviewCap,
         dueAtStartOfDay: md.dueAtStartOfDay,
         dailyTargetWords,
         newTouchedToday: md.newTouchedToday,
@@ -2439,7 +2485,7 @@
 
     let sprintColdStartInjected = false;
     let sprintColdStartTasks = [];
-    if (dailyNewQuota === 0 && dueReviewCount === 0 && !aheadWaivedMods.length && !conqueredEarlyMods.length) {
+    if (dailyNewQuota === 0 && dueTotalCount === 0 && !aheadWaivedMods.length && !conqueredEarlyMods.length) {
       sprintColdStartInjected = true;
       sprintColdStartTasks = [
         { label: '🎧 听力高频 60 词盲拼抽测（20 词）', mod: 'listening', action: 'train' },
@@ -2617,6 +2663,9 @@
       dueInScopeCount,
       dueOutOfScopeCount,
       dueReviewCount,
+      dueBufferedCount,
+      dueTotalCount,
+      dailyReviewCap: plan.dailyReviewCap,
       consolidatingCount,
       solidCount,
       pendingNotes,
@@ -3345,9 +3394,26 @@
             const rawDef = String(first.cnDef || first.enDef || '').replace(/\\n/g, '；').replace(/\r?\n+/g, '；').replace(/\s+/g, ' ').trim().slice(0, 220);
             if (isPlaceholderWordMeaning(rawDef)) return;
             let changed = false;
+            let cwChanged = false;
+            const nowIso = typeof getNowIso === 'function'
+              ? getNowIso()
+              : new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+            const todayIso = typeof getTodayIso === 'function' ? getTodayIso() : nowIso.slice(0, 10);
+            let nextStateTs = nowIso;
             if (typeof localState !== 'undefined' && localState) {
               if (localState.srs && localState.srs[keyCur] && isPlaceholderWordMeaning(localState.srs[keyCur].m)) {
+                const prevUpd = String(localState.srs[keyCur].updatedAt || '');
+                let nextUpd = nowIso;
+                if (prevUpd && nextUpd <= prevUpd) {
+                  const prevMs = Date.parse(prevUpd);
+                  if (isFinite(prevMs) && prevMs > 0) {
+                    nextUpd = new Date(prevMs + 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+                  }
+                }
                 localState.srs[keyCur].m = rawDef;
+                localState.srs[keyCur].updatedAt = nextUpd;
+                localState.srs[keyCur].updated = todayIso;
+                if (nextUpd > nextStateTs) nextStateTs = nextUpd;
                 changed = true;
               }
               if (Array.isArray(localState.customWords)) {
@@ -3355,15 +3421,23 @@
                   if (cw && cw.mod === m && String(cw.w || '').trim().toLowerCase() === low && isPlaceholderWordMeaning(cw.m)) {
                     cw.m = rawDef;
                     changed = true;
+                    cwChanged = true;
                   }
                 });
               }
+              if (changed) {
+                localState.stateUpdatedAt = typeof maxIsoTimestamp === 'function'
+                  ? maxIsoTimestamp(localState.stateUpdatedAt, nextStateTs)
+                  : nextStateTs;
+              }
             }
             if (changed) {
-              if (typeof packMeaningIndex !== 'undefined' && packMeaningIndex && typeof packMeaningIndex.set === 'function') {
-                packMeaningIndex.set(keyCur, rawDef);
+              if (cwChanged) {
+                if (typeof packMeaningIndex !== 'undefined' && packMeaningIndex && typeof packMeaningIndex.set === 'function') {
+                  packMeaningIndex.set(keyCur, rawDef);
+                }
+                if (typeof registerWordMeta === 'function') registerWordMeta(m, cleanW, rawDef);
               }
-              if (typeof registerWordMeta === 'function') registerWordMeta(m, cleanW, rawDef);
               if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
               if (typeof saveLocalState === 'function') saveLocalState();
             }
@@ -3592,6 +3666,11 @@
       computePostMockPathAdvice: (dataOpt, planOpt, snapshotOpt) => computePostMockPathAdvice(dataOpt, planOpt, snapshotOpt),
       recommendVocabScope: (planDraft, dataOpt) => recommendVocabScope(planDraft, dataOpt),
       getPacingSnapshot: (dataOpt, planOpt) => computeAdaptivePacingSnapshot(dataOpt, planOpt),
+      getDailyReviewCap: (dataOpt) => (typeof getDailyReviewCap === 'function' ? getDailyReviewCap(dataOpt) : DEFAULT_STUDY_PLAN.dailyReviewCap),
+      getDailyReviewPartition: (dataOpt, mod) => (typeof getDailyReviewPartition === 'function' ? getDailyReviewPartition(dataOpt, mod) : null),
+      computeEbbinghausFuzzDays: (mod, word, level, todayIso) => (typeof computeEbbinghausFuzzDays === 'function' ? computeEbbinghausFuzzDays(mod, word, level, todayIso) : 0),
+      inspectUpcomingReviewPeaks: (dataOpt, daysAhead, opts) => (typeof inspectUpcomingReviewPeaks === 'function' ? inspectUpcomingReviewPeaks(dataOpt, daysAhead, opts) : null),
+      smoothUpcomingSrsBacklog: (opts) => (typeof smoothUpcomingSrsBacklog === 'function' ? smoothUpcomingSrsBacklog(opts) : null),
       openExamHall: (opts) => {
         if (typeof openCdIeltsExamHall === 'function') {
           openCdIeltsExamHall(opts);

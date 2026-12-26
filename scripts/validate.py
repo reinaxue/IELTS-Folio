@@ -105,7 +105,7 @@ def _validate_examiner_feedback(fb: Any, ctx: str, errors: list[str]) -> None:
     if not isinstance(fb, dict):
         errors.append(f"{ctx}: must be an object")
         return
-    for s_key in ("source", "summary", "upgradedAnswer", "raw", "updatedAt"):
+    for s_key in ("source", "summary", "upgradedAnswer", "verbatimTranscript", "raw", "updatedAt"):
         _check_optional_str(fb, s_key, ctx, errors)
     for b_key in ("overall", "fc", "lr", "gra", "pr", "tr", "ta", "cc"):
         if b_key in fb and fb[b_key] is not None:
@@ -115,7 +115,6 @@ def _validate_examiner_feedback(fb: Any, ctx: str, errors: list[str]) -> None:
     for list_key in ("strengths", "improvements"):
         if list_key in fb and fb[list_key] is not None:
             _check_str_list(fb[list_key], f"{ctx}.{list_key}", errors)
-    _check_optional_str(fb, "upgradedAnswer", ctx, errors)
 
 
 def _check_str_list(value: Any, ctx: str, errors: list[str], non_empty_items: bool = False) -> bool:
@@ -1012,6 +1011,10 @@ def validate_meta_and_modules(
                     val = sp[num_k]
                     if not isinstance(val, (int, float)) or isinstance(val, bool) or not (lo <= val <= hi):
                         errors.append(f"{sctx}.{num_k}: must be a number in [{lo}, {hi}], got {val!r}")
+            if "dailyReviewCap" in sp and sp["dailyReviewCap"] is not None:
+                cap_v = sp["dailyReviewCap"]
+                if not isinstance(cap_v, int) or isinstance(cap_v, bool) or not (8 <= cap_v <= 40):
+                    errors.append(f"{sctx}.dailyReviewCap: must be an integer in [8, 40], got {cap_v!r}")
             _check_optional_str(sp, "dismissedAdviceSig", sctx, errors)
             for map_k in ("targets", "currentScores"):
                 if map_k in sp and sp[map_k] is not None:

@@ -346,6 +346,7 @@
 .cd-timer.is-amber { background: #b45309; color: #fff; }
 .cd-timer.is-red { background: #b91c1c; color: #fff; animation: cdPulse 1s infinite; }
 .cd-timer.is-review { background: #0369a1; color: #fff; }
+.cd-timer.is-paused { background: #b45309; color: #fff; }
 @keyframes cdPulse { 0%,100% { opacity: 1; } 50% { opacity: 0.65; } }
 
 .cd-tbtn {
@@ -1011,6 +1012,42 @@ mark.cd-hl {
 /* ---- Report AI Feedback Card, Missed Word Lookup & Mic Fallback ---- */
 .cd-ai-card {
   border-left: 4px solid var(--cd-accent);
+}
+.cd-ai-card .sf-verbatim-box {
+  background: var(--cd-panel);
+  border: 1px solid var(--cd-border);
+  border-left: 3.5px solid var(--cd-accent);
+}
+.cd-ai-card .sf-verbatim-head {
+  color: var(--cd-accent);
+}
+.cd-ai-card .sf-verbatim-text {
+  color: var(--cd-fg);
+}
+.cd-sp-prep-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--cd-accent);
+  color: var(--cd-accent-fg);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+}
+.cd-speaking-card .sp-local-selfcheck {
+  margin-top: 8px;
+  background: var(--cd-panel);
+  border-color: var(--cd-border);
+}
+.cd-speaking-card .sp-local-selfcheck-summary {
+  color: var(--cd-muted);
+}
+.cd-speaking-card .sp-local-selfcheck[open] > .sp-local-selfcheck-summary {
+  color: var(--cd-fg);
+}
+.cd-speaking-card .sp-local-selfcheck-body {
+  border-top-color: var(--cd-border);
 }
 .cd-ai-crit-row {
   display: flex;

@@ -2,6 +2,9 @@
 data/personal/
 dist/personal/
 
+# Local auto-generated HTTPS certificates & private keys
+**/.certs/
+
 # Build & local artifacts
 dist/
 *.bak

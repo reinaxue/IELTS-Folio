@@ -15,6 +15,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1086,11 +1087,43 @@ function loadV10Harness(opts = {}) {
   }
 
   // Also verify built dist/demo/index.html LCP block directly if present
+  // (V23 folds LCP-encoded WORD_FAMILY_CLUSTERS inside the raw-deflate + SafeZ85 JS bundle)
   const builtDemoPath = path.join(ROOT, 'dist', 'demo', 'index.html');
   if (fs.existsSync(builtDemoPath)) {
     const builtHtml = fs.readFileSync(builtDemoPath, 'utf8');
-    const m = builtHtml.match(/const WORD_FAMILY_CLUSTERS=`([\s\S]*?)`\.split\('\\n'\);/);
-    assert.ok(m, 'Built dist/demo/index.html must contain LCP-encoded WORD_FAMILY_CLUSTERS');
+    let builtJsSource = builtHtml;
+    const z85Match = builtHtml.match(/new Function\(window\.__IF_INFLATE_B85__\("([^"]+)"\)\)/);
+    if (z85Match) {
+      const safeAlpha = Array.from({ length: 94 }, (_, idx) => String.fromCharCode(33 + idx))
+        .filter(ch => !'"\'\\`<>&/$'.includes(ch))
+        .join('');
+      assert.equal(safeAlpha.length, 85, 'SAFE_Z85 alphabet must have 85 characters');
+      const decMap = new Uint8Array(128);
+      for (let idx = 0; idx < 85; idx++) decMap[safeAlpha.charCodeAt(idx)] = idx;
+      const zStr = z85Match[1];
+      const n = zStr.length;
+      const rem = n % 5;
+      const rawBytes = new Uint8Array(((n - rem) / 5) * 4 + (rem ? rem - 1 : 0));
+      let si = 0;
+      let sp = 0;
+      for (; si + 5 <= n; si += 5) {
+        const val = ((((decMap[zStr.charCodeAt(si)] * 85 + decMap[zStr.charCodeAt(si + 1)]) * 85 + decMap[zStr.charCodeAt(si + 2)]) * 85 + decMap[zStr.charCodeAt(si + 3)]) * 85) + decMap[zStr.charCodeAt(si + 4)];
+        rawBytes[sp++] = val >>> 24;
+        rawBytes[sp++] = (val >>> 16) & 255;
+        rawBytes[sp++] = (val >>> 8) & 255;
+        rawBytes[sp++] = val & 255;
+      }
+      if (rem > 1) {
+        let val = 0;
+        for (let j = 0; j < 5; j++) val = val * 85 + (j < rem ? decMap[zStr.charCodeAt(si + j)] : 84);
+        rawBytes[sp++] = val >>> 24;
+        if (rem > 2) rawBytes[sp++] = (val >>> 16) & 255;
+        if (rem > 3) rawBytes[sp++] = (val >>> 8) & 255;
+      }
+      builtJsSource = zlib.inflateRawSync(rawBytes).toString('utf8');
+    }
+    const m = builtJsSource.match(/const WORD_FAMILY_CLUSTERS=`([\s\S]*?)`\.split\('\\n'\);/);
+    assert.ok(m, 'Built dist/demo/index.html (after SafeZ85 JS inflate) must contain LCP-encoded WORD_FAMILY_CLUSTERS');
     const builtLines = m[1].split('\n');
     assert.equal(builtLines.length, 1197, 'Built WORD_FAMILY_CLUSTERS must have 1,197 clusters');
     assert.match(builtLines[0], /^[0-9A-Z]/, 'Built WORD_FAMILY_CLUSTERS must use LCP+digit POS format');
@@ -1103,6 +1136,7 @@ function loadV10Harness(opts = {}) {
       overrides: { '00-word-families.js': builtWfJs }
     });
     const builtIdx = hBuilt.api.getWordFamilyIndex();
+    assert.equal(builtIdx.size, 4391, `Built WORD_FAMILY_CLUSTERS must decode to 4,391 words, got ${builtIdx.size}`);
     assert.equal(builtIdx.size, rawIdx.size);
     for (const [w, rawRec] of rawIdx.entries()) {
       assert.deepEqual(plain(builtIdx.get(w)), plain(rawRec), `Built HTML LCP decode mismatch for ${w}`);
@@ -1471,7 +1505,9 @@ function loadV10Harness(opts = {}) {
     localDiag, referenceScript: p1Opts[0]
   });
   assert.ok(shadowPrompt.includes('【跟读目标例句'), 'Shadow grading prompt must embed target reference script');
-  assert.ok(shadowPrompt.includes('【本地识别对照】'), 'Shadow grading prompt must embed local alignment clue');
+  assert.ok(!shadowPrompt.includes('【本地识别对照】'), 'V22.3 pure audio-listening prompt must NOT leak local ASR alignment');
+  assert.ok(!shadowPrompt.includes('【回答转写】'), 'V22.3 pure audio-listening prompt must NOT embed browser ASR transcript');
+  assert.ok(shadowPrompt.includes('"verbatimTranscript"'), 'V22.3 pure audio-listening prompt must request verbatimTranscript in JSON schema');
 
   console.log('  [PASS] Speaking V13: Band 7.0-7.5 dual-stance shadowing, LCS alignment, cloze & pronunciation prompt');
 }
@@ -4692,6 +4728,2313 @@ function loadV10Harness(opts = {}) {
   }
 
   console.log('  [PASS] V22.1: lastMeaningfulEditAt, 4-state sync pill & offline/reconnect auto-push, file:// manifest guard & export strip, rebuild 409 block UI & Focus empty-book guide');
+}
+
+// =========================================================================
+// 24. V22.2 Regression Suite: Speaking "Record & Timer" auto-overwrite,
+//     removal of redundant 重录 buttons, multi-Q & examinerFeedback isolation,
+//     mergeNoteMemoryMaps explicit-clear anti-resurrection, mic-denied guard
+//     & CD-IELTS timer-only fallback
+// =========================================================================
+{
+  const loadV222Harness = (opts = {}) => {
+    const storageMap = new Map(opts.initialStorage || []);
+    const elements = new Map();
+    const revokedUrls = [];
+    const deletedAudioKeys = [];
+    const savedAudioKeys = [];
+    const toasts = [];
+    let createdUrlSeq = 0;
+    let nextIntervalId = 1;
+    const intervals = new Map();
+    let lastSpeechRec = null;
+    let lastMediaRecorder = null;
+
+    const makeClassList = () => {
+      const set = new Set();
+      return {
+        add: (...c) => c.forEach(x => { if (x) set.add(x); }),
+        remove: (...c) => c.forEach(x => set.delete(x)),
+        toggle: (c, f) => {
+          const on = f === undefined ? !set.has(c) : Boolean(f);
+          if (on) set.add(c); else set.delete(c);
+          return on;
+        },
+        contains: c => set.has(c),
+        list: () => Array.from(set)
+      };
+    };
+
+    const mkEl = (id = '', tag = 'DIV') => {
+      const listeners = {};
+      const attrs = {};
+      const el = {
+        id,
+        tagName: tag.toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        disabled: false,
+        title: '',
+        src: '',
+        children: [],
+        parentNode: null,
+        classList: makeClassList(),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: k => attrs[k] || '',
+        removeAttribute: k => { delete attrs[k]; if (k === 'src') el.src = ''; },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        __fire: (ev, eObj = {}) => { (listeners[ev] || []).forEach(fn => fn(eObj)); },
+        appendChild: child => {
+          if (child) {
+            if (child.parentNode && child.parentNode.removeChild) child.parentNode.removeChild(child);
+            child.parentNode = el;
+            el.children.push(child);
+          }
+          return child;
+        },
+        removeChild: child => {
+          const i = el.children.indexOf(child);
+          if (i >= 0) el.children.splice(i, 1);
+          if (child) child.parentNode = null;
+          return child;
+        },
+        remove: () => {
+          if (el.parentNode && el.parentNode.removeChild) el.parentNode.removeChild(el);
+        },
+        pause() {},
+        load() {},
+        querySelector: sel => {
+          if (!sel) return null;
+          if (sel.startsWith('#')) {
+            const tid = sel.slice(1);
+            const found = findBy(el, n => n.id === tid);
+            if (found) return found;
+            return elements.get(tid) || null;
+          }
+          if (sel.startsWith('.')) {
+            const cls = sel.slice(1);
+            return findBy(el, n => n.classList && n.classList.contains(cls));
+          }
+          return null;
+        },
+        querySelectorAll: sel => {
+          if (sel === '[data-use-phrase]') return collectBy(el, n => Boolean(n.dataset && n.dataset.usePhrase));
+          return [];
+        },
+        closest: () => null,
+        focus() {},
+        select() {},
+        scrollIntoView() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const findBy = (root, pred) => {
+      for (const c of root.children || []) {
+        if (pred(c)) return c;
+        const deep = findBy(c, pred);
+        if (deep) return deep;
+      }
+      return null;
+    };
+    const collectBy = (root, pred, out = []) => {
+      for (const c of root.children || []) {
+        if (pred(c)) out.push(c);
+        collectBy(c, pred, out);
+      }
+      return out;
+    };
+
+    const getOrMkEl = id => (elements.has(id) ? elements.get(id) : mkEl(id));
+
+    class MockSpeechRecognition {
+      constructor() {
+        this.lang = 'en-GB';
+        this.continuous = false;
+        this.interimResults = false;
+        this.onresult = null;
+        this.onerror = null;
+        this.onend = null;
+        this.started = false;
+        this.stopped = false;
+        lastSpeechRec = this;
+      }
+      start() { this.started = true; }
+      stop() { this.stopped = true; }
+    }
+
+    class MockMediaRecorder {
+      constructor(stream, o = {}) {
+        this.stream = stream;
+        this.mimeType = o.mimeType || 'audio/webm';
+        this.state = 'inactive';
+        this.ondataavailable = null;
+        this.onstop = null;
+        lastMediaRecorder = this;
+      }
+      static isTypeSupported() { return true; }
+      start() {
+        if (opts.failMediaRecorderStart) throw new Error('Recorder start failed');
+        this.state = 'recording';
+      }
+      stop() {
+        if (this.state === 'inactive') return;
+        this.state = 'inactive';
+        if (this.ondataavailable) this.ondataavailable({ data: { size: 128 } });
+        if (this.onstop) this.onstop();
+      }
+    }
+
+    const basePayload = opts.baseData || {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: 'v222-test-nb',
+        lastUpdated: '2026-12-26',
+        stateUpdatedAt: '2026-12-26T10:00:00Z',
+        srs: {},
+        noteMemory: opts.bakedNoteMemory || {
+          'S-001': {
+            reviewCount: 2,
+            bestScore: 7.0,
+            examinerFeedback: {
+              source: 'Antigravity Examiner',
+              scores: { fc: 5.5, lr: 6.0, gra: 6.0, pr: 5.5, overall: 6.0 },
+              overall: 6.0,
+              summary: 'Keep examiner feedback intact across re-record',
+              updatedAt: '2026-12-26T08:00:00Z'
+            },
+            lastReviewed: '2026-12-26',
+            updatedAt: '2026-12-26T08:00:00Z'
+          }
+        }
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: []
+    };
+
+    const bodyEl = mkEl('body', 'BODY');
+    const contentAreaEl = mkEl('content-area', 'DIV');
+    bodyEl.appendChild(contentAreaEl);
+
+    const navigatorObj = {
+      clipboard: { writeText: async () => {} }
+    };
+    if (!opts.noMic) {
+      navigatorObj.mediaDevices = {
+        getUserMedia: opts.getUserMedia || (async () => ({
+          getTracks: () => [{ stop() {} }]
+        }))
+      };
+    }
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      setInterval: (fn, ms) => {
+        const id = nextIntervalId++;
+        intervals.set(id, { fn, ms });
+        return id;
+      },
+      clearInterval: id => { intervals.delete(id); },
+      requestAnimationFrame: fn => { fn(); return 0; },
+      performance: { now: () => Date.now() },
+      URL: {
+        createObjectURL: () => `blob:v222-${++createdUrlSeq}`,
+        revokeObjectURL: u => { revokedUrls.push(u); }
+      },
+      URLSearchParams,
+      Blob: class MockBlob {
+        constructor(parts, o = {}) {
+          this.parts = parts;
+          this.type = o.type || 'audio/webm';
+          this.size = 256;
+        }
+      },
+      SpeechSynthesisUtterance: class MockU { constructor(t) { this.text = t; } },
+      speechSynthesis: { getVoices: () => [], speak: () => {}, cancel: () => {} },
+      SpeechRecognition: MockSpeechRecognition,
+      location: { protocol: 'file:', search: '', href: 'file:///test.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => { storageMap.set(k, String(v)); },
+        removeItem: k => { storageMap.delete(k); }
+      },
+      navigator: navigatorObj,
+      showToast: msg => { toasts.push(String(msg)); },
+      renderAll: () => {},
+      window: null,
+      document: {
+        hidden: false,
+        activeElement: null,
+        head: { appendChild() {} },
+        body: bodyEl,
+        documentElement: { getAttribute: () => '', setAttribute: () => {}, cloneNode: () => mkEl() },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (id === 'cd-exam-overlay') return bodyEl.children.find(c => c.id === 'cd-exam-overlay') || null;
+          if (opts.autoCreateEl) return getOrMkEl(id);
+          return elements.get(id) || null;
+        },
+        querySelector: sel => {
+          if (sel && sel.startsWith('#')) {
+            const tid = sel.slice(1);
+            return findBy(bodyEl, n => n.id === tid) || elements.get(tid) || null;
+          }
+          return null;
+        },
+        querySelectorAll: sel => {
+          if (sel === '[data-use-phrase]') return collectBy(bodyEl, n => Boolean(n.dataset && n.dataset.usePhrase));
+          return [];
+        },
+        addEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      },
+      __IELTS_PAPER_INDEX__: [{
+        bookId: 'builtin',
+        bookLabel: 'Built-in Sample',
+        year: 2026,
+        scriptFile: '',
+        tests: [{ id: 'BUILTIN-01', testNum: 1, label: 'Built-in Sample · Test 1', topics: {} }]
+      }]
+    };
+    if (!opts.noMic) {
+      sandbox.MediaRecorder = MockMediaRecorder;
+    }
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+
+    const files = opts.files || [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '05-exam-shell.js',
+      '07-trainers.js'
+    ];
+    const combined = files.map(readJs).join('\n;\n');
+    const wrapper = `(function() {
+      ${combined}
+      if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb) {
+        speakingAudioDb.deleteLatest = async k => { globalThis.__V222_DEL.push(k); return true; };
+        speakingAudioDb.saveLatest = async (k, b, d) => { globalThis.__V222_SAV.push({ k, d }); return true; };
+        speakingAudioDb.loadLatest = async () => null;
+      }
+      globalThis.__V222 = {
+        trainerState,
+        getMergedData,
+        getLocalState: () => localState,
+        mergeNoteMemoryMaps,
+        setActiveDraft,
+        getActiveDraft,
+        flushActiveDrafts,
+        renderSpeakingTimerBoxHtml,
+        renderSpeakingRecorderBoxHtml,
+        applySpeakingCardDefaults,
+        getSpeakingAudioSlotKey,
+        parseSpeakingQuestions,
+        analyzeSpeakingLocalCheck,
+        saveSpeakingAttemptSession,
+        resetSpeakingSlotForNewAttempt: window.resetSpeakingSlotForNewAttempt,
+        startSpeakingRecordingSession: window.startSpeakingRecordingSession,
+        cdEngine: window.__CD_IELTS_ENGINE__ || null,
+        getCdSnap: () => (typeof window.getCdIeltsViewSnapshot === 'function' ? window.getCdIeltsViewSnapshot() : null)
+      };
+    })();`;
+    sandbox.__V222_DEL = deletedAudioKeys;
+    sandbox.__V222_SAV = savedAudioKeys;
+    vm.runInContext(wrapper, ctx, { filename: 'ielts-folio-v222.js' });
+
+    return {
+      v: ctx.__V222,
+      win: sandbox,
+      bodyEl,
+      contentAreaEl,
+      elements,
+      mkEl,
+      getOrMkEl,
+      revokedUrls,
+      deletedAudioKeys,
+      savedAudioKeys,
+      toasts,
+      getLastSpeechRec: () => lastSpeechRec,
+      getLastMediaRecorder: () => lastMediaRecorder
+    };
+  };
+
+  const s001Card = {
+    id: 'S-001',
+    module: 'speaking',
+    part: 'Part 1 · Daily Routine',
+    title: 'Work, Study & Daily Routine',
+    timeLimitSec: 30,
+    questions: [
+      'Do you prefer studying or working in the morning or at night?',
+      'What part of your daily routine do you enjoy most?',
+      'Would you like to change anything about your daily schedule?'
+    ],
+    idioms: [
+      { phrase: 'a morning person', meaning: '早起高效型的人' },
+      { phrase: 'get a lot done', meaning: '高效完成很多事' },
+      { phrase: 'without getting distracted', meaning: '不受打扰、不分心' },
+      { phrase: 'wind down after work', meaning: '下班后放松平静下来' }
+    ]
+  };
+
+  // 24a. UI hygiene: no #btn-rec-clear / #exam-rec-clear / 重录 button; retains #btn-timer-reset & overwrite UX
+  {
+    const h = loadV222Harness();
+    const { v } = h;
+    const sp = v.trainerState.speaking;
+    v.applySpeakingCardDefaults(s001Card);
+    sp.recAudioUrl = 'blob:prev-audio';
+    sp.transcripts['S-001#Q1'] = 'I am definitely a morning person.';
+    sp.localDiagBySlot['S-001#Q1'] = { wordCount: 6, checks: [] };
+
+    const trainerRecHtml = v.renderSpeakingRecorderBoxHtml(s001Card, sp, 'S-001#Q1', {});
+    assert.ok(!trainerRecHtml.includes('btn-rec-clear'), 'Trainer recorder HTML must NOT contain #btn-rec-clear');
+    assert.ok(!/>\s*重录\s*</.test(trainerRecHtml), 'Trainer recorder HTML must NOT render a 重录 button');
+    assert.ok(trainerRecHtml.includes('id="btn-rec-wav"'), 'Trainer recorder HTML must retain .wav export button');
+    assert.ok(trainerRecHtml.includes('id="btn-rec-start"'), 'Trainer recorder HTML must render #btn-rec-start');
+    assert.ok(trainerRecHtml.includes('🎙️ 录音并计时'), 'Trainer recorder start button must say 🎙️ 录音并计时');
+    assert.ok(trainerRecHtml.includes('自动覆盖'), 'Trainer recorder start button tooltip must explain auto-overwrite');
+
+    const examRecHtml = v.renderSpeakingRecorderBoxHtml(s001Card, sp, 'S-001#Q1', {
+      startId: 'exam-rec-start',
+      stopId: 'exam-rec-stop',
+      wavId: 'exam-rec-wav',
+      transcriptId: 'exam-sp-transcript'
+    });
+    assert.ok(!examRecHtml.includes('exam-rec-clear'), 'Exam recorder HTML must NOT contain #exam-rec-clear');
+    assert.ok(!/>\s*重录\s*</.test(examRecHtml), 'Exam recorder HTML must NOT render a 重录 button');
+    assert.ok(examRecHtml.includes('id="exam-rec-wav"'), 'Exam recorder HTML must retain #exam-rec-wav');
+    assert.ok(examRecHtml.includes('id="exam-rec-start"'), 'Exam recorder HTML must render #exam-rec-start');
+
+    sp.isRecording = true;
+    sp.recSeconds = 5;
+    const recActiveHtml = v.renderSpeakingRecorderBoxHtml(s001Card, sp, 'S-001#Q1', {});
+    assert.ok(recActiveHtml.includes('⏹ 停止录音并保存'), 'Active recording button must show ⏹ 停止录音并保存');
+    sp.isRecording = false;
+
+    const trainerTimerHtml = v.renderSpeakingTimerBoxHtml(s001Card, sp, { slotKey: 'S-001#Q1' });
+    const examTimerHtml = v.renderSpeakingTimerBoxHtml(s001Card, sp, { isExam: true, examStrict: true, slotKey: 'S-001#Q1' });
+    assert.ok(trainerTimerHtml.includes('id="btn-timer-reset"'), 'Trainer timer box must preserve #btn-timer-reset (↺)');
+    assert.ok(examTimerHtml.includes('id="btn-timer-reset"'), 'Exam timer box must preserve #btn-timer-reset (↺)');
+
+    // Source-level sanity: dead #btn-rec-clear / #exam-rec-clear must be absent from 05 & 07
+    assert.ok(!readJs('05-exam-shell.js').includes('btn-rec-clear'), '05-exam-shell.js must not reference btn-rec-clear');
+    assert.ok(!readJs('05-exam-shell.js').includes('exam-rec-clear'), '05-exam-shell.js must not reference exam-rec-clear');
+    assert.ok(!readJs('07-trainers.js').includes('btn-rec-clear'), '07-trainers.js must not reference btn-rec-clear');
+  }
+
+  // 24b. S-001#Q1 full auto-overwrite on startSpeakingRecordingSession (timer, transcript, ASR, localDiag, audio, auto-lit chips)
+  //      while preserving manual checked phrases, Q2 sibling data, examinerFeedback & P2 prepNotes
+  {
+    const h = loadV222Harness();
+    const { v, contentAreaEl, mkEl } = h;
+    const sp = v.trainerState.speaking;
+    const qs = v.parseSpeakingQuestions(s001Card);
+    v.applySpeakingCardDefaults(s001Card);
+
+    sp.activePhrases = s001Card.idioms.map(x => ({ w: x.phrase, m: x.meaning }));
+    sp.usedPhrases = new Set(['a morning person', 'get a lot done', 'without getting distracted', 'wind down after work']);
+    sp.manualUsedPhrases = new Set(['wind down after work']);
+    sp.autoUsedPhrasesBySlot = {
+      'S-001#Q1': new Set(['a morning person', 'get a lot done']),
+      'S-001#Q2': new Set(['without getting distracted'])
+    };
+
+    // Build mock DOM inside #content-area
+    const timerDispEl = mkEl('speak-timer-display', 'DIV');
+    timerDispEl.textContent = '00:06';
+    const taEl = mkEl('sp-transcript-input', 'TEXTAREA');
+    taEl.value = 'I am a morning person and I get a lot done before noon.';
+    const diagCardEl = mkEl('sp-local-precheck-card', 'DIV');
+    const audioEl = mkEl('speak-rec-audio', 'AUDIO');
+    audioEl.src = 'blob:old-q1';
+    const usedCntEl = mkEl('sp-used-count', 'SPAN');
+    usedCntEl.textContent = '4';
+    contentAreaEl.appendChild(timerDispEl);
+    contentAreaEl.appendChild(taEl);
+    contentAreaEl.appendChild(diagCardEl);
+    contentAreaEl.appendChild(audioEl);
+    contentAreaEl.appendChild(usedCntEl);
+
+    const chipByPhrase = {};
+    sp.activePhrases.forEach(ph => {
+      const chip = mkEl('', 'DIV');
+      chip.dataset.usePhrase = ph.w;
+      chip.classList.add('is-used');
+      const enEl = mkEl('', 'SPAN');
+      enEl.classList.add('phrase-chip-en');
+      enEl.textContent = '✓ ' + ph.w;
+      chip.appendChild(enEl);
+      contentAreaEl.appendChild(chip);
+      chipByPhrase[ph.w] = { chip, enEl };
+    });
+
+    // Seed Q1 old recording, 00:06 remaining, transcript, localDiag, activeDraft
+    sp.timerPreset = 30;
+    sp.timerLeft = 6;
+    sp.timerElapsed = 24;
+    sp.timerOvertime = 2;
+    sp.recAudioUrl = 'blob:old-q1';
+    sp.recAudioBlob = new h.win.Blob(['old-q1']);
+    sp.recAudioTopicId = 'S-001#Q1';
+    sp.recordedSlots['S-001#Q1'] = { durationSec: 24, hasAudio: true };
+    sp.acousticBySlot['S-001#Q1'] = { durationSec: 24, speechPct: 72, hesitationPauses: 1 };
+    sp.transcripts['S-001#Q1'] = taEl.value;
+    sp.localDiagBySlot['S-001#Q1'] = v.analyzeSpeakingLocalCheck({
+      card: s001Card, part: 'P1', transcript: taEl.value, durationSec: 24, targetPhrases: sp.activePhrases
+    });
+    v.setActiveDraft('S-001#Q1', taEl.value);
+    v.flushActiveDrafts();
+
+    // Seed Q2 sibling data
+    const q2Tr = 'My favorite part is reading quietly without getting distracted.';
+    sp.recordedSlots['S-001#Q2'] = { durationSec: 26, hasAudio: true };
+    sp.transcripts['S-001#Q2'] = q2Tr;
+    sp.localDiagBySlot['S-001#Q2'] = v.analyzeSpeakingLocalCheck({
+      card: s001Card, part: 'P1', transcript: q2Tr, durationSec: 26, targetPhrases: sp.activePhrases
+    });
+
+    // Save session so noteMemory['S-001'].lastAttempt contains both Q1 and Q2
+    v.saveSpeakingAttemptSession(s001Card, 'S-001#Q1', qs);
+    const savedBefore = v.getMergedData().noteMemory['S-001'];
+    assert.ok(savedBefore.lastAttempt.questionAttempts.Q1, 'Precondition: Q1 saved in noteMemory');
+    assert.ok(savedBefore.lastAttempt.questionAttempts.Q2, 'Precondition: Q2 saved in noteMemory');
+
+    const preloadSeqBefore = sp._preloadSeq || 0;
+
+    // Click "录音并计时" (startSpeakingRecordingSession) with mock mic succeeding
+    await v.startSpeakingRecordingSession(s001Card, 'S-001#Q1', {
+      badgeId: 'sp-phase-pill',
+      isExam: false,
+      stopBtnId: 'btn-rec-stop',
+      transcriptId: 'sp-transcript-input',
+      targetPhrases: sp.activePhrases
+    });
+
+    // 1. Timer reset to full preset 00:30
+    assert.equal(sp.isRecording, true);
+    assert.equal(sp.timerRunning, true);
+    assert.equal(sp.timerLeft, 30, 'Timer must reset to full 30s preset');
+    assert.equal(sp.timerElapsed, 0);
+    assert.equal(sp.timerOvertime, 0);
+    assert.equal(timerDispEl.textContent, '00:30');
+
+    // 2. Old transcript & activeDraft cleared; new ASR does NOT prepend old transcript
+    assert.equal(sp.transcripts['S-001#Q1'], undefined, 'Old Q1 transcript must be cleared on new record');
+    assert.equal(taEl.value, '', 'Transcript textarea must be emptied immediately');
+    assert.equal(v.getActiveDraft('S-001#Q1'), '', 'ActiveDraft for Q1 must be cleared');
+
+    const sr = h.getLastSpeechRec();
+    assert.ok(sr && sr.started, 'Mock SpeechRecognition must start for new session');
+    sr.onresult({
+      resultIndex: 0,
+      results: [{ isFinal: true, 0: { transcript: 'Fresh answer from scratch' } }]
+    });
+    assert.equal(sp.transcripts['S-001#Q1'], 'Fresh answer from scratch', 'New ASR must NOT concatenate old transcript');
+    assert.equal(taEl.value, 'Fresh answer from scratch');
+
+    // 3. Old localDiag & DOM precheck card cleared
+    assert.equal(sp.localDiagBySlot['S-001#Q1'], undefined, 'Old Q1 localDiagBySlot must be cleared');
+    assert.equal(diagCardEl.parentNode, null, '#sp-local-precheck-card must be removed from DOM');
+
+    // 4. Old audio cleared & IDB deletion triggered + preload guard updated
+    assert.equal(sp.recAudioUrl, null);
+    assert.equal(sp.recAudioBlob, null);
+    assert.equal(sp.recordedSlots['S-001#Q1'], undefined);
+    assert.equal(sp.acousticBySlot['S-001#Q1'], undefined);
+    assert.ok(h.revokedUrls.includes('blob:old-q1'), 'Old blob URL must be revoked');
+    assert.ok(h.deletedAudioKeys.includes('S-001#Q1'), 'Old Q1 audio must be deleted from IndexedDB');
+    assert.ok(sp._preloadSeq > preloadSeqBefore, '_preloadSeq must advance to block stale preload race');
+    assert.equal(sp._preloadedSlotKey, 'S-001#Q1');
+
+    // 5. Auto-lit Q1 phrases reset, manual checked & Q2 sibling phrases preserved
+    assert.equal(sp.usedPhrases.has('a morning person'), false, 'Q1 auto-lit phrase must reset');
+    assert.equal(sp.usedPhrases.has('get a lot done'), false, 'Q1 auto-lit phrase must reset');
+    assert.equal(sp.usedPhrases.has('wind down after work'), true, 'Manually checked phrase must be preserved');
+    assert.equal(sp.usedPhrases.has('without getting distracted'), true, 'Q2 sibling auto-lit phrase must be preserved');
+    assert.equal(chipByPhrase['a morning person'].chip.classList.contains('is-used'), false);
+    assert.equal(chipByPhrase['a morning person'].enEl.textContent, '○ a morning person');
+    assert.equal(chipByPhrase['wind down after work'].chip.classList.contains('is-used'), true);
+    assert.equal(usedCntEl.textContent, '2', '#sp-used-count must drop from 4 to 2');
+
+    // 6. Q2 sibling data + noteMemory examinerFeedback/bestScore/reviewCount 100% preserved
+    assert.equal(sp.transcripts['S-001#Q2'], q2Tr, 'Q2 in-memory transcript must stay intact');
+    assert.equal(sp.recordedSlots['S-001#Q2']?.durationSec, 26, 'Q2 recorded slot must stay intact');
+    assert.ok(sp.localDiagBySlot['S-001#Q2'], 'Q2 localDiag must stay intact');
+
+    const memAfter = v.getMergedData().noteMemory['S-001'];
+    assert.equal(memAfter.lastAttempt.questionAttempts?.Q1, undefined, 'noteMemory Q1 attempt must be cleared');
+    assert.equal(memAfter.lastAttempt.questionAttempts?.Q2?.transcript, q2Tr, 'noteMemory Q2 attempt must remain intact');
+    assert.ok(Array.isArray(memAfter.lastAttempt.clearedSlots) && memAfter.lastAttempt.clearedSlots.includes('Q1'), 'clearedSlots must record Q1');
+    assert.equal(memAfter.lastAttempt.transcript, '', 'lastAttempt.transcript must be explicitly empty');
+    assert.equal(memAfter.lastAttempt.localDiag, null, 'lastAttempt.localDiag must be explicitly null');
+    assert.equal(memAfter.examinerFeedback?.overall, 6.0, 'examinerFeedback must be preserved');
+    assert.equal(memAfter.examinerFeedback?.summary, 'Keep examiner feedback intact across re-record');
+    assert.ok(memAfter.reviewCount >= 2, 'reviewCount must be preserved');
+    assert.ok(memAfter.bestScore >= 7.0, 'bestScore must be preserved');
+
+    // Stop recording cleanly & check P2 prepNotes preservation when skipping prep into record
+    h.getLastMediaRecorder().stop();
+    assert.equal(sp.isRecording, false);
+
+    const p2Card = {
+      id: 'S-P2-01',
+      module: 'speaking',
+      part: 'Part 2 · Cue Card',
+      title: 'Describe a skill you learned',
+      timeLimitSec: 120,
+      cueCardTitle: 'Describe a skill you learned'
+    };
+    v.applySpeakingCardDefaults(p2Card);
+    sp.phase = 'prep';
+    sp.timerPreset = 60;
+    sp.timerLeft = 18;
+    sp.prepNotes['S-P2-01'] = 'Python / last summer / online course / rewarding';
+    await v.startSpeakingRecordingSession(p2Card, 'S-P2-01', { isExam: false });
+    assert.equal(sp.phase, 'speak', 'P2 skip-prep record must enter speak phase');
+    assert.equal(sp.timerLeft, 120, 'P2 speak timer must start at full 120s');
+    assert.equal(sp.prepNotes['S-P2-01'], 'Python / last summer / online course / rewarding', 'P2 prepNotes must be preserved');
+    h.getLastMediaRecorder().stop();
+  }
+
+  // 24c. mergeNoteMemoryMaps respects explicit empty transcript / null localDiag / clearedSlots (anti-resurrection)
+  {
+    const h = loadV222Harness();
+    const { v } = h;
+    const bakedNm = {
+      'S-001': {
+        reviewCount: 3,
+        bestScore: 7.0,
+        examinerFeedback: { overall: 6.0, summary: 'Baked feedback', updatedAt: '2026-12-25T09:00:00Z' },
+        lastAttempt: {
+          ts: '2026-12-25T10:00:00Z',
+          transcript: 'Old baked Q1 transcript',
+          localDiag: { wordCount: 28, checks: [{ id: 'dur' }] },
+          questionAttempts: {
+            Q1: { durationSec: 24, transcript: 'Old baked Q1 transcript', localDiag: { wordCount: 28 } },
+            Q2: { durationSec: 27, transcript: 'Baked Q2 sibling answer', localDiag: { wordCount: 31 } }
+          }
+        },
+        updatedAt: '2026-12-25T10:00:00Z'
+      }
+    };
+    const localNm = {
+      'S-001': {
+        reviewCount: 3,
+        bestScore: 7.0,
+        lastAttempt: {
+          ts: '2026-12-26T10:00:00Z',
+          transcript: '',
+          localDiag: null,
+          clearedSlots: ['Q1', 'S-001#Q1'],
+          questionAttempts: {
+            Q2: { durationSec: 27, transcript: 'Baked Q2 sibling answer', localDiag: { wordCount: 31 } }
+          }
+        },
+        updatedAt: '2026-12-26T10:00:00Z'
+      }
+    };
+    const merged = v.mergeNoteMemoryMaps(bakedNm, localNm, null, null, '2026-12-25T10:00:00Z', '2026-12-26T10:00:00Z');
+    assert.equal(merged['S-001'].lastAttempt.transcript, '', 'Explicit empty transcript must NOT resurrect baked transcript');
+    assert.equal(merged['S-001'].lastAttempt.localDiag, null, 'Explicit null localDiag must NOT resurrect baked localDiag');
+    assert.equal(merged['S-001'].lastAttempt.questionAttempts.Q1, undefined, 'clearedSlots must prevent baked Q1 resurrection');
+    assert.equal(merged['S-001'].lastAttempt.questionAttempts.Q2?.transcript, 'Baked Q2 sibling answer', 'Sibling Q2 must survive merge');
+    assert.equal(merged['S-001'].examinerFeedback?.overall, 6.0, 'examinerFeedback must survive merge');
+  }
+
+  // 24d. Mic denied / no-mic keeps Trainer data 100% intact; CD-IELTS timer-only fallback clears current slot only (P1-Q2 safe)
+  {
+    // (1) Speaking Trainer: getUserMedia rejects (permission denied) -> ZERO data loss
+    const hDenied = loadV222Harness({
+      getUserMedia: async () => { throw new Error('NotAllowedError'); }
+    });
+    const spD = hDenied.v.trainerState.speaking;
+    hDenied.v.applySpeakingCardDefaults(s001Card);
+    spD.timerPreset = 30;
+    spD.timerLeft = 6;
+    spD.recAudioUrl = 'blob:keep-on-deny';
+    spD.recAudioBlob = new hDenied.win.Blob(['keep']);
+    spD.recordedSlots['S-001#Q1'] = { durationSec: 24, hasAudio: true };
+    spD.transcripts['S-001#Q1'] = 'Keep this transcript when mic is denied.';
+    spD.localDiagBySlot['S-001#Q1'] = { wordCount: 7, checks: [] };
+    spD.usedPhrases = new Set(['a morning person']);
+    spD.autoUsedPhrasesBySlot = { 'S-001#Q1': new Set(['a morning person']) };
+
+    await hDenied.v.startSpeakingRecordingSession(s001Card, 'S-001#Q1', { isExam: false });
+    assert.equal(spD.isRecording, false);
+    assert.ok(spD.recError.includes('无法访问麦克风'), 'Denied mic must surface recError');
+    assert.equal(spD.recAudioUrl, 'blob:keep-on-deny', 'Denied mic must NOT clear old audio URL');
+    assert.equal(spD.timerLeft, 6, 'Denied mic must NOT reset remaining timer');
+    assert.equal(spD.transcripts['S-001#Q1'], 'Keep this transcript when mic is denied.', 'Denied mic must NOT wipe transcript');
+    assert.ok(spD.localDiagBySlot['S-001#Q1'], 'Denied mic must NOT wipe localDiag');
+    assert.equal(spD.usedPhrases.has('a morning person'), true, 'Denied mic must NOT reset auto-lit phrases');
+    assert.equal(hDenied.deletedAudioKeys.length, 0, 'Denied mic must NOT delete IndexedDB audio');
+
+    // (2) Speaking Trainer: no mic (navigator.mediaDevices undefined) -> ZERO data loss
+    const hNoMic = loadV222Harness({ noMic: true });
+    const spN = hNoMic.v.trainerState.speaking;
+    hNoMic.v.applySpeakingCardDefaults(s001Card);
+    spN.timerLeft = 6;
+    spN.recAudioUrl = 'blob:keep-no-mic';
+    spN.transcripts['S-001#Q1'] = 'Keep transcript without mic.';
+    spN.localDiagBySlot['S-001#Q1'] = { wordCount: 4, checks: [] };
+
+    await hNoMic.v.startSpeakingRecordingSession(s001Card, 'S-001#Q1', { isExam: false });
+    assert.equal(spN.isRecording, false);
+    assert.equal(spN.recAudioUrl, 'blob:keep-no-mic', 'No-mic must NOT wipe old audio');
+    assert.equal(spN.timerLeft, 6, 'No-mic must NOT reset timer');
+    assert.equal(spN.transcripts['S-001#Q1'], 'Keep transcript without mic.', 'No-mic must NOT wipe transcript');
+    assert.ok(spN.localDiagBySlot['S-001#Q1'], 'No-mic must NOT wipe localDiag');
+    assert.equal(hNoMic.deletedAudioKeys.length, 0);
+
+    // (3) CD-IELTS Speaking: mic denied degrades to timer-only -> clears P1-Q1 ONLY, preserves P1-Q2
+    const cdFiles = [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js',
+      '05-exam-shell.js',
+      '06-packs.js',
+      '07-trainers.js',
+      '08-notes-kb-history.js',
+      '09-command-palette.js',
+      '09-importer-prompts-init.js',
+      '10-cdielts-exam.js'
+    ];
+    const runCdFallbackTest = async ({ noMic, denyMic, expectNormalRec = false }) => {
+      const hCd = loadV222Harness({
+        files: cdFiles,
+        autoCreateEl: true,
+        noMic: Boolean(noMic),
+        getUserMedia: denyMic ? (async () => { throw new Error('NotAllowedError'); }) : undefined
+      });
+      // Wire overlay querySelector so 10-cdielts-exam.js can bind #cd-sp-rec-start / #cd-sp-rec-stop
+      const origCreateEl = hCd.win.document.createElement;
+      const boundClicks = new Map();
+      hCd.win.document.createElement = tag => {
+        const el = origCreateEl(tag);
+        el.querySelector = sel => {
+          if (sel === '#cd-sp-rec-start') {
+            return {
+              addEventListener: (ev, fn) => { if (ev === 'click') boundClicks.set('cd-sp-rec-start', fn); }
+            };
+          }
+          if (sel === '#cd-sp-rec-stop') {
+            return {
+              addEventListener: (ev, fn) => { if (ev === 'click') boundClicks.set('cd-sp-rec-stop', fn); }
+            };
+          }
+          return null;
+        };
+        el.querySelectorAll = () => [];
+        return el;
+      };
+
+      hCd.v.cdEngine.restoreCdIeltsViewSnapshot({
+        lobbyMode: 'exam',
+        lobbyBookFilter: 'all',
+        activeSession: {
+          bookId: 'builtin',
+          testId: 'BUILTIN-01',
+          testNum: 1,
+          sectionMod: 'speaking',
+          mode: 'exam',
+          speakingPart: 1,
+          speakingQIdx: 0,
+          speakingTranscripts: {
+            'P1-Q1': 'Old CD P1-Q1 answer to wipe',
+            'P1-Q2': 'Old CD P1-Q2 sibling answer to keep'
+          }
+        }
+      }, { restoreActiveSession: true });
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+
+      const snapBefore = hCd.v.getCdSnap();
+      assert.equal(snapBefore.activeSession?.speakingTranscripts?.['P1-Q1'], 'Old CD P1-Q1 answer to wipe');
+      assert.equal(snapBefore.activeSession?.speakingTranscripts?.['P1-Q2'], 'Old CD P1-Q2 sibling answer to keep');
+      assert.equal(typeof boundClicks.get('cd-sp-rec-start'), 'function', 'CD speaking start button must be bound');
+
+      // Click start recording -> wipes P1-Q1 only (either live rec or timer-only fallback), keeps P1-Q2
+      await boundClicks.get('cd-sp-rec-start')();
+      await new Promise(r => setImmediate(r));
+      await new Promise(r => setImmediate(r));
+
+      const snapAfter = hCd.v.getCdSnap();
+      assert.equal(snapAfter.activeSession?.speakingTranscripts?.['P1-Q1'], undefined, 'CD start/fallback must clear P1-Q1 transcript');
+      assert.equal(snapAfter.activeSession?.speakingTranscripts?.['P1-Q2'], 'Old CD P1-Q2 sibling answer to keep', 'CD start/fallback must preserve P1-Q2 transcript');
+      assert.ok(
+        hCd.deletedAudioKeys.some(k => String(k).includes('P1-Q1')),
+        `CD start/fallback must delete P1-Q1 audio from IDB, got: ${JSON.stringify(hCd.deletedAudioKeys)}`
+      );
+      assert.equal(
+        hCd.deletedAudioKeys.some(k => String(k).includes('P1-Q2')),
+        false,
+        'CD start/fallback must NOT delete P1-Q2 audio'
+      );
+
+      const ov = hCd.win.document.getElementById('cd-exam-overlay');
+      if (expectNormalRec) {
+        assert.ok(ov && ov.innerHTML.includes('⏹ 停止录音并保存'), 'CD live recording must render ⏹ 停止录音并保存');
+      } else {
+        assert.ok(ov && ov.innerHTML.includes('⏹ 停止计时'), 'CD timer-only fallback must render ⏹ 停止计时');
+      }
+      assert.ok(!ov.innerHTML.includes('exam-rec-clear') && !/>\s*重录\s*</.test(ov.innerHTML), 'CD speaking overlay must have no 重录 button');
+    };
+
+    await runCdFallbackTest({ denyMic: true, noMic: false });
+    await runCdFallbackTest({ denyMic: false, noMic: true });
+    await runCdFallbackTest({ denyMic: false, noMic: false, expectNormalRec: true });
+  }
+
+  console.log('  [PASS] V22.2: Speaking auto-overwrite on re-record, no redundant 重录 buttons, Q1/Q2 & examinerFeedback isolation, anti-resurrection merge, mic-denied guard & CD-IELTS timer-only fallback');
+}
+
+// 25. V22.3 & V23 Full Regression: Pure audio-listening speaking prompt & verbatimTranscript,
+//     CD-IELTS P0/P1 fixes, multi-device sync/delta/tombstones/static-web/ID-norm/hotkey-isolation,
+//     Notes pagination + compact lazy expand + IDB batch getAllTopicKeys + offline dict recovery + 2 new commands
+{
+  const makeMiniDomEnv = (opts = {}) => {
+    const storageMap = new Map(opts.initialStorage ? Object.entries(opts.initialStorage) : []);
+    const elements = new Map();
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const mkEl = (id = '', tag = 'DIV') => {
+      const cls = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      let _innerHTML = '';
+      const el = {
+        id,
+        nodeType: 1,
+        tagName: String(tag || 'DIV').toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        open: false,
+        checked: false,
+        disabled: false,
+        parentNode: null,
+        isConnected: true,
+        children,
+        get childNodes() { return children; },
+        get innerHTML() { return _innerHTML; },
+        set innerHTML(v) { _innerHTML = String(v ?? ''); },
+        classList: {
+          add(...ks) { ks.forEach(k => cls.add(k)); },
+          remove(...ks) { ks.forEach(k => cls.delete(k)); },
+          toggle(k, force) {
+            const on = force === undefined ? !cls.has(k) : Boolean(force);
+            if (on) cls.add(k); else cls.delete(k);
+            return on;
+          },
+          contains: k => cls.has(k)
+        },
+        get className() { return Array.from(cls).join(' '); },
+        set className(v) { cls.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(k => cls.add(k)); },
+        setAttribute(k, v) { attrs.set(String(k), String(v)); },
+        getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+        removeAttribute(k) { attrs.delete(String(k)); },
+        addEventListener(ev, fn) {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        dispatchEvent(evObj) {
+          const list = listeners.get(evObj.type) || [];
+          list.forEach(fn => fn(evObj));
+        },
+        appendChild(ch) {
+          if (ch && ch.parentNode && ch.parentNode !== el) {
+            const idx = ch.parentNode.children.indexOf(ch);
+            if (idx >= 0) ch.parentNode.children.splice(idx, 1);
+          }
+          if (ch) {
+            ch.parentNode = el;
+            children.push(ch);
+            if (ch.id) elements.set(ch.id, ch);
+          }
+          return ch;
+        },
+        removeChild(ch) {
+          const idx = children.indexOf(ch);
+          if (idx >= 0) children.splice(idx, 1);
+          if (ch) { ch.parentNode = null; if (ch.id && elements.get(ch.id) === ch) elements.delete(ch.id); }
+          return ch;
+        },
+        remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        focus() {},
+        select() {},
+        scrollIntoView() {},
+        click() { el.dispatchEvent({ type: 'click', target: el, preventDefault() {}, stopPropagation() {} }); }
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const bodyEl = mkEl('mock-body', 'BODY');
+    const docEl = mkEl('mock-html', 'HTML');
+    const contentArea = mkEl('content-area', 'DIV');
+    bodyEl.appendChild(contentArea);
+
+    const basePayload = opts.baseData || {
+      meta: {
+        version: '3.0',
+        profile: opts.profile || 'personal',
+        notebookId: opts.notebookId || 'v23-nb-test',
+        lastUpdated: '2026-12-26',
+        stateUpdatedAt: '2026-12-26T00:00:00Z',
+        srs: {},
+        dailyLog: {},
+        noteMemory: {},
+        kbMemory: {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: opts.notes || [],
+      knowledge: opts.knowledge || [],
+      packs: opts.packs || []
+    };
+
+    const addL = (map, ev, fn) => {
+      if (!map.has(ev)) map.set(ev, []);
+      map.get(ev).push(fn);
+    };
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer,
+      parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+      setTimeout: opts.setTimeout || (() => 0),
+      clearTimeout: opts.clearTimeout || (() => {}),
+      setInterval: opts.setInterval || (() => 0),
+      clearInterval: opts.clearInterval || (() => {}),
+      requestAnimationFrame: () => 0,
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:v23', revokeObjectURL: () => {} },
+      URLSearchParams,
+      Blob: class MockBlob {
+        constructor(parts, o) {
+          this.parts = parts || [];
+          this.type = (o && o.type) || '';
+          this.size = this.parts.reduce((acc, p) => acc + Buffer.byteLength(String(p)), 0);
+        }
+      },
+      fetch: opts.fetch || (async () => ({ ok: false, status: 404, headers: { get: () => 'text/plain' }, json: async () => ({}), text: async () => '' })),
+      location: opts.location || { protocol: 'http:', origin: 'http://127.0.0.1:8765', host: '127.0.0.1:8765', hostname: '127.0.0.1', pathname: '/ielts-notes.html', search: '', href: 'http://127.0.0.1:8765/ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      renderAll: () => {},
+      addEventListener: (ev, fn) => addL(winListeners, ev, fn),
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: {
+        onLine: true,
+        clipboard: { writeText: async () => {} },
+        sendBeacon: opts.sendBeacon || (() => true),
+        serviceWorker: opts.serviceWorker
+      },
+      window: null,
+      document: {
+        hidden: false,
+        readyState: 'complete',
+        documentElement: docEl,
+        head: mkEl('mock-head', 'HEAD'),
+        body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (elements.has(id)) return elements.get(id);
+          if (opts.autoCreateEl !== false && id !== 'cd-exam-overlay' && id !== '__if_cd_probe_absent__') return mkEl(id, 'DIV');
+          return null;
+        },
+        querySelector: opts.querySelector || (sel => {
+          if (sel && sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+          return null;
+        }),
+        querySelectorAll: opts.querySelectorAll || (() => []),
+        addEventListener: (ev, fn) => addL(docListeners, ev, fn),
+        removeEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      },
+      __IELTS_PAPER_INDEX__: [{
+        bookId: 'builtin',
+        bookLabel: 'Built-in Sample',
+        year: 2026,
+        scriptFile: '',
+        tests: [{ id: 'BUILTIN-01', testNum: 1, label: 'Built-in Sample · Test 1', topics: {} }]
+      }]
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    const files = opts.files || [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js',
+      '05-exam-shell.js',
+      '06-packs.js',
+      '07-trainers.js',
+      '08-notes-kb-history.js',
+      '09-command-palette.js',
+      '09-importer-prompts-init.js',
+      '10-cdielts-exam.js'
+    ];
+    const combined = files.map(readJs).join('\n;\n');
+    vm.runInContext(`(function(){
+      ${combined}
+      globalThis.__V23 = {
+        getLocalState: () => localState,
+        setLocalState: s => { localState = s; },
+        getBaseData: () => baseData,
+        getMergedData,
+        invalidateMergedCache,
+        mergeTwoLocalStates,
+        mergeNoteMemoryMaps,
+        setSrsRating,
+        srsKey,
+        saveLocalState,
+        lanSyncState,
+        probeLanServer,
+        pushServerSync,
+        initLanSyncClient,
+        setLastSyncedContentSig,
+        computeLocalContentFingerprint,
+        LAN_LAST_SYNC_KEY,
+        STORAGE_KEY,
+        flushLanSyncOnPageHide,
+        speakingAudioDb,
+        renderEmptyServerGuideBanner: typeof renderEmptyServerGuideBanner === 'function' ? renderEmptyServerGuideBanner : null,
+        buildSpeakingGradingPrompt: typeof buildSpeakingGradingPrompt === 'function' ? buildSpeakingGradingPrompt : null,
+        renderSpeakingRecorderBoxHtml: typeof renderSpeakingRecorderBoxHtml === 'function' ? renderSpeakingRecorderBoxHtml : null,
+        renderExaminerFeedbackCard: typeof renderExaminerFeedbackCard === 'function' ? renderExaminerFeedbackCard : null,
+        parseExaminerFeedbackText: typeof parseExaminerFeedbackText === 'function' ? parseExaminerFeedbackText : null,
+        normalizeIncomingNote: typeof normalizeIncomingNote === 'function' ? normalizeIncomingNote : null,
+        normalizeIncomingKb: typeof normalizeIncomingKb === 'function' ? normalizeIncomingKb : null,
+        isStrictExamActive: typeof isStrictExamActive === 'function' ? isStrictExamActive : null,
+        dictState: typeof dictState !== 'undefined' ? dictState : null,
+        getQuickActions: typeof getCmdpCommands === 'function' ? getCmdpCommands : null,
+        buildNoteCard: typeof buildNoteCard === 'function' ? buildNoteCard : null,
+        hydrateInlineSpeakingAudios: typeof hydrateInlineSpeakingAudios === 'function' ? hydrateInlineSpeakingAudios : null,
+        notesPaginationState: typeof notesPaginationState !== 'undefined' ? notesPaginationState : null,
+        setCompactMode: v => { if (typeof compactMode !== 'undefined') compactMode = Boolean(v); },
+        setCurrentModView: (m, vw) => { if (typeof currentModule !== 'undefined') currentModule = m; if (typeof currentView !== 'undefined') currentView = vw; },
+        renderAll: typeof renderAll === 'function' ? renderAll : null,
+        cdEngine: window.__CD_IELTS_TEST_API__ || window.__CD_IELTS_ENGINE__ || null,
+        dictApi: window.__IELTS_DICT_API__ || null,
+        lanApi: window.__IELTS_LAN_SYNC__ || null,
+        SPEAKING_STARTER_CARDS: typeof SPEAKING_STARTER_CARDS !== 'undefined' ? SPEAKING_STARTER_CARDS : []
+      };
+    })();`, ctx, { filename: 'ielts-folio-v23.js' });
+
+    return { v: ctx.__V23, win: sandbox, storageMap, elements, mkEl, bodyEl, contentArea, winListeners, docListeners };
+  };
+
+  // 25a. V22.3 Pure Audio-Listening Prompt + verbatimTranscript parsing/merge/rendering + default collapsed self-check
+  {
+    const h = makeMiniDomEnv({ files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '05-exam-shell.js', '09-importer-prompts-init.js'] });
+    const { v } = h;
+    const p1Card = v.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P1');
+    const p2Card = v.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P2');
+
+    // Blind & topic & P2 prompts must have ZERO browser ASR transcript/precheck/chunks leakage
+    const fakeAsr = 'UNIQUE_BROWSER_ASR_SENTINEL_12345';
+    const blindPrompt = v.buildSpeakingGradingPrompt(p2Card, 'Python / last summer / online course', ['from scratch'], {
+      part: 'P2',
+      durationSec: 112,
+      transcript: fakeAsr,
+      acousticStats: { durationSec: 112, speechPct: 81, hesitationPauses: 2, maxSilenceSec: 2.1 },
+      localDiag: { wordCount: 5, chinglishFlags: [{ match: 'very like' }], cliches: ['furthermore'] }
+    });
+    assert.ok(!blindPrompt.includes(fakeAsr), 'V22.3 blind prompt must NEVER leak browser ASR text');
+    assert.ok(!blindPrompt.includes('【回答转写】') && !blindPrompt.includes('【本地识别对照】') && !blindPrompt.includes('【本地体检线索】') && !blindPrompt.includes('【调用词块】'), 'V22.3 blind prompt must remove all ASR/local-check/chunk blocks');
+    assert.ok(blindPrompt.includes('Python / last summer / online course'), 'V22.3 prompt must retain P2 1-minute prep keywords');
+    assert.ok(blindPrompt.includes('81%') && blindPrompt.includes('"verbatimTranscript"'), 'V22.3 prompt must retain waveform acoustic stats and request verbatimTranscript');
+
+    const topicPrompt = v.buildSpeakingGradingPrompt(p1Card, '', ['a morning person'], {
+      part: 'P1',
+      scope: 'topic',
+      questionAttempts: { Q1: { durationSec: 32, transcript: fakeAsr, acoustic: { speechPct: 84, hesitationPauses: 1 } } }
+    });
+    assert.ok(!topicPrompt.includes(fakeAsr) && !topicPrompt.includes('· 转写:'), 'V22.3 topic prompt must NEVER include · 转写: or ASR text');
+    assert.ok(topicPrompt.includes('"verbatimTranscript"'), 'V22.3 topic prompt must request verbatimTranscript');
+
+    // verbatimTranscript JSON + alias + plain-text parsing, merge & card rendering
+    const parsedJson = v.parseExaminerFeedbackText(
+      JSON.stringify({ overall: 7.0, fc: 7.0, lr: 7.5, gra: 7.0, pr: 7.0, verbatimTranscript: 'Uh, I actually learned cooking from scratch.', summary: '自然流畅', upgradedAnswer: 'I picked up cooking from scratch.' }),
+      'speaking',
+      'Antigravity'
+    );
+    assert.equal(parsedJson.verbatimTranscript, 'Uh, I actually learned cooking from scratch.');
+    const parsedAlias = v.parseExaminerFeedbackText(
+      JSON.stringify({ overall: 7.5, verbatim_transcript: 'Alias verbatim line', summary: 'Good' }),
+      'speaking',
+      'Antigravity'
+    );
+    assert.equal(parsedAlias.verbatimTranscript, 'Alias verbatim line');
+    const parsedTxt = v.parseExaminerFeedbackText(
+      'Overall: 7.0\n逐字稿：Honestly, mornings work best for me.\n总评：表达清晰。\n升格版：I am very much a morning person.',
+      'speaking',
+      'Antigravity'
+    );
+    assert.equal(parsedTxt.verbatimTranscript, 'Honestly, mornings work best for me.');
+
+    const mergedNm = v.mergeNoteMemoryMaps(
+      { 'S-STARTER-P1': { updatedAt: '2026-12-26T01:00:00Z', examinerFeedback: { updatedAt: '2026-12-26T01:00:00Z', overall: 7.0, verbatimTranscript: 'Keep heard verbatim' } } },
+      { 'S-STARTER-P1': { updatedAt: '2026-12-26T02:00:00Z', examinerFeedback: { updatedAt: '2026-12-26T02:00:00Z', overall: 7.5, summary: 'Updated score' } } },
+      null, null, '2026-12-26T01:00:00Z', '2026-12-26T02:00:00Z'
+    );
+    assert.equal(mergedNm['S-STARTER-P1'].examinerFeedback.verbatimTranscript, 'Keep heard verbatim', 'mergeNoteMemoryMaps must preserve verbatimTranscript');
+
+    const cardHtml = v.renderExaminerFeedbackCard('S-STARTER-P1', { notes: [], noteMemory: { 'S-STARTER-P1': { examinerFeedback: parsedJson } } }, false, 'speaking');
+    assert.ok(cardHtml.includes('sf-verbatim-box') && cardHtml.includes('考官听音真实逐字稿') && cardHtml.includes('Uh, I actually learned cooking from scratch.'), 'Examiner card must render .sf-verbatim-box');
+
+    // Default collapsed #sp-local-selfcheck-details & main-bar save button
+    const recCollapsed = v.renderSpeakingRecorderBoxHtml(p1Card, { transcripts: {}, recordedSlots: {}, localSelfCheckOpen: false }, 'S-STARTER-P1#Q1', {
+      extraFootHtml: '<button type="button" id="btn-sp-save-session">✓ 保存记录</button>'
+    });
+    assert.ok(recCollapsed.includes('id="sp-local-selfcheck-details"'), 'Recorder must render #sp-local-selfcheck-details');
+    assert.ok(!recCollapsed.includes('id="sp-local-selfcheck-details" open'), '#sp-local-selfcheck-details must be collapsed by default');
+    const detailsIdx = recCollapsed.indexOf('<details class="sp-local-selfcheck"');
+    const saveIdx = recCollapsed.indexOf('id="btn-sp-save-session"');
+    assert.ok(saveIdx > 0 && saveIdx < detailsIdx, '✓ 保存记录 must sit directly in main tool bar outside collapsed <details>');
+    const recExpanded = v.renderSpeakingRecorderBoxHtml(p1Card, { transcripts: {}, recordedSlots: {}, localSelfCheckOpen: true }, 'S-STARTER-P1#Q1', {});
+    assert.ok(recExpanded.includes('id="sp-local-selfcheck-details" open'), '#sp-local-selfcheck-details must respect localSelfCheckOpen=true');
+  }
+
+  // 25b. CD-IELTS P0/P1 fixes: isStrictExamActive post-submit unlock, Cam 18/19/21 grading vectors,
+  //      P2 prep timer in-place DOM update, buildAiGradingBundle contract, F5 startedAt back-calc, paneHtmlCache XSS sanitization
+  {
+    const intervalFns = [];
+    const h = makeMiniDomEnv({
+      setInterval: fn => { intervalFns.push(fn); return intervalFns.length; },
+      clearInterval: () => {}
+    });
+    const { v, win, elements, mkEl } = h;
+    const cd = v.cdEngine;
+    assert.ok(cd, 'window.__CD_IELTS_TEST_API__ / __CD_IELTS_ENGINE__ must be exposed');
+
+    // (1) isStrictExamActive(): active exam -> true; post-submit report -> false (📖 unlocked!)
+    const origSnapFn = win.getCdIeltsViewSnapshot;
+    win.getCdIeltsViewSnapshot = () => ({ activeSession: { mode: 'exam', strictMode: true, submitted: false } });
+    assert.equal(v.isStrictExamActive(), true, 'Active strict CD-IELTS exam must lock dictionary');
+    win.getCdIeltsViewSnapshot = () => ({ activeSession: { mode: 'exam', strictMode: true, submitted: true } });
+    assert.equal(v.isStrictExamActive(), false, 'Submitted CD-IELTS report page must unlock dictionary (isStrictExamActive === false)');
+    win.getCdIeltsViewSnapshot = origSnapFn;
+
+    // (2) Cambridge 18/19/21 objective grading vectors
+    const gradeOne = (officialKey, userAns) => {
+      const rep = cd.gradeObjectiveModule(
+        'listening',
+        {
+          parts: [{ partNum: 1, groups: [{ type: 'gap', range: [1, 1] }] }],
+          answers: { 1: Array.isArray(officialKey) ? officialKey : [officialKey] }
+        },
+        { 1: userAns }
+      );
+      return rep.rawScore === 1;
+    };
+    assert.equal(gradeOne('1,000 kg', '1000 kg'), true, 'Cam18 thousands separator 1,000 kg === 1000 kg');
+    assert.equal(gradeOne('1000 kg', '1,000 kg'), true, 'Reverse thousands separator 1000 kg === 1,000 kg');
+    assert.equal(gradeOne('red, blue', 'red blue'), false, 'List comma must NOT be stripped');
+    assert.equal(gradeOne('67.50', '67.5'), true, 'Cam21 trailing decimal zero 67.50 === 67.5');
+    assert.equal(gradeOne('10.00', '10'), true, 'Trailing decimal zeros 10.00 === 10');
+    assert.equal(gradeOne('13.01', '13.1'), false, 'Date-like 13.01 must NOT equal 13.1');
+    assert.equal(gradeOne(['11 (am)', 'eleven (am)', '11', 'eleven'], '11 a.m.'), true, 'Cam19 time 11 (am) matches 11 a.m.');
+    assert.equal(gradeOne(['11 (am)', 'eleven (am)', '11', 'eleven'], '11:00'), true, 'Cam19 time 11 (am) matches 11:00');
+    assert.equal(gradeOne('11:00 a.m.', '11 a.m.'), true, 'Time normalization 11:00 a.m. === 11 a.m.');
+    assert.equal(gradeOne('11:00 a.m.', '11 am'), true, 'Time normalization 11:00 a.m. === 11 am');
+    assert.equal(gradeOne('11 a.m.', '11 p.m.'), false, 'Different meridiem 11 a.m. !== 11 p.m.');
+    assert.equal(gradeOne('(the) 13(th) (of) January', 'January 13'), true, 'Cam21 date matches January 13');
+    assert.equal(gradeOne('(the) 13(th) (of) January', '13 Jan'), true, 'Cam21 date matches 13 Jan');
+    assert.equal(gradeOne('January 13', '13 Jan'), true, 'Date order & month abbr January 13 === 13 Jan');
+    assert.equal(gradeOne('13th January', 'Jan 13'), true, 'Ordinal date 13th January === Jan 13');
+    assert.equal(gradeOne('(the) 6(th) (of) April', 'April 6th'), true, 'Cam21 date matches April 6th');
+    assert.equal(gradeOne('April 6th', '6 Apr'), true, 'April 6th === 6 Apr');
+    assert.equal(gradeOne('April 6th', '6 April'), true, 'April 6th === 6 April');
+    assert.equal(gradeOne('April 6th', 'April 7th'), false, 'Different day must NOT match');
+
+    // (3) buildAiGradingBundle contract (Speaking with .wav pure blind audio vs text fallback + Writing)
+    const fakeTest = { id: 'CAM19-T1', title: 'Cambridge 19 Test 1' };
+    const spSection = {
+      part1: { topic: 'Work', questions: ['Do you work or study?'] },
+      part2: { cueCardTitle: 'Describe a book', cuePoints: ['What it was', 'Why you liked it'] },
+      part3: { topic: 'Reading', questions: ['Do people read less today?'] }
+    };
+    const spWithWav = cd.buildAiGradingBundle({
+      module: 'speaking',
+      testObj: fakeTest,
+      sectionData: spSection,
+      speakingBlobs: { 'P1-Q1': new win.Blob(['wav']) },
+      speakingDurations: { 'P1-Q1': 29 },
+      speakingTranscripts: { 'P1-Q1': 'SHOULD_NOT_LEAK_ASR_CD_999' },
+      speakingPrepNote: 'sci-fi / engaging plot'
+    });
+    assert.ok(!spWithWav.includes('SHOULD_NOT_LEAK_ASR_CD_999'), 'CD speaking bundle with .wav must NOT leak browser ASR transcript');
+    assert.ok(spWithWav.includes('"verbatimTranscript"') && spWithWav.includes('CAM19-T1_P1-Q1.wav') && spWithWav.includes('sci-fi / engaging plot'), 'CD speaking bundle with .wav must include wav reference, prep note & verbatimTranscript schema');
+    const spNoMic = cd.buildAiGradingBundle({
+      module: 'speaking',
+      testObj: fakeTest,
+      sectionData: spSection,
+      speakingBlobs: {},
+      speakingTranscripts: { 'P1-Q1': 'Manual fallback answer' }
+    });
+    assert.ok(spNoMic.includes('无录音纯文字降级作答') && spNoMic.includes('Manual fallback answer'), 'CD speaking bundle without audio must use manual text fallback');
+
+    const wBundle = cd.buildAiGradingBundle({
+      module: 'writing',
+      testObj: fakeTest,
+      sectionData: { task1: { prompt: 'Bar chart prompt', minWords: 150 }, task2: { prompt: 'Essay prompt', minWords: 250 } },
+      writingDrafts: { task1: 'Task one sample text.', task2: 'Task two sample essay.' }
+    });
+    assert.ok(wBundle.includes('TASK 1') && wBundle.includes('TASK 2') && wBundle.includes('"revisedEssay"'), 'CD writing bundle must include both tasks and JSON contract');
+
+    const parsedCdAi = cd.parseExaminerAiJson('{"overall":7.5,"fc":7.5,"lr":7.5,"gra":7.0,"pr":7.5,"verbatimTranscript":"I read a sci-fi novel.","summary":"Nice","upgradedAnswer":"I devoured a sci-fi novel."}', 'speaking');
+    assert.equal(parsedCdAi.ok, true);
+    assert.equal(parsedCdAi.data.verbatimTranscript, 'I read a sci-fi novel.');
+
+    // (4) paneHtmlCache strict XSS sanitization
+    const dirtyCache = {
+      'reading:1': '<p class="cd-hl" data-hl-id="h1">Safe <mark class="cd-hl">highlight</mark><script>alert(1)</script><iframe src="https://evil.test"></iframe><svg onload="evil()"></svg><img src="javascript:alert(2)" onerror="boom()"><a href="javascript:void(0)" onclick="x()">link</a></p>',
+      'no-hl': '<p>No highlight marker here</p>'
+    };
+    const cleanCache = cd.buildBoundedPaneHtmlCache(dirtyCache);
+    assert.ok(cleanCache['reading:1'], 'Cache entry with cd-hl highlight must be preserved');
+    assert.equal(cleanCache['no-hl'], undefined, 'Cache entry without cd-hl must be dropped');
+    assert.ok(!/<script|<iframe|<svg|onerror|onload|onclick|javascript:/i.test(cleanCache['reading:1']), `XSS payload survived sanitization: ${cleanCache['reading:1']}`);
+
+    // (5) F5 restore startedAt back-calculation & P2 prep timer in-place DOM update without rebuilding overlay
+    const prepClicks = new Map();
+    const origCreate = win.document.createElement;
+    win.document.createElement = tag => {
+      const el = origCreate(tag);
+      el.querySelector = sel => {
+        if (sel === '#cd-sp-prep-1m') {
+          return { addEventListener: (ev, fn) => { if (ev === 'click') prepClicks.set('prep', fn); } };
+        }
+        return null;
+      };
+      return el;
+    };
+    cd.restoreCdIeltsViewSnapshot({
+      lobbyMode: 'exam',
+      lobbyBookFilter: 'all',
+      activeSession: {
+        bookId: 'builtin',
+        testId: 'BUILTIN-01',
+        testNum: 1,
+        sectionMod: 'reading',
+        mode: 'exam',
+        remainSec: 300
+      }
+    }, { restoreActiveSession: true });
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    const snapReading = cd.getCdIeltsViewSnapshot();
+    assert.equal(snapReading.activeSession.remainSec, 300, 'F5 restore must keep remainSec (300s of 900s)');
+    // Verify source back-calculates startedAt from (totalSec - remainSec)
+    assert.match(readJs('10-cdielts-exam.js'), /startedAt:\s*\(ro && typeof ro\.remainSec === 'number'\)\s*\?\s*\(Date\.now\(\)\s*-\s*Math\.max\(0,\s*totalSec/, '10-cdielts-exam.js must back-calculate startedAt on F5 restore');
+
+    // Open speaking P2 and tick prep timer -> verify in-place DOM update (overlay innerHTML NOT overwritten)
+    intervalFns.length = 0;
+    cd.restoreCdIeltsViewSnapshot({
+      lobbyMode: 'exam',
+      lobbyBookFilter: 'all',
+      activeSession: {
+        bookId: 'builtin',
+        testId: 'BUILTIN-01',
+        testNum: 1,
+        sectionMod: 'speaking',
+        mode: 'practice',
+        speakingPart: 2
+      }
+    }, { restoreActiveSession: true });
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+
+    const ov = elements.get('cd-exam-overlay');
+    const prepBtnDom = mkEl('cd-sp-prep-1m', 'BUTTON');
+    const prepBadgeDom = mkEl('cd-sp-prep-badge', 'SPAN');
+    const prepNoteDom = mkEl('cd-sp-prep-note', 'TEXTAREA');
+    prepNoteDom.value = 'User typing mid-prep';
+    const htmlBeforeTick = ov.innerHTML;
+    assert.equal(typeof prepClicks.get('prep'), 'function', 'P2 prep button handler must be bound');
+    prepClicks.get('prep')();
+    assert.ok(prepBtnDom.textContent.includes('01:00'), `Prep button must update in-place to 01:00, got: ${prepBtnDom.textContent}`);
+    assert.ok(intervalFns.length >= 1, 'Prep timer interval must be registered');
+    intervalFns[intervalFns.length - 1]();
+    assert.ok(prepBtnDom.textContent.includes('00:59'), `Prep timer tick must decrement in-place to 00:59, got: ${prepBtnDom.textContent}`);
+    assert.ok(prepBadgeDom.textContent.includes('00:59') && prepBadgeDom.style.display === 'inline-flex', 'Prep badge must update in-place');
+    assert.equal(ov.innerHTML, htmlBeforeTick, 'Prep timer tick must NOT re-render #cd-exam-overlay');
+    assert.equal(elements.get('cd-sp-prep-note'), prepNoteDom, '#cd-sp-prep-note DOM node must stay intact');
+    assert.equal(prepNoteDom.value, 'User typing mid-prep', '#cd-sp-prep-note value must not be wiped');
+  }
+
+  // 25c. Multi-device sync, delta pagehide, PWA cold start, orphan SRS, mergeTwoLocalStates,
+  //      static-web 404 silent mode, AI import invalid ID normalization, exam hotkey isolation
+  {
+    // (1) pushServerSync auto-applies server meta + customWords when etag changes
+    let lastFetchBody = null;
+    const hSync = makeMiniDomEnv({
+      fetch: async (url, init) => {
+        if (url === '/api/sync') {
+          lastFetchBody = JSON.parse(init.body);
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              etag: 'etag-server-v2',
+              syncedAt: '2026-12-26T12:00:00Z',
+              stateUpdatedAt: '2026-12-26T12:00:00Z',
+              lastMeaningfulEditAt: '2026-12-26T12:00:00Z',
+              srsCount: 2,
+              dailyDays: 1,
+              customWordCount: 1,
+              meta: {
+                version: '3.0',
+                profile: 'personal',
+                stateUpdatedAt: '2026-12-26T12:00:00Z',
+                lastMeaningfulEditAt: '2026-12-26T12:00:00Z',
+                srs: {
+                  'w:writing:from_peer_device': [3, 20814, 2, 0, null, 'v. 来自另一台设备', 1798286400]
+                }
+              },
+              customWords: [{ mod: 'writing', w: 'from_peer_device', m: 'v. 来自另一台设备', k: 'word', t: 'T1' }]
+            })
+          };
+        }
+        return { ok: false, status: 404, headers: { get: () => 'text/plain' }, json: async () => ({}), text: async () => '' };
+      }
+    });
+    const sv = hSync.v;
+    sv.lanSyncState.online = true;
+    sv.lanSyncState.authenticated = true;
+    sv.lanSyncState.etag = 'etag-old-v1';
+    const pushRes = await sv.pushServerSync({ force: true });
+    assert.equal(pushRes.ok, true);
+    assert.ok(sv.getMergedData().meta.srs['w:writing:from_peer_device'], 'pushServerSync must auto-apply server data.meta when etag changes');
+    assert.ok(sv.getMergedData().packs.some(p => p.id === 'PK-W-CUSTOM' && p.items.some(it => it.w === 'from_peer_device')), 'pushServerSync must apply returned customWords');
+
+    // (2) PWA cold-start lastSyncedContentSig mismatch triggers pendingContentSync
+    const coldStorageKey = sv.STORAGE_KEY;
+    const hCold = makeMiniDomEnv({
+      initialStorage: {
+        [coldStorageKey]: JSON.stringify({
+          addedNotes: [{ id: 'W-901', module: 'writing', title: 'Offline Note', date: '2026-12-26' }],
+          stateUpdatedAt: '2026-12-26T12:30:00Z'
+        }),
+        [sv.LAN_LAST_SYNC_KEY]: JSON.stringify({
+          storageKey: coldStorageKey,
+          lastSyncedContentSig: 'stale-old-sig-before-offline-edit'
+        })
+      }
+    });
+    assert.equal(hCold.v.lanSyncState.pendingContentSync, true, 'PWA cold start must detect lastSyncedContentSig mismatch and set pendingContentSync=true');
+    assert.equal(hCold.v.lanSyncState.hasUnsyncedLocal, true, 'PWA cold start must set hasUnsyncedLocal=true');
+
+    // (3) Incremental delta:true pagehide payload size with 1,500 existing SRS entries
+    const keepaliveSyncBodies = [];
+    const bulkBakedSrs = {};
+    for (let i = 0; i < 1500; i++) {
+      bulkBakedSrs[`w:reading:bulk_word_${i}`] = [2, 20815, 1, 0, null, null, 1798200000];
+    }
+    const hDelta = makeMiniDomEnv({
+      baseData: {
+        meta: {
+          version: '3.0',
+          profile: 'personal',
+          notebookId: 'delta-1500-nb',
+          lastUpdated: '2026-12-26',
+          stateUpdatedAt: '2026-12-26T00:00:00Z',
+          srs: bulkBakedSrs,
+          dailyLog: {},
+          noteMemory: {},
+          kbMemory: {}
+        },
+        modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+        notes: [],
+        knowledge: [],
+        packs: []
+      },
+      fetch: async (url, init) => {
+        if (url === '/api/sync' && init && init.keepalive) {
+          keepaliveSyncBodies.push(String(init.body || ''));
+          return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true }) };
+        }
+        return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true, lanEnabled: false, authRequired: false, authenticated: true }) };
+      }
+    });
+    const dv = hDelta.v;
+    dv.setSrsRating('writing', 'salient', 1, 'adj. 显著的');
+    dv.setSrsRating('listening', 'itinerary', 1, 'n. 行程');
+    const deltaPayload = dv.lanApi.buildDeltaPayload({ maxBytes: 56000 });
+    assert.equal(deltaPayload.delta, true, 'Delta payload must set delta: true');
+    assert.equal(Object.keys(deltaPayload.meta.srs || {}).length, 2, 'Delta payload must include ONLY the 2 dirty SRS keys');
+    const deltaBytes = Buffer.byteLength(JSON.stringify(deltaPayload), 'utf8');
+    assert.ok(deltaBytes < 4096, `1,500-word notebook delta payload must stay tiny (<4 KiB), got ${deltaBytes} B`);
+
+    dv.lanSyncState.staticWeb = false;
+    dv.lanSyncState.online = true;
+    dv.lanSyncState.authenticated = true;
+    dv.lanSyncState.hasUnsyncedLocal = true;
+    dv.lanSyncState.pendingContentSync = false;
+    dv.flushLanSyncOnPageHide();
+    assert.equal(keepaliveSyncBodies.length, 1, 'flushLanSyncOnPageHide must emit keepalive /api/sync');
+    const keepaliveJson = JSON.parse(keepaliveSyncBodies[0]);
+    assert.equal(keepaliveJson.delta, true, 'pagehide sync must use delta: true');
+    const keepaliveBytes = Buffer.byteLength(keepaliveSyncBodies[0], 'utf8');
+    assert.ok(keepaliveBytes < 4096, `pagehide sync size must stay far below 64 KiB, got ${keepaliveBytes} B`);
+
+    // (4) Orphan SRS anti-resurrection in getMergedData() (custom word pruned, built-in word preserved)
+    const hOrphan = makeMiniDomEnv({
+      baseData: {
+        meta: {
+          version: '3.0',
+          profile: 'personal',
+          notebookId: 'orphan-nb',
+          lastUpdated: '2026-12-26',
+          stateUpdatedAt: '2026-12-26T00:00:00Z',
+          srs: {
+            'w:writing:orphan_custom_word': [2, 20815, 1, 0],
+            'w:writing:builtin_core_word': [3, 20816, 2, 0]
+          }
+        },
+        modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+        notes: [],
+        knowledge: [],
+        packs: [
+          { id: 'PK-W-01', module: 'writing', tier: 'T1', title: 'Core', items: [{ w: 'builtin_core_word', m: '核心词', k: 'word', t: 'T1' }] },
+          { id: 'PK-W-CUSTOM', module: 'writing', tier: 'T1', title: 'Custom', items: [{ w: 'orphan_custom_word', m: '自定义词', k: 'word', t: 'T1' }] }
+        ]
+      }
+    });
+    const ovApi = hOrphan.v;
+    ovApi.getLocalState().deletedCustomWords = [
+      { mod: 'writing', w: 'orphan_custom_word' },
+      { mod: 'writing', w: 'builtin_core_word' }
+    ];
+    ovApi.invalidateMergedCache();
+    const mergedOrphan = ovApi.getMergedData();
+    assert.equal(mergedOrphan.meta.srs['w:writing:orphan_custom_word'], undefined, 'Orphan SRS for deleted custom word must NOT resurrect in getMergedData()');
+    assert.ok(mergedOrphan.meta.srs['w:writing:builtin_core_word'], 'Built-in pack word SRS must be preserved even if custom duplicate was deleted');
+
+    // (5) mergeTwoLocalStates() tombstone cleanup & masteredIds timestamp winner
+    const mergedLocal = ovApi.mergeTwoLocalStates(
+      {
+        stateUpdatedAt: '2026-12-26T01:00:00Z',
+        deletedCustomWords: [{ mod: 'writing', w: 'revived_word' }],
+        deletedNoteIds: ['W-010'],
+        deletedKnowledgeIds: ['KB-W-02'],
+        deletedTipIds: ['tip_1'],
+        clearedCustomPackIds: ['PK-W-CUSTOM'],
+        masteredIds: ['W-001', 'W-002']
+      },
+      {
+        stateUpdatedAt: '2026-12-26T02:00:00Z',
+        customWords: [{ mod: 'writing', w: 'revived_word', m: '重新添加' }],
+        addedNotes: [{ id: 'W-010', module: 'writing', title: 'Re-added' }],
+        addedKnowledge: [{ id: 'KB-W-02', module: 'writing', type: 'tips', items: [{ id: 'tip_1', text: 'Re-added tip' }] }],
+        masteredIds: ['W-001'] // W-002 unmastered on newer device
+      }
+    );
+    assert.equal(mergedLocal.deletedCustomWords.length, 0, 'Re-added custom word must clear deletedCustomWords tombstone');
+    assert.equal(mergedLocal.deletedNoteIds.length, 0, 'Re-added note must clear deletedNoteIds tombstone');
+    assert.equal(mergedLocal.deletedKnowledgeIds.length, 0, 'Re-added kb must clear deletedKnowledgeIds tombstone');
+    assert.equal(mergedLocal.deletedTipIds.length, 0, 'Re-added tip must clear deletedTipIds tombstone');
+    assert.equal(mergedLocal.clearedCustomPackIds.length, 0, 'Re-added custom word must clear clearedCustomPackIds');
+    assert.deepEqual(plain(mergedLocal.masteredIds), ['W-001'], 'Newer timestamp masteredIds must win so unmastering syncs');
+
+    // (6) static-web 404 silent compatibility
+    const hStatic = makeMiniDomEnv({
+      fetch: async () => ({ ok: false, status: 404, headers: { get: () => 'text/html' }, text: async () => '<html>404</html>' })
+    });
+    const pillEl = hStatic.mkEl('lan-sync-pill', 'BUTTON');
+    const pwaSecEl = hStatic.mkEl('lan-pwa-section', 'DIV');
+    const probeRes = await hStatic.v.probeLanServer();
+    assert.equal(probeRes.staticWeb, true, 'HTTP 404 on /api/health must mark staticWeb=true');
+    assert.equal(hStatic.v.lanSyncState.staticWeb, true);
+    assert.equal(pillEl.textContent, '💾 本地存储', 'static-web must keep #lan-sync-pill as 💾 本地存储');
+    assert.equal(pwaSecEl.style.display, 'none', 'static-web must hide #lan-pwa-section');
+    assert.equal(hStatic.v.renderEmptyServerGuideBanner(hStatic.v.getMergedData()), '', 'static-web must suppress empty-server guide banner');
+
+    // (7) AI import invalid ID normalization
+    const usedN = new Set(['W-001']);
+    const normBadNote = hStatic.v.normalizeIncomingNote({ id: 'BAD-ID-99', module: 'writing', title: 'Bad ID' }, 'writing', usedN, '2026-12-26');
+    assert.match(normBadNote.note.id, /^W-\d{3,}$/, `Invalid note ID must be reassigned to W-NNN, got ${normBadNote.note.id}`);
+    const normCrossNote = hStatic.v.normalizeIncomingNote({ id: 'R-009', module: 'writing', title: 'Cross module' }, 'writing', usedN, '2026-12-26');
+    assert.match(normCrossNote.note.id, /^W-\d{3,}$/, `Cross-module note ID must be reassigned to W-NNN, got ${normCrossNote.note.id}`);
+    const usedKb = new Set(['KB-W-01']);
+    const normBadKb = hStatic.v.normalizeIncomingKb({ id: 'INVALID-KB', module: 'writing', type: 'rules', title: 'Rules', items: ['Rule 1'] }, 'writing', usedKb);
+    assert.match(normBadKb.kb.id, /^KB-W-\d{2,}$/, `Invalid KB ID must be reassigned to KB-W-NN, got ${normBadKb.kb.id}`);
+
+    // (8) Exam overlay shortcut isolation (Alt+N / Ctrl+\ / [ blocked when #cd-exam-overlay is open)
+    const qnModal = hStatic.mkEl('quick-note-modal', 'DIV');
+    const appShell = hStatic.mkEl('app-shell', 'DIV');
+    appShell.setAttribute('data-sidebar', 'expanded');
+    const cdOverlay = hStatic.mkEl('cd-exam-overlay', 'DIV');
+    cdOverlay.innerHTML = '<div class="cd-exam-root">Active Exam</div>';
+    hStatic.bodyEl.appendChild(cdOverlay);
+    const keyHandlers = hStatic.docListeners.get('keydown') || [];
+    assert.ok(keyHandlers.length >= 2, 'Global keydown listeners must be registered');
+    const fireKey = props => keyHandlers.forEach(fn => fn({
+      type: 'keydown', key: '', code: '', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false,
+      target: hStatic.bodyEl, preventDefault() {}, stopPropagation() {}, ...props
+    }));
+    fireKey({ altKey: true, key: 'n', code: 'KeyN' });
+    assert.equal(qnModal.classList.contains('open'), false, 'Alt+N must NOT open #quick-note-modal while #cd-exam-overlay is open');
+    fireKey({ ctrlKey: true, key: '\\', code: 'Backslash' });
+    assert.equal(appShell.getAttribute('data-sidebar'), 'expanded', 'Ctrl+\\ must NOT collapse sidebar while #cd-exam-overlay is open');
+    fireKey({ key: '[', code: 'BracketLeft' });
+    assert.equal(appShell.getAttribute('data-sidebar'), 'expanded', '[ must NOT collapse sidebar while #cd-exam-overlay is open');
+  }
+
+  // 25d. Notes pagination (20/page) + compact true lazy expand + getAllTopicKeys() batching +
+  //      offline dict resetFailedShards() + 2 new command palette commands
+  {
+    const manySpeakingNotes = Array.from({ length: 55 }, (_, i) => ({
+      id: `S-${String(i + 1).padStart(3, '0')}`,
+      module: 'speaking',
+      title: `Speaking Topic ${i + 1}`,
+      date: '2026-12-26',
+      tags: ['P1'],
+      prompt: `Question for topic ${i + 1}`,
+      speakingCard: { part: 'Part 1', questions: [`Q1 for ${i + 1}?`], idioms: [] }
+    }));
+    const swListeners = [];
+    const hNotes = makeMiniDomEnv({
+      notes: manySpeakingNotes,
+      serviceWorker: { addEventListener: (ev, fn) => { if (ev === 'message') swListeners.push(fn); } }
+    });
+    const nv = hNotes.v;
+
+    // (1) Pagination: 55 speaking notes -> initial render shows 20 cards + #btn-notes-load-more (remaining 35)
+    hNotes.mkEl('status-filter', 'SELECT').value = 'all';
+    hNotes.mkEl('tag-filter', 'SELECT').value = 'all';
+    nv.setCurrentModView('speaking', 'notes');
+    nv.renderAll();
+    const initialHtml = hNotes.contentArea.innerHTML;
+    const countCards = html => (html.match(/<article class="note-card/g) || []).length;
+    assert.equal(countCards(initialHtml), 20, `Initial page must render 20 note cards, got ${countCards(initialHtml)}`);
+    assert.ok(initialHtml.includes('id="btn-notes-load-more"') && initialHtml.includes('剩余 35 篇'), 'Must render load-more button with remaining 35 count');
+    assert.ok(initialHtml.includes('id="btn-notes-load-all"'), 'Must render load-all button when remaining > 20');
+
+    // ensureNoteVisibleInList('S-045') expands visibleCount to 60 (>=45)
+    assert.equal(typeof hNotes.win.ensureNoteVisibleInList, 'function');
+    hNotes.win.ensureNoteVisibleInList('S-045');
+    nv.renderAll();
+    assert.equal(countCards(hNotes.contentArea.innerHTML), 55, 'ensureNoteVisibleInList(S-045) must expand pagination to include S-045');
+
+    // (2) Compact mode true lazy rendering (zero [data-sp-audio-slot] inside collapsed card)
+    nv.setCompactMode(true);
+    const compactCardHtml = nv.buildNoteCard(manySpeakingNotes[0], false, nv.getMergedData());
+    assert.ok(compactCardHtml.includes('data-compact-lazy="S-001"'), 'Compact collapsed card must render empty lazy container');
+    assert.ok(!compactCardHtml.includes('data-sp-audio-slot='), 'Compact collapsed card must NOT pre-render [data-sp-audio-slot]');
+    nv.setCompactMode(false);
+
+    // (3) hydrateInlineSpeakingAudios uses speakingAudioDb.getAllTopicKeys() batch query (1 call instead of N)
+    let batchKeyCalls = 0;
+    const loadedAudioKeys = [];
+    nv.speakingAudioDb.getAllTopicKeys = async () => {
+      batchKeyCalls++;
+      return new Set(['S-002']);
+    };
+    nv.speakingAudioDb.loadLatest = async key => {
+      loadedAudioKeys.push(key);
+      return { blob: new hNotes.win.Blob(['wav']), durationSec: 18 };
+    };
+    const slots = ['S-001', 'S-002', 'S-003'].map(id => {
+      const el = hNotes.mkEl('', 'DIV');
+      el.dataset.spAudioSlot = id;
+      return el;
+    });
+    const fakeContainer = { querySelectorAll: sel => (sel === '[data-sp-audio-slot]' ? slots : []) };
+    nv.hydrateInlineSpeakingAudios(fakeContainer);
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(batchKeyCalls, 1, 'hydrateInlineSpeakingAudios must invoke getAllTopicKeys() once');
+    assert.deepEqual(loadedAudioKeys, ['S-002'], 'Must call loadLatest ONLY for keys present in getAllTopicKeys()');
+
+    // (4) Offline dictionary resetFailedShards() + online event / DICT_CACHE_DONE auto-reset
+    assert.ok(nv.dictApi && typeof nv.dictApi.resetFailedShards === 'function', '__IELTS_DICT_API__.resetFailedShards must be exposed');
+    nv.dictState.failed['a.js'] = true;
+    nv.dictState.manifestFailed = true;
+    nv.dictApi.resetFailedShards();
+    assert.equal(Object.keys(nv.dictState.failed).length, 0, 'resetFailedShards must clear dictState.failed');
+    assert.equal(nv.dictState.manifestFailed, false, 'resetFailedShards must reset manifestFailed');
+
+    nv.dictState.failed['b.js'] = true;
+    (hNotes.winListeners.get('online') || []).forEach(fn => fn());
+    assert.equal(Object.keys(nv.dictState.failed).length, 0, 'window online event must clear failed dict shards');
+
+    nv.dictState.failed['c.js'] = true;
+    swListeners.forEach(fn => fn({ data: { type: 'DICT_CACHE_DONE' } }));
+    assert.equal(Object.keys(nv.dictState.failed).length, 0, 'SW DICT_CACHE_DONE message must clear failed dict shards');
+
+    // (5) 2 new command palette commands (cmd-cdielts-hall & cmd-lan-sync)
+    const actions = nv.getQuickActions ? nv.getQuickActions() : [];
+    const cmdIds = actions.map(a => a.id);
+    assert.ok(cmdIds.includes('cmd-cdielts-hall'), 'Command palette must expose cmd-cdielts-hall');
+    assert.ok(cmdIds.includes('cmd-lan-sync'), 'Command palette must expose cmd-lan-sync');
+  }
+
+  console.log('  [PASS] V22.3 & V23: pure audio-listening prompt & verbatimTranscript, CD-IELTS P0/P1, multi-device delta/sync/static-web, notes pagination/lazy-expand & dict/cmdp');
+}
+
+// 26. V24: Ebbinghaus Fuzz Spread, Daily Review Soft-Cap Partition, Upcoming Peak Smoothing,
+//     Speaking Dual-Track Fast Recall + Studio Handoff + F5 viewSnap & 4-Module 8-Word Due Micro-Chunks + Sidebar Badge
+{
+  const makeV24Env = (opts = {}) => {
+    const storageMap = new Map(opts.initialStorage ? Object.entries(opts.initialStorage) : []);
+    const elements = new Map();
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const spoken = [];
+    const mkEl = (id = '', tag = 'DIV') => {
+      const cls = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      let _innerHTML = '';
+      const el = {
+        id,
+        nodeType: 1,
+        tagName: String(tag || 'DIV').toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        title: '',
+        open: false,
+        checked: false,
+        disabled: false,
+        parentNode: null,
+        isConnected: true,
+        children,
+        get childNodes() { return children; },
+        get innerHTML() { return _innerHTML; },
+        set innerHTML(v) { _innerHTML = String(v ?? ''); },
+        classList: {
+          add(...ks) { ks.forEach(k => cls.add(k)); },
+          remove(...ks) { ks.forEach(k => cls.delete(k)); },
+          toggle(k, force) {
+            const on = force === undefined ? !cls.has(k) : Boolean(force);
+            if (on) cls.add(k); else cls.delete(k);
+            return on;
+          },
+          contains: k => cls.has(k)
+        },
+        get className() { return Array.from(cls).join(' '); },
+        set className(v) { cls.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(k => cls.add(k)); },
+        setAttribute(k, v) { attrs.set(String(k), String(v)); },
+        getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+        removeAttribute(k) { attrs.delete(String(k)); },
+        addEventListener(ev, fn) {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        dispatchEvent(evObj) {
+          (listeners.get(evObj.type) || []).forEach(fn => fn(evObj));
+        },
+        appendChild(ch) {
+          if (ch) {
+            ch.parentNode = el;
+            children.push(ch);
+            if (ch.id) elements.set(ch.id, ch);
+          }
+          return ch;
+        },
+        removeChild(ch) {
+          const idx = children.indexOf(ch);
+          if (idx >= 0) children.splice(idx, 1);
+          if (ch) { ch.parentNode = null; if (ch.id && elements.get(ch.id) === ch) elements.delete(ch.id); }
+          return ch;
+        },
+        remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        focus() {},
+        select() {},
+        scrollIntoView() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const bodyEl = mkEl('mock-body', 'BODY');
+    const docEl = mkEl('mock-html', 'HTML');
+    const contentArea = mkEl('content-area', 'DIV');
+    const sidebarNav = mkEl('sidebar-nav', 'NAV');
+    const sidebarCountdown = mkEl('sidebar-countdown', 'DIV');
+    bodyEl.appendChild(contentArea);
+    bodyEl.appendChild(sidebarNav);
+    bodyEl.appendChild(sidebarCountdown);
+
+    const makeModPack = (mod, prefix, count = 20) => ({
+      id: `PK-${prefix}-01`,
+      module: mod,
+      tier: 'T1',
+      tierLabel: '核心词袋',
+      part: 'Part 01',
+      title: `${mod} Core Pack 01`,
+      items: Array.from({ length: count }, (_, i) => ({
+        w: `${mod}_phrase_${i + 1}`,
+        m: `${mod}中文释义${i + 1}`,
+        k: mod === 'speaking' ? 'phrase' : 'word',
+        t: 'T1',
+        f: '高频',
+        tip: mod === 'speaking' ? `口语场景提示 ${i + 1}` : ''
+      }))
+    });
+
+    const defaultPacks = opts.packs || [
+      makeModPack('listening', 'L', 20),
+      makeModPack('reading', 'R', 20),
+      makeModPack('writing', 'W', 20),
+      makeModPack('speaking', 'S', 20)
+    ];
+
+    const basePayload = opts.baseData || {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: 'v24-nb-test',
+        lastUpdated: '2026-12-26',
+        stateUpdatedAt: '2026-12-26T00:00:00Z',
+        srs: opts.srs || {},
+        dailyLog: opts.dailyLog || {},
+        studyPlan: opts.studyPlan || {
+          examDate: '2027-02-15',
+          planStartDate: '2026-12-20',
+          targetOverall: 7.5,
+          targets: { listening: 8.0, reading: 8.0, writing: 7.0, speaking: 7.0 },
+          vocabScope: 'T1+T2',
+          weekdayMinutes: 120,
+          weekendMinutes: 240,
+          studyDaysPerWeek: 7,
+          sprintBufferDays: 7,
+          dailyReviewCap: 16
+        },
+        noteMemory: {},
+        kbMemory: {},
+        uiMemory: opts.uiMemory || {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: opts.notes || [],
+      knowledge: opts.knowledge || [],
+      packs: defaultPacks
+    };
+
+    const addL = (map, ev, fn) => {
+      if (!map.has(ev)) map.set(ev, []);
+      map.get(ev).push(fn);
+    };
+
+    class MockUtterance {
+      constructor(text) {
+        this.text = text;
+        this.lang = '';
+        this.rate = 1;
+        this.voice = null;
+      }
+    }
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer,
+      parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+      setTimeout: () => 0,
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      requestAnimationFrame: () => 0,
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:v24', revokeObjectURL: () => {} },
+      URLSearchParams,
+      Blob: class MockBlob { constructor(parts) { this.parts = parts || []; } },
+      SpeechSynthesisUtterance: MockUtterance,
+      speechSynthesis: {
+        getVoices: () => [{ name: 'UK Local', lang: 'en-GB', voiceURI: 'uk-local', localService: true }],
+        speak: u => { spoken.push(String(u && u.text || '')); },
+        cancel: () => {}
+      },
+      fetch: async () => ({ ok: false, status: 404, headers: { get: () => 'text/plain' }, json: async () => ({}), text: async () => '' }),
+      location: { protocol: 'file:', origin: 'null', host: '', hostname: '', pathname: '/ielts-notes.html', search: '', href: 'file:///ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: (ev, fn) => addL(winListeners, ev, fn),
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false,
+        readyState: 'complete',
+        activeElement: bodyEl,
+        documentElement: docEl,
+        head: mkEl('mock-head', 'HEAD'),
+        body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (elements.has(id)) return elements.get(id);
+          if (id !== 'cd-exam-overlay') return mkEl(id, 'DIV');
+          return null;
+        },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: () => [],
+        addEventListener: (ev, fn) => addL(docListeners, ev, fn),
+        removeEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    const files = [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js',
+      '05-exam-shell.js',
+      '06-packs.js',
+      '07-trainers.js',
+      '08-notes-kb-history.js',
+      '09-command-palette.js',
+      '09-importer-prompts-init.js'
+    ];
+    vm.runInContext(`(function(){
+      ${files.map(readJs).join('\n;\n')}
+      globalThis.__V24 = {
+        computeEbbinghausFuzzDays,
+        getDailyReviewCap,
+        getDailyReviewPartition,
+        inspectUpcomingReviewPeaks,
+        smoothUpcomingSrsBacklog,
+        setSrsRating,
+        getDueSrsList,
+        srsKey,
+        getTodayIso,
+        addDaysIso,
+        getMergedData,
+        invalidateMergedCache,
+        getLocalState: () => localState,
+        getDirtySrsKeys: () => (window.__IELTS_LAN_SYNC__ ? window.__IELTS_LAN_SYNC__.getDirtySrsKeys() : []),
+        computeAdaptivePacingSnapshot,
+        renderSidebar,
+        trainerState,
+        VIEW_SNAP_KEY,
+        saveViewSnapshot,
+        initSpeakingFlashQueue,
+        initListeningQueue,
+        initReadingVocab,
+        initWritingCollocations,
+        renderSpeakingTrainer,
+        renderListeningTrainer,
+        renderReadingTrainer,
+        renderWritingTrainer,
+        handoffSpeakingFlashToStudio,
+        resumeTodayNewWordsFromDue,
+        renderAll,
+        setModView: (m, vw) => { currentModule = m; currentView = vw; },
+        getModView: () => ({ mod: currentModule, view: currentView })
+      };
+    })();`, ctx, { filename: 'ielts-folio-v24.js' });
+
+    const fireDocKey = props => {
+      let stopped = false;
+      const ev = {
+        type: 'keydown',
+        key: '',
+        code: '',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        isComposing: false,
+        target: bodyEl,
+        preventDefault() {},
+        stopPropagation() {},
+        stopImmediatePropagation() { stopped = true; },
+        ...props
+      };
+      const handlers = docListeners.get('keydown') || [];
+      for (const fn of handlers) {
+        if (stopped) break;
+        fn(ev);
+      }
+    };
+
+    return { v: ctx.__V24, win: sandbox, storageMap, elements, spoken, contentArea, sidebarNav, sidebarCountdown, fireDocKey };
+  };
+
+  // 26a. computeEbbinghausFuzzDays(): L1/L2=0, L3/L4 in [-1..+1], L5 in [-2..+2], L6 in [-3..+3], deterministic multi-day spread
+  {
+    const { v } = makeV24Env();
+    const today = v.getTodayIso();
+    const sets = { 1: new Set(), 2: new Set(), 3: new Set(), 4: new Set(), 5: new Set(), 6: new Set() };
+    for (let i = 0; i < 120; i++) {
+      const w = `vocab_sample_${i}`;
+      const mod = ['listening', 'reading', 'writing', 'speaking'][i % 4];
+      for (const lv of [1, 2, 3, 4, 5, 6]) {
+        const f1 = v.computeEbbinghausFuzzDays(mod, w, lv, today);
+        const f2 = v.computeEbbinghausFuzzDays(mod, w, lv, today);
+        assert.equal(f1, f2, `Fuzz must be deterministic for ${mod}:${w}:L${lv}`);
+        sets[lv].add(f1);
+        if (lv <= 2) assert.equal(f1, 0, `L${lv} fuzz must always be 0, got ${f1}`);
+        else if (lv === 3 || lv === 4) assert.ok(f1 >= -1 && f1 <= 1, `L${lv} fuzz out of [-1..+1]: ${f1}`);
+        else if (lv === 5) assert.ok(f1 >= -2 && f1 <= 2, `L5 fuzz out of [-2..+2]: ${f1}`);
+        else assert.ok(f1 >= -3 && f1 <= 3, `L6 fuzz out of [-3..+3]: ${f1}`);
+      }
+    }
+    assert.deepEqual([...sets[1]], [0]);
+    assert.deepEqual([...sets[2]], [0]);
+    assert.deepEqual([...sets[3]].sort((a, b) => a - b), [-1, 0, 1], 'L3 fuzz must span -1, 0, +1');
+    assert.deepEqual([...sets[4]].sort((a, b) => a - b), [-1, 0, 1], 'L4 fuzz must span -1, 0, +1');
+    assert.deepEqual([...sets[5]].sort((a, b) => a - b), [-2, -1, 0, 1, 2], 'L5 fuzz must span -2..+2');
+    assert.deepEqual([...sets[6]].sort((a, b) => a - b), [-3, -2, -1, 0, 1, 2, 3], 'L6 fuzz must span -3..+3');
+
+    // Verify setSrsRating applies fuzz to spread L3 due dates across multiple days (3d/4d/5d)
+    const dueSpread = new Set();
+    for (let i = 0; i < 30; i++) {
+      const rec = v.setSrsRating('reading', `spread_word_${i}`, `释义${i}`, 3, false, true);
+      dueSpread.add(rec.due);
+    }
+    assert.ok(dueSpread.size >= 3, `L3 ratings on same day must fan out across 3 due dates, got ${dueSpread.size}: ${[...dueSpread]}`);
+  }
+
+  // 26b. getDailyReviewPartition(): strict L1->L2->L3+ ordering, cap=16 keeps ALL L1/L2 + buffers excess L3+,
+  //      reviewedToday deducts quota, reviewQuotaMet === (requiredCount === 0)
+  {
+    const envTmp = makeV24Env();
+    const today = envTmp.v.getTodayIso();
+    const dMinus3 = envTmp.v.addDaysIso(today, -3);
+    const dMinus2 = envTmp.v.addDaysIso(today, -2);
+    const dMinus1 = envTmp.v.addDaysIso(today, -1);
+
+    const srs = {
+      'w:reading:l1_high_wrong': { level: 1, due: today, streak: 0, wrong: 5, mod: 'reading', w: 'l1_high_wrong', updated: dMinus1 },
+      'w:reading:l1_low_wrong': { level: 1, due: today, streak: 0, wrong: 1, mod: 'reading', w: 'l1_low_wrong', updated: dMinus3 },
+      'w:reading:l2_older': { level: 2, due: dMinus2, streak: 0, wrong: 1, mod: 'reading', w: 'l2_older', updated: dMinus3 },
+      'w:reading:l2_newer': { level: 2, due: today, streak: 0, wrong: 3, mod: 'reading', w: 'l2_newer', updated: dMinus1 },
+      'w:reading:l4_older': { level: 4, due: dMinus2, streak: 2, wrong: 0, mod: 'reading', w: 'l4_older', updated: dMinus3 },
+      'w:reading:l3_same_day': { level: 3, due: dMinus1, streak: 1, wrong: 0, mod: 'reading', w: 'l3_same_day', updated: dMinus3 },
+      'w:reading:l5_same_day': { level: 5, due: dMinus1, streak: 3, wrong: 0, mod: 'reading', w: 'l5_same_day', updated: dMinus3 }
+    };
+    for (let i = 1; i <= 33; i++) {
+      srs[`w:reading:l3_pad_${String(i).padStart(2, '0')}`] = {
+        level: 3, due: today, streak: 1, wrong: 0, mod: 'reading', w: `l3_pad_${String(i).padStart(2, '0')}`, updated: dMinus1
+      };
+    }
+
+    const { v } = makeV24Env({ srs });
+    assert.equal(v.getDailyReviewCap(v.getMergedData()), 16, 'Default dailyReviewCap must be 16');
+    const p0 = v.getDailyReviewPartition(v.getMergedData(), 'reading');
+    assert.equal(p0.cap, 16);
+    assert.equal(p0.totalDue, 40);
+    assert.equal(p0.urgentL1L2Count, 4);
+    assert.equal(p0.requiredCount, 16);
+    assert.equal(p0.bufferedCount, 24);
+    assert.equal(p0.reviewQuotaMet, false);
+    assert.equal(p0.reviewQuotaMet, p0.requiredCount === 0);
+    // Strict priority order: L1(wrong↓) -> L2(due↑) -> L3+(due↑, level↑)
+    assert.deepEqual(
+      plain(p0.requiredList.slice(0, 7).map(x => x.w)),
+      ['l1_high_wrong', 'l1_low_wrong', 'l2_older', 'l2_newer', 'l4_older', 'l3_same_day', 'l5_same_day'],
+      'Strict L1(wrong desc)->L2(due asc)->L3+(due asc, level asc) ordering failed'
+    );
+    assert.ok(p0.bufferedList.every(x => x.level >= 3), 'bufferedList must NEVER contain L1/L2 items');
+
+    // Even when L1+L2 exceeds cap (e.g. 20 L1/L2 + 10 L3), ALL 20 L1/L2 stay in requiredList
+    const heavyUrgentSrs = {};
+    for (let i = 1; i <= 20; i++) {
+      heavyUrgentSrs[`w:writing:urg_${i}`] = { level: i <= 10 ? 1 : 2, due: today, streak: 0, wrong: 2, mod: 'writing', w: `urg_${i}`, updated: dMinus1 };
+    }
+    for (let i = 1; i <= 10; i++) {
+      heavyUrgentSrs[`w:writing:mat_${i}`] = { level: 3, due: today, streak: 1, wrong: 0, mod: 'writing', w: `mat_${i}`, updated: dMinus1 };
+    }
+    const envUrg = makeV24Env({ srs: heavyUrgentSrs });
+    const pUrg = envUrg.v.getDailyReviewPartition(envUrg.v.getMergedData(), 'writing');
+    assert.equal(pUrg.requiredCount, 20, 'ALL L1/L2 must remain in requiredList even when > cap');
+    assert.equal(pUrg.bufferedCount, 10, 'All 10 L3+ must move to bufferedList when urgent >= cap');
+
+    // reviewedToday deducts from L3+ slots; when L1/L2=0 & reviewedToday>=cap, reviewQuotaMet === true
+    const l3OnlySrs = {};
+    for (let i = 1; i <= 30; i++) {
+      l3OnlySrs[`w:reading:m_${i}`] = { level: 3, due: today, streak: 1, wrong: 0, mod: 'reading', w: `m_${i}`, updated: dMinus1 };
+    }
+    const envPartial = makeV24Env({
+      srs: l3OnlySrs,
+      dailyLog: { [today]: { done: 10, correct: 10, byModReview: { reading: 10 } } }
+    });
+    const pPart = envPartial.v.getDailyReviewPartition(envPartial.v.getMergedData(), 'reading');
+    assert.equal(pPart.reviewedToday, 10);
+    assert.equal(pPart.requiredCount, 6, 'reviewedToday=10 must leave 16-10=6 required slots');
+    assert.equal(pPart.bufferedCount, 24);
+    assert.equal(pPart.reviewQuotaMet, false);
+
+    const envMet = makeV24Env({
+      srs: l3OnlySrs,
+      dailyLog: { [today]: { done: 16, correct: 16, byModReview: { reading: 16 } } }
+    });
+    const pMet = envMet.v.getDailyReviewPartition(envMet.v.getMergedData(), 'reading');
+    assert.equal(pMet.requiredCount, 0);
+    assert.equal(pMet.bufferedCount, 30);
+    assert.equal(pMet.reviewQuotaMet, true);
+    assert.equal(pMet.reviewQuotaMet, pMet.requiredCount === 0);
+  }
+
+  // 26c. smoothUpcomingSrsBacklog(): flattens peaks to <= cap/mod, 0 L1/L2 moved, <= examDate-3, 0 data loss
+  {
+    const probe = makeV24Env();
+    const today = probe.v.getTodayIso();
+    const d1 = probe.v.addDaysIso(today, 1);
+    const d2 = probe.v.addDaysIso(today, 2);
+    const examNormal = probe.v.addDaysIso(today, 45);
+    const ceilingNormal = probe.v.addDaysIso(examNormal, -3);
+
+    const peakSrs = {};
+    // 4 L1 + 4 L2 on d1 (MUST NOT MOVE)
+    for (let i = 1; i <= 4; i++) {
+      peakSrs[`w:reading:l1_lock_${i}`] = { level: 1, due: d1, streak: 0, wrong: 2, mod: 'reading', w: `l1_lock_${i}`, updated: today, updatedAt: '2026-12-26T00:00:00Z' };
+      peakSrs[`w:listening:l2_lock_${i}`] = { level: 2, due: d1, streak: 0, wrong: 1, mod: 'listening', w: `l2_lock_${i}`, updated: today, updatedAt: '2026-12-26T00:00:00Z' };
+    }
+    // 60 L3+ piled on d1 & d2 for reading + 40 on d2 for listening
+    for (let i = 1; i <= 60; i++) {
+      peakSrs[`w:reading:pile_${i}`] = { level: (i % 3) + 3, due: i <= 35 ? d1 : d2, streak: 2, wrong: 0, mod: 'reading', w: `pile_${i}`, updated: today, updatedAt: '2026-12-26T00:00:00Z' };
+    }
+    for (let i = 1; i <= 40; i++) {
+      peakSrs[`w:listening:pile_${i}`] = { level: 3, due: d2, streak: 1, wrong: 0, mod: 'listening', w: `pile_${i}`, updated: today, updatedAt: '2026-12-26T00:00:00Z' };
+    }
+    const origKeys = Object.keys(peakSrs).sort();
+
+    const envSm = makeV24Env({
+      srs: peakSrs,
+      studyPlan: { examDate: examNormal, dailyReviewCap: 16, vocabScope: 'T1+T2', weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 7 }
+    });
+    const beforeInspect = envSm.v.inspectUpcomingReviewPeaks(envSm.v.getMergedData(), 7);
+    assert.equal(beforeInspect.hasPeak, true, 'Must detect upcoming peak before smoothing');
+
+    const res = envSm.v.smoothUpcomingSrsBacklog();
+    assert.ok(res.movedCount > 0, 'Must move excess L3+ words');
+    assert.ok(res.afterMaxModPeak <= 16, `Every module peak must flatten to <= 16, got ${res.afterMaxModPeak}`);
+    assert.ok(res.afterPeak < res.beforePeak, `Peak total must drop (${res.beforePeak} -> ${res.afterPeak})`);
+
+    const afterSrs = envSm.v.getMergedData().srs;
+    assert.deepEqual(plain(Object.keys(afterSrs).sort()), origKeys, '0 data loss: exact same SRS keys');
+    for (let i = 1; i <= 4; i++) {
+      assert.equal(afterSrs[`w:reading:l1_lock_${i}`].due, d1, 'L1 word must NEVER be moved');
+      assert.equal(afterSrs[`w:listening:l2_lock_${i}`].due, d1, 'L2 word must NEVER be moved');
+    }
+    for (const k of origKeys) {
+      assert.ok(afterSrs[k].due <= ceilingNormal, `Word ${k} moved past examDate - 3 (${afterSrs[k].due} > ${ceilingNormal})`);
+    }
+    assert.ok(envSm.v.getDirtySrsKeys().length === res.movedCount, 'Moved SRS keys must be marked dirty for LAN delta sync');
+    const afterInspect = envSm.v.inspectUpcomingReviewPeaks(envSm.v.getMergedData(), 7);
+    assert.equal(afterInspect.hasPeak, false, 'Peak alert must clear after smoothing');
+
+    // Tight pre-exam guard: examDate = today + 5 -> ceiling = today + 2; 0 words exceed today + 2
+    const examTight = probe.v.addDaysIso(today, 5);
+    const ceilingTight = probe.v.addDaysIso(examTight, -3);
+    const tightSrs = {};
+    for (let i = 1; i <= 50; i++) {
+      tightSrs[`w:writing:tight_${i}`] = { level: 3, due: today, streak: 1, wrong: 0, mod: 'writing', w: `tight_${i}`, updated: today };
+    }
+    const envTight = makeV24Env({
+      srs: tightSrs,
+      studyPlan: { examDate: examTight, dailyReviewCap: 16, vocabScope: 'T1+T2', weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 7 }
+    });
+    envTight.v.smoothUpcomingSrsBacklog();
+    const tightAfter = envTight.v.getMergedData().srs;
+    assert.equal(Object.keys(tightAfter).length, 50, 'Tight pre-exam smoothing must preserve all 50 words');
+    Object.values(tightAfter).forEach(rec => {
+      assert.ok(rec.due <= ceilingTight, `Tight exam guard violated: ${rec.due} > ${ceilingTight}`);
+    });
+  }
+
+  // 26d. Speaking dual-track: default flash mode, Space/R/1/2/3/Enter & max-1 retry, handoff to studio, sync viewSnap F5 restore
+  {
+    const envSp = makeV24Env();
+    const { v, spoken, fireDocKey, storageMap } = envSp;
+    const st = v.trainerState.speaking;
+    assert.equal(st.mode, 'flash', 'Speaking trainer must default to flash track');
+    assert.equal(st.flashChunkSize, 8, 'Speaking flash default chunk size must be 8');
+    assert.equal(st.flashPreviewOpen, true, 'Speaking flash must open pre-drill preview by default');
+    assert.equal(st.flashPreviewHideEn, true, 'Speaking flash preview must mask English by default');
+
+    v.setModView('speaking', 'train');
+    const previewHtml = v.renderSpeakingTrainer(v.getMergedData());
+    assert.ok(previewHtml.includes('id="btn-sp-mode-flash"') && previewHtml.includes('id="btn-sp-mode-studio"'), 'Must render dual-track switcher');
+    assert.ok(previewHtml.includes('id="sp-flash-preview-panel"') && previewHtml.includes('data-tp-en-hidden="1"'), 'Must render English-masked preview lobby');
+    assert.equal(st.flashItems.length, 8, 'First flash chunk must contain 8 items');
+
+    // Enter exits preview -> front card shows CN prompt without revealing English
+    fireDocKey({ key: 'Enter', code: 'Enter' });
+    assert.equal(st.flashPreviewOpen, false, 'Enter in preview must start flash session');
+    const frontHtml = v.renderSpeakingTrainer(v.getMergedData());
+    assert.ok(frontHtml.includes('id="sp-flash-card"') && frontHtml.includes('is-front') && !frontHtml.includes('class="sp-flash-en"'), 'Front card must hide English');
+
+    // Space reveals card + synchronously calls TTS; R replays TTS
+    const w0 = st.flashItems[0].w;
+    spoken.length = 0;
+    fireDocKey({ key: ' ', code: 'Space' });
+    assert.equal(st.flashRevealed, true, 'Space must reveal English answer');
+    assert.ok(spoken.includes(w0), `Space reveal must speak "${w0}" synchronously`);
+    const revHtml = v.renderSpeakingTrainer(v.getMergedData());
+    assert.ok(revHtml.includes('class="sp-flash-en"') && revHtml.includes('data-open-dict') && revHtml.includes('id="btn-sp-flash-rate-1"') && revHtml.includes('id="btn-sp-flash-rate-3"'), 'Revealed card must render English, 📖 dict, and 1/2/3 buttons');
+
+    const beforeR = spoken.length;
+    fireDocKey({ key: 'r', code: 'KeyR' });
+    assert.equal(spoken.length, beforeR + 1, 'R key must replay TTS on revealed card');
+
+    // Rate 1 (忘了): L1 + trackProgress=true + appends EXACTLY 1 retry at end of chunk (8 -> 9)
+    fireDocKey({ key: '1', code: 'Digit1' });
+    assert.equal(v.getMergedData().srs[v.srsKey('speaking', w0)].level, 1, 'Key 1 must set L1');
+    assert.equal(st.flashItems.length, 9, 'Key 1 must append 1 retry clone to end of chunk');
+    assert.equal(st.flashItems[8]._isFlashRetry, true);
+    assert.equal(st.flashIdx, 1);
+
+    // Card 2: Space + key '2' (想了下 -> L2)
+    const w1 = st.flashItems[1].w;
+    fireDocKey({ key: ' ', code: 'Space' });
+    fireDocKey({ key: '2', code: 'Digit2' });
+    assert.equal(v.getMergedData().srs[v.srsKey('speaking', w1)].level, 2, 'Key 2 must set L2');
+
+    // Card 3: Space + key '3' (秒出 -> L3)
+    const w2 = st.flashItems[2].w;
+    fireDocKey({ key: ' ', code: 'Space' });
+    fireDocKey({ key: '3', code: 'Digit3' });
+    assert.equal(v.getMergedData().srs[v.srsKey('speaking', w2)].level, 3, 'Key 3 must set L3');
+
+    // Card 4: Space + Enter (秒出 -> L3)
+    const w3 = st.flashItems[3].w;
+    fireDocKey({ key: ' ', code: 'Space' });
+    fireDocKey({ key: 'Enter', code: 'Enter' });
+    assert.equal(v.getMergedData().srs[v.srsKey('speaking', w3)].level, 3, 'Enter on revealed card must rate L3');
+
+    // Verify F5 sync viewSnap saves flash track mid-chunk and restores exact position
+    const flashSnap = v.saveViewSnapshot();
+    assert.equal(flashSnap.trainers.speaking.mode, 'flash');
+    assert.equal(flashSnap.trainers.speaking.flashIdx, 4);
+    assert.equal(flashSnap.trainers.speaking.flashPreviewOpen, false);
+    const envBootFlash = makeV24Env({ initialStorage: { [v.VIEW_SNAP_KEY]: storageMap.get(v.VIEW_SNAP_KEY) } });
+    envBootFlash.v.setModView('speaking', 'train');
+    envBootFlash.v.renderSpeakingTrainer(envBootFlash.v.getMergedData());
+    assert.equal(envBootFlash.v.trainerState.speaking.mode, 'flash', 'F5 restore must stay on flash track');
+    assert.equal(envBootFlash.v.trainerState.speaking.flashIdx, 4, 'F5 restore must keep flashIdx=4');
+    assert.equal(envBootFlash.v.trainerState.speaking.flashPreviewOpen, false, 'F5 restore must keep preview closed');
+
+    // Advance cards 5..8 with Space + Enter, then reach retry clone at idx 8; rate '1' AGAIN -> MUST NOT re-append (max 1 retry!)
+    for (let k = 4; k < 8; k++) {
+      fireDocKey({ key: ' ', code: 'Space' });
+      fireDocKey({ key: 'Enter', code: 'Enter' });
+    }
+    assert.equal(st.flashIdx, 8, 'Should arrive at retry clone');
+    assert.equal(st.flashItems[8]._isFlashRetry, true);
+    fireDocKey({ key: ' ', code: 'Space' });
+    fireDocKey({ key: '1', code: 'Digit1' });
+    assert.equal(st.flashItems.length, 9, 'Retry clone rated 1 again must NOT append a 2nd retry (max 1 retry)');
+    assert.equal(st.flashSessionDone, true, 'Session must finish after single retry pass');
+    const doneHtml = v.renderSpeakingTrainer(v.getMergedData());
+    assert.ok(doneHtml.includes('id="btn-sp-flash-to-studio"'), 'Completion card must expose handoff-to-studio CTA');
+
+    // TrackProgress verification: all 8 unique words credited in today's srsTodayTrack
+    const creditedNew = v.getMergedData().uiMemory.srsTodayTrack.creditedNew || [];
+    assert.equal(creditedNew.filter(k => k.startsWith('w:speaking:')).length, 8, 'All 8 fast-track words must credit trackProgress=true');
+
+    // Handoff chunk ammo to studio -> mode='studio', activePhrases populated, collapsed self-check intact
+    v.handoffSpeakingFlashToStudio(v.getMergedData());
+    assert.equal(st.mode, 'studio', 'Handoff must switch speaking track to studio');
+    assert.equal(st.activePhrases.length, 8, 'Handoff must carry 8 unique chunk phrases into studio');
+    const studioHtml = v.renderSpeakingTrainer(v.getMergedData());
+    assert.ok(studioHtml.includes('id="sp-local-selfcheck-details"') && !studioHtml.includes('id="sp-local-selfcheck-details" open'), 'Studio must retain collapsed local self-check details');
+
+    // Sync viewSnap on studio track -> F5 boot restores mode='studio' AND switching back to flash preserves prior flashIdx/preview
+    const envCross = makeV24Env();
+    envCross.v.setModView('speaking', 'train');
+    envCross.v.renderSpeakingTrainer(envCross.v.getMergedData());
+    envCross.fireDocKey({ key: 'Enter', code: 'Enter' }); // close preview
+    for (let k = 0; k < 2; k++) {
+      envCross.fireDocKey({ key: ' ', code: 'Space' });
+      envCross.fireDocKey({ key: '3', code: 'Digit3' });
+    }
+    assert.equal(envCross.v.trainerState.speaking.flashIdx, 2);
+    assert.equal(envCross.v.trainerState.speaking.flashPreviewOpen, false);
+    const savedWordBeforeStudio = envCross.v.trainerState.speaking.flashItems[2].w;
+    envCross.v.trainerState.speaking.mode = 'studio';
+    const studioSnap1 = envCross.v.saveViewSnapshot();
+    assert.equal(studioSnap1.trainers.speaking.mode, 'studio');
+    assert.equal(studioSnap1.trainers.speaking.flashCurWord, savedWordBeforeStudio);
+
+    // Simulate 1st F5 reload in studio, saveViewSnapshot again (2nd F5), then switch back to flash via initSpeakingFlashQueue(fromBoot)
+    const envBootStudio1 = makeV24Env({ initialStorage: { [envCross.v.VIEW_SNAP_KEY]: envCross.storageMap.get(envCross.v.VIEW_SNAP_KEY) } });
+    assert.equal(envBootStudio1.v.trainerState.speaking.mode, 'studio', 'F5 restore must stay on studio track');
+    const studioSnap2 = envBootStudio1.v.saveViewSnapshot();
+    assert.equal(studioSnap2.trainers.speaking.flashCurWord, savedWordBeforeStudio, 'Second F5 in studio must preserve flashCurWord anchor');
+    const envBootStudio2 = makeV24Env({ initialStorage: { [envBootStudio1.v.VIEW_SNAP_KEY]: envBootStudio1.storageMap.get(envBootStudio1.v.VIEW_SNAP_KEY) } });
+    const stBoot2 = envBootStudio2.v.trainerState.speaking;
+    stBoot2.mode = 'flash';
+    envBootStudio2.v.initSpeakingFlashQueue(envBootStudio2.v.getMergedData(), stBoot2._flashBootRestored ? { fromBoot: true, preservePreview: true } : undefined);
+    assert.equal(stBoot2.flashPreviewOpen, false, 'Switching from studio back to flash after F5 must NOT re-open preview lobby');
+    assert.equal(stBoot2.flashIdx, 2, 'Switching from studio back to flash after F5 must restore exact flashIdx=2');
+    assert.equal(stBoot2.flashItems[2].w, savedWordBeforeStudio, 'Restored card word must match pre-F5 position');
+  }
+
+  // 26e. 4-module 8-word due micro-chunk queue + buffer toggle + quota-met resume new words CTA + sidebar dueReviewCount badge
+  {
+    const probe = makeV24Env();
+    const today = probe.v.getTodayIso();
+    const dMinus1 = probe.v.addDaysIso(today, -1);
+
+    const make40DueSrs = mod => {
+      const map = {};
+      for (let i = 1; i <= 2; i++) map[`w:${mod}:due_l1_${i}`] = { level: 1, due: today, streak: 0, wrong: 3, mod, w: `due_l1_${i}`, m: `高危L1_${i}`, updated: dMinus1 };
+      for (let i = 1; i <= 2; i++) map[`w:${mod}:due_l2_${i}`] = { level: 2, due: today, streak: 0, wrong: 1, mod, w: `due_l2_${i}`, m: `高危L2_${i}`, updated: dMinus1 };
+      for (let i = 1; i <= 36; i++) map[`w:${mod}:due_l3_${i}`] = { level: 3, due: today, streak: 1, wrong: 0, mod, w: `due_l3_${i}`, m: `到期L3_${i}`, updated: dMinus1 };
+      return map;
+    };
+
+    for (const mod of ['listening', 'reading', 'writing', 'speaking']) {
+      const envM = makeV24Env({ srs: make40DueSrs(mod) });
+      const { v } = envM;
+      const d = v.getMergedData();
+      const st = v.trainerState[mod];
+      if (mod === 'speaking') {
+        st.mode = 'flash';
+        st.flashSource = 'due';
+        st.flashPreviewOpen = false;
+        v.initSpeakingFlashQueue(d, { openPreview: false });
+        assert.equal(st.flashItems.length, 8, `${mod}: first due chunk must be 8 words (not 40)`);
+        assert.equal(st.flashChunks.length, 2, `${mod}: 16 required words must slice into 2 chunks of 8`);
+      } else if (mod === 'listening') {
+        st.source = 'due';
+        st.previewOpen = false;
+        v.initListeningQueue(d, { preservePreview: true });
+        assert.equal(st.queue.length, 8, `${mod}: first due chunk must be 8 words (not 40)`);
+        assert.equal(st.dueChunks.length, 2, `${mod}: 16 required words must slice into 2 chunks of 8`);
+      } else if (mod === 'reading') {
+        st.mode = 'vocab';
+        st.source = 'due';
+        st.previewOpen = false;
+        v.initReadingVocab(d, { preservePreview: true });
+        assert.equal(st.items.length, 8, `${mod}: first due chunk must be 8 words (not 40)`);
+        assert.equal(st.dueChunks.length, 2, `${mod}: 16 required words must slice into 2 chunks of 8`);
+      } else if (mod === 'writing') {
+        st.mode = 'collocation';
+        st.source = 'due';
+        st.previewOpen = false;
+        v.initWritingCollocations(d, { preservePreview: true });
+        assert.equal(st.items.length, 8, `${mod}: first due chunk must be 8 words (not 40)`);
+        assert.equal(st.chunks.length, 2, `${mod}: 16 required words must slice into 2 chunks of 8`);
+      }
+
+      const renderFn = { listening: v.renderListeningTrainer, reading: v.renderReadingTrainer, writing: v.renderWritingTrainer, speaking: v.renderSpeakingTrainer }[mod];
+      const htmlDue = renderFn(d);
+      assert.ok(htmlDue.includes(`id="due-softcap-bar-${mod}"`), `${mod}: must render .due-softcap-bar`);
+      assert.ok(htmlDue.includes('剩余 <strong>16</strong> 词') && htmlDue.includes('另有 24 词 L3+ 温和缓冲'), `${mod}: softcap bar must show 16 required + 24 buffered`);
+
+      // Toggle includeBuffered -> expands to all 40 words sliced into 5 chunks of 8
+      if (mod === 'speaking') {
+        st.flashDueIncludeBuffered = true;
+        v.initSpeakingFlashQueue(d, { openPreview: false });
+        assert.equal(st.flashChunks.length, 5, `${mod}: buffered toggle must expand to 5x8=40 chunks`);
+      } else if (mod === 'listening') {
+        st.dueIncludeBuffered = true;
+        v.initListeningQueue(d, { preservePreview: true });
+        assert.equal(st.dueChunks.length, 5, `${mod}: buffered toggle must expand to 5x8=40 chunks`);
+      } else if (mod === 'reading') {
+        st.dueIncludeBuffered = true;
+        v.initReadingVocab(d, { preservePreview: true });
+        assert.equal(st.dueChunks.length, 5, `${mod}: buffered toggle must expand to 5x8=40 chunks`);
+      } else if (mod === 'writing') {
+        st.dueIncludeBuffered = true;
+        v.initWritingCollocations(d, { preservePreview: true });
+        assert.equal(st.chunks.length, 5, `${mod}: buffered toggle must expand to 5x8=40 chunks`);
+      }
+
+      // Quota met (0 L1/L2 + 36 L3 + reviewedToday=16) -> renders "▶ 今日急需复习已达标！顺滑续刷今日新词" CTA
+      const l3Only = {};
+      for (let i = 1; i <= 36; i++) l3Only[`w:${mod}:m_${i}`] = { level: 3, due: today, streak: 1, wrong: 0, mod, w: `m_${i}`, m: `释义${i}`, updated: dMinus1 };
+      const envMet = makeV24Env({ srs: l3Only, dailyLog: { [today]: { done: 16, correct: 16, byModReview: { [mod]: 16 } } } });
+      const dMet = envMet.v.getMergedData();
+      const stMet = envMet.v.trainerState[mod];
+      if (mod === 'speaking') {
+        stMet.mode = 'flash'; stMet.flashSource = 'due'; stMet.flashPreviewOpen = false;
+        envMet.v.initSpeakingFlashQueue(dMet, { openPreview: false });
+      } else if (mod === 'listening') {
+        stMet.source = 'due'; stMet.previewOpen = false;
+        envMet.v.initListeningQueue(dMet, { preservePreview: true });
+      } else if (mod === 'reading') {
+        stMet.mode = 'vocab'; stMet.source = 'due'; stMet.previewOpen = false;
+        envMet.v.initReadingVocab(dMet, { preservePreview: true });
+      } else if (mod === 'writing') {
+        stMet.mode = 'collocation'; stMet.source = 'due'; stMet.previewOpen = false;
+        envMet.v.initWritingCollocations(dMet, { preservePreview: true });
+      }
+      const renderMetFn = { listening: envMet.v.renderListeningTrainer, reading: envMet.v.renderReadingTrainer, writing: envMet.v.renderWritingTrainer, speaking: envMet.v.renderSpeakingTrainer }[mod];
+      const htmlMet = renderMetFn(dMet);
+      assert.ok(htmlMet.includes(`id="btn-due-resume-new-${mod}"`) && htmlMet.includes('今日急需复习已达标！顺滑续刷今日新词'), `${mod}: quota-met due queue must render resume-new-words primary CTA`);
+
+      // Invoking resumeTodayNewWordsFromDue switches source to pack cleanly
+      envMet.v.resumeTodayNewWordsFromDue(dMet, mod);
+      if (mod === 'speaking') assert.equal(stMet.flashSource, 'pack', 'Speaking resume CTA must switch to pack');
+      else assert.equal(stMet.source, 'pack', `${mod} resume CTA must switch to pack`);
+    }
+
+    // Sidebar badge & countdown read snap.dueReviewCount (16) instead of raw countDueSrs (40)
+    const envSide = makeV24Env({ srs: make40DueSrs('reading') });
+    const dSide = envSide.v.getMergedData();
+    const snapSide = envSide.v.computeAdaptivePacingSnapshot(dSide);
+    assert.equal(snapSide.dueReviewCount, 16, 'snap.dueReviewCount must equal requiredCount (16), not raw 40');
+    assert.equal(snapSide.dueBufferedCount, 24, 'snap.dueBufferedCount must equal 24');
+    envSide.v.renderSidebar(dSide);
+    assert.ok(envSide.sidebarNav.innerHTML.includes('今日急需复习 16 词') && envSide.sidebarNav.innerHTML.includes('另有 24 词温和缓冲'), 'Sidebar nav badge tooltip must read snap.dueReviewCount (16) + buffered (24)');
+    assert.ok(!envSide.sidebarCountdown.innerHTML.includes('复 40'), 'Sidebar countdown must NOT show raw 40 due words');
+  }
+
+  console.log('  [PASS] V24: Ebbinghaus fuzz spread, daily review soft-cap partition, peak smoothing, Speaking dual-track + F5 viewSnap & 4-module 8-word due chunks + sidebar badge');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

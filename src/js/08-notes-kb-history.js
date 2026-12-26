@@ -17,6 +17,39 @@
     }
   }
 
+  const NOTES_PAGE_SIZE = 20;
+  const notesPaginationState = {
+    module: '',
+    filterSig: '',
+    visibleCount: NOTES_PAGE_SIZE,
+    pendingTargetNoteId: ''
+  };
+
+  function ensureNoteVisibleInList(noteId) {
+    const cleanId = String(noteId || '').trim();
+    if (!cleanId) return;
+    notesPaginationState.pendingTargetNoteId = cleanId;
+  }
+  if (typeof window !== 'undefined') {
+    window.ensureNoteVisibleInList = ensureNoteVisibleInList;
+  }
+
+  const _noteSearchIndexCache = new WeakMap();
+  function getNoteSearchText(n) {
+    if (!n || typeof n !== 'object') return '';
+    const sig = `${n.updatedAt || ''}|${n.title || ''}|${Array.isArray(n.tags) ? n.tags.length : 0}`;
+    const hit = _noteSearchIndexCache.get(n);
+    if (hit && hit.sig === sig) return hit.text;
+    let text = '';
+    try {
+      text = JSON.stringify(n).toLowerCase();
+    } catch (e) {
+      text = `${n.id || ''} ${n.title || ''} ${n.prompt || ''} ${(n.tags || []).join(' ')}`.toLowerCase();
+    }
+    _noteSearchIndexCache.set(n, { sig, text });
+    return text;
+  }
+
   function formatExtraFieldValue(val, depth) {
     const d = Number(depth) || 0;
     if (val === null || val === undefined) return '';
@@ -380,7 +413,21 @@
     return parts.join('');
   }
 
-  function buildNoteCard(n, isMastered, data) {
+  function buildNoteCardActionButtonsHtml(n, isMastered) {
+    return `
+      <div class="card-top-actions">
+        <button type="button" class="btn btn-accent-soft btn-sm" data-exam-note-id="${escapeHtml(n.id)}" data-exam-note-mod="${escapeHtml(n.module)}" title="切换至 CD-IELTS 仿真宽屏考场作答本题">📝 考场作答</button>
+        <button type="button" class="card-icon-btn" data-quick-tip-mod="${escapeHtml(n.module)}" data-quick-tip-src="${escapeHtml(n.id)}" title="顺手记一条本题技巧或心得">💡 记心得</button>
+        <button type="button" class="card-icon-btn" data-edit-id="${escapeHtml(n.id)}" title="在线编辑本条笔记">编辑</button>
+        <button type="button" class="card-icon-btn btn-danger-ghost" data-delete-id="${escapeHtml(n.id)}" title="删除本条笔记">删除</button>
+        <button type="button" class="mastery-btn ${isMastered ? 'checked' : ''}" data-master-id="${escapeHtml(n.id)}">
+          ${isMastered ? '✓ 已掌握' : '○ 标记掌握'}
+        </button>
+      </div>
+    `;
+  }
+
+  function buildNoteCardBodyInner(n, data) {
     const hideAns = quizMode && !revealedInQuiz.has(n.id);
     const nMem = (data && data.noteMemory && data.noteMemory[n.id]) || null;
 
@@ -690,19 +737,8 @@
     ` : '';
 
     const effectiveHide = hideAns && !lc;
-    const actionButtonsHtml = `
-      <div class="card-top-actions">
-        <button type="button" class="btn btn-accent-soft btn-sm" data-exam-note-id="${escapeHtml(n.id)}" data-exam-note-mod="${escapeHtml(n.module)}" title="切换至 CD-IELTS 仿真宽屏考场作答本题">📝 考场作答</button>
-        <button type="button" class="card-icon-btn" data-quick-tip-mod="${escapeHtml(n.module)}" data-quick-tip-src="${escapeHtml(n.id)}" title="顺手记一条本题技巧或心得">💡 记心得</button>
-        <button type="button" class="card-icon-btn" data-edit-id="${escapeHtml(n.id)}" title="在线编辑本条笔记">编辑</button>
-        <button type="button" class="card-icon-btn btn-danger-ghost" data-delete-id="${escapeHtml(n.id)}" title="删除本条笔记">删除</button>
-        <button type="button" class="mastery-btn ${isMastered ? 'checked' : ''}" data-master-id="${escapeHtml(n.id)}">
-          ${isMastered ? '✓ 已掌握' : '○ 标记掌握'}
-        </button>
-      </div>
-    `;
 
-    const fullBodyInner = `
+    return `
       ${memStripHtml}
       ${examinerRefHtml}
       ${inlineAttemptHtml}
@@ -727,9 +763,19 @@
 
       ${tagsHtml}
     `;
+  }
+
+  function buildNoteCard(n, isMastered, data) {
+    const actionButtonsHtml = buildNoteCardActionButtonsHtml(n, isMastered);
 
     if (compactMode) {
       const isExp = expandedCompactIds.has(n.id);
+      const compactMetaHtml = (n.source || n.date)
+        ? `<div class="card-meta">${n.source ? `<span>${escapeHtml(n.source)}</span>` : ''}${n.date ? `<span class="meta-sep">·</span><span>${escapeHtml(n.date)}</span>` : ''}</div>`
+        : '';
+      const compactBodyHtml = isExp
+        ? `<div class="compact-body" data-compact-rendered="1">${compactMetaHtml}${buildNoteCardBodyInner(n, data)}</div>`
+        : `<div class="compact-body" data-compact-lazy="${escapeHtml(n.id)}"></div>`;
       return `
         <article class="note-card is-compact ${isExp ? 'is-expanded' : ''} ${isMastered ? 'mastered' : ''}" data-id="${escapeHtml(n.id)}">
           <div class="compact-row" data-compact-toggle="${escapeHtml(n.id)}">
@@ -741,14 +787,12 @@
             </div>
             ${actionButtonsHtml}
           </div>
-          <div class="compact-body">
-            ${(n.source || n.date) ? `<div class="card-meta">${n.source ? `<span>${escapeHtml(n.source)}</span>` : ''}${n.date ? `<span class="meta-sep">·</span><span>${escapeHtml(n.date)}</span>` : ''}</div>` : ''}
-            ${fullBodyInner}
-          </div>
+          ${compactBodyHtml}
         </article>
       `;
     }
 
+    const fullBodyInner = buildNoteCardBodyInner(n, data);
     return `
       <article class="note-card ${isMastered ? 'mastered' : ''}" data-id="${escapeHtml(n.id)}">
         <div class="card-top">
@@ -767,31 +811,93 @@
     `;
   }
 
-  function hydrateInlineSpeakingAudios(container) {
-    revokeInlineAudioUrls();
+  function hydrateInlineSpeakingAudios(container, opts) {
+    if (!container || typeof container.querySelectorAll !== 'function') return;
+    const preserve = Boolean(opts && opts.preserveExistingUrls);
+    if (!preserve) revokeInlineAudioUrls();
+    const rawSlots = (opts && Array.isArray(opts.slots))
+      ? opts.slots
+      : Array.from(container.querySelectorAll('[data-sp-audio-slot]'));
+    const slots = rawSlots.filter(s => s && s.dataset && s.dataset.spAudioSlot);
+    if (!slots.length) return;
     const loader = typeof loadTopicAudio === 'function'
       ? loadTopicAudio
       : (typeof speakingAudioDb !== 'undefined' && speakingAudioDb ? speakingAudioDb.loadLatest : null);
     if (!loader) return;
-    container.querySelectorAll('[data-sp-audio-slot]').forEach(slot => {
-      const tid = slot.dataset.spAudioSlot;
-      if (!tid) return;
-      loader(tid).then(rec => (rec && rec.blob) ? rec : loader(`${tid}#Q1`)).then(rec => {
-        if (!rec || !rec.blob || !slot.isConnected) return;
-        const url = URL.createObjectURL(rec.blob);
-        const ext = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(rec.blob.type) : 'webm';
-        inlineAudioObjectUrls.push(url);
-        slot.innerHTML = `
-          <div style="padding:8px 12px;border-radius:8px;background:var(--subtle);border:1px solid var(--line-soft);display:flex;flex-direction:column;gap:6px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px;">
-              <strong>🎙️ 本题最新录音回放${rec.duration ? `（${formatTimer(rec.duration)}）` : ''}</strong>
-              <a class="btn btn-sm" href="${escapeHtml(url)}" download="ielts-speaking-${escapeHtml(tid)}.${escapeHtml(ext)}" style="text-decoration:none;">⬇ 导出 .${escapeHtml(ext)}</a>
-            </div>
-            <audio controls src="${escapeHtml(url)}" style="width:100%;height:34px;"></audio>
+
+    const paintSlot = (slot, tid, rec) => {
+      if (!rec || !rec.blob || !slot.isConnected) return;
+      const url = URL.createObjectURL(rec.blob);
+      const ext = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(rec.blob.type) : 'webm';
+      inlineAudioObjectUrls.push(url);
+      slot.innerHTML = `
+        <div style="padding:8px 12px;border-radius:8px;background:var(--subtle);border:1px solid var(--line-soft);display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;font-size:12px;">
+            <strong>🎙️ 本题最新录音回放${rec.duration ? `（${formatTimer(rec.duration)}）` : ''}</strong>
+            <a class="btn btn-sm" href="${escapeHtml(url)}" download="ielts-speaking-${escapeHtml(tid)}.${escapeHtml(ext)}" style="text-decoration:none;">⬇ 导出 .${escapeHtml(ext)}</a>
           </div>
-        `;
-      }).catch(() => {});
-    });
+          <audio controls src="${escapeHtml(url)}" style="width:100%;height:34px;"></audio>
+        </div>
+      `;
+    };
+
+    const fallbackPerSlot = () => {
+      slots.forEach(slot => {
+        const tid = slot.dataset.spAudioSlot;
+        if (!tid || !slot.isConnected) return;
+        Promise.resolve(loader(tid))
+          .then(rec => (rec && rec.blob) ? rec : loader(`${tid}#Q1`))
+          .then(rec => paintSlot(slot, tid, rec))
+          .catch(() => {});
+      });
+    };
+
+    const batchKeyFn = (typeof speakingAudioDb !== 'undefined' && speakingAudioDb && typeof speakingAudioDb.getAllTopicKeys === 'function')
+      ? speakingAudioDb.getAllTopicKeys
+      : null;
+
+    if (!batchKeyFn) {
+      fallbackPerSlot();
+      return;
+    }
+
+    Promise.resolve()
+      .then(() => batchKeyFn())
+      .then(keysResult => {
+        if (!keysResult) {
+          fallbackPerSlot();
+          return;
+        }
+        const keySet = keysResult instanceof Set
+          ? keysResult
+          : (Array.isArray(keysResult) ? new Set(keysResult) : null);
+        if (!keySet) {
+          fallbackPerSlot();
+          return;
+        }
+        if (keySet.size === 0) return;
+        slots.forEach(slot => {
+          const tid = slot.dataset.spAudioSlot;
+          if (!tid || !slot.isConnected) return;
+          const q1Key = `${tid}#Q1`;
+          const hasDirect = keySet.has(tid);
+          const hasQ1 = keySet.has(q1Key);
+          if (!hasDirect && !hasQ1) return;
+          if (hasDirect && hasQ1) {
+            Promise.resolve(loader(tid))
+              .then(rec => (rec && rec.blob) ? rec : loader(q1Key))
+              .then(rec => paintSlot(slot, tid, rec))
+              .catch(() => {});
+          } else {
+            Promise.resolve(loader(hasDirect ? tid : q1Key))
+              .then(rec => paintSlot(slot, tid, rec))
+              .catch(() => {});
+          }
+        });
+      })
+      .catch(() => {
+        fallbackPerSlot();
+      });
   }
 
   // Per-module KB Filter State (tag + pinnedOnly)
@@ -2037,9 +2143,34 @@
       if (statusFilter === 'todo' && isMastered) return false;
       if (statusFilter === 'attempted' && !noteHasAttemptRecord(n, data)) return false;
       if (tagFilter !== 'all' && !(n.tags || []).includes(tagFilter)) return false;
-      if (q && !JSON.stringify(n).toLowerCase().includes(q)) return false;
+      if (q && !getNoteSearchText(n).includes(q)) return false;
       return true;
     });
+
+    const filterSig = `${currentModule}|${statusFilter}|${tagFilter}|${q}`;
+    if (notesPaginationState.module !== currentModule || notesPaginationState.filterSig !== filterSig) {
+      notesPaginationState.module = currentModule;
+      notesPaginationState.filterSig = filterSig;
+      notesPaginationState.visibleCount = NOTES_PAGE_SIZE;
+    }
+
+    const pendingTargetId = notesPaginationState.pendingTargetNoteId
+      || (typeof window !== 'undefined' && window._pendingTargetNoteId ? String(window._pendingTargetNoteId).trim() : '');
+    if (pendingTargetId) {
+      const targetIdx = filteredNotes.findIndex(n => n && n.id === pendingTargetId);
+      if (targetIdx >= 0 && targetIdx + 1 > notesPaginationState.visibleCount) {
+        notesPaginationState.visibleCount = Math.ceil((targetIdx + 1) / NOTES_PAGE_SIZE) * NOTES_PAGE_SIZE;
+      }
+      notesPaginationState.pendingTargetNoteId = '';
+      if (typeof window !== 'undefined') window._pendingTargetNoteId = '';
+    }
+
+    const initialLimit = Math.max(NOTES_PAGE_SIZE, Number(notesPaginationState.visibleCount) || NOTES_PAGE_SIZE);
+    const visibleNotes = filteredNotes.length > initialLimit ? filteredNotes.slice(0, initialLimit) : filteredNotes;
+    const remainingNotes = Math.max(0, filteredNotes.length - visibleNotes.length);
+    const notesCountText = remainingNotes > 0
+      ? `已展示 ${visibleNotes.length} / ${filteredNotes.length} 篇（本模块共 ${modNotesAll.length} 篇）`
+      : `显示 ${filteredNotes.length} / ${modNotesAll.length} 篇`;
 
     const quickFilterBar = modNotesAll.length ? `
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
@@ -2049,13 +2180,21 @@
           </button>
           ${statusFilter !== 'all' || tagFilter !== 'all' || q ? `<button type="button" class="btn btn-sm" id="btn-reset-note-filters">重置筛选</button>` : ''}
         </div>
-        <span style="font-size:12px;color:var(--ink-faint);">显示 ${filteredNotes.length} / ${modNotesAll.length} 篇</span>
+        <span id="notes-count-label" style="font-size:12px;color:var(--ink-faint);">${escapeHtml(notesCountText)}</span>
       </div>
     ` : '';
 
     let html = quickFilterBar;
-    if (filteredNotes.length) {
-      html += `<div class="card-stack">${filteredNotes.map(n => buildNoteCard(n, data.masteredSet.has(n.id), data)).join('')}</div>`;
+    if (visibleNotes.length) {
+      html += `<div class="card-stack" id="notes-card-stack">${visibleNotes.map(n => buildNoteCard(n, data.masteredSet.has(n.id), data)).join('')}</div>`;
+      if (remainingNotes > 0) {
+        html += `
+          <div class="notes-load-more-wrap" id="notes-load-more-wrap" style="display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:10px;margin-top:16px;padding:12px 0;">
+            <button type="button" class="btn btn-accent-soft" id="btn-notes-load-more" data-load-more-notes="1">展开更多笔记（剩余 ${remainingNotes} 篇）</button>
+            ${remainingNotes > NOTES_PAGE_SIZE ? `<button type="button" class="btn btn-sm" id="btn-notes-load-all" data-load-all-notes="1">全部展开（${filteredNotes.length} 篇）</button>` : ''}
+          </div>
+        `;
+      }
     } else {
       html += `
         <div class="empty-state">
@@ -2104,246 +2243,341 @@
     const etBtn = document.getElementById('btn-empty-train');
     if (etBtn) etBtn.addEventListener('click', () => navigateTo(currentModule, 'train'));
 
-    bindCommonMasteryButtons(container, data);
+    const bindNoteBodyInteractions = (scopeEl, scopeData) => {
+      if (!scopeEl || typeof scopeEl.querySelectorAll !== 'function') return;
 
-    // Note-level Dual Mode Exam Launch
-    container.querySelectorAll('[data-exam-note-id]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        openExamSession(btn.dataset.examNoteMod, 'single', btn.dataset.examNoteId);
-      });
-    });
-
-    // Note Card Quick Review Tip Hook (💡 记心得)
-    container.querySelectorAll('[data-quick-tip-src]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        if (typeof openQuickNoteModal === 'function') {
-          openQuickNoteModal({
-            mode: 'tip',
-            mod: btn.dataset.quickTipMod || currentModule,
-            source: btn.dataset.quickTipSrc || ''
-          });
-        }
-      });
-    });
-
-    // Inline Replay of latest Reading attempt from noteMemory
-    container.querySelectorAll('[data-replay-note]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const nid = btn.dataset.replayNote;
-        const nMem = (data.noteMemory && data.noteMemory[nid]) || null;
-        if (!nMem || !nMem.lastAttempt) return;
-        openExamSession('reading', 'replay', nid, nMem.lastAttempt);
-      });
-    });
-
-    // Inline Listening wrong words re-drill from lastAttempt
-    container.querySelectorAll('[data-drill-note-typos]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const nid = btn.dataset.drillNoteTypos;
-        const nMem = (data.noteMemory && data.noteMemory[nid]) || null;
-        if (nMem && nMem.lastAttempt && Array.isArray(nMem.lastAttempt.typos)) {
-          launchListeningWrongWordsDrill(nMem.lastAttempt.typos);
-        }
-      });
-    });
-
-    // Inline Writing lastAttempt copy + Examiner prompt
-    container.querySelectorAll('[data-copy-last-w]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const nid = btn.dataset.copyLastW;
-        const note = data.notes.find(x => x.id === nid);
-        const nMem = (data.noteMemory && data.noteMemory[nid]) || null;
-        if (!note || !nMem || !nMem.lastAttempt) return;
-        copyTextToClipboard(buildWritingGradingPrompt(note, nMem.lastAttempt.text || ''), '已复制最近作答与雅思考官批改 Prompt！');
-      });
-    });
-
-    // Examiner Reference Hint Card modal button on Note Cards (Speaking & Writing)
-    container.querySelectorAll('[data-open-sf-modal]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        openSpeakingFeedbackModal(btn.dataset.openSfModal, btn.dataset.sfMod || 'speaking');
-      });
-    });
-    container.querySelectorAll('[data-speak-text]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        const txt = btn.dataset.speakText || '';
-        if (!txt) return;
-        if (typeof speakText === 'function') speakText(txt, { rate: 1.0 });
-        else speakEnglish(txt, 1.0);
-      });
-    });
-
-    container.querySelectorAll('[data-compact-toggle]').forEach(row => {
-      row.addEventListener('click', e => {
-        if (e.target.closest('button')) return;
-        const id = row.dataset.compactToggle;
-        const card = row.closest('.note-card');
-        if (!card) return;
-        const exp = card.classList.toggle('is-expanded');
-        if (exp) expandedCompactIds.add(id);
-        else expandedCompactIds.delete(id);
-      });
-    });
-
-    container.querySelectorAll('[data-edit-id]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        const note = data.notes.find(n => n.id === btn.dataset.editId);
-        if (note) openEditNoteModal(note);
-      });
-    });
-    container.querySelectorAll('[data-delete-id]').forEach(btn => {
-      btn.addEventListener('click', e => {
-        e.stopPropagation();
-        const id = btn.dataset.deleteId;
-        if (!window.confirm(`确认删除笔记 ${id} 吗？（将同步隐藏该笔记，导出最新 HTML 后永久固化）`)) return;
-        if (!localState.deletedNoteIds.includes(id)) localState.deletedNoteIds.push(id);
-        localState.addedNotes = (localState.addedNotes || []).filter(n => n.id !== id);
-        delete localState.editedNotes[id];
-        markDirty();
-        renderAll();
-        showToast(`已删除笔记 ${id}`);
-      });
-    });
-
-    container.querySelectorAll('[data-reveal-id]').forEach(btn => {
-      btn.addEventListener('click', () => { revealedInQuiz.add(btn.dataset.revealId); renderAll(); });
-    });
-
-    container.querySelectorAll('.tag-chip').forEach(chip => {
-      chip.addEventListener('click', () => {
-        if (tagSel) tagSel.value = chip.dataset.tag;
-        renderAll();
-      });
-    });
-
-    bindReadingAnatomyInteractions(container);
-    hydrateInlineSpeakingAudios(container);
-
-    // Listening Card Inline Checker (feeds SRS + dailyLog + lean noteMemory, unlocks extensions, blank-interpolated audio!)
-    container.querySelectorAll('[data-speak-sentence]').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const rate = persistentAudioState.speed || 1.0;
-        const nid = btn.dataset.speakNoteId || '';
-        if (typeof speakText === 'function') speakText(btn.dataset.speakSentence, { rate, noteId: nid });
-        else speakEnglish(btn.dataset.speakSentence, rate);
-      });
-    });
-    container.querySelectorAll('[data-dict-box]').forEach(box => {
-      const nid = box.dataset.dictBox;
-      const cardEl = box.closest('.note-card');
-      const unlockExt = () => {
-        if (!cardEl) return;
-        const ext = cardEl.querySelector(`[data-note-ext="${nid}"]`);
-        if (ext) ext.style.display = 'grid';
-      };
-      const revealMcqScope = scopeEl => {
-        if (!scopeEl) return;
-        scopeEl.querySelectorAll('.listen-mcq-opt').forEach(li => {
-          const isOk = li.dataset.mcqCorrect === '1';
-          const isDist = li.dataset.mcqDistractor === '1';
-          li.classList.toggle('is-correct', isOk);
-          li.classList.toggle('is-distractor', !isOk && isDist);
-          const ck = li.querySelector('.listen-mcq-check');
-          if (ck) ck.style.display = isOk ? 'inline' : 'none';
-          const why = li.querySelector('.listen-mcq-why');
-          if (why) why.style.display = '';
-        });
-        scopeEl.querySelectorAll('.listen-mcq-hint').forEach(h => h.classList.add('visible'));
-      };
-      const hideMcqScope = scopeEl => {
-        if (!scopeEl) return;
-        scopeEl.querySelectorAll('.listen-mcq-opt').forEach(li => {
-          li.classList.remove('is-correct', 'is-distractor');
-          const ck = li.querySelector('.listen-mcq-check');
-          if (ck) ck.style.display = 'none';
-          const why = li.querySelector('.listen-mcq-why');
-          if (why) why.style.display = 'none';
-        });
-        scopeEl.querySelectorAll('.listen-mcq-hint').forEach(h => h.classList.remove('visible'));
-      };
-      box.querySelectorAll('.listen-mcq-item').forEach(mcqItem => {
-        mcqItem.querySelectorAll('.listen-mcq-opt').forEach(optEl => {
-          optEl.addEventListener('click', () => {
-            if (!quizMode || revealedInQuiz.has(nid)) return;
-            revealMcqScope(mcqItem);
-          });
+      // Inline Replay of latest Reading attempt from noteMemory
+      scopeEl.querySelectorAll('[data-replay-note]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const nid = btn.dataset.replayNote;
+          const latest = getMergedData();
+          const nMem = (latest.noteMemory && latest.noteMemory[nid]) || null;
+          if (!nMem || !nMem.lastAttempt) return;
+          openExamSession('reading', 'replay', nid, nMem.lastAttempt);
         });
       });
-      const checkAll = () => {
-        let total = 0, ok = 0;
-        const typos = [];
-        box.querySelectorAll('.dict-input').forEach(inp => {
-          total++;
-          const expected = inp.dataset.ans || '';
-          const res = checkSpellingMatch(inp.value, expected);
-          inp.classList.toggle('is-correct', res.ok);
-          inp.classList.toggle('is-wrong', !res.ok);
-          if (res.ok) ok++;
-          else typos.push({ expected, got: inp.value.trim() || '(未填)' });
-          const resolvedM = typeof resolveWordMeaningQuick === 'function'
-            ? resolveWordMeaningQuick('listening', expected, { asyncBackfill: true })
-            : (getWordMeaning('listening', expected) || '');
-          if (!res.ok && typeof ensureMissedWordInCustomPack === 'function') {
-            ensureMissedWordInCustomPack('listening', expected, resolvedM, '精听错词收录');
+
+      // Inline Listening wrong words re-drill from lastAttempt
+      scopeEl.querySelectorAll('[data-drill-note-typos]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const nid = btn.dataset.drillNoteTypos;
+          const latest = getMergedData();
+          const nMem = (latest.noteMemory && latest.noteMemory[nid]) || null;
+          if (nMem && nMem.lastAttempt && Array.isArray(nMem.lastAttempt.typos)) {
+            launchListeningWrongWordsDrill(nMem.lastAttempt.typos);
           }
-          setSrsRating('listening', expected, resolvedM, res.ok ? 3 : 1, false, res.ok, res.ok ? '' : inp.value.trim());
         });
-        box.querySelectorAll('.dict-answer-hint').forEach(h => h.classList.add('visible'));
-        revealMcqScope(box);
-        unlockExt();
-        const acc = total ? Math.round((ok / total) * 100) : 100;
-        const attemptObj = { date: getTodayIso(), ts: getNowIso(), mode: 'note-card', correct: ok, total, accuracy: acc, typos };
-        if (typeof recordNoteAttempt === 'function') {
-          recordNoteAttempt(nid, attemptObj, { score: acc });
-        } else {
-          const prev = ((getMergedData().noteMemory || {})[nid] || {});
-          updateNoteMemory(nid, {
-            reviewCount: (Number(prev.reviewCount) || 0) + 1,
-            bestScore: Math.max(Number(prev.bestScore) || 0, acc),
-            lastAttempt: attemptObj
-          });
-        }
-        recordTodayActivity(acc >= 70, 'listening', 2, { examDone: true });
-        renderSidebar(getMergedData());
-        refreshModuleCheckpointStrip('listening');
-        showToast(`听力拼写核对完成：${ok} / ${total} 正确（已同步至 6 档 SRS 与本题记录）`);
-      };
+      });
 
-      const checkBtn = box.querySelector('[data-dict-check]');
-      const revealBtn = box.querySelector('[data-dict-reveal]');
-      const resetBtn = box.querySelector('[data-dict-reset]');
-      if (checkBtn) checkBtn.addEventListener('click', checkAll);
-      if (revealBtn) {
-        revealBtn.addEventListener('click', () => {
+      // Inline Writing lastAttempt copy + Examiner prompt
+      scopeEl.querySelectorAll('[data-copy-last-w]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const nid = btn.dataset.copyLastW;
+          const latest = getMergedData();
+          const note = latest.notes.find(x => x.id === nid);
+          const nMem = (latest.noteMemory && latest.noteMemory[nid]) || null;
+          if (!note || !nMem || !nMem.lastAttempt) return;
+          copyTextToClipboard(buildWritingGradingPrompt(note, nMem.lastAttempt.text || ''), '已复制最近作答与雅思考官批改 Prompt！');
+        });
+      });
+
+      // Examiner Reference Hint Card modal button on Note Cards (Speaking & Writing)
+      scopeEl.querySelectorAll('[data-open-sf-modal]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          openSpeakingFeedbackModal(btn.dataset.openSfModal, btn.dataset.sfMod || 'speaking');
+        });
+      });
+      scopeEl.querySelectorAll('[data-speak-text]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          const txt = btn.dataset.speakText || '';
+          if (!txt) return;
+          if (typeof speakText === 'function') speakText(txt, { rate: 1.0 });
+          else speakEnglish(txt, 1.0);
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-reveal-id]').forEach(btn => {
+        btn.addEventListener('click', () => { revealedInQuiz.add(btn.dataset.revealId); renderAll(); });
+      });
+
+      scopeEl.querySelectorAll('.tag-chip').forEach(chip => {
+        chip.addEventListener('click', () => {
+          const curTagSel = document.getElementById('tag-filter');
+          if (curTagSel) curTagSel.value = chip.dataset.tag;
+          renderAll();
+        });
+      });
+
+      bindReadingAnatomyInteractions(scopeEl);
+
+      // Listening Card Inline Checker (feeds SRS + dailyLog + lean noteMemory, unlocks extensions, blank-interpolated audio!)
+      scopeEl.querySelectorAll('[data-speak-sentence]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const rate = persistentAudioState.speed || 1.0;
+          const nid = btn.dataset.speakNoteId || '';
+          if (typeof speakText === 'function') speakText(btn.dataset.speakSentence, { rate, noteId: nid });
+          else speakEnglish(btn.dataset.speakSentence, rate);
+        });
+      });
+      scopeEl.querySelectorAll('[data-dict-box]').forEach(box => {
+        const nid = box.dataset.dictBox;
+        const cardEl = box.closest('.note-card');
+        const unlockExt = () => {
+          if (!cardEl) return;
+          const ext = cardEl.querySelector(`[data-note-ext="${nid}"]`);
+          if (ext) ext.style.display = 'grid';
+        };
+        const revealMcqScope = mcqScopeEl => {
+          if (!mcqScopeEl) return;
+          mcqScopeEl.querySelectorAll('.listen-mcq-opt').forEach(li => {
+            const isOk = li.dataset.mcqCorrect === '1';
+            const isDist = li.dataset.mcqDistractor === '1';
+            li.classList.toggle('is-correct', isOk);
+            li.classList.toggle('is-distractor', !isOk && isDist);
+            const ck = li.querySelector('.listen-mcq-check');
+            if (ck) ck.style.display = isOk ? 'inline' : 'none';
+            const why = li.querySelector('.listen-mcq-why');
+            if (why) why.style.display = '';
+          });
+          mcqScopeEl.querySelectorAll('.listen-mcq-hint').forEach(h => h.classList.add('visible'));
+        };
+        const hideMcqScope = mcqScopeEl => {
+          if (!mcqScopeEl) return;
+          mcqScopeEl.querySelectorAll('.listen-mcq-opt').forEach(li => {
+            li.classList.remove('is-correct', 'is-distractor');
+            const ck = li.querySelector('.listen-mcq-check');
+            if (ck) ck.style.display = 'none';
+            const why = li.querySelector('.listen-mcq-why');
+            if (why) why.style.display = 'none';
+          });
+          mcqScopeEl.querySelectorAll('.listen-mcq-hint').forEach(h => h.classList.remove('visible'));
+        };
+        box.querySelectorAll('.listen-mcq-item').forEach(mcqItem => {
+          mcqItem.querySelectorAll('.listen-mcq-opt').forEach(optEl => {
+            optEl.addEventListener('click', () => {
+              if (!quizMode || revealedInQuiz.has(nid)) return;
+              revealMcqScope(mcqItem);
+            });
+          });
+        });
+        const checkAll = () => {
+          let total = 0, ok = 0;
+          const typos = [];
           box.querySelectorAll('.dict-input').forEach(inp => {
-            inp.value = inp.dataset.ans || '';
-            inp.classList.add('is-correct');
-            inp.classList.remove('is-wrong');
+            total++;
+            const expected = inp.dataset.ans || '';
+            const res = checkSpellingMatch(inp.value, expected);
+            inp.classList.toggle('is-correct', res.ok);
+            inp.classList.toggle('is-wrong', !res.ok);
+            if (res.ok) ok++;
+            else typos.push({ expected, got: inp.value.trim() || '(未填)' });
+            const resolvedM = typeof resolveWordMeaningQuick === 'function'
+              ? resolveWordMeaningQuick('listening', expected, { asyncBackfill: true })
+              : (getWordMeaning('listening', expected) || '');
+            if (!res.ok && typeof ensureMissedWordInCustomPack === 'function') {
+              ensureMissedWordInCustomPack('listening', expected, resolvedM, '精听错词收录');
+            }
+            setSrsRating('listening', expected, resolvedM, res.ok ? 3 : 1, false, res.ok, res.ok ? '' : inp.value.trim());
           });
           box.querySelectorAll('.dict-answer-hint').forEach(h => h.classList.add('visible'));
           revealMcqScope(box);
           unlockExt();
-        });
-      }
-      if (resetBtn) {
-        resetBtn.addEventListener('click', () => {
-          box.querySelectorAll('.dict-input').forEach(inp => {
-            inp.value = '';
-            inp.classList.remove('is-correct', 'is-wrong');
+          const acc = total ? Math.round((ok / total) * 100) : 100;
+          const attemptObj = { date: getTodayIso(), ts: getNowIso(), mode: 'note-card', correct: ok, total, accuracy: acc, typos };
+          if (typeof recordNoteAttempt === 'function') {
+            recordNoteAttempt(nid, attemptObj, { score: acc });
+          } else {
+            const prev = ((getMergedData().noteMemory || {})[nid] || {});
+            updateNoteMemory(nid, {
+              reviewCount: (Number(prev.reviewCount) || 0) + 1,
+              bestScore: Math.max(Number(prev.bestScore) || 0, acc),
+              lastAttempt: attemptObj
+            });
+          }
+          recordTodayActivity(acc >= 70, 'listening', 2, { examDone: true });
+          renderSidebar(getMergedData());
+          refreshModuleCheckpointStrip('listening');
+          showToast(`听力拼写核对完成：${ok} / ${total} 正确（已同步至 6 档 SRS 与本题记录）`);
+        };
+
+        const checkBtn = box.querySelector('[data-dict-check]');
+        const revealBtn = box.querySelector('[data-dict-reveal]');
+        const resetBtn = box.querySelector('[data-dict-reset]');
+        if (checkBtn) checkBtn.addEventListener('click', checkAll);
+        if (revealBtn) {
+          revealBtn.addEventListener('click', () => {
+            box.querySelectorAll('.dict-input').forEach(inp => {
+              inp.value = inp.dataset.ans || '';
+              inp.classList.add('is-correct');
+              inp.classList.remove('is-wrong');
+            });
+            box.querySelectorAll('.dict-answer-hint').forEach(h => h.classList.add('visible'));
+            revealMcqScope(box);
+            unlockExt();
           });
-          box.querySelectorAll('.dict-answer-hint:not(.listen-mcq-hint)').forEach(h => h.classList.remove('visible'));
-          if (quizMode && !revealedInQuiz.has(nid)) {
-            hideMcqScope(box);
+        }
+        if (resetBtn) {
+          resetBtn.addEventListener('click', () => {
+            box.querySelectorAll('.dict-input').forEach(inp => {
+              inp.value = '';
+              inp.classList.remove('is-correct', 'is-wrong');
+            });
+            box.querySelectorAll('.dict-answer-hint:not(.listen-mcq-hint)').forEach(h => h.classList.remove('visible'));
+            if (quizMode && !revealedInQuiz.has(nid)) {
+              hideMcqScope(box);
+            }
+          });
+        }
+        box.querySelectorAll('.dict-input').forEach(inp => {
+          inp.addEventListener('keydown', e => { if (e.key === 'Enter') checkAll(); });
+        });
+      });
+    };
+
+    const bindNoteCardShellInteractions = (scopeEl, scopeData) => {
+      if (!scopeEl || typeof scopeEl.querySelectorAll !== 'function') return;
+      bindCommonMasteryButtons(scopeEl, scopeData);
+
+      // Note-level Dual Mode Exam Launch
+      scopeEl.querySelectorAll('[data-exam-note-id]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          openExamSession(btn.dataset.examNoteMod, 'single', btn.dataset.examNoteId);
+        });
+      });
+
+      // Note Card Quick Review Tip Hook (💡 记心得)
+      scopeEl.querySelectorAll('[data-quick-tip-src]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          if (typeof openQuickNoteModal === 'function') {
+            openQuickNoteModal({
+              mode: 'tip',
+              mod: btn.dataset.quickTipMod || currentModule,
+              source: btn.dataset.quickTipSrc || ''
+            });
           }
         });
-      }
-      box.querySelectorAll('.dict-input').forEach(inp => {
-        inp.addEventListener('keydown', e => { if (e.key === 'Enter') checkAll(); });
       });
-    });
+
+      // Lazy Compact Expand: render full body & audio slot on first open!
+      scopeEl.querySelectorAll('[data-compact-toggle]').forEach(row => {
+        row.addEventListener('click', e => {
+          if (e.target.closest('button')) return;
+          const id = row.dataset.compactToggle;
+          const card = row.closest('.note-card');
+          if (!card) return;
+          const exp = card.classList.toggle('is-expanded');
+          if (exp) {
+            expandedCompactIds.add(id);
+            const bodyEl = card.querySelector('.compact-body');
+            if (bodyEl && bodyEl.dataset && bodyEl.dataset.compactLazy && bodyEl.dataset.compactRendered !== '1') {
+              const latest = getMergedData();
+              const note = (latest.notes || []).find(x => x && x.id === id);
+              if (note) {
+                const compactMetaHtml = (note.source || note.date)
+                  ? `<div class="card-meta">${note.source ? `<span>${escapeHtml(note.source)}</span>` : ''}${note.date ? `<span class="meta-sep">·</span><span>${escapeHtml(note.date)}</span>` : ''}</div>`
+                  : '';
+                bodyEl.innerHTML = compactMetaHtml + buildNoteCardBodyInner(note, latest);
+                bodyEl.dataset.compactRendered = '1';
+                delete bodyEl.dataset.compactLazy;
+                bindNoteBodyInteractions(bodyEl, latest);
+                hydrateInlineSpeakingAudios(bodyEl, { preserveExistingUrls: true });
+              }
+            }
+          } else {
+            expandedCompactIds.delete(id);
+          }
+        });
+      });
+
+      scopeEl.querySelectorAll('[data-edit-id]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          const latest = getMergedData();
+          const note = latest.notes.find(n => n.id === btn.dataset.editId);
+          if (note) openEditNoteModal(note);
+        });
+      });
+      scopeEl.querySelectorAll('[data-delete-id]').forEach(btn => {
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          const id = btn.dataset.deleteId;
+          if (!window.confirm(`确认删除笔记 ${id} 吗？（将同步隐藏该笔记，导出最新 HTML 后永久固化）`)) return;
+          if (!localState.deletedNoteIds.includes(id)) localState.deletedNoteIds.push(id);
+          localState.addedNotes = (localState.addedNotes || []).filter(n => n.id !== id);
+          delete localState.editedNotes[id];
+          markDirty();
+          renderAll();
+          showToast(`已删除笔记 ${id}`);
+        });
+      });
+    };
+
+    bindNoteCardShellInteractions(container, data);
+    bindNoteBodyInteractions(container, data);
+    hydrateInlineSpeakingAudios(container);
+
+    // Pagination Load-More / Load-All Controls (incremental append without revoking existing audio!)
+    let curShownCount = visibleNotes.length;
+    const handleLoadMoreNotes = loadAll => {
+      const nextTargetCount = loadAll
+        ? filteredNotes.length
+        : Math.min(filteredNotes.length, curShownCount + NOTES_PAGE_SIZE);
+      notesPaginationState.visibleCount = Math.max(notesPaginationState.visibleCount, nextTargetCount);
+      const chunk = filteredNotes.slice(curShownCount, nextTargetCount);
+      const stackEl = document.getElementById('notes-card-stack');
+      if (!chunk.length || !stackEl || typeof document.createElement !== 'function') {
+        renderAll();
+        return;
+      }
+      const latest = getMergedData();
+      const tmp = document.createElement('div');
+      tmp.innerHTML = chunk.map(n => buildNoteCard(n, latest.masteredSet.has(n.id), latest)).join('');
+      const newCards = Array.from(tmp.children || []);
+      if (!newCards.length || typeof stackEl.appendChild !== 'function') {
+        renderAll();
+        return;
+      }
+      const newAudioSlots = [];
+      newCards.forEach(cardEl => {
+        stackEl.appendChild(cardEl);
+        bindNoteCardShellInteractions(cardEl, latest);
+        bindNoteBodyInteractions(cardEl, latest);
+        if (typeof cardEl.querySelectorAll === 'function') {
+          cardEl.querySelectorAll('[data-sp-audio-slot]').forEach(s => newAudioSlots.push(s));
+        }
+      });
+      if (newAudioSlots.length) {
+        hydrateInlineSpeakingAudios(stackEl, { preserveExistingUrls: true, slots: newAudioSlots });
+      }
+      curShownCount += newCards.length;
+      const nextRem = Math.max(0, filteredNotes.length - curShownCount);
+      const cntEl = document.getElementById('notes-count-label');
+      if (cntEl) {
+        cntEl.textContent = nextRem > 0
+          ? `已展示 ${curShownCount} / ${filteredNotes.length} 篇（本模块共 ${modNotesAll.length} 篇）`
+          : `显示 ${filteredNotes.length} / ${modNotesAll.length} 篇`;
+      }
+      const wrapEl = document.getElementById('notes-load-more-wrap');
+      if (wrapEl) {
+        if (nextRem <= 0) {
+          if (wrapEl.parentNode) wrapEl.parentNode.removeChild(wrapEl);
+        } else {
+          const moreBtn = document.getElementById('btn-notes-load-more');
+          if (moreBtn) moreBtn.textContent = `展开更多笔记（剩余 ${nextRem} 篇）`;
+          const allBtn = document.getElementById('btn-notes-load-all');
+          if (allBtn && nextRem <= NOTES_PAGE_SIZE && allBtn.parentNode) {
+            allBtn.parentNode.removeChild(allBtn);
+          }
+        }
+      }
+    };
+
+    const loadMoreBtn = document.getElementById('btn-notes-load-more');
+    if (loadMoreBtn) loadMoreBtn.addEventListener('click', () => handleLoadMoreNotes(false));
+    const loadAllBtn = document.getElementById('btn-notes-load-all');
+    if (loadAllBtn) loadAllBtn.addEventListener('click', () => handleLoadMoreNotes(true));
   }

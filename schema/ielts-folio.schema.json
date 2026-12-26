@@ -25,6 +25,7 @@
         "strengths": { "type": "array", "items": { "type": "string" } },
         "improvements": { "type": "array", "items": { "type": "string" } },
         "upgradedAnswer": { "type": "string" },
+        "verbatimTranscript": { "type": "string" },
         "raw": { "type": "string" },
         "updatedAt": { "type": "string" }
       }
@@ -179,6 +180,12 @@
             "dailyMinutesBudget": { "type": "integer", "minimum": 15, "maximum": 480 },
             "weekdayMinutes": { "type": "integer", "minimum": 15, "maximum": 480 },
             "weekendMinutes": { "type": "integer", "minimum": 15, "maximum": 600 },
+            "dailyReviewCap": {
+              "type": "integer",
+              "minimum": 8,
+              "maximum": 40,
+              "description": "Optional per-module soft daily SRS review cap (default 16; urgent L1/L2 items are never dropped)."
+            },
             "dismissedAdviceSig": { "type": "string" }
           }
         },
