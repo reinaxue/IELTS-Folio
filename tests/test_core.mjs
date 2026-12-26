@@ -7925,4 +7925,916 @@ function loadV10Harness(opts = {}) {
   console.log('  [PASS] V25: SRS calibration, 6-class typo classifier & leech, UK/US singleWordMatches, unified CD-IELTS engine, SLA loops, local stage render & core UX flow');
 }
 
+// 28. V25.1: Desktop .tp-panel Flex Scroll, Writing Multi-Task Note Exam (task3/task4),
+//     Note Exam F5 Unfiltered Restore + Custom Prompt + 40m Timer, Empty-Queue #btn-tp-open,
+//     Reading #cd-rep-drill-missed Reset, Settings #btn-import-json, Single Exam CTA + Speaking Card ID,
+//     Draft Sync Flag Preservation, Export #cd-note-popover Strip, Note Exam Zero mockHistory Pollution
+//     & noteMemory Writeback, and -ises/-izes Spelling Variants
+{
+  // 28a [P0-1]: v4-ergonomics.css flex scroll rules for #trainer-stage-host:has(.tp-panel)
+  {
+    const cssV4 = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v4-ergonomics.css'), 'utf8');
+    assert.match(
+      cssV4,
+      /#trainer-stage-host\s*\{[^}]*display\s*:\s*flex[^}]*flex-direction\s*:\s*column/s,
+      'v4-ergonomics.css must give #trainer-stage-host flex-column layout'
+    );
+    assert.ok(
+      cssV4.includes('body.is-trainer-focus .trainer-shell:has(.tp-panel) > :not(.tp-panel):not(#trainer-stage-host)'),
+      'v4-ergonomics.css must exclude #trainer-stage-host from flex-shrink:0 rule on .trainer-shell'
+    );
+    assert.ok(
+      cssV4.includes('body.is-trainer-focus #trainer-stage-host:has(.tp-panel) > :not(.tp-panel)'),
+      'v4-ergonomics.css must pin non-.tp-panel siblings inside #trainer-stage-host with flex-shrink:0'
+    );
+    assert.match(
+      cssV4,
+      /body\.is-trainer-focus\s+#trainer-stage-host:has\(\.tp-panel\)\s*,\s*body\.is-trainer-focus\s+\.tp-panel\s*\{[^}]*flex\s*:\s*1\s+1\s+0[^}]*min-height\s*:\s*0/s,
+      'v4-ergonomics.css must give #trainer-stage-host:has(.tp-panel) flex: 1 1 0 and min-height: 0'
+    );
+    assert.ok(
+      !cssV4.includes('.app-shell.is-exam-mode .exam-top-bar'),
+      'v4-ergonomics.css must remove dead .app-shell.is-exam-mode .exam-top-bar rules'
+    );
+  }
+
+  // 28b [P1-3 & P1-4 template assertions]: #btn-import-json in #settings-modal & #btn-start-module-exam copy
+  {
+    const tplHtml = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+    const settingsStart = tplHtml.indexOf('id="settings-modal"');
+    const nextBackdrop = tplHtml.indexOf('<div class="modal-backdrop"', settingsStart + 1);
+    assert.ok(settingsStart >= 0 && nextBackdrop > settingsStart, 'src/template.html must contain #settings-modal');
+    const settingsBlock = tplHtml.slice(settingsStart, nextBackdrop);
+    assert.ok(settingsBlock.includes('id="btn-import-json"'), '#settings-modal must include #btn-import-json');
+    assert.ok(!settingsBlock.includes('id="btn-export-json"'), '#settings-modal must not duplicate #btn-export-json');
+    assert.match(
+      tplHtml,
+      /id="btn-start-module-exam"[^>]*>[^<]*本科笔记抽测/,
+      '#btn-start-module-exam in src/template.html must display 本科笔记抽测'
+    );
+  }
+
+  // Shared V25.1 full-stack DOM & timer harness
+  const makeV251Env = (opts = {}) => {
+    const storageMap = new Map(opts.initialStorage ? Object.entries(opts.initialStorage) : []);
+    const elements = new Map();
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const spoken = [];
+    const copiedTexts = [];
+    const lanSyncCalls = [];
+    const timers = new Map();
+    let nextTimerId = 1;
+    let lastBlobParts = null;
+
+    const addL = (map, ev, fn) => {
+      if (!map.has(ev)) map.set(ev, []);
+      map.get(ev).push(fn);
+    };
+
+    const mkEl = (id = '', tag = 'DIV') => {
+      const cls = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      let _innerHTML = '';
+      const el = {
+        id,
+        nodeType: 1,
+        tagName: String(tag || 'DIV').toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        title: '',
+        open: false,
+        checked: false,
+        disabled: false,
+        parentNode: null,
+        isConnected: true,
+        children,
+        get childNodes() { return children; },
+        get innerHTML() { return _innerHTML; },
+        set innerHTML(v) { _innerHTML = String(v ?? ''); },
+        get outerHTML() { return `<${this.tagName.toLowerCase()}${this.id ? ` id="${this.id}"` : ''}>${_innerHTML}</${this.tagName.toLowerCase()}>`; },
+        classList: {
+          add(...ks) { ks.forEach(k => cls.add(k)); },
+          remove(...ks) { ks.forEach(k => cls.delete(k)); },
+          toggle(k, force) {
+            const on = force === undefined ? !cls.has(k) : Boolean(force);
+            if (on) cls.add(k); else cls.delete(k);
+            return on;
+          },
+          contains: k => cls.has(k)
+        },
+        get className() { return Array.from(cls).join(' '); },
+        set className(v) { cls.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(k => cls.add(k)); },
+        setAttribute(k, v) { attrs.set(String(k), String(v)); },
+        getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+        removeAttribute(k) { attrs.delete(String(k)); },
+        addEventListener(ev, fn) { addL(listeners, ev, fn); },
+        removeEventListener(ev, fn) {
+          const arr = listeners.get(ev);
+          if (arr) { const i = arr.indexOf(fn); if (i >= 0) arr.splice(i, 1); }
+        },
+        dispatchEvent(evObj) {
+          const ev = typeof evObj === 'string' ? { type: evObj, target: el, preventDefault() {}, stopPropagation() {} } : evObj;
+          if (!ev.target) ev.target = el;
+          (listeners.get(ev.type) || []).forEach(fn => fn(ev));
+        },
+        click() { el.dispatchEvent('click'); },
+        appendChild(ch) {
+          if (ch) {
+            ch.parentNode = el;
+            children.push(ch);
+            if (ch.id) elements.set(ch.id, ch);
+          }
+          return ch;
+        },
+        removeChild(ch) {
+          const idx = children.indexOf(ch);
+          if (idx >= 0) children.splice(idx, 1);
+          if (ch) {
+            ch.parentNode = null;
+            if (ch.id && elements.get(ch.id) === ch) elements.delete(ch.id);
+          }
+          return ch;
+        },
+        remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+        querySelector(sel) {
+          if (!sel) return null;
+          if (sel.startsWith('#')) {
+            const wantId = sel.slice(1);
+            if (el.id === wantId) return el;
+            const walkId = node => {
+              for (const ch of (node.children || [])) {
+                if (ch.id === wantId) return ch;
+                const hit = walkId(ch);
+                if (hit) return hit;
+              }
+              return null;
+            };
+            return walkId(el) || elements.get(wantId) || null;
+          }
+          const found = el.querySelectorAll(sel);
+          return found[0] || null;
+        },
+        querySelectorAll(sel) {
+          if (!sel) return [];
+          const out = [];
+          const attrMatch = sel.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+          const walk = node => {
+            for (const ch of (node.children || [])) {
+              if (attrMatch) {
+                const [, attrName, attrVal] = attrMatch;
+                const dsKey = attrName.startsWith('data-')
+                  ? attrName.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())
+                  : null;
+                const actual = ch.getAttribute(attrName) ?? (dsKey && ch.dataset ? ch.dataset[dsKey] : null);
+                if (actual !== null && actual !== undefined && (attrVal === undefined || String(actual) === attrVal)) {
+                  out.push(ch);
+                }
+              }
+              walk(ch);
+            }
+          };
+          walk(el);
+          return out;
+        },
+        closest: () => null,
+        contains(node) {
+          let cur = node;
+          while (cur) { if (cur === el) return true; cur = cur.parentNode; }
+          return false;
+        },
+        cloneNode() {
+          const cloned = mkEl(el.id + '-clone', el.tagName);
+          cloned.id = el.id;
+          cloned.innerHTML = el.innerHTML;
+          const cloneChildren = src => {
+            const copy = mkEl('', src.tagName);
+            copy.id = src.id;
+            copy.innerHTML = src.innerHTML;
+            copy.textContent = src.textContent;
+            (src.children || []).forEach(c => {
+              const cc = cloneChildren(c);
+              cc.parentNode = copy;
+              copy.children.push(cc);
+            });
+            return copy;
+          };
+          (el.children || []).forEach(c => {
+            const cc = cloneChildren(c);
+            cc.parentNode = cloned;
+            cloned.children.push(cc);
+          });
+          // Re-override querySelector on clone so it searches only inside clone tree
+          const findInTree = (node, wantId) => {
+            for (const ch of (node.children || [])) {
+              if (ch.id === wantId) return ch;
+              const hit = findInTree(ch, wantId);
+              if (hit) return hit;
+            }
+            return null;
+          };
+          cloned.querySelector = sel => {
+            if (!sel || !sel.startsWith('#')) return null;
+            return findInTree(cloned, sel.slice(1));
+          };
+          cloned.querySelectorAll = () => [];
+          Object.defineProperty(cloned, 'outerHTML', {
+            get() {
+              const ser = n => `<${n.tagName.toLowerCase()}${n.id ? ` id="${n.id}"` : ''}>${n.textContent || n.innerHTML}${(n.children || []).map(ser).join('')}</${n.tagName.toLowerCase()}>`;
+              return ser(cloned);
+            }
+          });
+          return cloned;
+        },
+        focus() { sandbox.document.activeElement = el; },
+        select() {},
+        scrollIntoView() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const bodyEl = mkEl('mock-body', 'BODY');
+    const docEl = mkEl('mock-html', 'HTML');
+    docEl.appendChild(bodyEl);
+    const contentArea = mkEl('content-area', 'DIV');
+    const examLaunchBtn = mkEl('btn-start-module-exam', 'BUTTON');
+    bodyEl.appendChild(contentArea);
+    bodyEl.appendChild(examLaunchBtn);
+
+    const basePayload = opts.baseData || {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: 'v251-nb-test',
+        lastUpdated: '2026-12-26',
+        stateUpdatedAt: '2026-12-26T00:00:00Z',
+        masteredIds: opts.masteredIds || [],
+        srs: opts.srs || {},
+        dailyLog: opts.dailyLog || {},
+        studyPlan: opts.studyPlan || {
+          examDate: '2027-02-20',
+          planStartDate: '2026-12-20',
+          targetOverall: 7.5,
+          targets: { listening: 8.0, reading: 8.0, writing: 7.0, speaking: 7.0 },
+          vocabScope: 'T1+T2',
+          weekdayMinutes: 120,
+          weekendMinutes: 240,
+          studyDaysPerWeek: 7,
+          sprintBufferDays: 7,
+          dailyReviewCap: 16
+        },
+        noteMemory: opts.noteMemory || {},
+        kbMemory: {},
+        mockHistory: opts.mockHistory || [],
+        uiMemory: opts.uiMemory || {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: opts.notes || [],
+      knowledge: opts.knowledge || [],
+      packs: opts.packs || [
+        {
+          id: 'PK-L-01', module: 'listening', tier: 'T1', tierLabel: '核心词袋', part: 'P1', title: 'Listening Core',
+          items: [{ w: 'accommodation', m: 'n. 住宿', k: 'word', t: 'T1', f: '高频' }]
+        },
+        {
+          id: 'PK-R-01', module: 'reading', tier: 'T1', tierLabel: '核心词袋', part: 'P1', title: 'Reading Core',
+          items: [{ w: 'biodiversity', m: 'n. 生物多样性', k: 'word', t: 'T1', f: '高频' }]
+        },
+        {
+          id: 'PK-W-01', module: 'writing', tier: 'T1', tierLabel: '核心词袋', part: 'Task 2', title: 'Writing Core',
+          items: [{ w: 'mitigate climate risks', m: '缓解气候风险', k: 'phrase', t: 'T1', f: '高频' }]
+        },
+        {
+          id: 'PK-S-01', module: 'speaking', tier: 'T1', tierLabel: '核心词袋', part: 'Part 1', title: 'Speaking Core',
+          items: [{ w: 'a morning person', m: '早起型人', k: 'phrase', t: 'T1', f: '高频' }]
+        }
+      ]
+    };
+
+    const dataStoreEl = mkEl('ielts-data-store', 'SCRIPT');
+    dataStoreEl.textContent = JSON.stringify(basePayload);
+    bodyEl.appendChild(dataStoreEl);
+
+    class MockUtterance {
+      constructor(text) {
+        this.text = text;
+        this.lang = '';
+        this.rate = 1;
+        this.voice = null;
+      }
+    }
+
+    const NO_AUTO_CREATE_IDS = new Set(['cd-exam-overlay', 'trainer-exit-bar', 'cd-note-popover', 'cd-presubmit-modal']);
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer,
+      parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+      Event: class MockEvent { constructor(type) { this.type = type; } },
+      setTimeout: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, ms });
+        return id;
+      },
+      clearTimeout: id => { timers.delete(id); },
+      setInterval: () => 0,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:v251', revokeObjectURL: () => {} },
+      URLSearchParams,
+      Blob: class MockBlob {
+        constructor(parts) {
+          this.parts = parts || [];
+          lastBlobParts = this.parts;
+        }
+      },
+      SpeechSynthesisUtterance: MockUtterance,
+      speechSynthesis: {
+        getVoices: () => [{ name: 'UK Local', lang: 'en-GB', voiceURI: 'uk-local', localService: true }],
+        speak: u => { spoken.push(String((u && u.text) || '')); },
+        cancel: () => {}
+      },
+      __onLanSyncNotify: o => { lanSyncCalls.push(o ? { ...o } : {}); },
+      fetch: async () => ({ ok: false, status: 404, headers: { get: () => 'text/plain' }, json: async () => ({}), text: async () => '' }),
+      location: { protocol: 'file:', origin: 'null', host: '', hostname: '', pathname: '/ielts-notes.html', search: '', href: 'file:///ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: (ev, fn) => addL(winListeners, ev, fn),
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: {
+        onLine: true,
+        clipboard: {
+          writeText: async txt => { copiedTexts.push(String(txt || '')); }
+        }
+      },
+      window: null,
+      document: {
+        hidden: false,
+        readyState: 'complete',
+        activeElement: bodyEl,
+        documentElement: docEl,
+        head: mkEl('mock-head', 'HEAD'),
+        body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return dataStoreEl;
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (elements.has(id)) return elements.get(id);
+          if (NO_AUTO_CREATE_IDS.has(id)) return null;
+          return mkEl(id, 'DIV');
+        },
+        querySelector: sel => {
+          if (!sel) return null;
+          if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+          return bodyEl.querySelector(sel);
+        },
+        querySelectorAll: sel => bodyEl.querySelectorAll(sel),
+        addEventListener: (ev, fn) => addL(docListeners, ev, fn),
+        removeEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const files = opts.files || [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js',
+      '05-exam-shell.js',
+      '06-packs.js',
+      '07-trainers.js',
+      '08-notes-kb-history.js',
+      '09-command-palette.js',
+      '09-importer-prompts-init.js',
+      '10-cdielts-exam.js'
+    ];
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(`(function(){
+      ${files.map(readJs).join('\n;\n')}
+      if (typeof notifyLanSyncLocalChange === 'function') {
+        const __origNotifyLan = notifyLanSyncLocalChange;
+        notifyLanSyncLocalChange = function (o) {
+          if (typeof globalThis.__onLanSyncNotify === 'function') globalThis.__onLanSyncNotify(o);
+          return __origNotifyLan.apply(this, arguments);
+        };
+      }
+      globalThis.__V251 = {
+        SPEAKING_STARTER_CARDS: typeof SPEAKING_STARTER_CARDS !== 'undefined' ? SPEAKING_STARTER_CARDS : [],
+        wfGetSpellingVariants: typeof wfGetSpellingVariants === 'function' ? wfGetSpellingVariants : null,
+        getMergedData: typeof getMergedData === 'function' ? getMergedData : null,
+        saveLocalState: typeof saveLocalState === 'function' ? saveLocalState : null,
+        setActiveDraft: typeof setActiveDraft === 'function' ? setActiveDraft : null,
+        exportStandaloneHtml: typeof exportStandaloneHtml === 'function' ? exportStandaloneHtml : null,
+        examState: typeof examState !== 'undefined' ? examState : null,
+        trainerState: typeof trainerState !== 'undefined' ? trainerState : null,
+        updateTrainerChromeBadges: typeof updateTrainerChromeBadges === 'function' ? updateTrainerChromeBadges : null,
+        renderListeningTrainer: typeof renderListeningTrainer === 'function' ? renderListeningTrainer : null,
+        renderReadingTrainer: typeof renderReadingTrainer === 'function' ? renderReadingTrainer : null,
+        renderWritingTrainer: typeof renderWritingTrainer === 'function' ? renderWritingTrainer : null,
+        renderSpeakingTrainer: typeof renderSpeakingTrainer === 'function' ? renderSpeakingTrainer : null,
+        openExamSession: typeof openExamSession === 'function' ? openExamSession : null,
+        setModView(m, vw) { currentModule = m; currentView = vw; }
+      };
+    })();`, ctx);
+
+    return {
+      v: sandbox.__V251,
+      win: sandbox,
+      cd: sandbox.__CD_IELTS_TEST_API__,
+      elements,
+      mkEl,
+      bodyEl,
+      docEl,
+      examLaunchBtn,
+      spoken,
+      copiedTexts,
+      lanSyncCalls,
+      timers,
+      getLastBlobHtml: () => (Array.isArray(lastBlobParts) ? lastBlobParts.join('') : '')
+    };
+  };
+
+  // 28c [P0-2]: Writing multi-task note exam (W-CUSTOM-PROMPT task3 + personal W-001 task4)
+  {
+    const w001 = {
+      id: 'W-001',
+      module: 'writing',
+      title: 'Urban Green Spaces Personal Note',
+      taskType: 'Task 2',
+      wordTarget: 250,
+      prompt: 'Some cities invest in green corridors instead of highways. Discuss both views.',
+      writingVersions: [{ tag: 'Band 8.0 Ref', text: 'Green corridors cultivate long-term urban resilience.' }]
+    };
+    const env = makeV251Env({ notes: [w001] });
+    const { v, win, cd, mkEl, copiedTexts } = env;
+
+    v.examState.customWritingPrompt = 'Custom Task 3 prompt on clean energy transition.';
+    v.examState.customWritingTarget = 260;
+
+    // Open writing note bundle -> [W-TASK1-STARTER, W-TASK2-STARTER, W-CUSTOM-PROMPT (task3), W-001 (task4)]
+    assert.equal(v.openExamSession('writing', 'bundle'), true);
+    const snapInit = cd.getCdIeltsViewSnapshot();
+    assert.ok(snapInit.activeSession.noteIds.includes('W-CUSTOM-PROMPT'), 'Bundle must include W-CUSTOM-PROMPT');
+    assert.ok(snapInit.activeSession.noteIds.includes('W-001'), 'Bundle must include personal W-001');
+
+    // Inject drafts for task3 (12 words) & task4 (15 words), wire interactive report buttons via overlay createElement hook
+    const task3Draft = 'Clean energy transition requires decisive policy funding across grid storage and solar CUSTOM_TASK3_DRAFT_MARKER';
+    const task4Draft = 'Urban green corridors substantially lower summer heat islands while encouraging daily active commuting across neighborhoods PERSONAL_W001_DRAFT_MARKER';
+    snapInit.activeSession.writingTask = 'task3';
+    snapInit.activeSession.writingDrafts = { task1: '', task2: '', task3: task3Draft, task4: task4Draft };
+
+    let submitHandler = null;
+    let confirmOkHandler = null;
+    let copyAiHandler = null;
+    let saveNoteHandler = null;
+    const mockBackdrop = mkEl('cd-confirm-backdrop', 'DIV');
+    const mockDlg = mkEl('cd-confirm-dialog', 'DIV');
+    mockBackdrop.querySelector = sel => (sel === '#cd-confirm-dialog' ? mockDlg : null);
+    mockDlg.querySelector = sel => (sel === '#cd-confirm-ok'
+      ? { addEventListener: (ev, fn) => { if (ev === 'click') confirmOkHandler = fn; } }
+      : null);
+
+    const origCreate = win.document.createElement;
+    let lastOverlay = null;
+    win.document.createElement = tag => {
+      const el = origCreate(tag);
+      const origQ = el.querySelector.bind(el);
+      el.querySelector = sel => {
+        if (el.id === 'cd-exam-overlay') lastOverlay = el;
+        if (sel === '#cd-btn-submit') return { addEventListener: (ev, fn) => { if (ev === 'click') submitHandler = fn; } };
+        if (sel === '#cd-confirm-backdrop') return mockBackdrop;
+        if (sel === '#cd-confirm-dialog') return mockDlg;
+        if (sel === '#cd-rep-copy-ai') return { addEventListener: (ev, fn) => { if (ev === 'click') copyAiHandler = fn; } };
+        if (sel === '#cd-rep-save-note') return { addEventListener: (ev, fn) => { if (ev === 'click') saveNoteHandler = fn; } };
+        return origQ(sel);
+      };
+      return el;
+    };
+
+    cd.closeExamOverlay();
+    cd.restoreCdIeltsViewSnapshot(snapInit);
+    assert.equal(typeof submitHandler, 'function', 'Writing exam must bind #cd-btn-submit');
+    submitHandler();
+    assert.equal(typeof confirmOkHandler, 'function', 'Pre-Submit panel must bind #cd-confirm-ok');
+    confirmOkHandler();
+    win.document.createElement = origCreate;
+
+    // (1) submitCurrentModule report word counts preserve task3 & task4
+    const snapSubmitted = cd.getCdIeltsViewSnapshot();
+    const rep = snapSubmitted.activeSession.report;
+    assert.equal(rep.taskWordCounts.task3, 13, 'report.taskWordCounts.task3 must preserve W-CUSTOM-PROMPT word count');
+    assert.equal(rep.taskWordCounts.task4, 16, 'report.taskWordCounts.task4 must preserve W-001 word count');
+    assert.equal(rep.totalWords, 29, 'report.totalWords must equal sum of answered task3 + task4');
+
+    // (2) renderReportHtml displays task3 + task4 drafts, word counts, and W-001 writingVersions
+    assert.ok(lastOverlay && lastOverlay.innerHTML.includes('CUSTOM_TASK3_DRAFT_MARKER'), 'Report HTML must render task3 draft');
+    assert.ok(lastOverlay.innerHTML.includes('PERSONAL_W001_DRAFT_MARKER'), 'Report HTML must render task4 draft');
+    assert.ok(lastOverlay.innerHTML.includes('Green corridors cultivate long-term urban resilience.'), 'Report HTML must render W-001 writingVersions');
+
+    // (3) buildAiGradingBundle via #cd-rep-copy-ai preserves both task3 and task4 prompts & drafts
+    assert.equal(typeof copyAiHandler, 'function', 'Report must wire #cd-rep-copy-ai');
+    copiedTexts.length = 0;
+    copyAiHandler();
+    assert.equal(copiedTexts.length, 1);
+    assert.ok(copiedTexts[0].includes('Custom Task 3 prompt on clean energy transition.'), 'AI bundle must include W-CUSTOM-PROMPT prompt');
+    assert.ok(copiedTexts[0].includes('CUSTOM_TASK3_DRAFT_MARKER'), 'AI bundle must include task3 draft');
+    assert.ok(copiedTexts[0].includes('Some cities invest in green corridors instead of highways.'), 'AI bundle must include W-001 prompt');
+    assert.ok(copiedTexts[0].includes('PERSONAL_W001_DRAFT_MARKER'), 'AI bundle must include task4 draft');
+
+    // (4) saveCdSessionAsPermanentNote via #cd-rep-save-note preserves both task3 and task4
+    assert.equal(typeof saveNoteHandler, 'function', 'Report must wire #cd-rep-save-note');
+    const beforeCount = v.getMergedData().notes.length;
+    saveNoteHandler();
+    const afterNotes = v.getMergedData().notes;
+    assert.equal(afterNotes.length, beforeCount + 1, 'Saving permanent note must add 1 note');
+    const savedNote = afterNotes.find(n => n.id !== 'W-001');
+    assert.ok(savedNote, 'Saved permanent writing note must exist');
+    assert.ok(savedNote.prompt.includes('Custom Task 3 prompt on clean energy transition.'), 'Permanent note prompt must keep task3');
+    assert.ok(savedNote.prompt.includes('Some cities invest in green corridors instead of highways.'), 'Permanent note prompt must keep task4');
+    assert.ok(savedNote.attempt.includes('CUSTOM_TASK3_DRAFT_MARKER'), 'Permanent note attempt must keep task3 draft');
+    assert.ok(savedNote.attempt.includes('PERSONAL_W001_DRAFT_MARKER'), 'Permanent note attempt must keep task4 draft');
+    cd.closeExamOverlay();
+  }
+
+  // 28d [P0-3]: Note exam F5 reload restores mastered R-001, non-Set-1 speaking card, W-CUSTOM-PROMPT & 40m task2 timer
+  {
+    const r001 = {
+      id: 'R-001',
+      module: 'reading',
+      title: 'Deep Sea Hydrothermal Vents',
+      readingAnatomy: {
+        rawPassage: 'Hydrothermal vents support chemosynthetic ecosystems far below sunlight.',
+        question: 'Hydrothermal vents rely on sunlight for primary production.',
+        questionType: 'TFNG',
+        answer: 'FALSE',
+        evidence: 'far below sunlight'
+      }
+    };
+    const r002 = {
+      id: 'R-002',
+      module: 'reading',
+      title: 'Unmastered Distractor Passage',
+      readingAnatomy: {
+        rawPassage: 'Alpine glaciers retreat rapidly under warming summers.',
+        question: 'Alpine glaciers are expanding.',
+        questionType: 'TFNG',
+        answer: 'FALSE'
+      }
+    };
+    const env = makeV251Env({
+      notes: [r001, r002],
+      masteredIds: ['R-001']
+    });
+    const { v, cd, elements } = env;
+
+    // (1) Mastered R-001 survives F5 restore even when unmastered R-002 exists
+    assert.equal(v.openExamSession('reading', 'single', 'R-001'), true);
+    const snapR = cd.getCdIeltsViewSnapshot();
+    assert.deepEqual(plain(snapR.activeSession.noteIds), ['R-001']);
+    cd.closeExamOverlay();
+    cd.restoreCdIeltsViewSnapshot(snapR);
+    const snapR2 = cd.getCdIeltsViewSnapshot();
+    assert.deepEqual(plain(snapR2.activeSession.noteIds), ['R-001'], 'F5 restore must keep mastered note R-001');
+    assert.ok(elements.get('cd-exam-overlay').innerHTML.includes('chemosynthetic ecosystems'), 'Restored overlay must render mastered R-001 passage');
+    cd.closeExamOverlay();
+
+    // (2) Non-Set-1 speaking card (5th starter card: S-STARTER-P2B, Set 2) survives F5 restore
+    assert.equal(v.SPEAKING_STARTER_CARDS[4].id, 'S-STARTER-P2B');
+    assert.equal(v.openExamSession('speaking', 'single', 'S-STARTER-P2B'), true);
+    const snapS = cd.getCdIeltsViewSnapshot();
+    assert.deepEqual(plain(snapS.activeSession.noteIds), ['S-STARTER-P2B']);
+    cd.closeExamOverlay();
+    cd.restoreCdIeltsViewSnapshot(snapS);
+    const snapS2 = cd.getCdIeltsViewSnapshot();
+    assert.deepEqual(plain(snapS2.activeSession.noteIds), ['S-STARTER-P2B'], 'F5 restore must keep non-Set-1 speaking card S-STARTER-P2B');
+    assert.ok(elements.get('cd-exam-overlay').innerHTML.includes('quiet or memorable place'), 'Restored overlay must render S-STARTER-P2B cue card');
+    cd.closeExamOverlay();
+
+    // (3) W-CUSTOM-PROMPT prompt & word target + task2 40m timer (remainSec = 2280 NOT clamped to 1200)
+    v.examState.customWritingPrompt = 'Evaluate vertical farming in dense megacities.';
+    v.examState.customWritingTarget = 300;
+    assert.equal(v.openExamSession('writing', 'bundle'), true);
+    const snapW = cd.getCdIeltsViewSnapshot();
+    assert.equal(snapW.activeSession.customWritingPrompt, 'Evaluate vertical farming in dense megacities.');
+    assert.equal(snapW.activeSession.customWritingTarget, 300);
+
+    // Simulate task2 active with 38:00 (2280s) remaining, and reset examState to cold defaults before F5 restore
+    snapW.activeSession.writingTask = 'task2';
+    snapW.activeSession.remainSec = 2280;
+    snapW.activeSession.writingTaskTimers = {
+      task1: { remainSec: 1200, totalSec: 1200 },
+      task2: { remainSec: 2280, totalSec: 2400 }
+    };
+    v.examState.customWritingPrompt = '';
+    v.examState.customWritingTarget = 250;
+    cd.closeExamOverlay();
+    cd.restoreCdIeltsViewSnapshot(snapW);
+    const snapW2 = cd.getCdIeltsViewSnapshot();
+    assert.equal(v.examState.customWritingPrompt, 'Evaluate vertical farming in dense megacities.', 'F5 restore must restore examState.customWritingPrompt');
+    assert.equal(v.examState.customWritingTarget, 300, 'F5 restore must restore examState.customWritingTarget');
+    assert.equal(snapW2.activeSession.writingTask, 'task2');
+    assert.equal(snapW2.activeSession.remainSec, 2280, 'F5 restore on writing task2 must preserve remainSec=2280 and NOT clamp to 1200');
+    assert.equal(snapW2.activeSession.customWritingPrompt, 'Evaluate vertical farming in dense megacities.');
+    assert.equal(snapW2.activeSession.customWritingTarget, 300);
+
+    // Also verify task2 2280s survives even without writingTaskTimers map (falls back to task2 timeLimitSec=2400)
+    const snapWNoMap = plain(snapW);
+    snapWNoMap.activeSession.writingTaskTimers = {};
+    cd.closeExamOverlay();
+    cd.restoreCdIeltsViewSnapshot(snapWNoMap);
+    assert.equal(cd.getCdIeltsViewSnapshot().activeSession.remainSec, 2280, 'task2 timeLimitSec=2400 must preserve remainSec=2280 without writingTaskTimers');
+    cd.closeExamOverlay();
+  }
+
+  // 28e [P1-1 / P1-2 / P1-4]: Empty-queue #btn-tp-open, reading #cd-rep-drill-missed reset, single exam CTA & speaking card ID pass-through
+  {
+    const env = makeV251Env();
+    const { v, win, cd, mkEl, examLaunchBtn } = env;
+    const d = v.getMergedData();
+
+    // P1-1: Empty queue hides #btn-tp-open and resets previewOpen + btn-primary; non-empty shows it
+    const tpBtn = mkEl('btn-tp-open', 'BUTTON');
+    for (const mod of ['listening', 'reading', 'writing']) {
+      const st = v.trainerState[mod];
+      if (mod === 'listening') st.queue = [];
+      else st.items = [];
+      st.previewOpen = true;
+      tpBtn.style.display = '';
+      tpBtn.classList.add('btn-primary');
+      v.updateTrainerChromeBadges(d, mod);
+      assert.equal(tpBtn.style.display, 'none', `${mod}: empty queue must hide #btn-tp-open`);
+      assert.equal(st.previewOpen, false, `${mod}: empty queue must reset previewOpen=false`);
+      assert.equal(tpBtn.classList.contains('btn-primary'), false, `${mod}: empty queue must clear btn-primary`);
+
+      const sampleItem = { w: 'sample', m: '示例' };
+      if (mod === 'listening') st.queue = [sampleItem];
+      else st.items = [sampleItem];
+      v.updateTrainerChromeBadges(d, mod);
+      assert.equal(tpBtn.style.display, '', `${mod}: non-empty queue must restore #btn-tp-open visibility`);
+    }
+
+    // P1-4a: Listening / Writing / Speaking trainers must NOT render duplicate green exam buttons
+    v.setModView('listening', 'train');
+    const lHtml = v.renderListeningTrainer(d);
+    assert.ok(!lHtml.includes('id="btn-listen-enter-exam"'), 'Listening trainer must not render #btn-listen-enter-exam');
+    v.setModView('writing', 'train');
+    const wHtml = v.renderWritingTrainer(d);
+    assert.ok(!wHtml.includes('id="btn-write-open-exam"'), 'Writing trainer must not render #btn-write-open-exam');
+    v.setModView('speaking', 'train');
+    v.trainerState.speaking.mode = 'flash';
+    const spFlashHtml = v.renderSpeakingTrainer(d);
+    assert.ok(!spFlashHtml.includes('id="btn-speak-enter-exam"'), 'Speaking flash trainer must not render #btn-speak-enter-exam');
+    v.trainerState.speaking.mode = 'cue';
+    const spCueHtml = v.renderSpeakingTrainer(d);
+    assert.ok(!spCueHtml.includes('id="btn-speak-enter-exam"'), 'Speaking cue trainer must not render #btn-speak-enter-exam');
+
+    // P1-4b: #btn-start-module-exam passes current speaking card ID when currentModule === 'speaking'
+    v.setModView('speaking', 'train');
+    v.trainerState.speaking.cardIdx = 4; // S-STARTER-P2B
+    const origCdOpen = win._cdOpenNoteExamSession;
+    const launchCalls = [];
+    win._cdOpenNoteExamSession = (...args) => { launchCalls.push(args); return origCdOpen(...args); };
+    examLaunchBtn.click();
+    win._cdOpenNoteExamSession = origCdOpen;
+    assert.deepEqual(plain(launchCalls.map(a => a.slice(0, 3))), [['speaking', 'bundle', 'S-STARTER-P2B']], '#btn-start-module-exam must forward current speaking card ID');
+    assert.ok(cd.getCdIeltsViewSnapshot().activeSession.noteIds.includes('S-STARTER-P2B'), 'Launched speaking note exam must contain current card S-STARTER-P2B');
+    cd.closeExamOverlay();
+
+    // P1-2: Reading #cd-rep-drill-missed resets mode='vocab' and re-initializes reading vocab queue
+    v.trainerState.reading.mode = 'match';
+    v.trainerState.reading.source = 'pack';
+    v.trainerState.reading.dueChunkIdx = 3;
+    v.trainerState.reading._pendingLobby = true;
+    v.trainerState.reading.items = [];
+
+    let addSrsHandler = null;
+    let drillMissedHandler = null;
+    const origCreate = win.document.createElement;
+    win.document.createElement = tag => {
+      const el = origCreate(tag);
+      const origQ = el.querySelector.bind(el);
+      el.querySelector = sel => {
+        if (sel === '#cd-rep-add-srs') return { addEventListener: (ev, fn) => { if (ev === 'click') addSrsHandler = fn; } };
+        if (sel === '#cd-rep-drill-missed') return { addEventListener: (ev, fn) => { if (ev === 'click') drillMissedHandler = fn; } };
+        return origQ(sel);
+      };
+      return el;
+    };
+
+    const mockReadTest = {
+      id: 'V251-R-MOCK', bookId: 'v251', testNum: 1, title: 'V251 Reading Missed Drill',
+      reading: {
+        totalTimeSec: 3600,
+        passages: [{
+          passageNum: 1, title: 'Ecosystems', paragraphs: ['Loss of biodiversity threatens ecosystems.'],
+          groups: [{ type: 'gap', range: [1, 1], wordLimit: 'ONE WORD ONLY', items: [{ q: 1, text: 'Loss of ____ threatens ecosystems.' }] }]
+        }],
+        answers: { 1: ['biodiversity'] }
+      }
+    };
+    cd.openCdExamSession(mockReadTest, 'reading', 'exam', null, {
+      answers: { 1: 'wrongword' },
+      submitted: true,
+      report: { durationSec: 60 },
+      _skipReloadPause: true
+    });
+    assert.equal(typeof addSrsHandler, 'function', 'Submitted reading report with missed words must bind #cd-rep-add-srs');
+    addSrsHandler();
+    assert.equal(typeof drillMissedHandler, 'function', 'After adding missed words to SRS, report must bind #cd-rep-drill-missed');
+    drillMissedHandler();
+    win.document.createElement = origCreate;
+
+    assert.equal(v.trainerState.reading.mode, 'vocab', '#cd-rep-drill-missed must reset reading trainer mode to vocab');
+    assert.equal(v.trainerState.reading.source, 'due', '#cd-rep-drill-missed must switch reading source to due');
+    assert.equal(v.trainerState.reading.dueChunkIdx, 0, '#cd-rep-drill-missed must reset dueChunkIdx to 0');
+    assert.equal(v.trainerState.reading._pendingLobby, false, '#cd-rep-drill-missed must clear _pendingLobby');
+    assert.ok(
+      v.trainerState.reading.items.some(it => String(it.w || '').toLowerCase() === 'biodiversity'),
+      '#cd-rep-drill-missed must re-initialize reading vocab queue with the missed word'
+    );
+  }
+
+  // 28f [P1-5 / P1-7 / P1-8]: Draft sync flag preservation, #cd-note-popover export strip, note exam zero mockHistory pollution & noteMemory writeback
+  {
+    const wNote = {
+      id: 'W-001',
+      module: 'writing',
+      title: 'Education Funding Note',
+      taskType: 'Task 2',
+      wordTarget: 250,
+      prompt: 'Should university education be free for all students?'
+    };
+    const lTtsNote = {
+      id: 'L-TTS-01',
+      module: 'listening',
+      title: 'Museum Guided Tour',
+      listeningCard: {
+        transcript: 'Welcome to the natural history museum. The dinosaur hall opens at nine thirty.',
+        dictationItems: [{ sentence: 'The dinosaur hall opens at ___.', blanks: ['9:30'], phoneticTip: 'time' }]
+      }
+    };
+    const env = makeV251Env({ notes: [wNote, lTtsNote] });
+    const { v, win, cd, mkEl, bodyEl, lanSyncCalls, timers, spoken } = env;
+
+    // P1-5: saveLocalState({ uiOnly: true }) preserves _draftSavePending so LAN sync receives uiOnly: false
+    lanSyncCalls.length = 0;
+    v.setActiveDraft('W-001', 'Draft text awaiting sync');
+    v.saveLocalState({ uiOnly: true, immediate: true });
+    assert.equal(lanSyncCalls.length, 1, 'Immediate uiOnly save with pending draft must notify LAN sync');
+    assert.equal(lanSyncCalls[0].uiOnly, false, 'Pending draft must downgrade uiOnly to false');
+
+    // Deferred 150ms uiOnly timer firing before 500ms draft timer must ALSO keep uiOnly: false
+    lanSyncCalls.length = 0;
+    timers.clear();
+    v.setActiveDraft('W-001', 'Second draft awaiting deferred ui save');
+    v.saveLocalState({ uiOnly: true });
+    const uiTimerEntry = Array.from(timers.entries()).find(([, t]) => t.ms === 150);
+    assert.ok(uiTimerEntry, 'Non-immediate uiOnly save must schedule 150ms timer');
+    timers.delete(uiTimerEntry[0]);
+    uiTimerEntry[1].fn();
+    assert.equal(lanSyncCalls.length, 1);
+    assert.equal(lanSyncCalls[0].uiOnly, false, 'Deferred uiOnly save must NOT swallow pending draft sync flag');
+
+    // P1-7: exportStandaloneHtml strips #cd-note-popover
+    const notePop = mkEl('cd-note-popover', 'DIV');
+    notePop.innerHTML = '<span>transient note popover</span>';
+    bodyEl.appendChild(notePop);
+    v.exportStandaloneHtml(v.getMergedData(), 'v251-export.html', '');
+    const exportedHtml = env.getLastBlobHtml();
+    assert.ok(exportedHtml.length > 0, 'exportStandaloneHtml must emit HTML blob');
+    assert.ok(!exportedHtml.includes('id="cd-note-popover"'), 'exportStandaloneHtml must strip #cd-note-popover');
+
+    // P1-8a: Note exam post-report hides plan-sync buttons; #cd-ai-import-confirm & [data-cd-subscore] write noteMemory with 0 mockHistory pollution
+    let submitBtn = null;
+    let confirmOk = null;
+    let aiConfirmHandler = null;
+    let subscoreSel = null;
+    const aiTa = mkEl('cd-ai-json-ta', 'TEXTAREA');
+    aiTa.value = JSON.stringify({
+      source: 'V251 Examiner',
+      overall: 7.5,
+      tr: 7.5,
+      cc: 7.0,
+      lr: 8.0,
+      gra: 7.5,
+      summary: 'Strong coherence and lexical range.',
+      verbatimTranscript: 'Verbatim check line for noteMemory.',
+      strengths: ['Clear thesis'],
+      weaknesses: ['Minor article slip'],
+      revisedEssay: 'Upgraded band 8 paragraph.'
+    });
+    const mockBackdrop = mkEl('cd-confirm-backdrop', 'DIV');
+    const mockDlg = mkEl('cd-confirm-dialog', 'DIV');
+    mockBackdrop.querySelector = sel => (sel === '#cd-confirm-dialog' ? mockDlg : null);
+    mockDlg.querySelector = sel => (sel === '#cd-confirm-ok'
+      ? { addEventListener: (ev, fn) => { if (ev === 'click') confirmOk = fn; } }
+      : null);
+
+    const origCreate = win.document.createElement;
+    let lastOv = null;
+    win.document.createElement = tag => {
+      const el = origCreate(tag);
+      const origQ = el.querySelector.bind(el);
+      const origQA = el.querySelectorAll.bind(el);
+      el.querySelector = sel => {
+        if (el.id === 'cd-exam-overlay') lastOv = el;
+        if (sel === '#cd-btn-submit') return { addEventListener: (ev, fn) => { if (ev === 'click') submitBtn = fn; } };
+        if (sel === '#cd-confirm-backdrop') return mockBackdrop;
+        if (sel === '#cd-confirm-dialog') return mockDlg;
+        if (sel === '#cd-ai-import-confirm') return { addEventListener: (ev, fn) => { if (ev === 'click') aiConfirmHandler = fn; } };
+        if (sel === '#cd-ai-json-ta') return aiTa;
+        return origQ(sel);
+      };
+      el.querySelectorAll = sel => {
+        if (sel === '[data-cd-subscore]') {
+          subscoreSel = mkEl('mock-sub-tr', 'SELECT');
+          subscoreSel.dataset.cdSubscore = 'tr';
+          subscoreSel.value = '8.0';
+          return [subscoreSel];
+        }
+        return origQA(sel);
+      };
+      return el;
+    };
+
+    assert.equal(v.openExamSession('writing', 'single', 'W-001'), true);
+    submitBtn();
+    confirmOk();
+    assert.equal(v.getMergedData().mockHistory.length, 0, 'Submitting note exam must NOT pollute mockHistory');
+    assert.ok(!lastOv.innerHTML.includes('id="cd-rep-sync-score"'), 'Note exam report must hide #cd-rep-sync-score');
+    assert.ok(!lastOv.innerHTML.includes('id="cd-ai-sync-plan"'), 'Note exam report must hide #cd-ai-sync-plan');
+
+    // Import AI JSON -> writes examinerFeedback (including verbatimTranscript) to noteMemory['W-001'], 0 mockHistory pollution
+    assert.equal(typeof aiConfirmHandler, 'function');
+    aiConfirmHandler();
+    assert.equal(v.getMergedData().mockHistory.length, 0, '#cd-ai-import-confirm in note exam must NOT pollute mockHistory');
+    assert.ok(!lastOv.innerHTML.includes('id="cd-ai-sync-plan"'), 'AI feedback card in note exam must still hide #cd-ai-sync-plan');
+    const nmAfterAi = v.getMergedData().noteMemory['W-001'];
+    assert.ok(nmAfterAi && nmAfterAi.examinerFeedback, 'AI import must write examinerFeedback into noteMemory');
+    assert.equal(nmAfterAi.examinerFeedback.overall, 7.5);
+    assert.equal(nmAfterAi.examinerFeedback.verbatimTranscript, 'Verbatim check line for noteMemory.');
+
+    // Adjust [data-cd-subscore] -> updates noteMemory['W-001'] with 0 mockHistory pollution
+    assert.ok(subscoreSel, 'Report must wire [data-cd-subscore] select');
+    subscoreSel.value = '8.0';
+    subscoreSel.dispatchEvent('change');
+    win.document.createElement = origCreate;
+    assert.equal(v.getMergedData().mockHistory.length, 0, '[data-cd-subscore] change in note exam must NOT pollute mockHistory');
+    const nmAfterSub = v.getMergedData().noteMemory['W-001'];
+    assert.equal(nmAfterSub.lastAttempt.scores.tr, 8, '[data-cd-subscore] change must persist updated tr score into noteMemory');
+    cd.closeExamOverlay();
+
+    // P1-8b: Listening pure-TTS note exam triggers TTS directly on #cd-btn-audio-start
+    let audioStartHandler = null;
+    const origCreate2 = win.document.createElement;
+    win.document.createElement = tag => {
+      const el = origCreate2(tag);
+      const origQ = el.querySelector.bind(el);
+      el.querySelector = sel => {
+        if (sel === '#cd-btn-audio-start') return { addEventListener: (ev, fn) => { if (ev === 'click') audioStartHandler = fn; } };
+        return origQ(sel);
+      };
+      return el;
+    };
+    assert.equal(v.openExamSession('listening', 'single', 'L-TTS-01'), true);
+    win.document.createElement = origCreate2;
+    spoken.length = 0;
+    assert.equal(typeof audioStartHandler, 'function', 'Pure-TTS listening note exam must bind #cd-btn-audio-start');
+    audioStartHandler();
+    assert.ok(spoken.some(t => t.includes('dinosaur hall')), 'Pure-TTS listening note exam must invoke speechSynthesis on play');
+    cd.closeExamOverlay();
+  }
+
+  // 28g [Bonus]: wfGetSpellingVariants() -ises/-izes & -yses/-yzes with non-variant exclusions
+  {
+    const env = makeV251Env();
+    const fn = env.v.wfGetSpellingVariants;
+    assert.ok(fn('organises').includes('organizes'), 'organises -> organizes');
+    assert.ok(fn('organizes').includes('organises'), 'organizes -> organises');
+    assert.ok(fn('realises').includes('realizes'), 'realises -> realizes');
+    assert.ok(fn('analyses').includes('analyzes'), 'analyses -> analyzes');
+    assert.ok(fn('analyzes').includes('analyses'), 'analyzes -> analyses');
+    for (const bad of ['advises', 'promises', 'exercises', 'advertises', 'surprises', 'sizes', 'prizes', 'seizes']) {
+      const vars = fn(bad);
+      assert.equal(vars.length, 0, `${bad} must NOT generate bogus UK/US variant, got ${JSON.stringify(vars)}`);
+    }
+  }
+
+  console.log('  [PASS] V25.1: .tp-panel flex scroll, writing multi-task task3/task4, F5 unfiltered restore + custom prompt + 40m timer, empty-queue #btn-tp-open, reading missed drill reset, #btn-import-json, single exam CTA, draft sync flag, #cd-note-popover strip, note exam zero mockHistory pollution & -ises/-izes');
+}
+
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

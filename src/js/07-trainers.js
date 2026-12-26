@@ -52,13 +52,13 @@
   };
   const bindTrainerSourceSelects = (mod, data, srcId, pkId, initFn) => {
     const st = trainerState[mod], srcSel = byId(srcId), pkSel = byId(pkId);
-    const updLock = isSrc => {
-      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null;
+    const updLock = (isSrc, freshData) => {
+      const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(freshData, mod) : null;
       const cpId = getCpPartId(cp);
       st.manualSourceLock = isSrc ? !(st.source === 'pack' && cpId && st.packId === cpId) : Boolean(cpId && st.packId !== cpId);
     };
-    if (srcSel) srcSel.addEventListener('change', () => { const p = Boolean(st.previewOpen); st.source = srcSel.value; updLock(true); initFn(data, { preservePreview: p }); renderAll(); });
-    if (pkSel) pkSel.addEventListener('change', () => { const p = Boolean(st.previewOpen); st.packId = pkSel.value; updLock(false); initFn(data, { preservePreview: p }); renderAll(); });
+    if (srcSel) srcSel.addEventListener('change', () => { const fresh = getMergedData(); const p = Boolean(st.previewOpen); st.source = srcSel.value; updLock(true, fresh); initFn(fresh, { preservePreview: p }); renderAll(); });
+    if (pkSel) pkSel.addEventListener('change', () => { const fresh = getMergedData(); const p = Boolean(st.previewOpen); st.packId = pkSel.value; updLock(false, fresh); initFn(fresh, { preservePreview: p }); renderAll(); });
   };
   const scopeDoneHtml = (sc, lbl, cls) => sc ? (cls ? `<div class="${cls}">` : `<p style="font-size:12.5px;color:var(--accent-deep);font-weight:600;">`) + `🎯 当前计划范围（${escapeHtml(sc)}）内${lbl}词包已全部完成！如需进阶更高分级，可在学习计划扩展范围或上方下拉切换。${cls ? '</div>' : '</p>'}` : '';
 
@@ -367,7 +367,7 @@
       });
     });
     container.querySelectorAll(`[data-due-resume-new="${mod}"]`).forEach(btn => {
-      btn.addEventListener('click', () => resumeTodayNewWordsFromDue(data, mod));
+      btn.addEventListener('click', () => resumeTodayNewWordsFromDue(getMergedData(), mod));
     });
     container.querySelectorAll(`[data-due-continue-buf="${mod}"]`).forEach(btn => {
       btn.addEventListener('click', () => {
@@ -777,15 +777,43 @@
       const tpBtn = byId('btn-tp-open');
       if (tpBtn) {
         const isOpen = Boolean(st.previewOpen);
-        tpBtn.classList.toggle('btn-primary', isOpen);
         if (mod === 'listening') {
-          tpBtn.textContent = isOpen ? '← 返回练习' : `👀 预习本组词表 (${(st.queue || []).length})`;
+          const cnt = (st.queue || []).length;
+          if (!cnt) {
+            st.previewOpen = false;
+            tpBtn.style.display = 'none';
+            tpBtn.classList.remove('btn-primary');
+          } else {
+            tpBtn.style.display = '';
+            tpBtn.classList.toggle('btn-primary', isOpen);
+            tpBtn.textContent = isOpen ? '← 返回练习' : `👀 预习本组词表 (${cnt})`;
+          }
         } else if (mod === 'reading') {
-          tpBtn.textContent = isOpen ? '← 返回练习' : `👀 预习本组词表 (${(st.items || []).length})`;
+          const cnt = (st.items || []).length;
+          if (!cnt) {
+            st.previewOpen = false;
+            tpBtn.style.display = 'none';
+            tpBtn.classList.remove('btn-primary');
+          } else {
+            tpBtn.style.display = '';
+            tpBtn.classList.toggle('btn-primary', isOpen);
+            tpBtn.textContent = isOpen ? '← 返回练习' : `👀 预习本组词表 (${cnt})`;
+          }
         } else if (mod === 'writing') {
-          const hasChunks = Array.isArray(st.chunks) && st.chunks.length > 1;
-          tpBtn.textContent = isOpen ? '← 返回练习' : (hasChunks ? `👀 预习本小块 (${(st.items || []).length})` : `👀 预习本组词组 (${(st.items || []).length})`);
+          const cnt = (st.items || []).length;
+          if (!cnt) {
+            st.previewOpen = false;
+            tpBtn.style.display = 'none';
+            tpBtn.classList.remove('btn-primary');
+          } else {
+            const hasChunks = Array.isArray(st.chunks) && st.chunks.length > 1;
+            tpBtn.style.display = '';
+            tpBtn.classList.toggle('btn-primary', isOpen);
+            tpBtn.textContent = isOpen ? '← 返回练习' : (hasChunks ? `👀 预习本小块 (${cnt})` : `👀 预习本组词组 (${cnt})`);
+          }
         } else if (mod === 'speaking') {
+          tpBtn.style.display = '';
+          tpBtn.classList.toggle('btn-primary', isOpen);
           tpBtn.textContent = isOpen ? '← 返回训练' : '👀 预习词块';
         }
       }
@@ -841,8 +869,16 @@
       } else if (mod === 'speaking' && st.mode !== 'studio') {
         const prevBtn = byId('btn-sp-flash-preview-toggle');
         if (prevBtn) {
-          prevBtn.classList.toggle('btn-primary', Boolean(st.flashPreviewOpen));
-          prevBtn.textContent = st.flashPreviewOpen ? '← 返回快刷' : `👀 预热词表 (${(st.flashItems || []).length})`;
+          const fCnt = (st.flashItems || []).length;
+          if (!fCnt) {
+            st.flashPreviewOpen = false;
+            prevBtn.style.display = 'none';
+            prevBtn.classList.remove('btn-primary');
+          } else {
+            prevBtn.style.display = '';
+            prevBtn.classList.toggle('btn-primary', Boolean(st.flashPreviewOpen));
+            prevBtn.textContent = st.flashPreviewOpen ? '← 返回快刷' : `👀 预热词表 (${fCnt})`;
+          }
         }
         const fBar = byId('sp-flash-chunk-bar');
         if (fBar && Array.isArray(st.flashChunks) && st.flashChunks.length > 1) {
@@ -2060,6 +2096,9 @@
   function bindTrainerPreviewToggleBtn(mod, st, focusInputId) {
     onClickId('btn-tp-open', () => {
       if (mod === 'speaking' && st.isRecording) { showToast('录音中，请先停止'); return; }
+      const isEmptyQueue = (mod === 'listening' && !(st.queue && st.queue.length))
+        || ((mod === 'reading' || mod === 'writing') && !(st.items && st.items.length));
+      if (!st.previewOpen && isEmptyQueue) return;
       st.previewOpen = !st.previewOpen;
       if (st.previewOpen && mod === 'speaking' && st.timerRunning) {
         if (st.timerHandle) { clearInterval(st.timerHandle); st.timerHandle = null; }
@@ -2793,8 +2832,7 @@
       <div class="trainer-shell">
         ${renderTrainerCompactHead(data, 'listening', cp, {
           title: '🎧 听力盲拼',
-          kbdTips,
-          extraRightHtml: '<button type="button" class="btn btn-primary btn-sm" id="btn-listen-enter-exam">🎓 听力考场</button>'
+          kbdTips
         })}
         <div class="trainer-source-bar">${sourceOptionsHtml}</div>
         ${st.source === 'due' ? renderDueSoftCapBarHtml(data, 'listening', st) : ''}
@@ -3028,11 +3066,10 @@
     const scBar = byId('due-softcap-bar-listening');
     if (scBar) bindDueSoftCapControls(scBar, data, 'listening');
 
-    onClickId('btn-listen-enter-exam', () => openExamSession('listening', 'bundle'));
     bindTrainerSourceSelects('listening', data, 'listen-source-sel', 'listen-pack-sel', initListeningQueue);
     const batchSel = byId('listen-batch-sel');
-    if (batchSel) batchSel.addEventListener('change', () => { const p = Boolean(st.previewOpen); st.starterBatch = batchSel.value; st.manualSourceLock = true; initListeningQueue(data, { preservePreview: p }); renderAll(); });
-    onClickId('btn-listen-restart', () => { initListeningQueue(data); st.queue = shuffleArray(st.queue); st.resumeInfo = null; renderTrainerStageOnly('listening'); showToast('已重新洗牌本组词条'); });
+    if (batchSel) batchSel.addEventListener('change', () => { const p = Boolean(st.previewOpen); st.starterBatch = batchSel.value; st.manualSourceLock = true; initListeningQueue(getMergedData(), { preservePreview: p }); renderAll(); });
+    onClickId('btn-listen-restart', () => { initListeningQueue(getMergedData()); st.queue = shuffleArray(st.queue); st.resumeInfo = null; renderTrainerStageOnly('listening'); showToast('已重新洗牌本组词条'); });
     onClickId('btn-listen-toggle-cn', () => { st.showHintCn = !st.showHintCn; renderTrainerStageOnly('listening'); });
 
     bindListeningStage(byId('trainer-stage-host') || container, data);
@@ -4087,9 +4124,10 @@
         clearMatchTimer(st);
         st._userPickedMode = true;
         st.mode = btn.dataset.rMode;
-        if (st.mode === 'vocab' && !st.items.length) initReadingVocab(data);
+        const fresh = getMergedData();
+        if (st.mode === 'vocab' && !st.items.length) initReadingVocab(fresh);
         st._pendingLobby = false;
-        if (st.mode === 'match' && !st.matchRound.length) initReadingMatchRound(data);
+        if (st.mode === 'match' && !st.matchRound.length) initReadingMatchRound(fresh);
         renderAll();
       });
     });
@@ -4098,15 +4136,15 @@
         st.subMode = btn.dataset.rSub;
         st.mcqPicked = null;
         st.flipped = false;
-        st.mcqOptions = buildReadingMcqChoices(st.items, st.idx, extractReadingKbVocab(data));
+        st.mcqOptions = buildReadingMcqChoices(st.items, st.idx, extractReadingKbVocab(getMergedData()));
         renderAll();
       });
     });
 
     bindTrainerSourceSelects('reading', data, 'read-source-sel', 'read-pack-sel', initReadingVocab);
-    onClickId('btn-match-new', () => { initReadingMatchRound(data); renderTrainerStageOnly('reading'); });
-    onClickId('btn-blind-prev', () => stepReadingBlind(data, -1));
-    onClickId('btn-blind-next', () => stepReadingBlind(data, 1));
+    onClickId('btn-match-new', () => { initReadingMatchRound(getMergedData()); renderTrainerStageOnly('reading'); });
+    onClickId('btn-blind-prev', () => stepReadingBlind(getMergedData(), -1));
+    onClickId('btn-blind-next', () => stepReadingBlind(getMergedData(), 1));
 
     bindReadingStage(byId('trainer-stage-host') || container, data);
   }
@@ -5137,8 +5175,7 @@
         ${renderTrainerCompactHead(data, 'writing', cp, {
           title: '✍️ 写作实战',
           modeTabsHtml,
-          kbdTips,
-          extraRightHtml: '<button type="button" class="btn btn-primary btn-sm" id="btn-write-open-exam">🎓 写作考场</button>'
+          kbdTips
         })}
         ${topControlsHtml}
         <div id="trainer-stage-host" data-trainer-mod="writing" data-trainer-mode="${escapeHtml(st.mode)}">${stageHtml}</div>
@@ -5615,8 +5652,7 @@
     const scBar = byId('due-softcap-bar-writing');
     if (scBar) bindDueSoftCapControls(scBar, data, 'writing');
 
-    onClickId('btn-write-open-exam', () => openExamSession('writing', 'bundle'));
-    container.querySelectorAll('[data-w-mode]').forEach(btn => btn.addEventListener('click', () => { st.mode = btn.dataset.wMode; if (st.mode === 'collocation' && !st.items.length) initWritingCollocations(data); renderAll(); }));
+    container.querySelectorAll('[data-w-mode]').forEach(btn => btn.addEventListener('click', () => { st.mode = btn.dataset.wMode; if (st.mode === 'collocation' && !st.items.length) initWritingCollocations(getMergedData()); renderAll(); }));
     bindTrainerSourceSelects('writing', data, 'write-source-sel', 'write-pack-sel', initWritingCollocations);
     onClickId('btn-write-shuffle', () => {
       st.resumeInfo = null;
@@ -5629,7 +5665,7 @@
     container.querySelectorAll('[data-w-chunk-size]').forEach(btn => {
       btn.addEventListener('click', () => {
         const nextSize = Number(btn.dataset.wChunkSize);
-        setWritingChunkSize(data, nextSize);
+        setWritingChunkSize(getMergedData(), nextSize);
       });
     });
     container.querySelectorAll('[data-w-chunk-idx]').forEach(btn => {
@@ -6592,8 +6628,7 @@
         ${renderTrainerCompactHead(data, 'speaking', cp, {
           title: '🗣️ 口语训练',
           modeTabsHtml: renderSpeakingTrackSwitcherHtml(st),
-          kbdTips,
-          extraRightHtml: '<button type="button" class="btn btn-primary btn-sm" id="btn-speak-enter-exam">🎓 口语考场 (P1→P3)</button>'
+          kbdTips
         })}
         ${topBarHtml}
         <div id="trainer-stage-host" data-trainer-mod="speaking" data-trainer-track="flash">${stageHtml}</div>
@@ -6715,11 +6750,6 @@
     bindSpeakingTrackSwitcher(container, data);
     const scBar = byId('due-softcap-bar-speaking');
     if (scBar) bindDueSoftCapControls(scBar, data, 'speaking');
-
-    const cards = getSpeakingCuePool(data);
-    const card = cards[st.cardIdx] || cards[0];
-    const enterEx = byId('btn-speak-enter-exam');
-    if (enterEx && card) enterEx.addEventListener('click', () => openExamSession('speaking', 'bundle', card.id));
 
     const srcSel = byId('sp-flash-source-sel');
     if (srcSel) {
@@ -7022,14 +7052,11 @@
           title: '🗣️ 口语训练',
           modeTabsHtml: renderSpeakingTrackSwitcherHtml(st),
           kbdTips: '<span>Part 1/3 默认全真盲听单题步进 · Part 2 真题题卡+1m速记 · 离线 16kHz WAV 导出供 Antigravity 听音精批</span>',
-          extraRightHtml: `
-            <button type="button" class="btn btn-primary btn-sm" id="btn-speak-enter-exam">🎓 口语考场 (P1→P3)</button>
-            ${hasUserCards ? `
-              <button type="button" class="mode-pill ${st.includeStarters ? 'active' : ''}" id="btn-speak-toggle-starters" style="padding:3px 9px;font-size:11.5px;">
-                ${st.includeStarters ? '含9张内置卡' : '+ 9张起步卡'}
-              </button>
-            ` : ''}
-          `
+          extraRightHtml: hasUserCards ? `
+            <button type="button" class="mode-pill ${st.includeStarters ? 'active' : ''}" id="btn-speak-toggle-starters" style="padding:3px 9px;font-size:11.5px;">
+              ${st.includeStarters ? '含9张内置卡' : '+ 9张起步卡'}
+            </button>
+          ` : ''
         })}
 
         <div class="trainer-source-bar">
@@ -7272,9 +7299,6 @@
     const card = cards[st.cardIdx] || cards[0];
     const part = detectSpeakingPart(card);
 
-    const enterEx = byId('btn-speak-enter-exam');
-    if (enterEx && card) enterEx.addEventListener('click', () => openExamSession('speaking', 'bundle', card.id));
-
     const starterBtn = byId('btn-speak-toggle-starters');
     if (starterBtn) starterBtn.addEventListener('click', () => {
       cleanupSpeakingResources();
@@ -7294,12 +7318,14 @@
     const packSel = byId('speak-pack-sel');
     if (packSel) packSel.addEventListener('change', () => {
       const freshData = getMergedData();
+      const freshCards = getSpeakingCuePool(freshData);
+      const freshCard = freshCards[st.cardIdx] || freshCards[0];
       st.packId = packSel.value;
       st.phraseSource = 'pack';
       const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(freshData, 'speaking') : null;
       const cpPartId = getCpPartId(cp);
       st.manualSourceLock = Boolean(cpPartId && st.packId !== cpPartId);
-      drawSpeakingPhrases(freshData, card);
+      drawSpeakingPhrases(freshData, freshCard);
       renderAll();
     });
     onClickId('btn-sp-mode-shadow', () => {

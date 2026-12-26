@@ -4208,7 +4208,19 @@
     const examLaunchBtn = document.getElementById('btn-start-module-exam');
     if (examLaunchBtn) {
       examLaunchBtn.addEventListener('click', () => {
-        if (typeof openExamSession === 'function') openExamSession(currentModule, 'bundle');
+        if (typeof openExamSession !== 'function') return;
+        let targetNoteId;
+        if (currentModule === 'speaking') {
+          const stSp = typeof trainerState !== 'undefined' && trainerState && trainerState.speaking;
+          if (typeof getSpeakingCuePool === 'function' && typeof getMergedData === 'function') {
+            const spCards = getSpeakingCuePool(getMergedData());
+            const spIdx = (stSp && typeof stSp.cardIdx === 'number') ? stSp.cardIdx : 0;
+            const curCard = (spCards && (spCards[spIdx] || spCards[0])) || null;
+            if (curCard && curCard.id) targetNoteId = curCard.id;
+          }
+          if (!targetNoteId && stSp && stSp.activeCardId) targetNoteId = stSp.activeCardId;
+        }
+        openExamSession(currentModule, 'bundle', targetNoteId);
       });
     }
 

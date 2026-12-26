@@ -33,7 +33,7 @@
 <p align="center">
   <a href="https://github.com/reinaxue/IELTS-Folio/actions/workflows/deploy-pages.yml"><img src="https://github.com/reinaxue/IELTS-Folio/actions/workflows/deploy-pages.yml/badge.svg" alt="Deploy Demo" /></a>
   <a href="https://github.com/reinaxue/IELTS-Folio/stargazers"><img src="https://img.shields.io/github/stars/reinaxue/IELTS-Folio?style=flat&color=3d6b52" alt="GitHub Stars" /></a>
-  <img src="https://img.shields.io/badge/edition-V23%20%E5%85%A8%E9%97%AD%E7%8E%AF%E7%89%88-265446" alt="V23 全闭环版" />
+  <img src="https://img.shields.io/badge/edition-V25%20%E5%85%A8%E9%97%AD%E7%8E%AF%E7%89%88-265446" alt="V25 全闭环版" />
   <img src="https://img.shields.io/badge/dependencies-zero-3d6b52" alt="零外部依赖" />
   <img src="https://img.shields.io/badge/output-single--file%20offline%20HTML-265446" alt="单文件离线 HTML" />
   <img src="https://img.shields.io/badge/CLI-Python%203%20stdlib-3d6073" alt="Python 3 标准库" />
@@ -46,15 +46,15 @@
 
 备考雅思时最容易踩的坑：错题本满屏红叉让你反倒背熟了自己的中式错句；AI 批改完的聊天记录 10 分钟后就淹没在窗口里；买了一堆机考刷题网站、背词 App 和录音工具，结果考前既不知道每天该刷多少，也没法离线集中复盘。
 
-| 传统雅思备考痛点 😩 | IELTS Folio（V23 全闭环离线实战版）🌿 |
+| 传统雅思备考痛点 😩 | IELTS Folio（V25 全闭环离线实战版）🌿 |
 | :--- | :--- |
 | 复习第一眼全是自己的错句红字，大脑反倒记牢了 `the plenty of` 和 `be lack of`。 | **Band 8.0+ 正规高分范式置顶**；原始作答、考官诊断与保底修正默认折叠收纳，不干扰高分语感。 |
-| 刷题时做不到真实剑雅机考分屏、高亮批注，考完也难以把错题与 AI 批改沉淀为长期笔记。 | **1:1 CD-IELTS 真卷考场（`10-cdielts-exam.js`）+ 单题双模式**：Inspera 仿真全真严考/精练复盘、考后自动归档、AI 精批闭环与一键沉淀为永久笔记。 |
+| 刷题时做不到真实剑雅机考分屏、高亮批注，考完也难以把错题与 AI 批改沉淀为长期笔记。 | **单一统一 1:1 CD-IELTS 考场引擎（`10-cdielts-exam.js` + `noteToCdSectionAdapter()`）**：同一 Inspera 仿真画布同时承载**剑雅全真整卷（`🖥️ 考场真卷`）**与**个人笔记抽测（`🎓 本科笔记抽测`）**，支持零重绘切色/字号、行内批注与交卷前体检、AI 精批闭环与一键沉淀永久笔记。 |
 | 断网或平板复习时没法顺手查词，切出去查网页词典还容易打断做题节奏。 | **49,484 词条离线分片大词典（`Alt+D` / 划词 / 行内 `📖`）**：零跨域 JSONP 29 分片，支持英汉/汉英/词形还原/牛津习语与一键收入 SRS，配合 `Ctrl+K` 全站命令面板。 |
 | 浏览器语音识别总把口语口误“脑补修好”或听错，导致发给 AI 考官评审时产生偏置。 | **口语纯净听音评审**：导出 `.wav` 原声供 AI 考官盲听，回传 **`verbatimTranscript` 真实逐字稿**与四维评分；点击「🎙️ 录音并计时」一键自动覆盖重录，本地转写自查默认折叠。 |
 | 电脑和手机/平板跨设备同步进度通常要买云端会员，或者每次手动拷贝备份文件。 | **本地/局域网 `--https` 实时同步 + PWA 断网秒开**：免装第三方 App 自动签发 Root CA + `.local` mDNS 扫码配对，支持 29 分片词典与真卷文本离线预缓存及防误覆盖保护。 |
-| 5,000 词盲刷不知考前能否刷完，网页语音单一且没网就哑巴。 | **考期倒推引擎 + 四科分级词库（`T1–T4`）+ 双层离线英/美/澳语音**：6 档 SRS、词族派生条、系统离线语音体检与本地 `.mp3` 文件夹一键挂载。 |
-| 笔记锁在云端 SaaS，或者单文件越存越臃肿、几百条笔记渲染卡顿。 | **纯单文件高压缩离线 `.html`（0 外链）**：`v3-tuple` 列式压缩 + Deflate-raw + Safe Base85 共享解包器（Demo 约 `760–790 KiB`，大型个人本减重 40%+），配合 20 篇分页与懒展开秒开。 |
+| 5,000 词盲刷不知考前能否刷完，错词反复错却抓不到薄弱模式。 | **宁静专注主页（`🎯 今日学习`）+ SLA 高杠杆闭环**：6 档自适应 SRS（`L2 1天`、首过 `L3 1/2/3天` 巩固窗、`L5/L6 → L2` 软降级）、错误模式 Top-2 诊断与 `🩹 易错词`、L/R→W/S 产出升级微桥、写作 8 词→中译英弹药条与双层离线英/美/澳语音。 |
+| 笔记锁在云端 SaaS，或者单文件越存越臃肿、几百条笔记渲染卡顿。 | **纯单文件高压缩离线 `.html`（0 外链）**：`v3-tuple` 列式压缩 + Deflate-raw + Safe Base85 共享解包器（`>32 KiB` 阈值，Demo 约 `792 KiB` 与个人本约 `1.73 MiB` 均享高压缩），配合懒解包提示词与 20 篇分页秒开。 |
 
 ---
 
@@ -67,21 +67,21 @@
 </p>
 
 > **点击下方链接，直接跳转到在线 Demo 的对应模块体验：**
-> [🎯 今日待攻克作战板](https://reinaxue.github.io/IELTS-Folio/?tab=focus) · [✍️ 写作（Band 8.0+ 置顶）](https://reinaxue.github.io/IELTS-Folio/?tab=writing) · [📖 阅读（CD-IELTS 分屏 & ①②③④ 解剖）](https://reinaxue.github.io/IELTS-Folio/?tab=reading) · [🎧 听力（离线盲拼回炉）](https://reinaxue.github.io/IELTS-Folio/?tab=listening&view=train) · [🗣️ 口语（计时录音 & 草稿纸）](https://reinaxue.github.io/IELTS-Folio/?tab=speaking&view=train)
+> [🎯 今日学习主页](https://reinaxue.github.io/IELTS-Folio/?tab=focus) · [✍️ 写作（Band 8.0+ 置顶）](https://reinaxue.github.io/IELTS-Folio/?tab=writing) · [📖 阅读（CD-IELTS 分屏 & ①②③④ 解剖）](https://reinaxue.github.io/IELTS-Folio/?tab=reading) · [🎧 听力（离线盲拼回炉）](https://reinaxue.github.io/IELTS-Folio/?tab=listening&view=train) · [🗣️ 口语（计时录音 & 草稿纸）](https://reinaxue.github.io/IELTS-Folio/?tab=speaking&view=train)
 
 ---
 
-## 🎯 核心实战能力（V3 → V23 全闭环）
+## 🎯 核心实战能力（V3 → V25 全闭环）
 
-### 1. 1:1 CD-IELTS 真卷考场（`10-cdielts-exam.js`）与单题双模式
+### 1. 单一统一 1:1 CD-IELTS 考场引擎（`10-cdielts-exam.js`）
 
-通过侧栏或 `Ctrl+K` 直达 **1:1 剑雅真卷考场（Inspera 仿真）**，也可在任意笔记卡片切换 **`考场作答模式`** / **`考官精析模式`**，配备统一机考顶栏（倒计时、`A / A+ / A++` 字号、白底/黑底/黑底黄字高对比度、电子草稿纸）与吸底 **`1..N` 标旗题号导航**：
+旧版 `05-exam-shell.js` 考场壳已彻底退场，统一由单一 Inspera 仿真引擎 **`10-cdielts-exam.js`**（配合 **`noteToCdSectionAdapter()`**）同时承载侧栏 **`🖥️ 考场真卷`**（剑雅全真整卷）与科目顶栏 **`🎓 本科笔记抽测`**（个人笔记与内置起步题）。配备零重绘高对比度切换（白底/黑底白/黑底黄）、`A / A+ / A++` 字号、脚手架开关、内联交卷前检查面板（零原生 `window.confirm`）、电子草稿纸与吸底 **`1..N` 标旗题号导航**：
 
-- **📖 阅读 Reading**：可拖拽双栏分屏与持久化**黄色高亮笔 + 行内批注**；严考自动隐藏 `①②③④` 与非考题长难句拆练（`kind: "drill"`）；官方客观题智能判分归一化（千分位逗号、小数尾零、`11 a.m.`/`11:00`、`13 Jan` ↔ `January 13`）；支持右键划除干扰项与填空字数实时提醒。
-- **✍️ 写作 Writing**：双栏分屏，默认关闭拼写检查（`spellcheck="false"`）还原真实机考手感；实时词数统计与 Task 1/Task 2 切换；交卷后一键导出标准化 **AI 考官精批 Prompt + JSON 评语回填**，并支持**一键存为永久笔记**。
-- **🎧 听力 Listening**：常驻顶栏音频控台（本地 MP3 目录挂载、`-5s / +5s`、倍速、全真 1× 与复听模式、考后 `2:00` 核对倒计时）、行内编号填空、无音频时离线整句朗读兜底，错词自动回流 SRS 生词本。
-- **🗣️ 口语 Speaking（纯净听音评审闭环）**：考官英/美/澳语音与盲听开关；Part 2 仿纸质题卡 + **1 分钟准备草稿板**（原地倒计时刷新绝不打断输入光标/IME）；**一键自动覆盖重录**（移除冗余「重录」按钮，再次点击「🎙️ 录音并计时」即自动重置计时器并清空当前小题旧录音、旧转写、旧体检与自动点亮词块，严格隔离同话题兄弟小题）；**本地转写与「🩺 本地体检」默认折叠**于 `<details>` 抽屉内（仅本地自查，后台仍静默自动点亮词块）；导出 **`.wav` 原声** + 纯净盲听 Prompt（绝不附带易错的浏览器 ASR 文本，仅保留题目、波形停顿统计与 P2 关键词），回填 AI 考官返回的 **`verbatimTranscript`（考官听音真实逐字稿）** 与 `FC / LR / GRA / PR` 四维评语卡片。
-- **考后复盘闭环**：交卷自动归档 `mockHistory` 并同步学习节奏；交卷进入复盘报告页后立即自动解锁行内 **`📖` 查词、`Alt+D`、`Ctrl+K` 与划词查词**。
+- **📖 阅读 Reading**：可拖拽双栏分屏与持久化**黄色高亮笔 + 内联 `#cd-note-popover` 批注气泡**（零原生 `window.prompt`）；严考自动隐藏 `①②③④` 与非考题长难句拆练（`kind: "drill"`）；官方客观题智能判分归一化（千分位逗号、小数尾零、`11 a.m.`/`11:00`、`13 Jan` ↔ `January 13`）；填空字数限制实时提醒（`.cd-wl-tip`）。
+- **✍️ 写作 Writing**：双栏分屏，默认关闭拼写检查（`spellcheck="false"`）还原真实机考手感；切换对比度/字号/脚手架零 DOM 重建（保留 `#cd-writing-ta` 草稿与光标位置）；实时词数统计与多题切换（含 Task 1/2、自定义题干与全部个人写作笔记）；交卷后一键导出标准化 **AI 考官精批 Prompt + JSON 评语回填**，并支持**一键存为永久笔记**。
+- **🎧 听力 Listening**：常驻顶栏音频控台（本地 MP3 目录挂载、`-5s / +5s`、倍速、全真 1× 与复听模式、`ready`/`playing` 暂停控制、`review2m` 2:00 核对倒计时与 `listenPhase` F5 刷新还原）、行内编号填空、无音频时离线整句朗读兜底，错词自动回流 SRS 生词本。
+- **🗣️ 口语 Speaking（纯净听音评审闭环）**：考官英/美/澳语音与盲听开关；Part 2 仿纸质题卡 + **1 分钟准备草稿板**（原地倒计时刷新绝不打断输入光标/IME）；**一键自动覆盖重录**（再次点击「🎙️ 录音并计时」自动重置计时器并清空当前小题旧录音、旧转写、旧体检与自动点亮词块，严格隔离同话题兄弟小题）；**本地转写与「🩺 本地体检」默认折叠**于 `<details>` 抽屉内（仅本地自查，后台仍静默自动点亮词块）；导出 **`.wav` 原声** + 纯净盲听 Prompt（绝不附带易错的浏览器 ASR 文本，仅保留题目、波形停顿统计与 P2 关键词），回填 AI 考官返回的 **`verbatimTranscript`（考官听音真实逐字稿）** 与 `FC / LR / GRA / PR` 四维评语卡片。
+- **考后复盘闭环**：剑雅真卷交卷自动归档 `mockHistory` 并同步学习节奏（个人笔记抽测则精准回写对应笔记 `noteMemory`，绝不污染全局模考档案）；交卷进入复盘报告页后立即自动解锁行内 **`📖` 查词、`Alt+D`、`Ctrl+K` 与划词查词**。
 
 ### 2. 49,484 词条离线分片大词典与 `Ctrl+K` 全站命令面板
 
@@ -98,16 +98,20 @@
 - **跨设备实时双向同步 & 防误覆盖保护**：支持 PC ↔ 手机/平板实时双向同步 SRS、打卡、笔记、知识卡与自定义词（`GET /api/state?includeContent=1`、快速/增量 `delta: true` `POST /api/sync` 根治 `pagehide` 64 KiB 截断、`POST /api/rebuild` 内置 HTTP `409` 防空/防降级误覆盖守卫）。部署至 GitHub Pages 等纯静态托管时自动进入静默 `static-web` 模式，不误报离线也不轮询。
 - **PWA 断网秒开与离线预缓存**：提供 `/manifest.webmanifest`、标准库生成的 `/icon-180.png` 与 `/sw.js`，电脑休眠时手机/平板仍可断网秒开；弹窗内置一键预缓存 **29 分片离线大词典** 与 **剑雅真卷文本（不含 `.mp3` 音频）**。
 
-### 4. 3 态极简侧栏、4 精简页签与双层离线英/美/澳语音
+### 4. 极简顶栏（`+ 录入 ▾`）、3 态侧栏与双层离线英/美/澳语音
 
-- **3 态折叠侧栏与宽幅画布**：`256px` 展开态 ↔ `60px` 迷你图标轨（含 `D-N` 徽章与 `待固化` 脉冲点）↔ 模考自动全隐藏 `0px`（画布扩宽至 `1440px`），按 **`[`** 或 **`Ctrl+\`** 随时切换；四科统一聚焦 **`📝 笔记精析` / `📚 知识库` / `📦 分级词库` / `🎯 专项训练`**。
+- **3 态折叠侧栏、`+ 录入 ▾` 与 4 精简页签**：`256px` 展开态 ↔ `60px` 迷你图标轨（含 `D-N` 徽章与 `待固化` 脉冲点）↔ 模考自动全隐藏 `0px`（画布扩宽至 `1440px`），按 **`[`** 或 **`Ctrl+\`** 随时切换；顶栏收纳 **`+ 录入 ▾`** 下拉菜单（随手记笔记 `Alt+N`、极速录词、智能导入、生成 AI 提示词）并整合为**双 Tab `#paste-modal`**（`📥 粘贴入库` | `🤖 生成 AI 提示词`）；设置弹窗保留 **「📥 导入 / 恢复备份 JSON」**（无损合并 / 覆盖恢复双模式）。四科统一聚焦 **`📝 笔记精析` / `📚 知识库` / `📦 分级词库` / `🎯 专项训练`**，并由单一 **`🎓 本科笔记抽测`** 按钮启动本科笔记考场。
 - **双层离线英/美/澳语音（零外链、无外部音频脚本）**：全局切换 `🇬🇧 en-GB / 🇺🇸 en-US / 🇦🇺 en-AU`，优先调度系统本地离线语音（附语音体检与免费装包指引），并支持一键挂载本地 `.mp3 / .wav / .m4a` 音频文件夹。
 
-### 5. 🎯 考期倒推、Deflate+Base85 压缩与分页懒展开笔记引擎
+### 5. 🎯 宁静专注（`🎯 今日学习`）、SLA 提分闭环与 Deflate+Base85 压缩
 
-- **考期倒推引擎（`🎯 今日待攻克`）**：设定考期、工作日/周末时间预算与四科目标分，默认聚焦 `T1+T2`（可切 `T1 / T1-T3 / ALL`），按时间权重与 SRS 复习波峰动态排程并给出超载预警，内置三阶段配额、选择性临考 SRS 截断、28/90 天热力图与 7 天负荷预报。
-- **6 档紧凑 SRS 与高性能笔记页**：升级 `L1 (0天) / L2 (2天) / L3 (4天) / L4 (7天) / L5 (15天) / L6 (30天)` 紧凑元组存储与极简历史（`dailyLog` + 每题 `noteMemory`）；笔记页采用 **20 篇增量分页**、**紧凑模式真懒渲染**（折叠卡片不生成隐藏正文与音频槽，首屏 DOM 锐减 80%+）、`WeakMap` 检索缓存与单次批量 IDB 查询（`speakingAudioDb.getAllTopicKeys()` 替代逐条轮询）。
-- **Deflate-raw + Safe Base85 共享解包器与体积说明**：`scripts/build.py` 在 `v3-tuple` 列式词包压缩基础上引入仅 `~2.1 KiB` 的同步 **RFC 1951 Deflate-raw + Safe Base85** 共享解包器（`window.__IF_INFLATE_B85__`），无 FOUC 压紧 CSS、JS（含 `WORD_FAMILY_CLUSTERS`）、提示词规格与 >150 KiB 数据仓，浏览器端导出离线 HTML 时同步通过原生 `CompressionStream('deflate-raw')` 保持小体积（磁盘 `data/*.json` 仍维持标准可读 JSON）。Demo 单文件仅约 **`760–790 KiB`（0 外链）**，含 7,000+ 词条的大型个人笔记本可瘦身约 **40%+ 至 `1.6–1.7 MiB`**，全程逐字节无损往返。
+- **考期倒推与宁静主页（`🎯 今日学习`）**：聚焦单一实心主行动按钮（按 `Enter` 直接续练）、能力路线图收于可折叠抽屉、全页零焦虑文案；设定考期、工作日/周末预算与四科目标分（默认聚焦 `T1+T2`，可切至 `ALL`），配合 8 词微块软上限、28/90 天热力图与 7 天负荷预报。
+- **6 档自适应 SRS 与 SLA 高杠杆闭环**：
+  - **精细化间隔与防惩罚机制**：`L1 (0天) / L2 (1天) / L3 (4天，散列 3–5天；新词首过 L3 采用 1/2/3天 巩固窗口) / L4 (7天，散列 6–8天) / L5 (15天，散列 13–17天) / L6 (30天，散列 27–33天)`；成熟词 **`L5/L6 (streak >= 2)` 首次答错温和软降级至 `L2 (1天)`** 而非一棍打回 `L1`。
+  - **错误模式 Top-2 诊断 & `🩹 易错词`**：听/写待复习队列顶部实时归纳 6 类常见拼写错因的 Top-2（`.typo-pattern-bar`），累计答错 `>= 2` 次词条自动标注 **`🩹 易错词`**。
+  - **L/R → W/S 产出升级微桥 & 写作 8 词弹药条**：听/读输入词无缝识别写作/口语可迁移表达（`.sla-transfer-chip`）；写作 8 词搭配小块结算后可一键 **「✍️ 带本块 8 词进中译英造句」**，将 8 枚搭配直接装载为输入框上方可点插的**弹药条（`#write-trans-ammo-bar`）**。
+  - **全键盘闭环与局部零闪烁刷新**：阅读同义速配支持 **`1–9`**（左列）+ **`A–I`**（右列）+ **`↑↓←→`** + **`Enter`/`Space`**；写作全句中译英支持 **`Ctrl/Cmd+Enter`** 提交保存与 **`Alt+← / →`** 切题；热路径统一走 `renderTrainerStageOnly` 局部舞台刷新。
+- **Deflate-raw + Safe Base85 共享解包器（`>32 KiB`）与分页笔记**：`scripts/build.py` 结合 `v3-tuple` 列式词包与仅 `~2.1 KiB` 的同步 **RFC 1951 Deflate-raw + Safe Base85** 共享解包器（`window.__IF_INFLATE_B85__`），无 FOUC 压紧 CSS、JS（含 `WORD_FAMILY_CLUSTERS`）、懒解包 `PROMPT_SPEC` 与 **`>32 KiB`** 数据仓（**Demo 约 `792 KiB` 与个人本约 `1.73 MiB` 均享 Deflate+SafeZ85**；浏览器导出同步走原生 `CompressionStream('deflate-raw')`，磁盘 `data/*.json` 维持可读 JSON）。笔记页采用 20 篇增量分页、紧凑模式真懒展开、`WeakMap` 检索缓存与单次批量 IDB 录音查询。
 
 ### 6. 📦 四科分级词库（`T1–T4`）、微专项训练与多模型防重导入
 
@@ -122,13 +126,13 @@
 
 - **内置「🤖 AI 提示词工坊」（单源 7 大提示词）与多格式防重导入器**：由 [`prompts/prompts_spec.json`](./prompts/prompts_spec.json) 单源驱动，容错解析 JSON（自动补全字段并把扩展项收纳进「AI 扩展字段」抽屉）、Markdown 表格、CSV/TSV 词表及写作/口语考官评语（支持 `verbatimTranscript`），导入前执行相似度体检并排对比与二次确认防重。
 
-### 三套护眼纸感主题 + 深林暗色模式
+### 四套护眼纸感与真考主题 + WCAG AA 深色模式
 
 <p align="center">
-  <img src="./assets/themes-preview.svg" alt="森系护眼、牛津书房、极简现代与深林暗色主题预览" width="100%" />
+  <img src="./assets/themes-preview.svg" alt="森系护眼、牛津书房、极简现代、真考机考与深色模式预览" width="100%" />
 </p>
 
-直达各主题在线体验：[🌿 森系护眼（默认）](https://reinaxue.github.io/IELTS-Folio/?style=botanical) · [🏛️ 牛津书房（衬线外刊）](https://reinaxue.github.io/IELTS-Folio/?style=oxford) · [◻️ 极简现代（无框流式）](https://reinaxue.github.io/IELTS-Folio/?style=minimal) · [🌙 深林暗色模式](https://reinaxue.github.io/IELTS-Folio/?theme=dark)
+直达各主题在线体验：[🌿 森系护眼（默认）](https://reinaxue.github.io/IELTS-Folio/?style=botanical) · [🏛️ 牛津书房（衬线外刊）](https://reinaxue.github.io/IELTS-Folio/?style=oxford) · [◻️ 极简现代（无框流式）](https://reinaxue.github.io/IELTS-Folio/?style=minimal) · [🖥️ 真考机考（CD-IELTS）](https://reinaxue.github.io/IELTS-Folio/?style=cdielts) · [🌙 深色模式（WCAG 达标）](https://reinaxue.github.io/IELTS-Folio/?theme=dark)
 
 ---
 
@@ -145,7 +149,7 @@
 1. 打开 [**在线交互 Demo**](https://reinaxue.github.io/IELTS-Folio/)，先体验四科笔记、CD-IELTS 模考与倒推计划；
 2. 点击页面顶部提示条或左侧栏的 **「下载空白个人离线本」**，浏览器会下载带有独立 `notebookId` 的纯净空白 `ielts-folio-personal.html`；
 3. 把文件拖到**桌面**（或雅思复习文件夹），以后**直接双击即可离线打开**；
-4. **日常加笔记**：直接在网页内点 **「🤖 AI 提示词工坊」**（或打开 [`prompts/`](./prompts/)）复制对应提示词 + 你的题目发给任意大模型 → 复制回复（JSON / Markdown 表格 / 考官评语均可）→ 点 **「+ 导入 AI 内容」** 体检防重后入库 → 学完点 **「导出最新 HTML」**（有未固化变更时会点亮 **`待固化`** 徽标）覆盖本地文件即可。
+4. **日常加笔记**：点击网页顶栏 **「+ 录入 ▾」**（或打开 [`prompts/`](./prompts/)）切到 **「🤖 生成 AI 提示词」** 标签复制对应提示词 + 你的题目发给任意大模型 → 切回 **「📥 粘贴入库」** 粘贴回复（JSON / Markdown 表格 / 考官评语均可）体检防重后入库 → 学完点 **「💾 保存离线本」**（有未固化变更时会点亮 **`待固化`** 徽标）覆盖本地文件即可。
 
 ---
 
@@ -249,7 +253,7 @@ python scripts/sync_state.py --from ielts-folio-backup.json --profile personal -
 | 命令 | 功能说明 | 常用参数 |
 | :--- | :--- | :--- |
 | `python scripts/validate.py` | 校验数据与 `schema/ielts-folio.schema.json` 一致性（笔记/知识卡/词包 ID 正则、阅读引用完整性、听力 `___` 空格数与 `blanks` 长度、`meta` 状态、紧凑元组 SRS 与 `examinerFeedback.verbatimTranscript`）。 | `--profile demo\|personal`、`--all` |
-| `python scripts/build.py` | 校验并合并 `src/styles/*.css` + `src/js/00-*.js`..`10-*.js`、注入单源 `{{PROMPT_SPEC_JSON}}`、在 HTML 内压缩 `packs`（`v3-tuple`）并以 **Deflate-raw + Safe Base85 共享解包器**无损打包 CSS/JS/大数据仓（磁盘 `data/*.json` 不动），强制 **0 外链**并生成单文件离线 HTML。 | `--profile demo\|personal`、`--init`、`--out <路径>`、`--sync-prompts`、`--no-minify` |
+| `python scripts/build.py` | 校验并合并 `src/styles/*.css` + `src/js/00-*.js`..`10-*.js`、注入单源 `{{PROMPT_SPEC_JSON}}`、在 HTML 内压缩 `packs`（`v3-tuple`）并以 **Deflate-raw + Safe Base85 共享解包器**无损打包 CSS/JS/提示词与 `>32 KiB` 数据仓（Demo 与 Personal 均享压缩，磁盘 `data/*.json` 不动），强制 **0 外链**并生成单文件离线 HTML。 | `--profile demo\|personal`、`--init`、`--out <路径>`、`--sync-prompts`、`--no-minify` |
 | `python scripts/build_dict_shards.py` | 纯标准库构建 **49,484 词条**离线 JSONP 分片大词典（`manifest.js`、`a.js–z.js`、`cn.js`、`phrases.js`，共 29 个分片），支持 `Alt+D`、划词与行内 `📖` 查词。 | `--source <ecdict.csv>`、`--out <目录>`、`--merge-phrases <json>` |
 | `python scripts/start_exam_server.py` | 本地与局域网 HTTP/HTTPS 真卷考场、PWA 与实时同步服务：默认 `127.0.0.1`，`--lan --https` 免装第三方 App 自动 Root CA + 动态 SAN + `.local` mDNS + SVG 二维码 + Cookie/配对码认证 + CSRF/限流、PWA `/sw.js` 与 `/icon-180.png`（29 分片词典与真卷文本预缓存）、增量 `/api/sync` 与防误覆盖 409 `/api/rebuild`。 | `--lan`、`--https`、`--port 8765`、`--pair-code <4..16位>`、`--profile personal\|demo`、`--no-browser` |
 | `python scripts/add_note.py` | 解析笔记/知识卡/词包 JSON（自动去围栏与分配 ID），内置**相似度防重守卫**（`>= 0.55` 或词包重词时左右对照并默认拦截/跳过），事务性校验落盘并可选重打包。 | `--profile demo\|personal`、`--file <路径>`、`--module`、`--threshold`、`--skip-duplicates`、`--merge`、`--force`、`--dry-run`、`--build` |
@@ -299,25 +303,25 @@ IELTS-Folio/
 ├── src/
 │   ├── template.html                # 单文件离线 HTML 模板壳（含 #ielts-data-store、#ielts-prompt-spec 与 PWA meta）
 │   ├── styles/
-│   │   ├── themes.css               # 森系护眼 / 牛津书房 / 极简现代 + 深色模式
+│   │   ├── themes.css               # 4 套主题（森系护眼 / 牛津书房 / 极简现代 / 真考机考）+ WCAG AA 深色模式
 │   │   ├── app.css                  # 核心布局、3 态折叠侧栏、4 精简页签与打印样式
-│   │   ├── v3-exam.css              # 单题双模式 CD-IELTS 沉浸模考、分屏高亮与标旗导航样式
-│   │   ├── v4-ergonomics.css        # 命令面板、离线词典、词族条、口语折叠自查与逐字稿卡片样式
-│   │   └── v5-cdielts.css           # 1:1 官方 CD-IELTS (Inspera) 真卷考场与报告页样式
+│   │   ├── v3-exam.css              # 通用训练/考场辅助样式与导航组件
+│   │   ├── v4-ergonomics.css        # 命令面板、离线词典、词族条、SLA 错误模式/迁移/弹药条与口语界面样式
+│   │   └── v5-cdielts.css           # 单一统一 1:1 官方 CD-IELTS (Inspera) 考场与报告页样式
 │   └── js/                          # 模块化零依赖原生 JS（构建期按序拼接为单个 IIFE）
-│       ├── 00-constants.js          # 常量、6 档 SRS 曲线、内置起步题与提示词规格读取
-│       ├── 00-word-families.js      # 离线英语词族簇、精准屈折还原与词形派生条引擎
-│       ├── 01-state-memory.js       # v3-tuple/SRS 编解码、局域网/PWA 同步、增量推送、CompressionStream 导出与 IDB 录音
+│       ├── 00-constants.js          # 常量、6 档 SRS 曲线（L2 1天）、内置起步题与懒解包 PROMPT_SPEC 读取
+│       ├── 00-word-families.js      # 离线英语词族簇、英美拼写变体、精准屈折还原与词形派生条引擎
+│       ├── 01-state-memory.js       # v3-tuple/SRS 编解码（首过 L3 1/2/3天、L5/L6→L2、错因/易错词）、局域网/PWA 同步与 IDB 录音
 │       ├── 02-pacing-engine.js      # 考期倒推算法、时间加权负荷、三阶段配额与离线词典释义回填
-│       ├── 03-utils-shell.js        # 3 态侧栏、4 页签导航、双层离线英/美/澳语音与真卷考场路由
-│       ├── 04-focus-pacing-ui.js    # 🎯 今日待攻克仪表盘、28/90 天热力图与 7 天负荷预报
-│       ├── 05-exam-shell.js         # 单题模考壳与共享口语纯净 .wav 录音/一键覆盖重录逻辑
+│       ├── 03-utils-shell.js        # 3 态侧栏、+ 录入 ▾ 下拉、4 页签导航、双层离线英/美/澳语音与考场路由
+│       ├── 04-focus-pacing-ui.js    # 🎯 今日学习宁静主页、可折叠路线图、28/90 天热力图与 7 天负荷预报
+│       ├── 05-exam-shell.js         # 共享口语纯净 .wav 录音/话题卡引擎与统一 CD-IELTS 桥接垫片（旧考场壳已退场）
 │       ├── 06-packs.js              # 懒渲染 T1–T4 分级词库、掌握度快筛与自定义词墓碑
-│       ├── 07-trainers.js           # 四科微专项训练引擎（含口语默认折叠本地转写自查）
+│       ├── 07-trainers.js           # 四科微专项训练、SLA 错因/迁移/写作弹药条、局部阶段刷新与全键盘快捷键
 │       ├── 08-notes-kb-history.js   # 20 篇分页与懒展开笔记卡、WeakMap 检索、批量 IDB 录音查询与知识库
 │       ├── 09-command-palette.js    # Ctrl+K 全站命令面板与 49,484 词条离线分片词典（Alt+D / 📖）
-│       ├── 09-importer-prompts-init.js # 多格式容错防重导入器、内置提示词工坊、划词查词与启动初始化
-│       └── 10-cdielts-exam.js       # 1:1 CD-IELTS 真卷考场、官方判分归一化、AI 精批闭环与永久笔记
+│       ├── 09-importer-prompts-init.js # 双 Tab #paste-modal（防重导入 + AI 提示词工坊）、划词查词与启动初始化
+│       └── 10-cdielts-exam.js       # 单一统一 1:1 CD-IELTS 引擎（剑雅真卷 + noteToCdSectionAdapter 个人笔记抽测）
 ├── schema/
 │   └── ielts-folio.schema.json      # JSON Schema (Draft 2020-12，覆盖模考归档与 verbatimTranscript)
 ├── scripts/                         # 纯 Python 3 标准库（零第三方依赖，无 gen_audio.py）

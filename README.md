@@ -31,7 +31,7 @@
 <p align="center">
   <a href="https://github.com/reinaxue/IELTS-Folio/actions/workflows/deploy-pages.yml"><img src="https://github.com/reinaxue/IELTS-Folio/actions/workflows/deploy-pages.yml/badge.svg" alt="Deploy Demo" /></a>
   <a href="https://github.com/reinaxue/IELTS-Folio/stargazers"><img src="https://img.shields.io/github/stars/reinaxue/IELTS-Folio?style=flat&color=3d6b52" alt="GitHub Stars" /></a>
-  <img src="https://img.shields.io/badge/edition-V23%20Full--Loop-265446" alt="V23 Full-Loop Edition" />
+  <img src="https://img.shields.io/badge/edition-V25%20Full--Loop-265446" alt="V25 Full-Loop Edition" />
   <img src="https://img.shields.io/badge/dependencies-zero-3d6b52" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/output-single--file%20offline%20HTML-265446" alt="Single-File Offline HTML" />
   <img src="https://img.shields.io/badge/CLI-Python%203%20stdlib-3d6073" alt="Python 3 Stdlib" />
@@ -44,15 +44,15 @@
 
 Every IELTS learner knows the trap: your notebook is covered in red-ink mistakes you accidentally memorize, AI essay reviews drown in chat scroll history, and juggling separate mock-test sites, flashcard apps, and voice recorders leaves you with no unified offline workflow before exam day.
 
-| Traditional IELTS Prep Pain 😩 | IELTS Folio (V23 Full-Loop Offline Edition) 🌿 |
+| Traditional IELTS Prep Pain 😩 | IELTS Folio (V25 Full-Loop Offline Edition) 🌿 |
 | :--- | :--- |
 | Red-ink Chinglish mistakes greet you every review — your brain accidentally memorizes `the plenty of` and `be lack of`. | **Band 8.0+ models shine at the top.** Your original attempt & examiner diagnosis stay neatly collapsed until you click to inspect. |
-| Static notes cannot replicate authentic computer-delivered exams, split-screen highlighters, or post-exam review loops. | **1:1 CD-IELTS Exam Hall (`10-cdielts-exam.js`) + Per-Note Exam Mode:** Inspera-style full papers (`exam` strict vs `practice` review), post-submit auto-archive, AI grading bundles, and 1-click permanent note saving. |
+| Static notes cannot replicate authentic computer-delivered exams, split-screen highlighters, or post-exam review loops. | **Unified 1:1 CD-IELTS Exam Engine (`10-cdielts-exam.js` + `noteToCdSectionAdapter()`):** One Inspera-style canvas powering both full authentic Cambridge papers (`🖥️ 考场真卷`) and per-module note drills (`🎓 本科笔记抽测`), with zero-redraw controls, live word-limit checks, inline note popovers, AI grading bundles & 1-click permanent notes. |
 | Looking up words offline interrupts study flow, and web dictionaries fail when studying on flights or offline iPads. | **49,484-Entry Offline Sharded Dictionary (`Alt+D` / Selection / `📖`):** zero-CORS JSONP shards (`build_dict_shards.py`) with EN↔CN search, inflection→lemma, idioms, 1-click SRS capture, and `Ctrl+K` Command Palette. |
 | Browser ASR mishears IELTS Speaking recordings and biases AI examiners with broken transcripts. | **Pure-Audio Speaking Review:** exports `.wav` for blind AI listening (zero browser ASR bias), imports examiner **`verbatimTranscript`** + 4-band scores, 1-click auto-overwrite re-recording, and collapsed-by-default local self-check. |
 | Syncing study progress between PC and phone/iPad usually requires paid cloud SaaS or painful manual file copies. | **Local & LAN `--https` Real-Time Sync + PWA Offline Boot:** zero-third-party-app Root CA + `.local` mDNS + QR pairing, instant PWA offline launch, 29-shard dictionary & paper text pre-caching, and anti-overwrite guardrails. |
-| Grinding a 5,000-word list blindly leaves you unsure if you'll finish before test day — while wasting hours spelling obscure Reading words. | **Exam-Date Reverse Pacing + Tiered Packs (`T1–T4`) + Dual-Layer UK/US/AU Audio:** time-weighted daily quotas, 6-tier SRS, word-family strips, local offline voices, and 1-click `.mp3` folder mount. |
-| Notes locked in bloated SaaS apps or heavy multi-megabyte HTML files that lag offline. | **One ultra-compact offline `.html` (0 external URLs):** `v3-tuple` packs + raw Deflate + Safe Base85 shared unpacker (`~760–790 KiB` Demo; `~40%+` smaller personal decks) + paginated lazy notes. |
+| Grinding a 5,000-word list blindly leaves you unsure if you'll finish before test day — while wasting hours spelling obscure Reading words. | **Calm Focus (`🎯 今日学习`) + Adaptive SLA Loops:** exam-date reverse pacing, 6-tier SRS (`L2 1d`, first-pass `L3 1/2/3d`, `L5/L6 → L2` soft demotion), Top-2 typo pattern diagnosis + `🩹 易错词` leech tags, L/R→W/S transfer micro-bridge, Writing 8-word→translation ammo bar, and dual-layer UK/US/AU audio. |
+| Notes locked in bloated SaaS apps or heavy multi-megabyte HTML files that lag offline. | **One ultra-compact offline `.html` (0 external URLs):** `v3-tuple` packs + raw Deflate + Safe Base85 shared unpacker (`>32 KiB` threshold for both Demo `~792 KiB` & Personal `~1.73 MiB`) + lazy `PROMPT_SPEC` & paginated notes. |
 
 ---
 
@@ -69,17 +69,17 @@ Every IELTS learner knows the trap: your notebook is covered in red-ink mistakes
 
 ---
 
-## 🎯 Core Capabilities (V3 → V23)
+## 🎯 Core Capabilities (V3 → V25)
 
-### 1. 1:1 CD-IELTS Exam Hall (`10-cdielts-exam.js`) & Per-Note Exam Mode
+### 1. Unified 1:1 CD-IELTS Exam Engine (`10-cdielts-exam.js`)
 
-Launch full Inspera-style authentic Cambridge tests from the **Exam Hall** (via sidebar or `Ctrl+K`) or switch any note card between **`考场作答模式` (Exam)** and **`考官精析模式` (Review)** with unified timer, `A / A+ / A++` font sizing, contrast modes (`white / black / yellow`), scratchpad, and sticky `1..N` flagged question navigator:
+One single Inspera-style CD-IELTS canvas (`10-cdielts-exam.js`) now powers **both** full authentic Cambridge papers (**`🖥️ 考场真卷`** in sidebar / `Ctrl+K`) and personal note/starter drills (**`🎓 本科笔记抽测`** via `noteToCdSectionAdapter()`, replacing the retired legacy `05-exam-shell.js` exam shell). Enjoy zero-redraw contrast (`white / black / yellow`), `A / A+ / A++` font sizing, scaffold toggles, inline Pre-Submit checklist (no native `window.confirm`), scratchpad, and sticky `1..N` flagged navigator:
 
-- **📖 Reading:** Draggable 2-column split-screen; persisted character-offset **yellow Highlighter + inline Note popover**; hides `①②③④` annotations and filters out non-exam sentence drills (`S*Drill` / `kind: "drill"`) during Exam Mode; smart official answer normalization (thousands commas, trailing decimals, `11 a.m.`/`11:00`, `13 Jan` ↔ `January 13`); **right-click MCQ distractor strikethrough**; live Gap-Fill word-limit checker.
-- **✍️ Writing:** 2-column split-screen with **`spellcheck="false"` default** matching official CD-IELTS rules, live word counter (`150 / 250`), timed Task 1 & Task 2 switching, structured **AI Examiner Grading Bundle + JSON Feedback Import**, and 1-click **Save Session as Permanent Note**.
-- **🎧 Listening:** Persistent top audio dock (local MP3 mount, `-5s / +5s`, speed control, official 1× Exam vs Replay mode, `2:00` review clock), inline numbered blanks, blank-interpolated offline TTS fallback, and automatic missed-word SRS capture.
+- **📖 Reading:** Draggable 2-column split-screen; persisted character-offset **yellow Highlighter + inline `#cd-note-popover` Note editor** (zero `window.prompt`); hides `①②③④` annotations and filters out non-exam sentence drills (`S*Drill` / `kind: "drill"`) during Exam Mode; smart official answer normalization (thousands commas, trailing decimals, `11 a.m.`/`11:00`, `13 Jan` ↔ `January 13`); live Gap-Fill word-limit checker (`.cd-wl-tip`).
+- **✍️ Writing:** 2-column split-screen with **`spellcheck="false"` default** matching official CD-IELTS rules, zero-redraw contrast/font toggling that preserves `#cd-writing-ta` cursor & draft, live word counter (`150 / 250`), timed Task 1 & Task 2 switching (plus custom prompts & personal notes), structured **AI Examiner Grading Bundle + JSON Feedback Import**, and 1-click **Save Session as Permanent Note**.
+- **🎧 Listening:** Persistent top audio dock (local MP3 mount, `-5s / +5s`, speed control, official 1× Exam vs Replay mode, `ready`/`playing` pause handling, `review2m` 2:00 check clock & `listenPhase` F5 reload recovery), inline numbered blanks, blank-interpolated offline TTS fallback, and automatic missed-word SRS capture.
 - **🗣️ Speaking (Pure-Audio Blind Review):** Examiner TTS (`en-GB / en-US / en-AU` + blind-listen toggle), Part 2 paper cue card + **1-min prep scratchpad** (non-destructive timer ticks that never drop cursor/IME focus), **1-click auto-overwrite re-recording** (`🎙️ 录音并计时` resets timer and cleanly replaces the current slot's audio, transcript, local precheck, and auto-lit chips while keeping sibling questions intact), **collapsed-by-default local self-check** (`<details>` drawer for local ASR & quick diagnostics), and **pure-audio `.wav` export** + blind-listening AI grading prompt returning **`verbatimTranscript`** + 4-band scores (`FC / LR / GRA / PR`) rendered directly in the feedback card.
-- **Post-Exam Closed Loop:** Auto-archives every submitted paper into `mockHistory`, links scores to your 4-skill pacing plan, unlocks inline **`📖` dictionary lookup / `Alt+D` / text-selection lookup** immediately on the post-submit report page, and converts any Writing/Speaking session into a permanent notebook card in one click.
+- **Post-Exam Closed Loop:** Authentic papers auto-archive into `mockHistory` and sync scores to your 4-skill pacing plan (while personal note drills write cleanly back to `noteMemory` without polluting `mockHistory`), post-submit reports immediately unlock inline **`📖` dictionary lookup / `Alt+D` / text-selection lookup**, and any Writing/Speaking session converts into a permanent notebook card in one click.
 
 ### 2. 49,484-Entry Offline Sharded Dictionary & `Ctrl+K` Command Palette
 
@@ -96,16 +96,20 @@ Run **`start_ielts_exam.bat`** (Windows), **`start_ielts_exam.sh`** (macOS/Linux
 - **Bidirectional Real-Time Sync & Anti-Overwrite Guardrails:** Syncs SRS, `dailyLog`, `noteMemory`, notes, KB, and custom words in real time (`GET /api/state?includeContent=1`, fast-path & `delta: true` `POST /api/sync` preventing 64 KiB `pagehide` truncation, and `POST /api/rebuild` protected by HTTP `409` anti-empty / anti-downgrade checks). Automatically enters silent `static-web` mode on GitHub Pages.
 - **PWA Offline Pre-Caching:** Serves `/manifest.webmanifest`, stdlib `/icon-180.png`, and `/sw.js` for instant offline reopening even when your PC is asleep, with 1-click pre-caching of all **29 dictionary shards** and **authentic Cambridge paper texts** (excluding heavy `.mp3` audio).
 
-### 4. Dual-Layer Offline UK/US/AU Audio Engine & 3-State Ergonomic Shell
+### 4. Calm Header (`+ 录入 ▾`), Dual-Layer Offline Audio & 3-State Ergonomic Shell
 
-- **3-State Collapsible Sidebar & 4 Lean Sub-Tabs:** Toggle **Expanded (`256px`) ↔ Mini Icon Rail (`60px`) ↔ Exam Auto-Hide (`0px`, `1440px` canvas)** via `[` or `Ctrl+\`; every module stays focused on **`📝 笔记精析` / `📚 知识库` / `📦 分级词库` / `🎯 专项训练`**.
+- **3-State Collapsible Sidebar, `+ 录入 ▾` & 4 Lean Sub-Tabs:** Toggle **Expanded (`256px`) ↔ Mini Icon Rail (`60px`) ↔ Exam Auto-Hide (`0px`, `1440px` canvas)** via `[` or `Ctrl+\`; the top bar consolidates quick actions into **`+ 录入 ▾`** (Quick Note `Alt+N`, Quick Word, Smart Import, AI Prompt Studio) opening a unified **dual-tab `#paste-modal`** (`📥 粘贴入库` | `🤖 生成 AI 提示词`); Settings (`⚙️ 设置与数据`) includes dual-mode **Import / Restore Backup JSON** (merge or overwrite). Every module focuses on **`📝 笔记精析` / `📚 知识库` / `📦 分级词库` / `🎯 专项训练`** plus a single **`🎓 本科笔记抽测`** button.
 - **Dual-Layer Offline UK/US/AU Audio (Zero External Scripts):** Global `🇬🇧 en-GB / 🇺🇸 en-US / 🇦🇺 en-AU` switcher prioritizing OS local voices (with built-in voice diagnostics & setup guide) plus 1-click local `.mp3/.wav/.m4a` folder mount.
 
-### 5. 🎯 Exam-Date Reverse Pacing, Deflate+Base85 Compression & Fast Paginated Notes
+### 5. 🎯 Calm Focus (`🎯 今日学习`), Adaptive SLA Loops & Deflate+Base85 Compression
 
-- **Exam-Date Reverse Pacing (`🎯 今日待攻克`):** Configure target exam date, weekday/weekend budgets, and four-skill band targets (`T1+T2` default, switchable up to `ALL`). Computes time-weighted daily quotas, SRS review-wave overload warnings, 3 adaptive stages, selective pre-exam SRS clamping, a **28/90-day study heatmap**, and a **7-day forecast**.
-- **6-Tier Compact SRS & Fast Paginated Notes:** Intervals `L1 (0d) / L2 (2d) / L3 (4d) / L4 (7d) / L5 (15d) / L6 (30d)` stored as compact tuples, minimal bounded history (`dailyLog` + per-note `noteMemory`), **20-note incremental pagination**, **true lazy expansion in compact mode**, `WeakMap` search indexing, and batch IndexedDB recording key lookups (`speakingAudioDb.getAllTopicKeys()`).
-- **Deflate-Raw + Safe Base85 Shared Unpacker & Size Footprint:** `scripts/build.py` pairs lossless `v3-tuple` pack compression with a shared synchronous ~2.1 KiB **RFC 1951 raw Deflate + Safe Base85** unpacker (`window.__IF_INFLATE_B85__`) for CSS (zero-FOUC), JS (including `WORD_FAMILY_CLUSTERS`), prompt specs, and >150 KiB data stores — mirrored in the browser via native `CompressionStream('deflate-raw')` on HTML export. On-disk `data/*.json` stays plain readable JSON, Demo stays compact (`~760–790 KiB`, 0 external URLs), and large 7,000-item personal decks shrink ~40%+ to `~1.6–1.7 MiB` with bit-for-bit lossless roundtrip.
+- **Calm Focus Dashboard (`🎯 今日学习`) & Reverse Pacing:** Clean single-primary-CTA dashboard (`Enter` to resume, collapsible capability roadmap drawer, calm non-anxiety pacing copy). Configure target exam date, weekday/weekend budgets, and four-skill band targets (`T1+T2` default, switchable up to `ALL`) with time-weighted daily quotas, 8-word micro-chunk soft caps, 28/90-day heatmap, and 7-day forecast.
+- **Adaptive 6-Tier SRS & SLA High-Leverage Loops:**
+  - **Refined SRS Schedule:** `L1 (0d) / L2 (1d) / L3 (4d, fuzz 3–5d; first-pass new word → L3 uses a 1/2/3d consolidation window) / L4 (7d, fuzz 6–8d) / L5 (15d, fuzz 13–17d) / L6 (30d, fuzz 27–33d)`, plus **anti-punishment soft demotion** (`L5/L6` with `streak >= 2` lapses to `L2 (1d)` on first miss instead of dropping straight to `L1`).
+  - **Typo Pattern Diagnosis & Leech Tagging:** Automatically surfaces your **Top-2 spelling error patterns** (`.typo-pattern-bar`) in Listening/Writing queues and tags repeated misses (`wrong >= 2`) with **`🩹 易错词`**.
+  - **Receptive → Productive Bridges:** Highlights **L/R → W/S** production transfer chips (`.sla-transfer-chip`) and feeds completed **Writing 8-word collocation chunks** straight into Sentence Translation as an interactive **ammo bar (`#write-trans-ammo-bar`)**.
+  - **Full Keyboard Coverage & Partial Hot-Path Stage Updates:** Reading Paraphrase Match supports **`1–9`** (left), **`A–I`** (right), **`↑↓←→`**, and **`Enter`/`Space`**; Writing Translation supports **`Ctrl/Cmd+Enter`** (submit/save) and **`Alt+← / →`** (step); trainers use `renderTrainerStageOnly` for flicker-free partial updates.
+- **Deflate-Raw + Safe Base85 Shared Unpacker (`>32 KiB`) & Fast Paginated Notes:** `scripts/build.py` pairs lossless `v3-tuple` pack compression with a shared synchronous ~2.1 KiB **RFC 1951 raw Deflate + Safe Base85** unpacker (`window.__IF_INFLATE_B85__`) across CSS (zero-FOUC), JS (including `WORD_FAMILY_CLUSTERS`), lazy-unpacked `PROMPT_SPEC`, and **`>32 KiB`** data stores (so **both** Demo `~792 KiB` and Personal `~1.73 MiB` enjoy Deflate+SafeZ85, mirrored on browser export via native `CompressionStream('deflate-raw')`). On-disk `data/*.json` stays plain readable JSON, and notes use **20-note incremental pagination**, **lazy compact expansion**, `WeakMap` search indexing, and batch IDB audio lookup (`speakingAudioDb.getAllTopicKeys()`).
 
 ### 6. 📦 Tiered Vocab Packs (`T1–T4`), Micro Trainers & Multi-Model Dedup Importer
 
@@ -120,13 +124,13 @@ Every module lazily renders only 1 active Part (`25–40` items) with mastery qu
 
 - **Built-In 「🤖 AI 提示词工坊」 (7 Single-Source Prompts) & Tolerant Dedup Importer:** Driven by [`prompts/prompts_spec.json`](./prompts/prompts_spec.json), accepts JSON (with auto-repair & extensible AI fields drawer), Markdown tables, CSV/TSV wordlists, and Writing/Speaking examiner feedback (`verbatimTranscript` included) with character-bigram + token similarity dedup preview and explicit second confirmation.
 
-### Three Calm Paper Themes + Night Forest Dark Mode
+### Four Calm Paper Themes + WCAG-AA Dark Mode
 
 <p align="center">
-  <img src="./assets/themes-preview.svg" alt="Botanical, Oxford, Minimal, and Night Forest Dark Themes" width="100%" />
+  <img src="./assets/themes-preview.svg" alt="Botanical, Oxford, Minimal, CD-IELTS, and Night Forest Dark Themes" width="100%" />
 </p>
 
-Try live theme previews: [🌿 Botanical (Default)](https://reinaxue.github.io/IELTS-Folio/?style=botanical) · [🏛️ Oxford Serif](https://reinaxue.github.io/IELTS-Folio/?style=oxford) · [◻️ Minimal Studio](https://reinaxue.github.io/IELTS-Folio/?style=minimal) · [🌙 Night Forest Dark](https://reinaxue.github.io/IELTS-Folio/?theme=dark)
+Try live theme previews: [🌿 Botanical (Default)](https://reinaxue.github.io/IELTS-Folio/?style=botanical) · [🏛️ Oxford Serif](https://reinaxue.github.io/IELTS-Folio/?style=oxford) · [◻️ Minimal Studio](https://reinaxue.github.io/IELTS-Folio/?style=minimal) · [🖥️ CD-IELTS Official](https://reinaxue.github.io/IELTS-Folio/?style=cdielts) · [🌙 WCAG-AA Dark Mode](https://reinaxue.github.io/IELTS-Folio/?theme=dark)
 
 ---
 
@@ -143,7 +147,7 @@ No Python, no terminal, no Git — just a web browser:
 1. Open the [**Live Interactive Demo**](https://reinaxue.github.io/IELTS-Folio/) and explore the 4 modules & CD-IELTS Exam Mode;
 2. Click **`下载空白个人离线本`** in the top Demo banner or left sidebar to download a clean `ielts-folio-personal.html` stamped with its own unique `notebookId`;
 3. Move that file to your Desktop and **double-click it anytime** — works 100% offline;
-4. **Daily AI loop:** Open the built-in **`🤖 AI 提示词工坊`** (or [`prompts/`](./prompts/)) → paste the prompt + your exercise into **ChatGPT / Gemini / Claude / DeepSeek** → import the reply (JSON, Markdown table, CSV/TSV, or examiner feedback) through the similarity-checked importer → click **`导出最新 HTML`** (the **`待固化`** badge lights up whenever local edits are pending) to overwrite your Desktop file.
+4. **Daily AI loop:** Open **`+ 录入 ▾`** in the top bar (or [`prompts/`](./prompts/)) → switch to the **`🤖 生成 AI 提示词`** tab and paste the prompt + your exercise into **ChatGPT / Gemini / Claude / DeepSeek** → switch back to **`📥 粘贴入库`** to import the reply (JSON, Markdown table, CSV/TSV, or examiner feedback) through the similarity-checked importer → click **`保存离线本`** (the **`待固化`** badge lights up whenever local edits are pending) to overwrite your Desktop file.
 
 ---
 
@@ -245,7 +249,7 @@ All 7 prompts and the embedded HTML Prompt Studio are generated from one single 
 | Command | What It Does | Common Flags |
 | :--- | :--- | :--- |
 | `python scripts/validate.py` | Validates JSON against `schema/ielts-folio.schema.json` (Note/KB/Pack ID regexes, Reading `paragraphSentences`/`subQuestions`/`anchors`/`refs`, Listening `___` vs `blanks` & `mcqItems`, `meta` state, compact tuple SRS & `examinerFeedback.verbatimTranscript`). | `--profile demo\|personal`, `--all` |
-| `python scripts/build.py` | Validates, concatenates `src/styles/*.css` + `src/js/00-*.js`..`10-*.js`, injects `{{PROMPT_SPEC_JSON}}`, compresses HTML `packs` (`v3-tuple`) + packs CSS/JS/data with **raw Deflate + Safe Base85** shared sync unpacker (keeping disk `data/*.json` readable), enforces **0 external URLs**, and writes standalone UTF-8 HTML. | `--profile demo\|personal`, `--init`, `--out <path>`, `--sync-prompts`, `--no-minify` |
+| `python scripts/build.py` | Validates, concatenates `src/styles/*.css` + `src/js/00-*.js`..`10-*.js`, injects `{{PROMPT_SPEC_JSON}}`, compresses HTML `packs` (`v3-tuple`) + packs CSS/JS/prompt spec and `>32 KiB` data stores (both Demo & Personal) with **raw Deflate + Safe Base85** shared sync unpacker (keeping disk `data/*.json` readable), enforces **0 external URLs**, and writes standalone UTF-8 HTML. | `--profile demo\|personal`, `--init`, `--out <path>`, `--sync-prompts`, `--no-minify` |
 | `python scripts/build_dict_shards.py` | Pure-stdlib builder producing **49,484-entry** zero-CORS JSONP offline dictionary shards (`manifest.js`, `a.js–z.js`, `cn.js`, `phrases.js` — 29 files) for `Alt+D`, text selection, and inline `📖` lookup. | `--source <ecdict.csv>`, `--out <dir>`, `--merge-phrases <json>` |
 | `python scripts/start_exam_server.py` | Local & LAN HTTP/HTTPS exam, PWA, and real-time sync server: `127.0.0.1` default, `--lan --https` zero-app Root CA + dynamic SAN + `.local` mDNS + SVG QR + Cookie/token auth + CSRF/rate-limit, PWA `/sw.js` & `/icon-180.png` (29 dict shards + paper text pre-cache), delta `/api/sync`, and 409 anti-overwrite `/api/rebuild`. | `--lan`, `--https`, `--port 8765`, `--pair-code <code4..16>`, `--profile personal\|demo`, `--no-browser` |
 | `python scripts/add_note.py` | Parses note/KB/pack JSON (from `--file` or stdin, stripping fences), auto-assigns IDs, runs **character-bigram + token similarity dedup guard** (`>= 0.55` or exact pack word match, blocking duplicates by default), validates transactionally, saves, and optionally rebuilds. | `--profile demo\|personal`, `--file <path>`, `--module`, `--threshold`, `--skip-duplicates`, `--merge`, `--force`, `--dry-run`, `--build` |
@@ -295,25 +299,25 @@ IELTS-Folio/
 ├── src/
 │   ├── template.html                # Single-file HTML shell (#ielts-data-store + #ielts-prompt-spec + PWA meta)
 │   ├── styles/
-│   │   ├── themes.css               # Botanical / Oxford / Minimal + Dark modes
+│   │   ├── themes.css               # 4 calm themes (Botanical / Oxford / Minimal / CD-IELTS) + WCAG-AA Dark modes
 │   │   ├── app.css                  # Core layout, 3-state sidebar, 4 lean tabs & print CSS
-│   │   ├── v3-exam.css              # Per-note CD-IELTS Exam Mode split-screen & navigator CSS
-│   │   ├── v4-ergonomics.css        # Command Palette, offline dict, word families, Speaking self-check & verbatim card
-│   │   └── v5-cdielts.css           # 1:1 Official CD-IELTS (Inspera) Exam Hall & report styles
+│   │   ├── v3-exam.css              # Shared trainer/note-exam styling & navigator helpers
+│   │   ├── v4-ergonomics.css        # Command Palette, offline dict, word families, SLA typo/transfer/ammo bars & Speaking UI
+│   │   └── v5-cdielts.css           # Unified 1:1 Official CD-IELTS (Inspera) Exam Engine & report styles
 │   └── js/                          # Modular zero-dep vanilla JS (concatenated into one IIFE by build.py)
-│       ├── 00-constants.js          # Constants, 6-tier SRS schedule, starter packs & prompt spec loader
-│       ├── 00-word-families.js      # Offline English word-family clusters & morphology strip engine
-│       ├── 01-state-memory.js       # v3-tuple/SRS codecs, LAN/PWA sync, delta push, CompressionStream export & IDB audio
+│       ├── 00-constants.js          # Constants, 6-tier SRS schedule (L2 1d), starter packs & lazy PROMPT_SPEC loader
+│       ├── 00-word-families.js      # Offline English word-family clusters, UK/US variants & morphology strip engine
+│       ├── 01-state-memory.js       # v3-tuple/SRS codecs (first-pass L3 1/2/3d, L5/L6→L2, typo/leech), LAN/PWA sync & IDB audio
 │       ├── 02-pacing-engine.js      # Exam-date reverse pacing, workload waves & offline dict meaning backfill
-│       ├── 03-utils-shell.js        # 3-state sidebar, 4-tab nav, dual-layer UK/US/AU audio & CD-IELTS hall router
-│       ├── 04-focus-pacing-ui.js    # Today's Focus dashboard, 28/90-day heatmap & 7-day forecast
-│       ├── 05-exam-shell.js         # Per-note Exam Mode & shared Speaking pure-audio .wav + auto-overwrite recorder
+│       ├── 03-utils-shell.js        # 3-state sidebar, +录入 dropdown, 4-tab nav, UK/US/AU audio & CD-IELTS router
+│       ├── 04-focus-pacing-ui.js    # Calm Focus (🎯 今日学习) dashboard, collapsible roadmap, 28/90-day heatmap & forecast
+│       ├── 05-exam-shell.js         # Shared Speaking pure-audio .wav recorder/cards & unified CD-IELTS bridge shims
 │       ├── 06-packs.js              # Lazy T1–T4 Packs Explorer, mastery filters & custom word tombstones
-│       ├── 07-trainers.js           # 4-skill micro trainers (incl. Speaking collapsed local self-check)
+│       ├── 07-trainers.js           # 4-skill micro trainers, SLA typo/transfer/ammo loops, partial stage renderer & hotkeys
 │       ├── 08-notes-kb-history.js   # Paginated lazy notes, WeakMap search, batch IDB audio hydration & KB editor
 │       ├── 09-command-palette.js    # Ctrl+K Command Palette & 49,484-entry offline sharded dictionary (Alt+D / 📖)
-│       ├── 09-importer-prompts-init.js # Multi-format dedup importer, Prompt Studio, selection lookup & bootstrap
-│       └── 10-cdielts-exam.js       # 1:1 CD-IELTS Exam Hall, official scoring, AI grading loop & permanent notes
+│       ├── 09-importer-prompts-init.js # Dual-tab #paste-modal (dedup importer + Prompt Studio), selection lookup & bootstrap
+│       └── 10-cdielts-exam.js       # Single unified 1:1 CD-IELTS engine (papers + noteToCdSectionAdapter personal exams)
 ├── schema/
 │   └── ielts-folio.schema.json      # JSON Schema (Draft 2020-12, incl. mockHistory & verbatimTranscript)
 ├── scripts/                         # Pure Python 3 stdlib only (zero pip deps, NO gen_audio.py)

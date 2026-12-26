@@ -57,11 +57,17 @@
     else if (/izing$/.test(wLow) && wLow.length >= 7) out.add(wLow.replace(/izing$/, 'ising'));
     else if (/iser$/.test(wLow) && wLow.length >= 6) out.add(wLow.replace(/iser$/, 'izer'));
     else if (/izer$/.test(wLow) && wLow.length >= 6) out.add(wLow.replace(/izer$/, 'iser'));
-    else if (/ise$/.test(wLow) && wLow.length >= 6 && !/(?:advise|arise|comprise|compromise|despise|devise|disguise|enterprise|exercise|franchise|improvise|incise|merchandise|premise|promise|revise|supervise|surprise|televise)$/.test(wLow)) {
+    else if (/ises$/.test(wLow) && wLow.length >= 7 && !/(?:advise|advertise|arise|bruise|chastise|comprise|compromise|cruise|despise|devise|disguise|enterprise|exercise|franchise|improvise|incise|merchandise|paradise|praise|premise|promise|revise|supervise|surprise|televise|treatise)s$/.test(wLow)) {
+      out.add(wLow.replace(/ises$/, 'izes'));
+    } else if (/izes$/.test(wLow) && wLow.length >= 7 && !/(?:size|prize|seize|capsize)s$/.test(wLow)) {
+      out.add(wLow.replace(/izes$/, 'ises'));
+    } else if (/ise$/.test(wLow) && wLow.length >= 6 && !/(?:advise|arise|comprise|compromise|despise|devise|disguise|enterprise|exercise|franchise|improvise|incise|merchandise|premise|promise|revise|supervise|surprise|televise)$/.test(wLow)) {
       out.add(wLow.replace(/ise$/, 'ize'));
     } else if (/ize$/.test(wLow) && wLow.length >= 6) {
       out.add(wLow.replace(/ize$/, 'ise'));
-    } else if (/yse$/.test(wLow)) out.add(wLow.replace(/yse$/, 'yze'));
+    } else if (/yses$/.test(wLow) && wLow.length >= 7) out.add(wLow.replace(/yses$/, 'yzes'));
+    else if (/yzes$/.test(wLow) && wLow.length >= 7) out.add(wLow.replace(/yzes$/, 'yses'));
+    else if (/yse$/.test(wLow)) out.add(wLow.replace(/yse$/, 'yze'));
     else if (/yze$/.test(wLow)) out.add(wLow.replace(/yze$/, 'yse'));
     out.delete(wLow);
     return Array.from(out);

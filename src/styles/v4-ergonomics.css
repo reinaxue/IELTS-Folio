@@ -910,10 +910,6 @@ body.is-trainer-focus .tp-prestart-strip {
   body.is-trainer-focus .pinned-tips-strip+.trainer-shell .speaking-trainer-grid>div{max-height:calc(100vh - 242px);max-height:calc(100dvh - 242px)}
   body.is-trainer-focus #demo-banner:not([style*="none"])~#content-area .speaking-trainer-grid>div{max-height:calc(100vh - 274px);max-height:calc(100dvh - 274px)}
   body.is-trainer-focus #demo-banner:not([style*="none"])~#content-area .pinned-tips-strip+.trainer-shell .speaking-trainer-grid>div{max-height:calc(100vh - 314px);max-height:calc(100dvh - 314px)}
-  .app-shell.is-exam-mode .exam-top-bar{flex-wrap:nowrap;gap:8px 10px}
-  .app-shell.is-exam-mode .exam-top-left{flex-wrap:nowrap;min-width:0}
-  .app-shell.is-exam-mode .exam-top-left .filter-select{max-width:215px;min-width:0}
-  .app-shell.is-exam-mode .speaking-trainer-grid>div{max-height:calc(100vh - 264px);max-height:calc(100dvh - 264px)}
   body.is-trainer-focus .cue-card-box,.app-shell.is-exam-mode .cue-card-box{padding:8px 12px}
   body.is-trainer-focus .ielts-cue-frame{padding:8px 12px;gap:4px}
   body.is-trainer-focus .ielts-cue-frame .cue-list{margin-top:2px;gap:2px;font-size:13px;line-height:1.4}
@@ -1552,6 +1548,14 @@ body.is-trainer-focus .tp-panel .tp-grid {
   border-top: 1px dashed var(--line);
 }
 
+/* Preserve .trainer-shell vertical gap inside hot-path stage wrapper */
+#trainer-stage-host {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  min-width: 0;
+}
+
 /* 1366x768 Zero Outer Overflow Budget when .w-chunk-bar is active */
 @media (min-width: 1040px) {
   body.is-trainer-focus .trainer-source-bar:has(.w-chunk-size-group.is-inline) .filter-select {
@@ -1601,7 +1605,8 @@ body.is-trainer-focus .tp-panel .tp-grid {
   }
   body.is-trainer-focus .main:has(.tp-panel) > :not(#content-area),
   body.is-trainer-focus .main:has(.tp-panel) > #content-area > :not(.trainer-shell),
-  body.is-trainer-focus .trainer-shell:has(.tp-panel) > :not(.tp-panel),
+  body.is-trainer-focus .trainer-shell:has(.tp-panel) > :not(.tp-panel):not(#trainer-stage-host),
+  body.is-trainer-focus #trainer-stage-host:has(.tp-panel) > :not(.tp-panel),
   body.is-trainer-focus .tp-panel > .tp-head,
   body.is-trainer-focus .tp-panel > .tp-foot {
     flex-shrink: 0;
@@ -1613,6 +1618,7 @@ body.is-trainer-focus .tp-panel .tp-grid {
     min-height: 0;
   }
   body.is-trainer-focus .trainer-shell:has(.tp-panel),
+  body.is-trainer-focus #trainer-stage-host:has(.tp-panel),
   body.is-trainer-focus .tp-panel {
     flex: 1 1 0;
     min-height: 0;

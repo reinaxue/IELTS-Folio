@@ -1447,14 +1447,18 @@
   if (typeof window !== 'undefined') window.cleanLegacyStorageKeys = cleanLegacyStorageKeys;
 
   function _writeLocalStateSync(opts) {
+    const hadPendingDraft = _draftSavePending;
     if (_draftSaveTimer !== null) {
       clearTimeout(_draftSaveTimer);
       _draftSaveTimer = null;
     }
     _draftSavePending = false;
+    const effectiveOpts = hadPendingDraft
+      ? { ...(opts && typeof opts === 'object' ? opts : {}), uiOnly: false }
+      : opts;
     checkAndBumpPacksRevFromLocalState(localState);
     invalidateMergedCache();
-    const trackDirty = !_applyingRemoteStorage && !(opts && opts.uiOnly);
+    const trackDirty = !_applyingRemoteStorage && !(effectiveOpts && effectiveOpts.uiOnly);
     if (trackDirty) {
       if (localState.masteredIds !== _lastMasteredRef) {
         _dirtyMastered = true;
@@ -1492,7 +1496,7 @@
       ok = false;
     }
     if (!_applyingRemoteStorage && typeof notifyLanSyncLocalChange === 'function') {
-      notifyLanSyncLocalChange(opts);
+      notifyLanSyncLocalChange(effectiveOpts);
     }
     return ok;
   }
@@ -4623,7 +4627,7 @@
         if (s && s.parentNode) s.parentNode.removeChild(s);
       });
     }
-    ['#cd-exam-overlay', '#cd-hl-menu', '#dict-sel-pill', '#cd-toast'].forEach(sel => {
+    ['#cd-exam-overlay', '#cd-hl-menu', '#cd-note-popover', '#dict-sel-pill', '#cd-toast'].forEach(sel => {
       const node = clone.querySelector(sel);
       if (node && node.parentNode) node.parentNode.removeChild(node);
     });
