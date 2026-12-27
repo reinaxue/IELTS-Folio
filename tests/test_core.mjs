@@ -11146,6 +11146,100 @@ function loadV10Harness(opts = {}) {
   assert.equal(typeof env.api.collectCurrentStageAudioUrls, 'function', 'collectCurrentStageAudioUrls must be defined');
 
   console.log('  [PASS] V25.4 (Group 33): Auto-Mounted Offline Audio Pack (JS/Python hash parity, zero-CORS manifest, offline exact/cross-accent playback, iOS SW precache & diag badges)');
+
+  // =========================================================================
+  // Group 34: V25.5 Whole-Sentence Offline Speech + Compact Trainer Chrome &
+  //           Unified Scrollable Writing Usage Card (Zero 65px Keyhole)
+  // =========================================================================
+  {
+    const s1 = 'The effectiveness of online university degrees is largely dependent on robust interactive mentoring rather than passive pre-recorded lectures.';
+    const s2 = 'Educational underachievement is frequently linked with concentrated neighbourhood poverty, underscoring the need for integrated social policies.';
+    const h1 = env.api.computeAutoAudioHash(env.api.normalizeAutoAudioKey(s1));
+    const h2 = env.api.computeAutoAudioHash(env.api.normalizeAutoAudioKey(s2));
+    assert.equal(h1, 'af260b156b8f', 'V25.5 JS/Python hash parity for hyphenated Writing Band 8.0+ example sentence S1');
+    assert.equal(h2, 'af1d6044a353', 'V25.5 JS/Python hash parity for Writing Band 8.0+ example sentence S2');
+
+    const envS = makeV254Env({ onLine: false, accent: 'en-GB' });
+    envS.api.registerAutoAudioManifest({
+      v: 1,
+      baseUrl: 'audio/',
+      accents: { 'en-GB': { voice: 'en-GB-SoniaNeural', ext: 'mp3', hashes: `${h1},${h2}` } }
+    });
+    const rS1 = envS.api.speakText(s1, { accent: 'en-GB', rate: 0.96 });
+    assert.equal(rS1.ok, true);
+    assert.equal(rS1.source, 'auto-offline-pack');
+    assert.equal(envS.playedUrls[0].src, `audio/en-GB/af/${h1}.mp3`);
+    const rS2 = envS.api.speakText(s2, { accent: 'en-GB', rate: 0.96 });
+    assert.equal(rS2.ok, true);
+    assert.equal(rS2.source, 'auto-offline-pack');
+    assert.equal(envS.playedUrls[1].src, `audio/en-GB/af/${h2}.mp3`);
+
+    // Verify single-row due bar, collapsible typo bar, and unified scroll diff-box markup & CSS invariants
+    const trainerSrc = fs.readFileSync(path.join(ROOT, 'src', 'js', '07-trainers.js'), 'utf8');
+    assert.ok(trainerSrc.includes('class="due-sc-main"') && trainerSrc.includes('class="due-sc-tools"'), 'V25.5 .due-softcap-bar must use single-row .due-sc-main + .due-sc-tools layout');
+    assert.ok(!trainerSrc.includes('class="due-sc-top"') && !trainerSrc.includes('class="due-sc-sub"'), 'V25.5 legacy 2-row .due-sc-top/.due-sc-sub must be removed');
+    assert.ok(trainerSrc.includes('<details class="typo-pattern-bar"') && trainerSrc.includes('class="tpb-summary"') && trainerSrc.includes('class="tpb-details"'), 'V25.5 .typo-pattern-bar must use collapsible <details> with .tpb-summary/.tpb-details');
+    assert.ok(trainerSrc.includes('class="w-diff-scroll"') && trainerSrc.includes('class="w-diff-head"'), 'V25.5 Writing .diff-box must wrap scrollable body in .w-diff-scroll with compact .w-diff-head');
+
+    const v3Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v3-exam.css'), 'utf8');
+    const v4Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v4-ergonomics.css'), 'utf8');
+    assert.ok(v3Css.includes('.trainer-deck.is-split.is-split-write .w-diff-scroll'), 'v3-exam.css must style unified .w-diff-scroll container');
+    assert.ok(v3Css.includes('.trainer-deck.is-split.is-split-write .wu-panel.is-tabbed {\n    flex: 0 0 auto;\n    overflow: visible;'), 'v3-exam.css must NOT trap .wu-panel.is-tabbed in a tiny inner overflow-y scrollbox');
+    assert.ok(!v4Css.includes('100dvh - 420px') && !v4Css.includes('100dvh - 452px'), 'v4-ergonomics.css must remove the aggressive -420px/-452px viewport choke rules');
+
+    // Verify V25.5 preview card row-height grouping & 2-column dense senses
+    assert.ok(trainerSrc.includes('function orderPreviewDisplayIndices') && trainerSrc.includes('tp-sense-list is-two-col'), '07-trainers.js must implement orderPreviewDisplayIndices and 2-column dense senses');
+    assert.ok(v4Css.includes('.tp-sense-list.is-two-col') && v4Css.includes('.tp-sense-line.is-hero'), 'v4-ergonomics.css must style .tp-sense-list.is-two-col and .is-hero');
+
+    const prevCtx = vm.createContext({
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp,
+      escapeHtml: s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
+      getNounCountability: () => null,
+      getMergedData: () => ({ srs: {}, uiMemory: {} }),
+      srsKey: (m, w) => `w:${m}:${String(w || '').toLowerCase()}`,
+      supportsTTS: true,
+      trainerReturnTarget: { label: '今日学习' }
+    });
+    const prevBlockStart = trainerSrc.indexOf('  const PREVIEW_POS_EN_RE');
+    const prevBlockEnd = trainerSrc.indexOf('  function renderTrainerPreStartStrip');
+    assert.ok(prevBlockStart > 0 && prevBlockEnd > prevBlockStart, 'Locate preview helpers in 07-trainers.js');
+    vm.runInContext(`(function(){
+      ${trainerSrc.slice(prevBlockStart, prevBlockEnd)}
+      globalThis.__p = { parsePreviewMeaningMeta, orderPreviewDisplayIndices, renderTrainerGroupPreviewPanel };
+    })();`, prevCtx);
+
+    const sample8 = [
+      { w: 'stable', m: 'adj. 稳定的、稳固的; (人) 稳重的; n. 马厩; 养马场; vt. 使 (马) 入厩' },
+      { w: 'benefit', m: 'n. 好处; 救济金; 福利; 慈善活动; vt./vi. 使受益、得益于' },
+      { w: 'oppose', m: 'vt. 反对、阻挠' },
+      { w: 'propose', m: 'vt. 提出 (某观点等); 提议; 打算; vt./vi. 求婚' },
+      { w: 'cooperate', m: 'vi. 合作、协作; 协助、配合' },
+      { w: 'major', m: 'adj. 主要的、重要的、大的; 大调的; n. 少校; 专业; ...专业的学生; vi. 主修' },
+      { w: 'enhance', m: 'vt. 提高、增加、改进、改善' },
+      { w: 'eliminate', m: 'vt. 消除、清除; 淘汰; 消灭、干掉' }
+    ];
+    const mOpp = prevCtx.__p.parsePreviewMeaningMeta(sample8[2].m, { w: 'oppose' });
+    const mStab = prevCtx.__p.parsePreviewMeaningMeta(sample8[0].m, { w: 'stable' });
+    const mMaj = prevCtx.__p.parsePreviewMeaningMeta(sample8[5].m, { w: 'major' });
+    assert.equal(mOpp.isTwoCol, false, 'Single-sense card must NOT use 2-col');
+    assert.equal(mStab.isTwoCol, true, '5-sense card (stable) must activate 2-col');
+    assert.equal(mMaj.isTwoCol, true, '6-sense card (major) must activate 2-col');
+    assert.ok(mMaj.bodyHtml.includes('class="tp-sense-list is-two-col"') && mMaj.bodyHtml.includes('is-primary is-hero'), '2-col sense list must render hero primary sense spanning top');
+
+    const prevHtml8 = prevCtx.__p.renderTrainerGroupPreviewPanel('writing', sample8, { previewHideCn: false }, 'T1 · Part 8');
+    const orderedWords = Array.from(prevHtml8.matchAll(/data-tp-word="([^"]+)"/g)).map(m => m[1]);
+    assert.deepEqual(orderedWords.slice(0, 4), ['oppose', 'enhance', 'cooperate', 'eliminate'], 'Row 1 must group concise 1-3 sense cards together');
+    assert.deepEqual(orderedWords.slice(4, 8), ['propose', 'stable', 'benefit', 'major'], 'Row 2 must group dense 4-6 sense 2-col cards together');
+
+    // Verify partial-resume divider partition is strictly preserved during density ordering
+    const partOrder = prevCtx.__p.orderPreviewDisplayIndices(
+      [{ densityRank: 500 }, { densityRank: 110 }, { densityRank: 550 }, { densityRank: 110 }],
+      2
+    );
+    assert.deepEqual(partOrder, [1, 0, 3, 2], 'orderPreviewDisplayIndices must sort strictly within each partial-resume partition');
+
+    console.log('  [PASS] V25.5 (Group 34): Writing Whole-Sentence Offline Audio + Compact Chrome + Unified Scroll Usage Card + Preview Row Grouping & 2-Col Dense Senses');
+  }
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

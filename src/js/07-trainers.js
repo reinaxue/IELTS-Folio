@@ -259,13 +259,16 @@
   function renderDueSoftCapBarHtml(data, mod, st) {
     const part = getSafeDailyReviewPartition(data, mod);
     const meta = getModDueChunkMeta(mod, st);
+    const fullTip = part.requiredCount > 0
+      ? `今日急需复习剩余 ${part.requiredCount} 词（每块 ${meta.chunkSize} 词 · 每日软上限 ${part.cap} 词${part.urgentL1L2Count > 0 ? ` · 含高危 L1/L2 ${part.urgentL1L2Count}` : ''}）`
+      : `今日急需复习已达标（今日已复 ${part.reviewedToday}/${part.cap} 词）`;
     const statusText = part.requiredCount > 0
-      ? `📌 今日急需复习：剩余 <strong>${part.requiredCount}</strong> 词（每块 ${meta.chunkSize} 词 · 每日软上限 ${part.cap} 词${part.urgentL1L2Count > 0 ? ` · 含高危 L1/L2 ${part.urgentL1L2Count}` : ''}）`
-      : `✅ 今日急需复习已达标（今日已复 <strong>${part.reviewedToday}</strong>/${part.cap} 词${meta.includeBuffered && part.bufferedCount > 0 ? ` · 正在顺手巩固缓冲词` : ''}）`;
+      ? `📌 急需复习：剩余 <strong>${part.requiredCount}</strong> 词<span class="due-sc-meta">· 上限 ${part.cap}${part.urgentL1L2Count > 0 ? ` · 高危 ${part.urgentL1L2Count}` : ''}</span>`
+      : `✅ 急需已达标 <strong>${part.reviewedToday}</strong>/${part.cap}${meta.includeBuffered && part.bufferedCount > 0 ? '<span class="due-sc-meta">· 加练缓冲中</span>' : ''}`;
 
     const sizeBtnsHtml = `
       <div class="due-size-group" role="group" aria-label="待复习每小块词数">
-        <span class="due-size-lbl">每块：</span>
+        <span class="due-size-lbl">每块</span>
         ${DUE_CHUNK_SIZES.map(sz => `<button type="button" class="w-chunk-size-btn ${meta.chunkSize === sz ? 'active' : ''}" data-due-mod="${escapeHtml(mod)}" data-due-size="${sz}">${sz}</button>`).join('')}
       </div>
     `;
@@ -281,20 +284,20 @@
     ` : '';
 
     const bufToggleHtml = part.bufferedCount > 0 ? `
-      <button type="button" class="due-buf-toggle ${meta.includeBuffered ? 'active' : ''}" data-due-toggle-buf="${escapeHtml(mod)}" title="软上限以外的 L3+ 稳固词默认温和缓冲，不占新词预算，随时可点此展开加练">
-        另有 ${part.bufferedCount} 词 L3+ 温和缓冲 · <span class="due-buf-cta">${meta.includeBuffered ? '已展开加练 ✓' : '顺手加练'}</span>
+      <button type="button" class="due-buf-toggle ${meta.includeBuffered ? 'active' : ''}" data-due-toggle-buf="${escapeHtml(mod)}" title="另有 ${part.bufferedCount} 词 L3+ 温和缓冲，不占新词预算，随时可点此展开加练">
+        ${meta.includeBuffered ? `✓ 缓冲词 (${part.bufferedCount})` : `+${part.bufferedCount} 缓冲词 · <span class="due-buf-cta">加练</span>`}
       </button>
     ` : '';
 
     return `
       <div class="due-softcap-bar ${part.reviewQuotaMet ? 'is-met' : ''}" id="due-softcap-bar-${escapeHtml(mod)}" role="region" aria-label="今日急需复习软上限状态条">
-        <div class="due-sc-top">
-          <span class="due-sc-status">${statusText}</span>
-          ${bufToggleHtml}
-        </div>
-        <div class="due-sc-sub">
-          ${sizeBtnsHtml}
+        <div class="due-sc-main">
+          <span class="due-sc-status" title="${escapeHtml(fullTip)}">${statusText}</span>
           ${chunkPillsHtml}
+        </div>
+        <div class="due-sc-tools">
+          ${sizeBtnsHtml}
+          ${bufToggleHtml}
         </div>
       </div>
     `;
@@ -430,23 +433,41 @@
     try { return fn(data, mod); } catch (e) { return null; }
   }
 
-  function renderTypoPatternBarHtml(data, mod) {
+  function renderTypoPatternBarHtml(data, mod, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
     const report = safeClassifyTypoPatterns(data, mod);
     if (!report || (Number(report.totalErrors) || 0) < 3) return '';
     const top2 = Array.isArray(report.topPatterns)
       ? report.topPatterns.filter(p => p && Number(p.count) > 0).slice(0, 2)
       : [];
     if (!top2.length) return '';
-    const parts = top2.map(p => {
-      const ex = (Array.isArray(p.examples) && p.examples.length)
-        ? `（如 ${escapeHtml(String(p.examples[0]))}）`
-        : '';
-      return `<span class="tpb-pill">${escapeHtml(p.label)} (${Number(p.count)}次)${ex}</span>`;
+    const hasExamples = top2.some(p => Array.isArray(p.examples) && p.examples.length > 0);
+    const pillsHtml = top2.map(p => {
+      const ex0 = (Array.isArray(p.examples) && p.examples.length) ? String(p.examples[0]) : '';
+      const tipAttr = ex0 ? ` title="例：${escapeHtml(ex0)}"` : '';
+      return `<span class="tpb-pill"${tipAttr}>${escapeHtml(p.label)} <em>×${Number(p.count)}</em></span>`;
     }).join('');
+    if (!hasExamples) {
+      return `
+        <div class="typo-pattern-bar is-static" id="typo-pattern-bar-${escapeHtml(mod)}" role="note" aria-label="个人错误模式归因">
+          <strong>🔍 易错画像：</strong>${pillsHtml}
+        </div>
+      `;
+    }
+    const detailsHtml = top2.map(p => {
+      const exs = (Array.isArray(p.examples) ? p.examples.slice(0, 2) : []).map(x => escapeHtml(String(x))).join(' · ');
+      if (!exs) return '';
+      return `<span class="tpb-ex-item"><strong>${escapeHtml(p.label)}</strong>：${exs}</span>`;
+    }).filter(Boolean).join('');
     return `
-      <div class="typo-pattern-bar" id="typo-pattern-bar-${escapeHtml(mod)}" role="note" aria-label="个人错误模式归因">
-        <strong>🔍 个人易错画像：</strong>${parts}<span>— 重点留意</span>
-      </div>
+      <details class="typo-pattern-bar" id="typo-pattern-bar-${escapeHtml(mod)}" role="note" aria-label="个人错误模式归因"${o.expanded ? ' open' : ''}>
+        <summary class="tpb-summary">
+          <strong>🔍 易错留意</strong>
+          ${pillsHtml}
+          <span class="tpb-toggle" aria-hidden="true">例词</span>
+        </summary>
+        <div class="tpb-details">${detailsHtml}</div>
+      </details>
     `;
   }
 
@@ -2208,25 +2229,60 @@
     const posHtml = mkPosBadge(primaryGroup, '');
     const cntHtml = mkCntBadge(primaryGroup);
 
+    const _senseEffLen = (txt, hasPos, hasCnt) => {
+      const s = String(txt || '');
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        w += s.charCodeAt(i) > 255 ? 1 : 0.55;
+      }
+      if (hasPos) w += 4.5;
+      if (hasCnt) w += 4.5;
+      return w;
+    };
+
     const entries = [];
     groups.forEach((g, gi) => {
       const ordered = prioritizeMeaningSenses(g.senses, { tip: optTip, w: optWord });
       ordered.forEach((text, si) => {
-        const inlineBadge = (gi > 0 && si === 0)
-          ? `${mkPosBadge(g, 'tp-sense-pos')}${mkCntBadge(g)}`
-          : '';
+        const hasPos = gi > 0 && si === 0 && Boolean(g && g.label);
+        const cntStr = hasPos ? mkCntBadge(g) : '';
+        const inlineBadge = hasPos ? `${mkPosBadge(g, 'tp-sense-pos')}${cntStr}` : '';
         entries.push({
           text,
           posBadgeHtml: inlineBadge,
+          effLen: _senseEffLen(text, hasPos, Boolean(cntStr)),
           score: _scorePreviewMeaningSense(text, { tip: optTip, w: optWord })
         });
       });
     });
 
+    const secEntries = entries.slice(1);
+    const shortSecCnt = secEntries.filter(en => en.effLen <= 14).length;
+    const isTwoCol = (entries.length >= 4 && shortSecCnt >= 2);
+    let visualRows = 1;
     let bodyHtml = '';
+
     if (entries.length === 1) {
+      visualRows = Math.max(1, Math.ceil(entries[0].effLen / 18));
       bodyHtml = `<div class="tp-sense-single">${entries[0].posBadgeHtml}${escapeHtml(entries[0].text)}</div>`;
+    } else if (isTwoCol) {
+      let shortRun = 0;
+      let wideCnt = 0;
+      const linesHtml = entries.map((en, i) => {
+        if (i === 0) {
+          return `<div class="tp-sense-line is-primary is-hero">${en.posBadgeHtml}${escapeHtml(en.text)}</div>`;
+        }
+        const isWide = en.effLen > 14;
+        if (isWide) wideCnt++;
+        else shortRun++;
+        const isAlsoPrimary = (i === 1 && !PREVIEW_NICHE_SENSE_RE.test(en.text) && en.score > 0);
+        const cls = `tp-sense-line${isAlsoPrimary ? ' is-primary' : ''}${isWide ? ' is-wide' : ''}`;
+        return `<div class="${cls}">${en.posBadgeHtml}${escapeHtml(en.text)}</div>`;
+      }).join('');
+      visualRows = 1 + Math.ceil(shortRun / 2) + wideCnt;
+      bodyHtml = `<div class="tp-sense-list is-two-col">${linesHtml}</div>`;
     } else if (entries.length > 1) {
+      visualRows = entries.reduce((sum, en) => sum + Math.max(1, Math.ceil(en.effLen / 18)), 0);
       const linesHtml = entries.map((en, i) => {
         const isPrimary = i === 0 || (i === 1 && entries.length >= 4 && !PREVIEW_NICHE_SENSE_RE.test(en.text) && en.score > 0);
         return `<div class="tp-sense-line${isPrimary ? ' is-primary' : ''}">${en.posBadgeHtml}${escapeHtml(en.text)}</div>`;
@@ -2234,13 +2290,32 @@
       bodyHtml = `<div class="tp-sense-list">${linesHtml}</div>`;
     }
 
+    const densityRank = (isTwoCol ? (visualRows + 1) : visualRows) * 100 + Math.min(9, entries.length) * 10;
+
     return {
       pos: primaryGroup ? { label: primaryGroup.label, cls: primaryGroup.cls, title: primaryGroup.title } : null,
       posHtml,
       cntHtml,
       senses: entries.map(e => e.text),
+      isTwoCol,
+      visualRows,
+      densityRank,
       bodyHtml
     };
+  }
+
+  function orderPreviewDisplayIndices(metas, resumeSplitIdx) {
+    const n = Array.isArray(metas) ? metas.length : 0;
+    const allIdx = Array.from({ length: n }, (_, i) => i);
+    const sortSlice = slice => slice.slice().sort((a, b) => {
+      const da = (metas[a] && metas[a].densityRank) || 0;
+      const db = (metas[b] && metas[b].densityRank) || 0;
+      return da !== db ? (da - db) : (a - b);
+    });
+    if (resumeSplitIdx > 0 && resumeSplitIdx < n) {
+      return sortSlice(allIdx.slice(0, resumeSplitIdx)).concat(sortSlice(allIdx.slice(resumeSplitIdx)));
+    }
+    return sortSlice(allIdx);
   }
 
   function renderPreviewMeaningLinesHtml(rawMean, opts) {
@@ -2297,18 +2372,21 @@
       }
     }
     let unseenCnt = 0, weakCnt = 0, solidCnt = 0;
-    const rowsHtml = list.map((it, idx) => {
+    const meanMetas = list.map(it => parsePreviewMeaningMeta(it.m || '', { item: it, w: it.w, word: it.w, tip: it.tip, showCountability: mod !== 'speaking' }));
+    const displayOrder = orderPreviewDisplayIndices(meanMetas, resumeSplitIdx);
+    const rowsHtml = displayOrder.map((idx, dispPos) => {
+      const it = list[idx];
       const k = it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word');
       const rec = srsMap[srsKey(mod, it.w)], lv = rec ? (Number(rec.level) || 0) : 0;
       if (lv === 0) unseenCnt++; else if (lv === 1) weakCnt++; else if (lv >= 3) solidCnt++;
       const dotCls = lv >= 3 ? 'lv-3' : `lv-${lv}`;
       const dotTitle = lv === 0 ? '未学' : (lv === 1 ? 'L1 生疏' : (lv === 2 ? 'L2 模糊' : `L${lv} 已巩固`));
-      const meanMeta = parsePreviewMeaningMeta(it.m || '', { item: it, w: it.w, word: it.w, tip: it.tip, showCountability: mod !== 'speaking' });
+      const meanMeta = meanMetas[idx];
       const headPosHtml = `${meanMeta.posHtml}${meanMeta.cntHtml}`;
       const isPk = hideCn && peekSet.has(idx), isMask = hideCn && !isPk;
       const isStudiedTail = resumeSplitIdx > 0 && idx >= resumeSplitIdx;
       const studiedTagHtml = isStudiedTail ? '<span class="tp-studied-tag" title="学习记录已保留">已学</span>' : '';
-      const dividerHtml = (resumeSplitIdx > 0 && idx === resumeSplitIdx) ? renderPreviewResumeDividerHtml(resumeSplitIdx, studiedTailCnt, frontRemainingCnt) : '';
+      const dividerHtml = (resumeSplitIdx > 0 && dispPos === resumeSplitIdx) ? renderPreviewResumeDividerHtml(resumeSplitIdx, studiedTailCnt, frontRemainingCnt) : '';
       const wc = String(it.w || '').trim().split(/\s+/).filter(Boolean).length;
       if (st) { st._previewWords[idx] = { w: it.w, wc, k }; st._previewMeans[idx] = meanMeta.bodyHtml; st._previewPosHtml[idx] = headPosHtml; }
       const pkAttr = ` data-tp-peek="${idx}" title="点此收起"`;
@@ -2318,16 +2396,17 @@
       const spPreviewIpaHtml = (mod === 'speaking' && typeof renderSpeakingIpaChipsHtml === 'function')
         ? renderSpeakingIpaChipsHtml(it.w, { variant: 'preview', maxCount: 3 })
         : '';
+      const denseCls = meanMeta.isTwoCol ? ' is-dense-senses' : '';
       if (isOut && hideCn) {
         const ansHtml = isMask
           ? `<div class="tp-en-ans"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">${wc > 1 ? `👁 英文 · ${wc}词` : '👁 英文'}</button></div>`
           : `<div class="tp-en-ans"><div class="tp-en-ans-row"><span class="tp-en-reveal"${pkAttr}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</span>${dictBtnHtml}</div>${spPreviewIpaHtml}</div>`;
-        return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : ' is-peeked'}${isStudiedTail ? ' is-already-studied' : ''}" data-tp-word="${escapeHtml(it.w)}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top tp-item-head"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span>${headPosHtml ? `<span class="tp-head-pos">${headPosHtml}</span>` : ''}${studiedTagHtml}${ttsBtnHtml}</div><div class="tp-mean tp-prompt-cn">${meanMeta.bodyHtml}</div>${ansHtml}</div>`;
+        return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : ' is-peeked'}${isStudiedTail ? ' is-already-studied' : ''}${denseCls}" data-tp-word="${escapeHtml(it.w)}" data-tp-orig-idx="${idx}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top tp-item-head"><span class="tp-num">${dispPos + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span>${headPosHtml ? `<span class="tp-head-pos">${headPosHtml}</span>` : ''}${studiedTagHtml}${ttsBtnHtml}</div><div class="tp-mean tp-prompt-cn">${meanMeta.bodyHtml}</div>${ansHtml}</div>`;
       }
       const meanBoxHtml = (!isOut && isMask)
         ? `<div class="tp-mean"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">👁 释义</button></div>`
         : `<div class="tp-mean"${!isOut && isPk ? pkAttr : ''}>${meanMeta.bodyHtml}</div>`;
-      return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}${isStudiedTail ? ' is-already-studied' : ''}" data-tp-word="${escapeHtml(it.w)}"><div class="tp-item-top tp-item-head"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><span class="tp-head-pos">${(!isOut && isMask) ? '' : headPosHtml}</span>${studiedTagHtml}<span class="tp-head-acts">${ttsBtnHtml}${dictBtnHtml}</span></div><div class="tp-en-head"><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</div>${spPreviewIpaHtml}${meanBoxHtml}</div>`;
+      return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}${isStudiedTail ? ' is-already-studied' : ''}${denseCls}" data-tp-word="${escapeHtml(it.w)}" data-tp-orig-idx="${idx}"><div class="tp-item-top tp-item-head"><span class="tp-num">${dispPos + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><span class="tp-head-pos">${(!isOut && isMask) ? '' : headPosHtml}</span>${studiedTagHtml}<span class="tp-head-acts">${ttsBtnHtml}${dictBtnHtml}</span></div><div class="tp-en-head"><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</div>${spPreviewIpaHtml}${meanBoxHtml}</div>`;
     }).join('');
     const badgeBits = [`共 ${list.length} 条`];
     if (unseenCnt) badgeBits.push(`未学 ${unseenCnt}`);
@@ -2493,7 +2572,10 @@
     container.querySelectorAll('[data-speak-sentence],[data-speak-text]').forEach(btn => btn.addEventListener('click', e => {
       e.stopPropagation();
       const t = btn.dataset.speakSentence || btn.dataset.speakText || '';
-      if (t) speakText(t, { rate: btn.dataset.speakSentence ? 0.96 : 1.0 });
+      if (t) {
+        speakText(t, { rate: btn.dataset.speakSentence ? 0.96 : 1.0 });
+        pulseSpeakingCard(btn, container);
+      }
     }));
     container.querySelectorAll('.sp-idiom-row[data-idiom-speak]').forEach(row => row.addEventListener('click', e => {
       if (e.target && e.target.closest && e.target.closest('button, a, input, select, textarea, summary, [data-speak], [data-speak-text]')) return;
@@ -2919,7 +3001,7 @@
         : (st.sessionTotal > 0
           ? `本轮共作答 ${st.sessionTotal} 次，正确率 ${rate}%。所有拼错过的词条均已连续拼对 2 次彻底巩固！`
           : '请切换到「内置 60 词高频易错拼写起步包」或选择其他听力词包开始训练。');
-      const doneTypoHtml = renderTypoPatternBarHtml(data, 'listening');
+      const doneTypoHtml = renderTypoPatternBarHtml(data, 'listening', { expanded: true });
       const crossNextHtml = renderCrossModuleNextCtaHtml(data, 'listening');
       return `
         <div class="empty-state" style="padding:30px 20px;">
@@ -4813,7 +4895,7 @@
       ? `↻ 再刷一遍本小块 (${fullChunkLen} 词)`
       : `↻ 再刷一遍这 ${st.items.length} 词`;
 
-    const typoBarHtml = renderTypoPatternBarHtml(data, 'writing');
+    const typoBarHtml = renderTypoPatternBarHtml(data, 'writing', { expanded: true });
     const crossNextHtml = renderCrossModuleNextCtaHtml(data, 'writing');
 
     return `
@@ -5010,7 +5092,7 @@
                 <h3>${isDueMet ? '🎉 写作今日急需复习已达标！' : `🎉 本小块写作待复习已完成！（${totalCnt} / ${totalCnt}）`}</h3>
                 <p>本小块共手敲 <strong>${totalCnt}</strong> 条，首轮精准 <strong>${rightCnt}</strong> 条（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 条曾答错，均已回炉连续答对 2 次彻底通关！` : '，全部精准通关！'}</p>
                 ${renderRoundSpeedSummaryHtml(st)}
-                ${renderTypoPatternBarHtml(data, 'writing')}
+                ${renderTypoPatternBarHtml(data, 'writing', { expanded: true })}
                 <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
                   ${crossNextHtml}
                   ${renderDueDoneActionsHtml(data, 'writing')}
@@ -5040,7 +5122,7 @@
               <h3>🎉 ${escapeHtml(titlePrefix)} 已全部刷完！（${totalCnt} / ${totalCnt}）</h3>
               <p>本轮共手敲 <strong>${totalCnt}</strong> 条，首轮精准 <strong>${rightCnt}</strong> 条（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 条曾答错，均已回炉连续答对 2 次彻底通关！` : '，全部精准通关！'}</p>
               ${renderRoundSpeedSummaryHtml(st)}
-              ${renderTypoPatternBarHtml(data, 'writing')}
+              ${renderTypoPatternBarHtml(data, 'writing', { expanded: true })}
               ${scopeDoneHtml(completedScope, '写作')}
               <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
                 ${crossNextHtml}
@@ -5197,59 +5279,62 @@
             ${st.checked ? `
               <div class="trainer-pane-right">
                 <div class="diff-box ${(cur._wrongRetry ? (wWrongCleared || wWrongProgressed || (st.lastOk && wActiveSrs !== 1)) : (st.lastOk && !willRequeueWriteWrong)) ? 'is-ok' : 'is-bad'}">
-                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">
-                    <span style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                      <strong style="font-size:13.5px;color:${(cur._wrongRetry ? (wWrongCleared || wWrongProgressed || (st.lastOk && wActiveSrs !== 1)) : (st.lastOk && !willRequeueWriteWrong)) ? 'var(--accent-deep)' : 'var(--clay)'};">
-                        ${cur._wrongRetry
-                          ? (wWrongCleared
-                            ? `✓ 错词已连续答对 ${wWrongTarget}/${wWrongTarget} 次，彻底通关！`
-                            : (wWrongProgressed
-                              ? `🔁 错词巩固 ${wHistNextOk}/${wWrongTarget} · 再答对 ${wWrongTarget - wHistNextOk} 次通关！`
-                              : (wActiveSrs === 2 && st.lastOk ? `🔁 错词待巩固（${wHistNextOk}/${wWrongTarget}）` : `✗ 再次答错 · 进度归零 (0/${wWrongTarget})，请核对差异：`)))
-                          : (willRequeueWriteWrong
-                            ? (st.lastOk ? '✓ 已标「生疏」· 加入错词巩固队列' : '✗ 存在拼写或介词差异（红=误拼/多词，琥珀=漏词）：')
-                            : (st.lastOk ? '✓ 搭配拼写与语境匹配通过！' : '✗ 存在拼写或介词差异（红=误拼/多词，琥珀=漏词）：'))}
-                      </strong>
-                      ${renderDrillResultSpeedBadge(st.lastTiming, st.lastOk)}
-                    </span>
-                    <span style="font-size:11.5px;color:var(--ink-muted);">${cur._wrongRetry
-                      ? (wWrongCleared
-                        ? (st.lastTiming && st.lastTiming.timedOut ? '超时慢输出记为 L2 模糊，已连续答对 2/2 次通关！' : '✓ 错词已连续答对 2/2 次，彻底通关！')
-                        : (wWrongProgressed
-                          ? `🔁 错词巩固 ${wHistNextOk}/${wWrongTarget} · 切下一题后将再次入队，再答对 ${wWrongTarget - wHistNextOk} 次通关！`
-                          : `✗ 进度归零 (0/${wWrongTarget}) · 切下一题后将重新入队须连续答对 ${wWrongTarget} 次通关 🔁`))
-                      : (willRequeueWriteWrong
-                        ? '切下一题后将自动入队，须连续答对 2 次彻底通关 🔁'
-                        : (willRequeueWriteFuzzy ? '已标「模糊」· 切下一题时将自动插回队尾再考一次 🔁' : (st.lastOk ? (st.lastTiming && st.lastTiming.timedOut ? '超时慢输出 → 记为「模糊 (1天)」' : '已记为「牢记」，按 Enter 下一题') : '已记为「生疏」，结合用法卡强化')))}</span>
-                  </div>
-                  ${st.lastGrammarNote ? `<div style="font-size:12px;color:var(--accent-deep);font-weight:600;">💡 ${escapeHtml(st.lastGrammarNote)}</div>` : ''}
-                  ${st.synonymAccepted ? `
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;">
-                      <span class="good-chip">${escapeHtml(st.lastInput)}</span>
-                      <span style="color:var(--ink-faint);font-weight:700;">≈</span>
-                      <span class="good-chip">${escapeHtml(cur.w)}</span>
+                  <div class="w-diff-scroll">
+                    <div class="w-diff-head">
+                      <span class="w-diff-head-left">
+                        <strong class="w-diff-title" style="color:${(cur._wrongRetry ? (wWrongCleared || wWrongProgressed || (st.lastOk && wActiveSrs !== 1)) : (st.lastOk && !willRequeueWriteWrong)) ? 'var(--accent-deep)' : 'var(--clay)'};">
+                          ${cur._wrongRetry
+                            ? (wWrongCleared
+                              ? `✓ 错词连对 ${wWrongTarget}/${wWrongTarget} 次通关！`
+                              : (wWrongProgressed
+                                ? `🔁 错词巩固 ${wHistNextOk}/${wWrongTarget} · 再对 ${wWrongTarget - wHistNextOk} 次通关`
+                                : (wActiveSrs === 2 && st.lastOk ? `🔁 错词待巩固 (${wHistNextOk}/${wWrongTarget})` : `✗ 再次答错 · 进度归零 (0/${wWrongTarget})`)))
+                            : (willRequeueWriteWrong
+                              ? (st.lastOk ? '✓ 已标「生疏」· 加入错词队列' : '✗ 拼写/介词有差异')
+                              : (st.lastOk ? '✓ 搭配拼写与语境匹配通过！' : '✗ 拼写/介词有差异'))}
+                        </strong>
+                        ${(!st.lastOk && !st.synonymAccepted) ? `<span class="w-diff-legend">红=误/多 · 琥珀=漏</span>` : ''}
+                        ${renderDrillResultSpeedBadge(st.lastTiming, st.lastOk)}
+                      </span>
+                      <span class="w-diff-status">${cur._wrongRetry
+                        ? (wWrongCleared
+                          ? (st.lastTiming && st.lastTiming.timedOut ? '超时慢输出记为 L2 模糊 · 已通关' : '✓ 已彻底通关')
+                          : (wWrongProgressed
+                            ? `切下题后再次入队 (${wHistNextOk}/${wWrongTarget}) 🔁`
+                            : `重新入队 · 须连对 ${wWrongTarget} 次通关 🔁`))
+                        : (willRequeueWriteWrong
+                          ? '自动入队 · 须连对 2 次通关 🔁'
+                          : (willRequeueWriteFuzzy ? '已标「模糊」· 队尾再考 🔁' : (st.lastOk ? (st.lastTiming && st.lastTiming.timedOut ? '超时慢输出 →「模糊 (1天)」' : '已记「牢记」，按 Enter 下一题') : '已记「生疏」，结合用法卡强化')))}</span>
                     </div>
-                  ` : (!st.lastOk ? `
-                    <div class="diff-chars" style="font-size:15.5px;">${(() => {
-                      const cj = clozePack.hasExample && clozePack.cloze && clozePack.cloze.anchorTextJoined;
-                      const uTok0 = String(st.lastInput || '').trim().toLowerCase().split(/\s+/)[0] || '';
-                      const cjTok0 = cj ? cj.trim().toLowerCase().split(/\s+/)[0] : '';
-                      const wTok0 = String(cur.w || '').trim().toLowerCase().split(/\s+/)[0] || '';
-                      const diffTarget = (cj && uTok0 && uTok0 === cjTok0 && uTok0 !== wTok0) ? cj : cur.w;
-                      return buildWordDiffHtml(st.lastInput, diffTarget);
-                    })()}</div>
-                  ` : '')}
-                  <div class="listen-std-row">
-                    <strong>标准高分表达：</strong><span class="good-chip">${escapeHtml(cur.w)}</span>
-                    <span class="kind-pill ${curKind === 'phrase' ? 'k-phrase' : ''}">${curKind === 'phrase' ? '词组' : '单词'}</span>
-                    ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(cur.w)}">🔊 朗读</button>` : ''}
-                    <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
-                    <span class="listen-std-meaning">${feedbackMeaningHtml}</span>
+                    ${st.lastGrammarNote ? `<div style="font-size:12px;color:var(--accent-deep);font-weight:600;">💡 ${escapeHtml(st.lastGrammarNote)}</div>` : ''}
+                    ${st.synonymAccepted ? `
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;">
+                        <span class="good-chip">${escapeHtml(st.lastInput)}</span>
+                        <span style="color:var(--ink-faint);font-weight:700;">≈</span>
+                        <span class="good-chip">${escapeHtml(cur.w)}</span>
+                      </div>
+                    ` : (!st.lastOk ? `
+                      <div class="diff-chars" style="font-size:15px;">${(() => {
+                        const cj = clozePack.hasExample && clozePack.cloze && clozePack.cloze.anchorTextJoined;
+                        const uTok0 = String(st.lastInput || '').trim().toLowerCase().split(/\s+/)[0] || '';
+                        const cjTok0 = cj ? cj.trim().toLowerCase().split(/\s+/)[0] : '';
+                        const wTok0 = String(cur.w || '').trim().toLowerCase().split(/\s+/)[0] || '';
+                        const diffTarget = (cj && uTok0 && uTok0 === cjTok0 && uTok0 !== wTok0) ? cj : cur.w;
+                        return buildWordDiffHtml(st.lastInput, diffTarget);
+                      })()}</div>
+                    ` : '')}
+                    <div class="listen-std-row">
+                      <strong>标准高分表达：</strong><span class="good-chip">${escapeHtml(cur.w)}</span>
+                      <span class="kind-pill ${curKind === 'phrase' ? 'k-phrase' : ''}">${curKind === 'phrase' ? '词组' : '单词'}</span>
+                      ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(cur.w)}">🔊 朗读</button>` : ''}
+                      <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
+                      <span class="listen-std-meaning">${feedbackMeaningHtml}</span>
+                    </div>
+                    ${usageStripHtml}
+                    ${morphStripHtml}
+                    ${(!cur.usage && cur.tip) ? `<div style="font-size:12px;color:var(--ink-muted);">📌 ${formatRich(cur.tip)}</div>` : ''}
+                    ${writingUsageCardHtml}
                   </div>
-                  ${usageStripHtml}
-                  ${morphStripHtml}
-                  ${(!cur.usage && cur.tip) ? `<div style="font-size:12px;color:var(--ink-muted);">📌 ${formatRich(cur.tip)}</div>` : ''}
-                  ${writingUsageCardHtml}
                   <div class="trainer-pane-foot" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px dashed var(--line);">
                     ${srsBtnsHtml('data-w-srs', wActiveSrs, '1 生疏', '2 模糊', '3 牢记')}
                     <div class="trainer-nav-inline">
@@ -6599,7 +6684,10 @@
       }
     }
     let unseenCnt = 0, weakCnt = 0, solidCnt = 0;
-    const rowsHtml = list.map((it, idx) => {
+    const meanMetas = list.map(it => parsePreviewMeaningMeta(it.m || '', { item: it, w: it.w, word: it.w, tip: it.tip, showCountability: false }));
+    const displayOrder = orderPreviewDisplayIndices(meanMetas, resumeSplitIdx);
+    const rowsHtml = displayOrder.map((idx, dispPos) => {
+      const it = list[idx];
       const k = it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word');
       const rec = srsMap[srsKey('speaking', it.w)];
       const lv = rec ? (Number(rec.level) || 0) : 0;
@@ -6608,12 +6696,12 @@
       else if (lv >= 3) solidCnt++;
       const dotCls = lv >= 3 ? 'lv-3' : `lv-${lv}`;
       const dotTitle = lv === 0 ? '未学' : (lv === 1 ? 'L1 生疏' : (lv === 2 ? 'L2 模糊' : `L${lv} 已巩固`));
-      const meanMeta = parsePreviewMeaningMeta(it.m || '', { item: it, w: it.w, word: it.w, tip: it.tip, showCountability: false });
+      const meanMeta = meanMetas[idx];
       const isPk = hideEn && st._flashPeekSet.has(idx);
       const isMask = hideEn && !isPk;
       const isStudiedTail = resumeSplitIdx > 0 && idx >= resumeSplitIdx;
       const studiedTagHtml = isStudiedTail ? '<span class="tp-studied-tag" title="学习记录已保留">已学</span>' : '';
-      const dividerHtml = (resumeSplitIdx > 0 && idx === resumeSplitIdx) ? renderPreviewResumeDividerHtml(resumeSplitIdx, studiedTailCnt, frontRemainingCnt) : '';
+      const dividerHtml = (resumeSplitIdx > 0 && dispPos === resumeSplitIdx) ? renderPreviewResumeDividerHtml(resumeSplitIdx, studiedTailCnt, frontRemainingCnt) : '';
       const wc = String(it.w || '').trim().split(/\s+/).filter(Boolean).length;
       const ttsBtn = (supportsTTS || typeof speakText === 'function')
         ? `<button type="button" class="tts-btn tp-tts" data-sp-flash-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>`
@@ -6623,10 +6711,11 @@
       const spPreviewIpaHtml = (!isMask && typeof renderSpeakingIpaChipsHtml === 'function')
         ? renderSpeakingIpaChipsHtml(it.w, { variant: 'preview', maxCount: 3 })
         : '';
+      const denseCls = meanMeta.isTwoCol ? ' is-dense-senses' : '';
       const ansHtml = isMask
         ? `<div class="tp-en-ans"><button type="button" class="tp-peek-pill" data-sp-flash-peek="${idx}">${wc > 1 ? `👁 英文 · ${wc}词` : '👁 英文'}</button></div>`
         : `<div class="tp-en-ans"><div class="tp-en-ans-row"><span class="tp-en-reveal"${hideEn ? ` data-sp-flash-peek="${idx}" title="点此收起"` : ''}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPill}</span>${dictBtn}</div>${spPreviewIpaHtml}</div>`;
-      return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}${isStudiedTail ? ' is-already-studied' : ''}" data-sp-flash-card-w="${escapeHtml(it.w)}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top tp-item-head"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span>${meanMeta.posHtml ? `<span class="tp-head-pos">${meanMeta.posHtml}</span>` : ''}${studiedTagHtml}${ttsBtn}</div><div class="tp-mean tp-prompt-cn">${meanMeta.bodyHtml}</div>${ansHtml}</div>`;
+      return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}${isStudiedTail ? ' is-already-studied' : ''}${denseCls}" data-sp-flash-card-w="${escapeHtml(it.w)}" data-tp-orig-idx="${idx}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top tp-item-head"><span class="tp-num">${dispPos + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span>${meanMeta.posHtml ? `<span class="tp-head-pos">${meanMeta.posHtml}</span>` : ''}${studiedTagHtml}${ttsBtn}</div><div class="tp-mean tp-prompt-cn">${meanMeta.bodyHtml}</div>${ansHtml}</div>`;
     }).join('');
     const badgeBits = [`共 ${list.length} 条`];
     if (unseenCnt) badgeBits.push(`未学 ${unseenCnt}`);

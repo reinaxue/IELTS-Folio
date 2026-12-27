@@ -1072,6 +1072,50 @@ def test_v254_offline_audio_pack_and_server_tts() -> None:
     assert boa.compute_auto_audio_hash(boa.normalize_auto_audio_key("arrive at/in")) == "03628f56f0ec"
     assert boa.compute_auto_audio_hash(boa.normalize_auto_audio_key("on one's own")) == "5cc611e26a75"
 
+    # V25.5: verify PACK_EXAMPLES bucket collects packs[].items[].usage.examples[].en & listeningCard.dictationItems
+    with tempfile.TemporaryDirectory() as tmp_ex:
+        pdir_ex = Path(tmp_ex)
+        sample_ex_en = (
+            "The effectiveness of online university degrees is largely dependent on "
+            "robust interactive mentoring rather than passive pre-recorded lectures."
+        )
+        (pdir_ex / "writing.json").write_text(
+            json.dumps({
+                "notes": [],
+                "packs": [{
+                    "id": "W-EX-01",
+                    "tier": "T1",
+                    "items": [{
+                        "w": "be dependent on",
+                        "m": "依赖于",
+                        "usage": {"examples": [{"en": sample_ex_en, "cn": "测试例句"}]},
+                    }],
+                }],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (pdir_ex / "listening.json").write_text(
+            json.dumps({
+                "notes": [{
+                    "id": "L-EX-01",
+                    "listeningCard": {
+                        "dictationItems": [{
+                            "sentence": "Please book your ____ in advance.",
+                            "blanks": ["accommodation"],
+                        }]
+                    },
+                }],
+                "packs": [],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        ex_entries = boa.collect_corpus_entries(pdir_ex)
+        ex_hashes = {h for h, _, _ in ex_entries}
+        exp_ex_hash = boa.compute_auto_audio_hash(boa.normalize_auto_audio_key(sample_ex_en))
+        exp_dict_hash = boa.compute_auto_audio_hash(boa.normalize_auto_audio_key("Please book your accommodation in advance."))
+        assert exp_ex_hash in ex_hashes, "PACK_EXAMPLES must collect Writing usage.examples[].en"
+        assert exp_dict_hash in ex_hashes, "PACK_EXAMPLES must collect interpolated Listening dictationItems"
+
     with tempfile.TemporaryDirectory() as tmp:
         audio_root = Path(tmp) / "audio"
         clip = audio_root / "en-GB" / "03" / "03628f56f0ec.mp3"

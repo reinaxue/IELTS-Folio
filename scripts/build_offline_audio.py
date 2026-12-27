@@ -176,6 +176,7 @@ def collect_corpus_entries(
     buckets: dict[str, list[str]] = {
         "T1": [],
         "SPEAKING_SCRIPTS": [],
+        "PACK_EXAMPLES": [],
         "T2": [],
         "T3": [],
         "OTHER": [],
@@ -196,6 +197,27 @@ def collect_corpus_entries(
                 if t not in ("T1", "T2", "T3"):
                     t = "OTHER"
                 buckets[t].append(w)
+                usage = it.get("usage")
+                if isinstance(usage, dict):
+                    for ex in usage.get("examples") or []:
+                        en = ex.get("en") if isinstance(ex, dict) else (ex if isinstance(ex, str) else "")
+                        if isinstance(en, str) and en.strip():
+                            buckets["PACK_EXAMPLES"].append(en.strip())
+                raw_ex = it.get("ex")
+                if isinstance(raw_ex, str) and raw_ex.strip():
+                    buckets["PACK_EXAMPLES"].append(raw_ex.strip())
+
+        if mod == "listening" and include_speaking_scripts:
+            for note in data.get("notes") or []:
+                lc = note.get("listeningCard") or {}
+                for di in lc.get("dictationItems") or []:
+                    sent = str((di or {}).get("sentence") or "").strip()
+                    blanks = (di or {}).get("blanks") or []
+                    if sent:
+                        filled = sent
+                        for b in blanks:
+                            filled = re.sub(r"_{2,}", str(b), filled, count=1)
+                        buckets["PACK_EXAMPLES"].append(filled)
 
         if mod == "speaking" and include_speaking_scripts:
             for note in data.get("notes") or []:
@@ -218,7 +240,7 @@ def collect_corpus_entries(
                     if txt:
                         buckets["SPEAKING_SCRIPTS"].extend(split_sentences(txt))
 
-    order = ["T1", "SPEAKING_SCRIPTS", "T2", "T3", "OTHER"]
+    order = ["T1", "SPEAKING_SCRIPTS", "PACK_EXAMPLES", "T2", "T3", "OTHER"]
     seen_hashes: dict[str, str] = {}
     entries: list[tuple[str, str, str]] = []
 
