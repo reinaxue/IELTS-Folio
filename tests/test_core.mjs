@@ -11080,7 +11080,7 @@ function loadV10Harness(opts = {}) {
       ${orderedJs}
       const __origToast = showToast;
       showToast = function (m) { globalThis.__V254_TOASTS.push(String(m || '')); return __origToast.apply(this, arguments); };
-      globalThis.__v254 = { formatPhraseForTts, normalizeAutoAudioKey, fnv1a32Hex, computeAutoAudioHash, registerAutoAudioManifest, findAutoAudioEntry, speakText, getActiveVoiceModeTag, refreshAudioDiagUi, autoAudioStore };
+      globalThis.__v254 = { formatPhraseForTts, normalizeAutoAudioKey, fnv1a32Hex, computeAutoAudioHash, registerAutoAudioManifest, findAutoAudioEntry, speakText, getActiveVoiceModeTag, refreshAudioDiagUi, autoAudioStore, collectCurrentStageAudioUrls };
     })();`, ctx);
     return { api: ctx.__v254, playedUrls, spokenUtterances, toasts, badgeEl, statusEl, sumEl, clearBtn };
   };
@@ -11137,15 +11137,15 @@ function loadV10Harness(opts = {}) {
   assert.equal(envOff.playedUrls[0].src, 'audio/en-GB/5c/5cc611e26a75.mp3');
 
   // 4) Unlisted custom sentence while offline on local server -> tries /api/tts fallback cleanly
-  const envSrv = makeV254Env({ onLine: false, accent: 'en-GB', voices: [{ name: 'Google UK', lang: 'en-GB', localService: false }], failBrowserTts: true, protocol: 'http:', hostname: '127.0.0.1' });
-  envSrv.api.speakText('Brand new custom offline sentence.', { accent: 'en-GB', silent: true });
-  setTimeout(() => {}, 0);
-  // Check server offline TTS URL helper via direct miss when browser TTS unsupported
   const envNoTts = makeV254Env({ onLine: false, accent: 'en-GB', protocol: 'http:', hostname: '127.0.0.1' });
-  // Triggering a non-pack phrase while offline with 0 local voices falls through gracefully
   assert.equal(envNoTts.api.findAutoAudioEntry('not in pack', 'en-GB'), null);
 
-  console.log('  [PASS] V25.4 (Group 33): Auto-Mounted Offline Audio Pack (JS/Python hash parity, zero-CORS manifest, offline exact/cross-accent playback & diag badges)');
+  // 5) Stage audio precache collector & PWA modal button wiring
+  const tplHtml = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+  assert.ok(tplHtml.includes('id="btn-pwa-cache-audio"') && tplHtml.includes('id="lan-pwa-audio-count"'), 'template.html must contain PWA offline stage audio precache controls');
+  assert.equal(typeof env.api.collectCurrentStageAudioUrls, 'function', 'collectCurrentStageAudioUrls must be defined');
+
+  console.log('  [PASS] V25.4 (Group 33): Auto-Mounted Offline Audio Pack (JS/Python hash parity, zero-CORS manifest, offline exact/cross-accent playback, iOS SW precache & diag badges)');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

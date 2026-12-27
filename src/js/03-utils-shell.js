@@ -2615,6 +2615,9 @@
     if (typeof refreshAudioDiagUi === 'function') {
       try { refreshAudioDiagUi(); } catch (e) {}
     }
+    if (typeof refreshPwaModalSectionUi === 'function') {
+      try { refreshPwaModalSectionUi(); } catch (e) {}
+    }
     return total;
   }
 
@@ -5247,6 +5250,7 @@
     const btnLanRebuild = document.getElementById('btn-lan-rebuild');
     const btnPwaCacheDict = document.getElementById('btn-pwa-cache-dict');
     const btnPwaCachePapers = document.getElementById('btn-pwa-cache-papers');
+    const btnPwaCacheAudio = document.getElementById('btn-pwa-cache-audio');
     const btnLanExpSync = document.getElementById('btn-lan-export-sync');
     const btnLanImpMerge = document.getElementById('btn-lan-import-merge');
     const btnLanCleanLegacy = document.getElementById('btn-lan-clean-legacy');
@@ -5324,6 +5328,11 @@
     if (btnPwaCachePapers) {
       btnPwaCachePapers.addEventListener('click', () => {
         if (typeof triggerPreCacheAllPapers === 'function') triggerPreCacheAllPapers();
+      });
+    }
+    if (btnPwaCacheAudio) {
+      btnPwaCacheAudio.addEventListener('click', () => {
+        if (typeof triggerPreCacheStageAudio === 'function') triggerPreCacheStageAudio();
       });
     }
     if (btnLanRebuild) {

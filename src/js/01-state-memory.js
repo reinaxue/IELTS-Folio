@@ -5739,6 +5739,13 @@
     papersProgressDone: 0,
     papersProgressTotal: 0,
     papersLastFailed: 0,
+    audioCachedCount: 0,
+    audioStageTotal: 0,
+    audioCaching: false,
+    audioProgressDone: 0,
+    audioProgressTotal: 0,
+    audioLastFailed: 0,
+    audioStageLabel: 'T1',
     lastAppCacheRefreshAt: '',
     updateReady: false
   };
@@ -6064,6 +6071,12 @@
     const papersProgWrap = document.getElementById('lan-pwa-papers-progress-wrap');
     const papersProgFill = document.getElementById('lan-pwa-papers-progress-fill');
     const papersProgLabel = document.getElementById('lan-pwa-papers-progress-label');
+    const audioBtn = document.getElementById('btn-pwa-cache-audio');
+    const audioCntEl = document.getElementById('lan-pwa-audio-count');
+    const audioBadgeEl = document.getElementById('lan-pwa-audio-badge');
+    const audioProgWrap = document.getElementById('lan-pwa-audio-progress-wrap');
+    const audioProgFill = document.getElementById('lan-pwa-audio-progress-fill');
+    const audioProgLabel = document.getElementById('lan-pwa-audio-progress-label');
 
     if (!pwaSec) return;
     if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) {
@@ -6168,6 +6181,47 @@
         papersBtn.textContent = '✅ 剑雅真卷文本已离线就绪（点此校验更新）';
       } else {
         papersBtn.textContent = '📥 预缓存剑雅真卷文本 (~1.5 MiB，不含音频)';
+      }
+    }
+
+    const aCached = Math.max(0, Number(pwaState.audioCachedCount) || 0);
+    const aStageTot = Math.max(0, Number(pwaState.audioStageTotal) || 0);
+    const hasAutoPack = typeof autoAudioStore !== 'undefined' && autoAudioStore && autoAudioStore.totalFiles > 0;
+    const accCode = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
+    const accLabel = accCode === 'en-US' ? '美音' : '英音';
+    const audioStageReady = !pwaState.audioCaching && aStageTot > 0 && aCached >= aStageTot;
+
+    if (audioCntEl) {
+      if (!hasAutoPack) {
+        audioCntEl.textContent = '离线神经语音本机缓存：未检测到电脑端 audio/ 离线语音包';
+      } else {
+        audioCntEl.textContent = `离线神经语音本机缓存：已存 ${aCached} 条（支持 iPhone/iPad 断网播 ${accLabel}）`;
+      }
+    }
+    if (audioBadgeEl) {
+      audioBadgeEl.style.display = audioStageReady ? 'inline-flex' : 'none';
+      audioBadgeEl.textContent = `✅ ${pwaState.audioStageLabel || 'T1'} 阶段${accLabel}已离线就绪`;
+    }
+    if (audioProgWrap) audioProgWrap.style.display = pwaState.audioCaching ? 'flex' : 'none';
+    if (pwaState.audioCaching) {
+      const done = Math.max(0, Number(pwaState.audioProgressDone) || 0);
+      const tot = Math.max(1, Number(pwaState.audioProgressTotal) || aStageTot || 1);
+      const pct = Math.min(100, Math.round((done / tot) * 100));
+      if (audioProgFill) audioProgFill.style.width = `${pct}%`;
+      if (audioProgLabel) audioProgLabel.textContent = `${done} / ${tot}`;
+    }
+    if (audioBtn) {
+      audioBtn.disabled = Boolean(pwaState.audioCaching) || !hasAutoPack;
+      if (pwaState.audioCaching) {
+        const done = Math.max(0, Number(pwaState.audioProgressDone) || 0);
+        const tot = Math.max(1, Number(pwaState.audioProgressTotal) || aStageTot || 1);
+        audioBtn.textContent = `⏳ 正在预缓存本阶段${accLabel} (${done}/${tot})…`;
+      } else if (!hasAutoPack) {
+        audioBtn.textContent = '🔊 预缓存本阶段离线语音（需先生成 audio/ 包）';
+      } else if (audioStageReady) {
+        audioBtn.textContent = `✅ 本阶段${accLabel}已缓存到本机（点此校验补齐）`;
+      } else {
+        audioBtn.textContent = `🔊 预缓存本阶段${accLabel}离线语音 (~20 MiB)`;
       }
     }
   }
@@ -7489,6 +7543,7 @@
       if (typeof d.dictCachedCount === 'number') pwaState.dictCachedCount = Math.max(0, d.dictCachedCount);
       if (typeof d.papersTotal === 'number' && d.papersTotal >= 0) pwaState.papersTotal = d.papersTotal;
       if (typeof d.papersCachedCount === 'number') pwaState.papersCachedCount = Math.max(0, d.papersCachedCount);
+      if (typeof d.audioCachedCount === 'number') pwaState.audioCachedCount = Math.max(0, d.audioCachedCount);
       refreshPwaModalSectionUi();
     } else if (msgType === 'DICT_CACHE_PROGRESS') {
       pwaState.dictCaching = true;
@@ -7546,6 +7601,36 @@
           showToast(`✅ 剑雅真卷文本已全量离线就绪（${cached}/${total} 分片，不含音频）`);
         }
       }
+    } else if (msgType === 'AUDIO_CACHE_PROGRESS') {
+      pwaState.audioCaching = true;
+      const done = Math.max(0, Number(d.done) || 0);
+      const total = Math.max(1, Number(d.total) || pwaState.audioStageTotal || 1);
+      pwaState.audioProgressDone = done;
+      pwaState.audioProgressTotal = total;
+      pwaState.audioStageTotal = total;
+      if (typeof d.cached === 'number') pwaState.audioCachedCount = Math.max(pwaState.audioCachedCount, d.cached);
+      refreshPwaModalSectionUi();
+    } else if (msgType === 'AUDIO_CACHE_DONE') {
+      pwaState.audioCaching = false;
+      const total = Math.max(0, Number(d.total) || pwaState.audioStageTotal || 0);
+      const cached = Math.max(0, Number(d.cached) || 0);
+      const failed = Math.max(0, Number(d.failed) || 0);
+      const totalInCache = Math.max(cached, Number(d.totalInCache) || 0);
+      pwaState.audioStageTotal = total;
+      pwaState.audioCachedCount = totalInCache;
+      pwaState.audioProgressDone = cached;
+      pwaState.audioProgressTotal = total;
+      pwaState.audioLastFailed = failed;
+      refreshPwaModalSectionUi();
+      if (typeof showToast === 'function') {
+        if (total === 0) {
+          showToast('当前阶段暂未匹配到可缓存的离线语音片段');
+        } else if (failed > 0) {
+          showToast(`本阶段离线语音缓存完成：${cached}/${total} 条就绪（${failed} 条未命中，联网后可重试）`);
+        } else {
+          showToast(`✅ 本阶段 ${cached} 条神经语音已离线存入本机，断网/飞行模式可直接听！`);
+        }
+      }
     } else if (msgType === 'APP_CACHE_REFRESHED') {
       pwaState.lastAppCacheRefreshAt = getNowIso();
       if (d.ok) pwaState.appCached = true;
@@ -7570,6 +7655,89 @@
     const sent = await postSwMessage({ type: 'CACHE_ALL_DICT' });
     if (!sent) {
       pwaState.dictCaching = false;
+      refreshPwaModalSectionUi();
+      if (typeof showToast === 'function') showToast('离线服务尚未激活，请刷新页面后重试');
+      return false;
+    }
+    return true;
+  }
+
+  function collectCurrentStageAudioUrls(accentCode) {
+    if (typeof findAutoAudioEntry !== 'function') return { urls: [], stageLabel: 'T1' };
+    const acc = accentCode || (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB');
+    const data = typeof getMergedData === 'function' ? getMergedData() : null;
+    if (!data) return { urls: [], stageLabel: 'T1' };
+
+    let activeTier = 'T1';
+    try {
+      if (typeof computeAdaptivePacingSnapshot === 'function') {
+        const snap = computeAdaptivePacingSnapshot(data);
+        const stg = snap && snap.roadmap && Array.isArray(snap.roadmap.stages)
+          ? snap.roadmap.stages[snap.roadmap.calendarStageIdx || 0]
+          : null;
+        if (stg && stg.tier && /^T[123]$/i.test(String(stg.tier))) {
+          activeTier = String(stg.tier).toUpperCase();
+        }
+      }
+    } catch (e) {}
+
+    const seen = new Set();
+    const urls = [];
+    const pushText = (txt) => {
+      if (!txt) return;
+      const hit = findAutoAudioEntry(txt, acc, { allowCrossAccentFallback: true });
+      if (!hit || !hit.url) return;
+      const normUrl = hit.url.startsWith('/') ? hit.url : ('/' + hit.url.replace(/^\.?\//, ''));
+      if (!seen.has(normUrl)) {
+        seen.add(normUrl);
+        urls.push(normUrl);
+      }
+    };
+
+    // 1. All packs in current active tier (default T1, ~1,545 words)
+    (data.packs || []).forEach(pk => {
+      const pkTier = String((pk && pk.tier) || '').toUpperCase();
+      (pk && pk.items || []).forEach(it => {
+        const t = String((it && it.t) || pkTier || '').toUpperCase();
+        if (t === activeTier && it && it.w) pushText(it.w);
+      });
+    });
+
+    // 2. Due / recently active SRS words so review queue works 100% offline too
+    const srsMap = (data.meta && data.meta.srs) || {};
+    Object.keys(srsMap).forEach(k => {
+      const idx = k.indexOf(':', 2);
+      if (k.startsWith('w:') && idx > 2) pushText(k.slice(idx + 1));
+    });
+
+    return { urls, stageLabel: activeTier };
+  }
+
+  async function triggerPreCacheStageAudio() {
+    if (!isSecurePwaContext() || lanSyncState.staticWeb || !pwaState.swActive) {
+      if (typeof showToast === 'function') {
+        showToast('请先在电脑端选模式 [3] 开启 HTTPS + PWA 离线模式后再预缓存语音到手机');
+      }
+      return false;
+    }
+    if (pwaState.audioCaching) return false;
+    const acc = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
+    const picked = collectCurrentStageAudioUrls(acc);
+    if (!picked.urls.length) {
+      if (typeof showToast === 'function') showToast('未检测到可用的电脑端离线语音包（audio/manifest.js）');
+      return false;
+    }
+    pwaState.audioCaching = true;
+    pwaState.audioStageLabel = picked.stageLabel;
+    pwaState.audioStageTotal = picked.urls.length;
+    pwaState.audioProgressDone = 0;
+    pwaState.audioProgressTotal = picked.urls.length;
+    pwaState.audioLastFailed = 0;
+    refreshPwaModalSectionUi();
+
+    const sent = await postSwMessage({ type: 'CACHE_AUDIO_URLS', urls: picked.urls });
+    if (!sent) {
+      pwaState.audioCaching = false;
       refreshPwaModalSectionUi();
       if (typeof showToast === 'function') showToast('离线服务尚未激活，请刷新页面后重试');
       return false;

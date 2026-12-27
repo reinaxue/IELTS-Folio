@@ -899,6 +899,7 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
             <button type="button" class="btn btn-accent-soft btn-sm" id="btn-pwa-cache-dict">📥 一键预缓存全套牛津词典（~3 MiB）</button>
             <button type="button" class="btn btn-sm" id="btn-pwa-cache-papers">📥 预缓存剑雅真卷文本 (~1.5 MiB，不含音频)</button>
+            <button type="button" class="btn btn-sm" id="btn-pwa-cache-audio">🔊 预缓存本阶段离线语音（手机断网听）</button>
           </div>
           <div class="lan-pwa-dict-head" style="margin-top:8px;">
             <span id="lan-pwa-papers-count">剑雅真卷文本分片：未检测</span>
@@ -909,6 +910,16 @@
               <div class="lan-pwa-progress-fill" id="lan-pwa-papers-progress-fill" style="width:0%"></div>
             </div>
             <span class="lan-pwa-progress-label" id="lan-pwa-papers-progress-label">0 / 0</span>
+          </div>
+          <div class="lan-pwa-dict-head" style="margin-top:8px;">
+            <span id="lan-pwa-audio-count">离线神经语音本机缓存：0 条（支持 iPhone/iPad 断网）</span>
+            <span id="lan-pwa-audio-badge" class="lan-pwa-ready-badge" style="display:none">✅ 本阶段语音已离线就绪</span>
+          </div>
+          <div class="lan-pwa-progress-wrap" id="lan-pwa-audio-progress-wrap" style="display:none">
+            <div class="lan-pwa-progress-track">
+              <div class="lan-pwa-progress-fill" id="lan-pwa-audio-progress-fill" style="width:0%"></div>
+            </div>
+            <span class="lan-pwa-progress-label" id="lan-pwa-audio-progress-label">0 / 0</span>
           </div>
           <div class="lan-pwa-tip">💡 iPhone / iPad 在 Safari 点底部「分享 → 添加到主屏幕」即可像原生 App 一样脱网秒开。</div>
         </div>

@@ -1020,6 +1020,9 @@ def test_v25_dynamic_sw_fingerprint() -> None:
             assert f'const APP_CACHE = "ielts-folio-app-{ver1}"' in sw1, f"Missing ver1 {ver1} in /sw.js"
             assert "const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE, AUDIO_PACK_CACHE])" in sw1
             assert "AUDIO_PACK_CLIP_RE" in sw1 and "/audio/manifest.js" in sw1
+            assert "buildRangeResponseFromFull" in sw1 and "status: 206" in sw1 and "CACHE_AUDIO_URLS" in sw1
+            # Critical iOS Safari invariant: AUDIO_PACK_CLIP_RE MUST be handled BEFORE generic Range header bypass!
+            assert sw1.index("if (AUDIO_PACK_CLIP_RE.test(p))") < sw1.index("if (req.headers && req.headers.has('range')) return;"), "AUDIO_PACK_CLIP_RE must precede Range bypass for iOS Safari 206 probes"
 
             # Unchanged entry HTML returns exact cached /sw.js bytes
             st1b, _hdrs1b, sw1b = fetch_sw()

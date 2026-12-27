@@ -1567,6 +1567,66 @@ async function handlePaperNetworkFirst(request, pathname) {{
   return new Response('', {{ status: 503 }});
 }}
 
+async function buildRangeResponseFromFull(fullRes, rangeHeader) {{
+  const buf = await fullRes.clone().arrayBuffer();
+  const total = buf.byteLength;
+  const contentType = fullRes.headers.get('Content-Type') || 'audio/mpeg';
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader || '').trim());
+  if (!m) return fullRes;
+  let start = 0;
+  let end = total - 1;
+  if (m[1] === '' && m[2] !== '') {{
+    const suffix = Math.min(total, parseInt(m[2], 10) || 0);
+    start = Math.max(0, total - suffix);
+  }} else {{
+    start = parseInt(m[1], 10) || 0;
+    end = m[2] !== '' ? Math.min(total - 1, parseInt(m[2], 10) || 0) : (total - 1);
+  }}
+  if (total === 0 || start >= total || start > end) {{
+    return new Response('', {{
+      status: 416,
+      headers: {{
+        'Content-Range': 'bytes */' + total,
+        'Accept-Ranges': 'bytes'
+      }}
+    }});
+  }}
+  const sliced = buf.slice(start, end + 1);
+  return new Response(sliced, {{
+    status: 206,
+    statusText: 'Partial Content',
+    headers: {{
+      'Content-Type': contentType,
+      'Content-Range': 'bytes ' + start + '-' + end + '/' + total,
+      'Content-Length': String(sliced.byteLength),
+      'Accept-Ranges': 'bytes'
+    }}
+  }});
+}}
+
+async function handleAudioPackClip(req, p, event) {{
+  const audioCache = await caches.open(AUDIO_PACK_CACHE);
+  const rangeHdr = req.headers && req.headers.get('range');
+  const cached = await audioCache.match(p);
+  if (cached) {{
+    if (p === '/audio/manifest.js') {{
+      event.waitUntil(fetchWithTimeout(new Request(p), DICT_TIMEOUT_MS).then((res) => {{
+        if (res && res.ok && res.status === 200) audioCache.put(p, res.clone()).catch(() => null);
+      }}).catch(() => null));
+      return cached;
+    }}
+    return rangeHdr ? buildRangeResponseFromFull(cached, rangeHdr) : cached;
+  }}
+  // Always fetch full 200 clip (Cache API rejects 206) then slice 206 for iOS Safari Range probes
+  const fullReq = new Request(p, {{ method: 'GET', credentials: 'same-origin' }});
+  const netRes = await fetchWithTimeout(fullReq, 6000).catch(() => null);
+  if (netRes && netRes.ok && netRes.status === 200) {{
+    audioCache.put(p, netRes.clone()).catch(() => null);
+    return (rangeHdr && p !== '/audio/manifest.js') ? buildRangeResponseFromFull(netRes, rangeHdr) : netRes;
+  }}
+  return new Response('', {{ status: 503 }});
+}}
+
 self.addEventListener('fetch', (event) => {{
   const req = event.request;
   if (!req || req.method !== 'GET') return;
@@ -1574,10 +1634,17 @@ self.addEventListener('fetch', (event) => {{
   if (url.origin !== self.location.origin) return;
 
   const p = url.pathname;
-  // Never cache REST sync API or Range / large audio streams
+  // Never cache REST sync API or large Cambridge exam audio streams under /papers/
   if (p.startsWith('/api/')) return;
-  if (req.headers && req.headers.has('range')) return;
   if (AUDIO_PATH_RE.test(p)) return;
+
+  // Handle small offline vocab audio pack clips BEFORE generic Range bypass (critical for iOS Safari 206 probes!)
+  if (AUDIO_PACK_CLIP_RE.test(p)) {{
+    event.respondWith(handleAudioPackClip(req, p, event));
+    return;
+  }}
+
+  if (req.headers && req.headers.has('range')) return;
 
   if (req.mode === 'navigate' || p === '/' || p === ENTRY_PATH) {{
     event.respondWith(handleNavigationNetworkFirst(req));
@@ -1586,28 +1653,6 @@ self.addEventListener('fetch', (event) => {{
 
   if (p.startsWith('/dict/') && p.endsWith('.js')) {{
     event.respondWith(handleDictCacheFirst(req, p, event));
-    return;
-  }}
-
-  if (AUDIO_PACK_CLIP_RE.test(p)) {{
-    event.respondWith((async () => {{
-      const audioCache = await caches.open(AUDIO_PACK_CACHE);
-      const cached = (await audioCache.match(p)) || (await audioCache.match(req));
-      if (cached) {{
-        if (p === '/audio/manifest.js') {{
-          event.waitUntil(fetchWithTimeout(req, DICT_TIMEOUT_MS).then((res) => {{
-            if (res && res.ok) audioCache.put(p, res.clone()).catch(() => null);
-          }}).catch(() => null));
-        }}
-        return cached;
-      }}
-      const netRes = await fetchWithTimeout(req, DICT_TIMEOUT_MS).catch(() => null);
-      if (netRes && netRes.ok) {{
-        audioCache.put(p, netRes.clone()).catch(() => null);
-        return netRes;
-      }}
-      return new Response('', {{ status: 503 }});
-    }})());
     return;
   }}
 
@@ -1773,11 +1818,89 @@ async function handleRefreshAppCache(event) {{
   await notifyClients(event, {{ type: 'APP_CACHE_REFRESHED', ok }});
 }}
 
+async function handleCacheAudioUrls(event, rawUrls) {{
+  const audioCache = await caches.open(AUDIO_PACK_CACHE);
+  try {{
+    const mfRes = await fetch('/audio/manifest.js', {{ cache: 'no-cache' }});
+    if (mfRes && mfRes.ok && mfRes.status === 200) await audioCache.put('/audio/manifest.js', mfRes.clone());
+  }} catch (_e) {{}}
+
+  const seen = new Set();
+  const urls = [];
+  if (Array.isArray(rawUrls)) {{
+    for (const raw of rawUrls) {{
+      const clean = String(raw || '').trim();
+      const norm = clean.startsWith('/') ? clean : ('/' + clean.replace(/^\\.?\\/+/, ''));
+      if (AUDIO_PACK_CLIP_RE.test(norm) && norm !== '/audio/manifest.js' && !seen.has(norm)) {{
+        seen.add(norm);
+        urls.push(norm);
+      }}
+    }}
+  }}
+  const total = urls.length;
+  if (total === 0) {{
+    await notifyClients(event, {{ type: 'AUDIO_CACHE_DONE', cached: 0, total: 0, failed: 0, totalInCache: 0 }});
+    return;
+  }}
+
+  let nextIdx = 0;
+  let done = 0;
+  let cached = 0;
+  let failed = 0;
+  let sincePost = 0;
+
+  async function worker() {{
+    while (nextIdx < total) {{
+      const path = urls[nextIdx++];
+      try {{
+        const existing = await audioCache.match(path);
+        if (existing) {{
+          cached += 1;
+        }} else {{
+          const res = await fetchWithTimeout(new Request(path, {{ method: 'GET', credentials: 'same-origin' }}), 6000);
+          if (res && res.ok && res.status === 200) {{
+            await audioCache.put(path, res.clone());
+            cached += 1;
+          }} else {{
+            failed += 1;
+          }}
+        }}
+      }} catch (_e) {{
+        failed += 1;
+      }}
+      done += 1;
+      sincePost += 1;
+      if (sincePost >= 25 || done === total) {{
+        sincePost = 0;
+        await notifyClients(event, {{ type: 'AUDIO_CACHE_PROGRESS', done, total, cached }});
+      }}
+    }}
+  }}
+
+  const workers = [];
+  const concurrency = Math.min(6, total);
+  for (let i = 0; i < concurrency; i++) workers.push(worker());
+  await Promise.all(workers);
+
+  let totalInCache = cached;
+  try {{
+    const keys = await audioCache.keys();
+    let cnt = 0;
+    for (const k of keys) {{
+      const kp = new URL(k.url).pathname;
+      if (AUDIO_PACK_CLIP_RE.test(kp) && kp !== '/audio/manifest.js') cnt += 1;
+    }}
+    totalInCache = cnt;
+  }} catch (_e) {{}}
+  await notifyClients(event, {{ type: 'AUDIO_CACHE_DONE', cached, total, failed, totalInCache }});
+}}
+
 async function handleGetCacheStatus(event) {{
   let appCached = false;
   let dictCachedCount = 0;
   let papersCachedCount = 0;
   let papersTotal = DEFAULT_PAPER_FILES.length;
+  let audioCachedCount = 0;
   try {{
     const appCache = await caches.open(APP_CACHE);
     appCached = Boolean((await appCache.match(ENTRY_PATH)) || (await appCache.match('/')));
@@ -1814,13 +1937,26 @@ async function handleGetCacheStatus(event) {{
       papersTotal = papersCachedCount;
     }}
   }} catch (_e) {{}}
+  try {{
+    const audioCache = await caches.open(AUDIO_PACK_CACHE);
+    const keys = await audioCache.keys();
+    const aHit = new Set();
+    for (const req of keys) {{
+      try {{
+        const p = new URL(req.url).pathname;
+        if (AUDIO_PACK_CLIP_RE.test(p) && p !== '/audio/manifest.js') aHit.add(p);
+      }} catch (_e) {{}}
+    }}
+    audioCachedCount = aHit.size;
+  }} catch (_e) {{}}
   await notifyClients(event, {{
     type: 'CACHE_STATUS',
     appCached,
     dictCachedCount,
     dictTotal: DICT_FILES.length,
     papersCachedCount,
-    papersTotal
+    papersTotal,
+    audioCachedCount
   }});
 }}
 
@@ -1831,6 +1967,8 @@ self.addEventListener('message', (event) => {{
     event.waitUntil(handleCacheAllDict(event));
   }} else if (data.type === 'CACHE_ALL_PAPERS') {{
     event.waitUntil(handleCacheAllPapers(event));
+  }} else if (data.type === 'CACHE_AUDIO_URLS') {{
+    event.waitUntil(handleCacheAudioUrls(event, data.urls || []));
   }} else if (data.type === 'REFRESH_APP_CACHE') {{
     event.waitUntil(handleRefreshAppCache(event));
   }} else if (data.type === 'GET_CACHE_STATUS') {{
