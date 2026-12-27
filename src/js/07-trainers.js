@@ -28,7 +28,10 @@
   const clearDtFallback = () => { if (drillTimer.audioFallbackId) { clearTimeout(drillTimer.audioFallbackId); drillTimer.audioFallbackId = null; } };
   const clearDtInterval = () => { if (drillTimer.intervalId) { clearInterval(drillTimer.intervalId); drillTimer.intervalId = null; } };
   const clearMatchTimer = st => { if (st.matchResetTimer) { clearTimeout(st.matchResetTimer); st.matchResetTimer = null; } };
-  const cancelTts = () => { try { if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {} };
+  const cancelTts = () => {
+    if (typeof stopAllAudio === 'function') { stopAllAudio(); return; }
+    try { if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
+  };
   const packOptsHtml = (packs, selId, cpId) => packs.map(p => `<option value="${escapeHtml(p.id)}" ${selId === p.id ? 'selected' : ''}>${p.id === cpId ? '📍 ' : ''}${escapeHtml(p.tier)} · ${escapeHtml(p.part)} · ${escapeHtml(p.title)} (${p.items.length})</option>`).join('');
   const hasWrongItem = (st, cur) => st.roundWrongItems.some(it => String(it.w || '').toLowerCase() === String(cur.w || '').toLowerCase());
   const pushWrongItem = (st, cur) => { if (!Array.isArray(st.roundWrongItems)) st.roundWrongItems = []; if (!hasWrongItem(st, cur)) st.roundWrongItems.push(cleanRetryItem(cur)); };
@@ -786,7 +789,7 @@
           } else {
             tpBtn.style.display = '';
             tpBtn.classList.toggle('btn-primary', isOpen);
-            tpBtn.textContent = isOpen ? '← 返回练习' : `👀 预习本组词表 (${cnt})`;
+            tpBtn.textContent = isOpen ? (st._isReadyLobby ? '▶ 开始练习' : '← 返回练习') : `👀 预习本组词表 (${cnt})`;
           }
         } else if (mod === 'reading') {
           const cnt = (st.items || []).length;
@@ -797,7 +800,7 @@
           } else {
             tpBtn.style.display = '';
             tpBtn.classList.toggle('btn-primary', isOpen);
-            tpBtn.textContent = isOpen ? '← 返回练习' : `👀 预习本组词表 (${cnt})`;
+            tpBtn.textContent = isOpen ? (st._isReadyLobby ? '▶ 开始练习' : '← 返回练习') : `👀 预习本组词表 (${cnt})`;
           }
         } else if (mod === 'writing') {
           const cnt = (st.items || []).length;
@@ -809,7 +812,7 @@
             const hasChunks = Array.isArray(st.chunks) && st.chunks.length > 1;
             tpBtn.style.display = '';
             tpBtn.classList.toggle('btn-primary', isOpen);
-            tpBtn.textContent = isOpen ? '← 返回练习' : (hasChunks ? `👀 预习本小块 (${cnt})` : `👀 预习本组词组 (${cnt})`);
+            tpBtn.textContent = isOpen ? (st._isReadyLobby ? '▶ 开始练习' : '← 返回练习') : (hasChunks ? `👀 预习本小块 (${cnt})` : `👀 预习本组词组 (${cnt})`);
           }
         } else if (mod === 'speaking') {
           tpBtn.style.display = '';
@@ -877,7 +880,8 @@
           } else {
             prevBtn.style.display = '';
             prevBtn.classList.toggle('btn-primary', Boolean(st.flashPreviewOpen));
-            prevBtn.textContent = st.flashPreviewOpen ? '← 返回快刷' : `👀 预热词表 (${fCnt})`;
+            const midFlashBtn = Boolean(st.flashIdx > 0 || (st.flashRoundStats && st.flashRoundStats.total > 0));
+            prevBtn.textContent = st.flashPreviewOpen ? (midFlashBtn ? '← 返回快刷' : '▶ 进入快刷') : `👀 预热词表 (${fCnt})`;
           }
         }
         const fBar = byId('sp-flash-chunk-bar');
@@ -1179,7 +1183,8 @@
 
   function markDrillTimerAudioStarted(expectedKey, maxDurationMs) {
     if (expectedKey && drillTimer.key !== expectedKey) return;
-    if (!drillTimer.waitingAudio) return;
+    if (!drillTimer.waitingAudio && !drillTimer.audioBlocked) return;
+    drillTimer.waitingAudio = true;
     drillTimer.audioStarted = true;
     drillTimer.audioBlocked = false;
     if (drillTimer.audioFallbackId) clearTimeout(drillTimer.audioFallbackId);
@@ -1318,7 +1323,7 @@
       drillTimer.running = false;
       updateDrillTimerDom();
       if (drillTimer.audioFallbackId) clearTimeout(drillTimer.audioFallbackId);
-      const fbMs = (typeof supportsTTS !== 'undefined' && supportsTTS) ? 4500 : 120;
+      const fbMs = (typeof supportsTTS !== 'undefined' && supportsTTS) ? 7500 : 120;
       drillTimer.audioFallbackId = setTimeout(() => {
         drillTimer.audioFallbackId = null;
         if (drillTimer.audioStarted || !(typeof supportsTTS !== 'undefined' && supportsTTS)) {
@@ -1958,8 +1963,9 @@
     const answered = getTrainerSessionAnsweredCount(mod);
     stopDrillTimer();
     cancelTts();
-    if (mod === 'speaking' && typeof cleanupSpeakingResources === 'function') {
-      cleanupSpeakingResources();
+    if (mod === 'speaking') {
+      if (typeof stopSpeakingShadowPlayback === 'function') stopSpeakingShadowPlayback(st, { stopAudio: true });
+      if (typeof cleanupSpeakingResources === 'function') cleanupSpeakingResources();
     }
     if (st) {
       st.exitConfirmOpen = false;
@@ -2039,6 +2045,235 @@
     `;
   }
 
+  const PREVIEW_POS_EN_RE = /^(?:(?:vi|vt|v|n|adj|adv|prep|conj|pron|int|num|art|phr|phrv|idm|usage|collocation|vlink|pref|suff)\.(?:\s*\/\s*|\s*))+/i;
+  const PREVIEW_POS_CN_RE = /^(?:[\[【]\s*(短语|习语)\s*[\]】]\s*|(短语|习语)[\s:：]+)/;
+  const PREVIEW_NICHE_SENSE_RE = /(?:费用或数量|尤指|从\s*(?:\.\.\.|…)\s*中|旧时|古语|俚语|俚|方言|戏谑|贬义|罕用|特指)/;
+  const PREVIEW_CORE_SENSE_RE = /(?:解决|处理|难题|困境|锻炼|做运动|进展顺利|拒绝|结果|最终|培养|养成|抚养|养育|提出|占用|占据|开始从事|放弃|依赖|适应|影响|改善|提升|缓解|导致|平衡|克服|实现|维持|避免|坚持|关注|放松|起飞|成功|流行|迅速走红)/;
+
+  function splitMeaningSenses(cnText) {
+    const src = String(cnText == null ? '' : cnText).trim();
+    if (!src) return [];
+    const senses = [];
+    let buf = '';
+    let depth = 0;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (ch === '(' || ch === '（') {
+        depth++;
+        buf += ch;
+      } else if (ch === ')' || ch === '）') {
+        if (depth > 0) depth--;
+        buf += ch;
+      } else if ((ch === ';' || ch === '；') && depth === 0) {
+        const seg = buf.trim();
+        if (seg) senses.push(seg);
+        buf = '';
+      } else {
+        buf += ch;
+      }
+    }
+    const tail = buf.trim();
+    if (tail) senses.push(tail);
+    return senses;
+  }
+
+  function _hasPreviewTipOverlap(senseText, tipText) {
+    const sCjk = String(senseText || '').replace(/[^\u4e00-\u9fff]+/g, '');
+    const tRaw = String(tipText || '');
+    if (sCjk.length < 2 || !tRaw) return false;
+    const tCleaned = tRaw.replace(/(?:高频|同义替换|常考|例句|常用|注意|词组|短语|习语|口语|写作|阅读|听力|雅思|不可数|可数|及物|不及物|搭配|复数|单数|用法|表达|语气|强调)/g, ' ');
+    const runs = tCleaned.match(/[\u4e00-\u9fff]{2,}/g) || [];
+    for (let i = 0; i < runs.length; i++) {
+      const run = runs[i];
+      if (sCjk.includes(run)) return true;
+      for (let j = 0; j <= run.length - 2; j++) {
+        if (sCjk.includes(run.slice(j, j + 2))) return true;
+      }
+    }
+    return false;
+  }
+
+  function _scorePreviewMeaningSense(senseText, item) {
+    const s = String(senseText || '').trim();
+    if (!s) return -100;
+    let score = 0;
+    const tipStr = item && typeof item === 'object' ? (item.tip || '') : (typeof item === 'string' ? item : '');
+    if (tipStr && _hasPreviewTipOverlap(s, tipStr)) score += 45;
+    if (PREVIEW_CORE_SENSE_RE.test(s)) score += 30;
+    if (/^[（(]/.test(s)) score -= 15;
+    if (PREVIEW_NICHE_SENSE_RE.test(s)) score -= 35;
+    return score;
+  }
+
+  function prioritizeMeaningSenses(senses, item) {
+    const arr = Array.isArray(senses) ? senses.map(s => String(s == null ? '' : s).trim()).filter(Boolean) : [];
+    if (arr.length <= 1) return arr.slice();
+    return arr
+      .map((text, idx) => ({ text, idx, score: _scorePreviewMeaningSense(text, item) }))
+      .sort((a, b) => (b.score - a.score) || (a.idx - b.idx))
+      .map(x => x.text);
+  }
+
+  function _resolvePreviewPosTag(rawPrefix, cnLabel) {
+    if (cnLabel) return { label: cnLabel, cls: 'pos-phr', title: '' };
+    if (typeof normalizeVocabPosTag === 'function') return normalizeVocabPosTag(rawPrefix);
+    const tokens = (String(rawPrefix || '').toLowerCase().match(/[a-z]+\./g) || []);
+    if (!tokens.length) return { label: '', cls: '', title: '' };
+    const uniq = [];
+    tokens.forEach(t => {
+      let norm = t;
+      if (t === 'vlink.') norm = 'v.';
+      else if (t === 'phrv.' || t === 'phr.' || t === 'usage.' || t === 'collocation.') norm = '短语';
+      else if (t === 'idm.') norm = '习语';
+      if (!uniq.includes(norm)) uniq.push(norm);
+    });
+    const label = uniq.join('/');
+    const first = uniq[0];
+    let cls = 'pos-other';
+    if (first === 'vt.' || first === 'vi.' || first === 'v.') cls = 'pos-v';
+    else if (first === 'n.') cls = 'pos-n';
+    else if (first === 'adj.') cls = 'pos-adj';
+    else if (first === 'adv.') cls = 'pos-adv';
+    else if (first === '短语' || first === '习语') cls = 'pos-phr';
+    return { label, cls, title: '' };
+  }
+
+  function _tidyPreviewSenseText(seg) {
+    if (typeof cleanVocabSenseText === 'function') return cleanVocabSenseText(seg, false);
+    let s = String(seg || '').trim();
+    if (!s) return '';
+    s = s.replace(/\s*[,，]\s*/g, '、');
+    s = s.replace(/\s{2,}/g, ' ').replace(/^[、；;，,\s]+|[、；;，,\s]+$/g, '').trim();
+    return s;
+  }
+
+  function parsePreviewMeaningMeta(rawMean, opts) {
+    const src = String(rawMean == null ? '' : rawMean).trim();
+    if (!src) return { pos: null, posHtml: '', cntHtml: '', senses: [], bodyHtml: '' };
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const itemObj = o.item || o;
+    const optWord = o.word || o.w || (itemObj && itemObj.w) || '';
+    const optTip = o.tip || (itemObj && itemObj.tip) || '';
+    const showCnt = Boolean(o.showCountability !== false && optWord && typeof getNounCountability === 'function');
+    const nounCnt = showCnt ? getNounCountability(optWord, src, optTip) : null;
+
+    const parts = splitMeaningSenses(src);
+    const groups = [];
+    const groupByLabel = new Map();
+    let lastPos = { label: '', cls: '', title: '' };
+
+    parts.forEach(part => {
+      let rest = part;
+      let pos = lastPos;
+      const mEn = part.match(PREVIEW_POS_EN_RE);
+      const mCn = !mEn ? part.match(PREVIEW_POS_CN_RE) : null;
+      if (mEn) {
+        pos = _resolvePreviewPosTag(mEn[0], '');
+        lastPos = pos;
+        rest = part.slice(mEn[0].length).trim();
+      } else if (mCn) {
+        pos = _resolvePreviewPosTag('', mCn[1] || mCn[2] || '');
+        lastPos = pos;
+        rest = part.slice(mCn[0].length).trim();
+      }
+      const cleaned = _tidyPreviewSenseText(rest);
+      if (!cleaned) return;
+      const key = pos.label || '_plain';
+      if (groupByLabel.has(key)) {
+        const g = groupByLabel.get(key);
+        if (!g.senses.includes(cleaned)) g.senses.push(cleaned);
+      } else {
+        const g = { label: pos.label, cls: pos.cls, title: pos.title || '', senses: [cleaned] };
+        groupByLabel.set(key, g);
+        groups.push(g);
+      }
+    });
+
+    if (!groups.length) {
+      const fb = _tidyPreviewSenseText(src.replace(PREVIEW_POS_EN_RE, '').replace(PREVIEW_POS_CN_RE, '')) || src;
+      groups.push({ label: '', cls: '', title: '', senses: [fb] });
+    }
+
+    const mkPosBadge = (g, extraCls) => (g && g.label
+      ? `<span class="vm-pos ${escapeHtml(g.cls || 'pos-other')}${extraCls ? ` ${extraCls}` : ''}"${g.title ? ` title="${escapeHtml(g.title)}"` : ''}>${escapeHtml(g.label)}</span>`
+      : '');
+    const mkCntBadge = (g) => {
+      if (!nounCnt || !g || !g.label) return '';
+      const isNounRow = g.label === 'n.' || g.label.split('/').includes('n.');
+      if (!isNounRow) return '';
+      return `<span class="vm-cnt ${escapeHtml(nounCnt.cls)}" title="${escapeHtml(nounCnt.note)}">${escapeHtml(nounCnt.short)}</span>`;
+    };
+
+    const primaryGroup = groups[0] && groups[0].label ? groups[0] : null;
+    const posHtml = mkPosBadge(primaryGroup, '');
+    const cntHtml = mkCntBadge(primaryGroup);
+
+    const entries = [];
+    groups.forEach((g, gi) => {
+      const ordered = prioritizeMeaningSenses(g.senses, { tip: optTip, w: optWord });
+      ordered.forEach((text, si) => {
+        const inlineBadge = (gi > 0 && si === 0)
+          ? `${mkPosBadge(g, 'tp-sense-pos')}${mkCntBadge(g)}`
+          : '';
+        entries.push({
+          text,
+          posBadgeHtml: inlineBadge,
+          score: _scorePreviewMeaningSense(text, { tip: optTip, w: optWord })
+        });
+      });
+    });
+
+    let bodyHtml = '';
+    if (entries.length === 1) {
+      bodyHtml = `<div class="tp-sense-single">${entries[0].posBadgeHtml}${escapeHtml(entries[0].text)}</div>`;
+    } else if (entries.length > 1) {
+      const linesHtml = entries.map((en, i) => {
+        const isPrimary = i === 0 || (i === 1 && entries.length >= 4 && !PREVIEW_NICHE_SENSE_RE.test(en.text) && en.score > 0);
+        return `<div class="tp-sense-line${isPrimary ? ' is-primary' : ''}">${en.posBadgeHtml}${escapeHtml(en.text)}</div>`;
+      }).join('');
+      bodyHtml = `<div class="tp-sense-list">${linesHtml}</div>`;
+    }
+
+    return {
+      pos: primaryGroup ? { label: primaryGroup.label, cls: primaryGroup.cls, title: primaryGroup.title } : null,
+      posHtml,
+      cntHtml,
+      senses: entries.map(e => e.text),
+      bodyHtml
+    };
+  }
+
+  function renderPreviewMeaningLinesHtml(rawMean, opts) {
+    return parsePreviewMeaningMeta(rawMean, opts).bodyHtml;
+  }
+
+  function detectPreviewResumeSplit(list, mod, srsMap, resumeInfo, activeIdx) {
+    if (!resumeInfo || !resumeInfo.isPartialResume || !Array.isArray(list) || list.length < 2) return -1;
+    const startIdx = Math.max(0, Math.min(list.length - 1, Number(activeIdx) || 0));
+    let firstStudied = -1;
+    for (let i = startIdx; i < list.length; i++) {
+      const it = list[i];
+      const rec = it && it.w ? srsMap[srsKey(mod, it.w)] : null;
+      const lv = rec ? (Number(rec.level) || 0) : 0;
+      if (lv >= 2) {
+        if (firstStudied === -1) firstStudied = i;
+      } else if (firstStudied !== -1) {
+        return -1;
+      }
+    }
+    return firstStudied > 0 ? firstStudied : -1;
+  }
+
+  function renderPreviewResumeDividerHtml(frontCnt, studiedCnt, frontRemainingCnt) {
+    const rem = typeof frontRemainingCnt === 'number' ? frontRemainingCnt : frontCnt;
+    const msg = rem <= 0
+      ? `✅ 以下 ${studiedCnt} 条为此前已学词条（学习记录已完整保留 · 上方 ${frontCnt} 条本轮已练完）`
+      : (rem < frontCnt
+        ? `✅ 以下 ${studiedCnt} 条为已学词条（学习记录已完整保留 · 上方 ${frontCnt} 条含剩余 ${rem} 条未学/生疏词已置顶优先练）`
+        : `✅ 以下 ${studiedCnt} 条为已学词条（学习记录已完整保留 · 上方 ${frontCnt} 条未学/生疏词已置顶优先练）`);
+    return `<div class="tp-resume-divider" role="separator" aria-label="未学置顶与已学词条分界线"><span class="tp-rd-line" aria-hidden="true"></span><span class="tp-rd-pill">${msg}</span><span class="tp-rd-line" aria-hidden="true"></span></div>`;
+  }
+
   function renderTrainerGroupPreviewPanel(mod, items, st, packLabel) {
     const list = Array.isArray(items) ? items : [];
     const hideCn = Boolean(st && st.previewHideCn), isOut = mod !== 'reading', isLobby = Boolean(st && st._isReadyLobby);
@@ -2048,7 +2283,19 @@
     const sig = `${mod}|${labelText}|${list.length}|${list[0] ? list[0].w : ''}`;
     if (st && (st._previewPeekSig !== sig || !(st._previewPeek instanceof Set))) { st._previewPeekSig = sig; st._previewPeek = new Set(); st._previewScrollTop = 0; }
     const peekSet = (st && st._previewPeek) || new Set();
-    if (st) { st._previewWords = []; st._previewMeans = []; }
+    if (st) { st._previewWords = []; st._previewMeans = []; st._previewPosHtml = []; }
+    const activeIdx = mod === 'reading'
+      ? ((Number(st && st.idx) || 0) + (st && st.mcqPicked !== null && st.mcqPicked !== undefined ? 1 : 0))
+      : (mod === 'writing' ? ((Number(st && st.idx) || 0) + (st && st.checked ? 1 : 0)) : 0);
+    const resumeSplitIdx = detectPreviewResumeSplit(list, mod, srsMap, st && st.resumeInfo, activeIdx);
+    const studiedTailCnt = resumeSplitIdx > 0 ? (list.length - resumeSplitIdx) : 0;
+    let frontRemainingCnt = 0;
+    if (resumeSplitIdx > 0) {
+      for (let fi = 0; fi < resumeSplitIdx; fi++) {
+        const fRec = list[fi] && list[fi].w ? srsMap[srsKey(mod, list[fi].w)] : null;
+        if (!fRec || (Number(fRec.level) || 0) <= 1) frontRemainingCnt++;
+      }
+    }
     let unseenCnt = 0, weakCnt = 0, solidCnt = 0;
     const rowsHtml = list.map((it, idx) => {
       const k = it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word');
@@ -2056,32 +2303,39 @@
       if (lv === 0) unseenCnt++; else if (lv === 1) weakCnt++; else if (lv >= 3) solidCnt++;
       const dotCls = lv >= 3 ? 'lv-3' : `lv-${lv}`;
       const dotTitle = lv === 0 ? '未学' : (lv === 1 ? 'L1 生疏' : (lv === 2 ? 'L2 模糊' : `L${lv} 已巩固`));
-      const meanHtml = typeof formatVocabMeaning === 'function'
-        ? formatVocabMeaning(it.m || '', 'inline', { w: it.w, word: it.w, tip: it.tip, k, kind: k, showCountability: true }) : escapeHtml(it.m || '');
+      const meanMeta = parsePreviewMeaningMeta(it.m || '', { item: it, w: it.w, word: it.w, tip: it.tip, showCountability: mod !== 'speaking' });
+      const headPosHtml = `${meanMeta.posHtml}${meanMeta.cntHtml}`;
       const isPk = hideCn && peekSet.has(idx), isMask = hideCn && !isPk;
+      const isStudiedTail = resumeSplitIdx > 0 && idx >= resumeSplitIdx;
+      const studiedTagHtml = isStudiedTail ? '<span class="tp-studied-tag" title="学习记录已保留">已学</span>' : '';
+      const dividerHtml = (resumeSplitIdx > 0 && idx === resumeSplitIdx) ? renderPreviewResumeDividerHtml(resumeSplitIdx, studiedTailCnt, frontRemainingCnt) : '';
       const wc = String(it.w || '').trim().split(/\s+/).filter(Boolean).length;
-      if (st) { st._previewWords[idx] = { w: it.w, wc, k }; st._previewMeans[idx] = meanHtml; }
+      if (st) { st._previewWords[idx] = { w: it.w, wc, k }; st._previewMeans[idx] = meanMeta.bodyHtml; st._previewPosHtml[idx] = headPosHtml; }
       const pkAttr = ` data-tp-peek="${idx}" title="点此收起"`;
       const kindPillHtml = `<span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>`;
       const ttsBtnHtml = (supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn tp-tts" data-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>` : '';
       const dictBtnHtml = `<button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>`;
+      const spPreviewIpaHtml = (mod === 'speaking' && typeof renderSpeakingIpaChipsHtml === 'function')
+        ? renderSpeakingIpaChipsHtml(it.w, { variant: 'preview', maxCount: 3 })
+        : '';
       if (isOut && hideCn) {
         const ansHtml = isMask
           ? `<div class="tp-en-ans"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">${wc > 1 ? `👁 英文 · ${wc}词` : '👁 英文'}</button></div>`
-          : `<div class="tp-en-ans"><span class="tp-en-reveal"${pkAttr}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</span>${dictBtnHtml}</div>`;
-        return `<div class="tp-item${isMask ? ' is-masked' : ' is-peeked'}" data-tp-word="${escapeHtml(it.w)}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><div class="tp-mean tp-prompt-cn">${meanHtml}</div>${ttsBtnHtml}</div>${ansHtml}</div>`;
+          : `<div class="tp-en-ans"><div class="tp-en-ans-row"><span class="tp-en-reveal"${pkAttr}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</span>${dictBtnHtml}</div>${spPreviewIpaHtml}</div>`;
+        return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : ' is-peeked'}${isStudiedTail ? ' is-already-studied' : ''}" data-tp-word="${escapeHtml(it.w)}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top tp-item-head"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span>${headPosHtml ? `<span class="tp-head-pos">${headPosHtml}</span>` : ''}${studiedTagHtml}${ttsBtnHtml}</div><div class="tp-mean tp-prompt-cn">${meanMeta.bodyHtml}</div>${ansHtml}</div>`;
       }
       const meanBoxHtml = (!isOut && isMask)
         ? `<div class="tp-mean"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">👁 释义</button></div>`
-        : `<div class="tp-mean"${!isOut && isPk ? pkAttr : ''}>${meanHtml}</div>`;
-      return `<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}" data-tp-word="${escapeHtml(it.w)}"><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}${ttsBtnHtml}${dictBtnHtml}</div>${meanBoxHtml}</div>`;
+        : `<div class="tp-mean"${!isOut && isPk ? pkAttr : ''}>${meanMeta.bodyHtml}</div>`;
+      return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}${isStudiedTail ? ' is-already-studied' : ''}" data-tp-word="${escapeHtml(it.w)}"><div class="tp-item-top tp-item-head"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><span class="tp-head-pos">${(!isOut && isMask) ? '' : headPosHtml}</span>${studiedTagHtml}<span class="tp-head-acts">${ttsBtnHtml}${dictBtnHtml}</span></div><div class="tp-en-head"><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</div>${spPreviewIpaHtml}${meanBoxHtml}</div>`;
     }).join('');
     const badgeBits = [`共 ${list.length} 条`];
     if (unseenCnt) badgeBits.push(`未学 ${unseenCnt}`);
     if (weakCnt) badgeBits.push(`生疏 ${weakCnt}`);
     if (solidCnt) badgeBits.push(`已巩固 ${solidCnt}`);
-    const resumeHint = (st && st.resumeInfo && st.resumeInfo.isPartialResume) ? `（剩余 ${st.resumeInfo.remainingCount}/${st.resumeInfo.total} 置顶）` : '';
-    return `<div class="trainer-stage tp-panel trainer-preview-card ${isLobby ? 'is-lobby' : ''}"><div class="tp-head"><div style="min-width:0;"><div class="tp-title-row"><strong class="tp-title">${isLobby ? '🏁 练前缓冲 · ' : '👀 词表速览 · '}${escapeHtml(labelText)}</strong><span class="tp-lobby-badge is-paused">⏱ 倒计时暂未开始</span></div><div class="tp-sub">${escapeHtml(badgeBits.join(' · '))}${escapeHtml(resumeHint)} · 点击卡片空白或单词即可发音</div></div><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-toggle-cn">${isOut ? (hideCn ? '👁 显英文' : '🙈 隐英文') : (hideCn ? '👁 显释义' : '🙈 隐释义')}</button><button type="button" class="btn btn-sm" id="btn-tp-exit">${isLobby ? `← 返回${escapeHtml(rt.label || '今日学习')}` : '← 回到当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start">▶ 开始本组练习 (Enter)</button></div></div><div class="tp-grid">${rowsHtml}</div><div class="tp-foot"><label class="tp-lobby-pref" title="勾选后进入本组前先预热，不直接计时"><input type="checkbox" id="chk-tp-lobby-pref" ${skipLobby ? '' : 'checked'}><span>直达本组前先进入缓冲预热页（推荐）</span></label><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-exit-foot">${isLobby ? '← 暂不练，退出' : '← 返回当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start-foot">▶ 开始练习 (Enter) →</button></div></div></div>`;
+    const resumeHint = (resumeSplitIdx > 0 && frontRemainingCnt > 0) ? `（剩余 ${frontRemainingCnt}/${list.length} 置顶）` : '';
+    const tapHint = (isOut && hideCn) ? '点 🔊 听音，点 👁 英文核对后再点卡片可发音' : '点击卡片空白或单词即可发音';
+    return `<div class="trainer-stage tp-panel trainer-preview-card ${isLobby ? 'is-lobby' : ''}"><div class="tp-head"><div style="min-width:0;"><div class="tp-title-row"><strong class="tp-title">${isLobby ? '🏁 练前缓冲 · ' : '👀 词表速览 · '}${escapeHtml(labelText)}</strong><span class="tp-lobby-badge is-paused">⏱ 倒计时暂未开始</span></div><div class="tp-sub">${escapeHtml(badgeBits.join(' · '))}${escapeHtml(resumeHint)} · ${tapHint}</div></div><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-toggle-cn">${isOut ? (hideCn ? '👁 显英文' : '🙈 隐英文') : (hideCn ? '👁 显释义' : '🙈 隐释义')}</button><button type="button" class="btn btn-sm" id="btn-tp-exit">${isLobby ? `← 返回${escapeHtml(rt.label || '今日学习')}` : '← 回到当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start">▶ 开始本组练习 (Enter)</button></div></div><div class="tp-grid">${rowsHtml}</div><div class="tp-foot"><label class="tp-lobby-pref" title="勾选后进入本组前先预热，不直接计时"><input type="checkbox" id="chk-tp-lobby-pref" ${skipLobby ? '' : 'checked'}><span>直达本组前先进入缓冲预热页（推荐）</span></label><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-exit-foot">${isLobby ? '← 暂不练，退出' : '← 返回当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start-foot">▶ 开始练习 (Enter) →</button></div></div></div>`;
   }
 
   function renderTrainerPreStartStrip(count, modLabel) {
@@ -2142,9 +2396,13 @@
           const ab = card.querySelector('.tp-en-ans');
           const info = (st._previewWords && st._previewWords[i]) || { w: '', wc: 1, k: 'word' };
           if (ab) {
+            const spIpaInline = (on && mod === 'speaking' && typeof renderSpeakingIpaChipsHtml === 'function')
+              ? renderSpeakingIpaChipsHtml(info.w, { variant: 'preview', maxCount: 3 })
+              : '';
             ab.innerHTML = on
-              ? `<span class="tp-en-reveal" data-tp-peek="${i}" title="点此收起"><strong class="tp-word">${escapeHtml(info.w)}</strong><span class="kind-pill ${info.k === 'phrase' ? 'k-phrase' : ''}">${info.k === 'phrase' ? '词组' : '单词'}</span></span>`
+              ? `<div class="tp-en-ans-row"><span class="tp-en-reveal" data-tp-peek="${i}" title="点此收起"><strong class="tp-word">${escapeHtml(info.w)}</strong><span class="kind-pill ${info.k === 'phrase' ? 'k-phrase' : ''}">${info.k === 'phrase' ? '词组' : '单词'}</span></span><button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(info.w)}" title="查牛津离线词典">📖</button></div>${spIpaInline}`
               : `<button type="button" class="tp-peek-pill" data-tp-peek="${i}">${info.wc > 1 ? `👁 英文 · ${info.wc}词` : '👁 英文'}</button>`;
+            if (on && mod === 'speaking' && typeof hydrateSpeakingIpaDom === 'function') hydrateSpeakingIpaDom(ab);
           }
         } else {
           const mb = card.querySelector('.tp-mean');
@@ -2153,12 +2411,16 @@
             if (on) { mb.dataset.tpPeek = String(i); mb.title = '点此收起'; }
             else { delete mb.dataset.tpPeek; mb.removeAttribute('title'); }
           }
+          const posSlot = card.querySelector('.tp-head-pos');
+          if (posSlot) {
+            posSlot.innerHTML = on ? ((st._previewPosHtml && st._previewPosHtml[i]) || '') : '';
+          }
         }
         return;
       }
       const card = e.target && e.target.closest && e.target.closest('.tp-item');
       if (!card) return;
-      if (e.target.closest('button, a, input, select, textarea, summary, [data-tp-peek], [data-open-dict], [data-speak], [data-speak-text], [data-wf-more], .wf-strip')) return;
+      if (e.target.closest('button, a, input, select, textarea, summary, [data-tp-peek], [data-open-dict], [data-speak], [data-speak-word], [data-speak-text], [data-wf-more], .wf-strip')) return;
       if (window.getSelection && window.getSelection().toString().trim().length > 0) return;
       if (card.hasAttribute('data-tp-en-hidden')) return;
       const w = card.dataset.tpWord || '';
@@ -2203,6 +2465,7 @@
         if (w) { speakWord(w, { rate: 1.0 }); pulseSpeakingCard(btn.closest('.tp-item'), tpGrid); }
       });
     });
+    if (mod === 'speaking' && typeof hydrateSpeakingIpaDom === 'function') hydrateSpeakingIpaDom(container);
   }
 
   function pulseSpeakingCard(card, scope) {
@@ -2287,7 +2550,9 @@
     ` : '';
 
     const miniToolsHtml = `
-      <button type="button" class="trainer-mini-tool" data-cycle-accent="1" title="切换离线发音口音（当前：${escapeHtml(accMeta.label)}，点击循环英/美/澳）">${escapeHtml(accMeta.short)}</button>
+      <button type="button" class="trainer-mini-tool" data-cycle-accent="1" title="切换发音口音（当前：${escapeHtml(accMeta.label)}，点击循环英/美/澳）">${escapeHtml(accMeta.short)}</button>
+      <button type="button" class="trainer-mini-tool" data-open-audio-diag="1" title="语音体检、音色切换与本地音频挂载">🩺 语音体检</button>
+      ${typeof renderMasterVolumeBtnHtml === 'function' ? renderMasterVolumeBtnHtml('trainer-vol-btn') : ''}
       <button type="button" class="trainer-mini-tool" data-trainer-quick-note="${escapeHtml(mod)}" title="随手记一条本科技巧或避坑点（Alt+N）">💡 记一条</button>
       <button type="button" class="trainer-mini-tool is-icon" data-open-cmdp="1" title="全局快查与命令面板（Ctrl+K）" aria-label="全局快查">🔍</button>
     `;
@@ -2752,10 +3017,10 @@
             <div class="audio-panel">
               ${supportsTTS ? `
                 <button type="button" class="btn btn-primary" id="btn-listen-play">🔊 朗读单词（Space）</button>
-                <div class="speed-group" title="调节离线朗读语速">
+                <div class="speed-group" title="调节朗读语速">
                   ${[0.85, 1.0, 1.15, 1.25].map(sp => `<button type="button" class="speed-btn ${st.speed === sp ? 'active' : ''}" data-listen-speed="${sp}">${sp}x</button>`).join('')}
                 </div>
-              ` : `<span style="font-size:12.5px;color:var(--ochre);">当前浏览器不支持离线语音合成，已自动为您展示中文释义辅助拼写。</span>`}
+              ` : `<span style="font-size:12.5px;color:var(--ochre);">当前浏览器不支持语音合成，已自动为您展示中文释义辅助拼写。</span>`}
               <span style="font-size:12px;color:var(--ink-faint);">字母数提示：${cur.w.replace(/\s+/g, '').length} 字母${cur.w.includes(' ') ? ` · ${cur.w.split(/\s+/).length} 词` : ''}</span>
             </div>
             ${(st.showHintCn || !supportsTTS) ? `
@@ -2819,7 +3084,7 @@
         </select>
       ` : ''}
       <button type="button" class="btn btn-sm" id="btn-listen-restart">重新洗牌本组</button>
-      ${st.queue.length ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? '← 返回练习' : `👀 预习本组词表 (${st.queue.length})`}</button>` : ''}
+      ${st.queue.length ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? (st._isReadyLobby ? '▶ 开始练习' : '← 返回练习') : `👀 预习本组词表 (${st.queue.length})`}</button>` : ''}
       ${renderDrillTimerGearHtml('listening')}
       <label class="mode-pill ${st.showHintCn ? 'active' : ''}" id="btn-listen-toggle-cn" style="margin-left:auto;">
         <span>${st.showHintCn ? '中文释义提示：开' : '纯听音盲拼：开'}</span>
@@ -3684,7 +3949,7 @@
               ${packOptsHtml(modPacks, st.packId, cpPartId)}
             </select>
           ` : ''}
-          ${st.items.length ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? '← 返回练习' : `👀 预习本组词表 (${st.items.length})`}</button>` : ''}
+          ${st.items.length ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? (st._isReadyLobby ? '▶ 开始练习' : '← 返回练习') : `👀 预习本组词表 (${st.items.length})`}</button>` : ''}
           ${renderDrillTimerGearHtml('reading')}
           <div class="speed-group" style="margin-left:auto;">
             <button type="button" class="speed-btn ${st.subMode === 'mcq' ? 'active' : ''}" data-r-sub="mcq">4 选 1 秒选</button>
@@ -5137,7 +5402,7 @@
             </select>
           ` : ''}
           <button type="button" class="btn btn-sm" id="btn-write-shuffle">随机洗牌</button>
-          ${st.items.length ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? '← 返回练习' : (hasChunks ? `👀 预习本小块 (${st.items.length})` : `👀 预习本组词组 (${st.items.length})`)}</button>` : ''}
+          ${st.items.length ? `<button type="button" class="btn btn-sm ${st.previewOpen ? 'btn-primary' : ''}" id="btn-tp-open">${st.previewOpen ? (st._isReadyLobby ? '▶ 开始练习' : '← 返回练习') : (hasChunks ? `👀 预习本小块 (${st.items.length})` : `👀 预习本组词组 (${st.items.length})`)}</button>` : ''}
           ${renderDrillTimerGearHtml('writing')}
           ${showInlineSizeSwitcher ? renderWritingChunkSizeGroupHtml(st, true) : ''}
           <label class="mode-pill ${st.alwaysShowHint ? 'active' : ''}" id="btn-write-toggle-hint" style="margin-left:auto;" title="开启后默认在空格槽位露出首字母，关闭则仅显示词数/字母数槽位">
@@ -6040,6 +6305,7 @@
     st.flashRoundStats = { fast: 0, fuzzy: 0, forgot: 0, total: 0 };
     st.flashHistory = [];
     st._flashPeekSet = new Set();
+    st._flashPreviewScrollTop = 0;
     if (o.openPreview === true) st.flashPreviewOpen = true;
     else if (o.openPreview === false) st.flashPreviewOpen = false;
     else if (!o.preservePreview) st.flashPreviewOpen = typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true;
@@ -6323,6 +6589,15 @@
     const srsMap = (data && data.srs) || {};
     const rt = trainerReturnTarget || { label: '今日学习' };
     if (!(st._flashPeekSet instanceof Set)) st._flashPeekSet = new Set();
+    const resumeSplitIdx = detectPreviewResumeSplit(list, 'speaking', srsMap, st && st.flashResumeInfo, Number(st && st.flashIdx) || 0);
+    const studiedTailCnt = resumeSplitIdx > 0 ? (list.length - resumeSplitIdx) : 0;
+    let frontRemainingCnt = 0;
+    if (resumeSplitIdx > 0) {
+      for (let fi = 0; fi < resumeSplitIdx; fi++) {
+        const fRec = list[fi] && list[fi].w ? srsMap[srsKey('speaking', list[fi].w)] : null;
+        if (!fRec || (Number(fRec.level) || 0) <= 1) frontRemainingCnt++;
+      }
+    }
     let unseenCnt = 0, weakCnt = 0, solidCnt = 0;
     const rowsHtml = list.map((it, idx) => {
       const k = it.k || (String(it.w || '').includes(' ') ? 'phrase' : 'word');
@@ -6333,26 +6608,34 @@
       else if (lv >= 3) solidCnt++;
       const dotCls = lv >= 3 ? 'lv-3' : `lv-${lv}`;
       const dotTitle = lv === 0 ? '未学' : (lv === 1 ? 'L1 生疏' : (lv === 2 ? 'L2 模糊' : `L${lv} 已巩固`));
-      const meanHtml = typeof formatVocabMeaning === 'function'
-        ? formatVocabMeaning(it.m || '', 'inline', { w: it.w, word: it.w, tip: it.tip, k, kind: k, showCountability: false })
-        : escapeHtml(it.m || '');
+      const meanMeta = parsePreviewMeaningMeta(it.m || '', { item: it, w: it.w, word: it.w, tip: it.tip, showCountability: false });
       const isPk = hideEn && st._flashPeekSet.has(idx);
       const isMask = hideEn && !isPk;
+      const isStudiedTail = resumeSplitIdx > 0 && idx >= resumeSplitIdx;
+      const studiedTagHtml = isStudiedTail ? '<span class="tp-studied-tag" title="学习记录已保留">已学</span>' : '';
+      const dividerHtml = (resumeSplitIdx > 0 && idx === resumeSplitIdx) ? renderPreviewResumeDividerHtml(resumeSplitIdx, studiedTailCnt, frontRemainingCnt) : '';
       const wc = String(it.w || '').trim().split(/\s+/).filter(Boolean).length;
       const ttsBtn = (supportsTTS || typeof speakText === 'function')
         ? `<button type="button" class="tts-btn tp-tts" data-sp-flash-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>`
         : '';
       const dictBtn = `<button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>`;
       const kindPill = `<span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>`;
+      const spPreviewIpaHtml = (!isMask && typeof renderSpeakingIpaChipsHtml === 'function')
+        ? renderSpeakingIpaChipsHtml(it.w, { variant: 'preview', maxCount: 3 })
+        : '';
       const ansHtml = isMask
         ? `<div class="tp-en-ans"><button type="button" class="tp-peek-pill" data-sp-flash-peek="${idx}">${wc > 1 ? `👁 英文 · ${wc}词` : '👁 英文'}</button></div>`
-        : `<div class="tp-en-ans"><span class="tp-en-reveal"${hideEn ? ` data-sp-flash-peek="${idx}" title="点此收起"` : ''}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPill}</span>${dictBtn}</div>`;
-      return `<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}" data-sp-flash-card-w="${escapeHtml(it.w)}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><div class="tp-mean tp-prompt-cn">${meanHtml}</div>${ttsBtn}</div>${ansHtml}</div>`;
+        : `<div class="tp-en-ans"><div class="tp-en-ans-row"><span class="tp-en-reveal"${hideEn ? ` data-sp-flash-peek="${idx}" title="点此收起"` : ''}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPill}</span>${dictBtn}</div>${spPreviewIpaHtml}</div>`;
+      return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}${isStudiedTail ? ' is-already-studied' : ''}" data-sp-flash-card-w="${escapeHtml(it.w)}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top tp-item-head"><span class="tp-num">${idx + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span>${meanMeta.posHtml ? `<span class="tp-head-pos">${meanMeta.posHtml}</span>` : ''}${studiedTagHtml}${ttsBtn}</div><div class="tp-mean tp-prompt-cn">${meanMeta.bodyHtml}</div>${ansHtml}</div>`;
     }).join('');
     const badgeBits = [`共 ${list.length} 条`];
     if (unseenCnt) badgeBits.push(`未学 ${unseenCnt}`);
     if (weakCnt) badgeBits.push(`生疏 ${weakCnt}`);
     if (solidCnt) badgeBits.push(`已巩固 ${solidCnt}`);
+    const resumeHint = (resumeSplitIdx > 0 && frontRemainingCnt > 0) ? `（剩余 ${frontRemainingCnt}/${list.length} 置顶）` : '';
+    const spPreviewTip = hideEn
+      ? '看中文默念英文，点 🔊 听音或点 👁 核对英文'
+      : '点击卡片空白或 🔊 即可朗读，点「🙈 遮英文」可遮罩自测';
     const midFlash = Boolean(st.flashIdx > 0 || (st.flashRoundStats && st.flashRoundStats.total > 0));
     return `
       <div class="trainer-stage tp-panel trainer-preview-card is-lobby" id="sp-flash-preview-panel">
@@ -6362,7 +6645,7 @@
               <strong class="tp-title">⚡ 练前预热 · ${escapeHtml(labelText)}</strong>
               <span class="tp-lobby-badge">零打字 · 纯开口主动回忆</span>
             </div>
-            <div class="tp-sub">${escapeHtml(badgeBits.join(' · '))} · 看中文默念英文，点击 👁 核对或直接开始刷卡</div>
+            <div class="tp-sub">${escapeHtml(badgeBits.join(' · '))}${escapeHtml(resumeHint)} · ${spPreviewTip}</div>
           </div>
           <div class="trainer-nav-inline">
             <button type="button" class="btn btn-sm" id="btn-sp-flash-toggle-en">${hideEn ? '👁 显英文' : '🙈 遮英文'}</button>
@@ -6372,7 +6655,7 @@
         </div>
         <div class="tp-grid">${rowsHtml}</div>
         <div class="tp-foot">
-          <span style="font-size:12px;color:var(--ink-muted);">快捷键：<span class="kbd-key">Space</span> 揭示并朗读 · <span class="kbd-key">1</span> 忘了 · <span class="kbd-key">2</span> 想了下 · <span class="kbd-key">3</span> / <span class="kbd-key">Enter</span> 秒出</span>
+          <span style="font-size:12px;color:var(--ink-muted);">预热快捷键：<span class="kbd-key">Enter</span> ${midFlash ? '继续快刷' : '开始本组快刷'} · <span class="kbd-key">Esc</span> ${midFlash ? '返回当前卡' : `返回${escapeHtml(rt.label || '今日学习')}`}（进入刷卡后可用 <span class="kbd-key">Space</span> 揭示 · <span class="kbd-key">1/2/3</span> 自评）</span>
           <div class="trainer-nav-inline">
             <button type="button" class="btn btn-primary btn-sm" id="btn-sp-flash-start-foot">▶ ${midFlash ? '继续快刷 (Enter)' : '开始本组快刷 (Enter)'} →</button>
           </div>
@@ -6487,6 +6770,18 @@
       : '';
     const firstEx = (cur.usage && Array.isArray(cur.usage.examples) && cur.usage.examples.find(e => e && e.en)) || null;
     const spLeechHtml = renderLeechPillHtml(data, 'speaking', cur.w);
+    const spFlashPhAnalysis = (st.flashRevealed && typeof analyzeConnectedSpeech === 'function')
+      ? analyzeConnectedSpeech(cur.w)
+      : null;
+    const spFlashPhLineHtml = (st.flashRevealed && typeof renderConnectedSpeechHtml === 'function' && (/\s+/.test(String(cur.w || '').trim()) || (spFlashPhAnalysis && spFlashPhAnalysis.summary.totalMarks > 0)))
+      ? `<div class="sp-flash-ph-line">${renderConnectedSpeechHtml(cur.w, { compact: false })}</div>`
+      : '';
+    const spFlashIpaHtml = (st.flashRevealed && typeof renderSpeakingIpaChipsHtml === 'function')
+      ? renderSpeakingIpaChipsHtml(cur.w, { variant: 'flash', maxCount: 4 })
+      : '';
+    const spFlashLegendHtml = (st.flashRevealed && typeof renderSpeakingPhoneticLegendHtml === 'function')
+      ? renderSpeakingPhoneticLegendHtml({ compact: true, includePause: false })
+      : '';
 
     return `
       <div class="trainer-stage sp-flash-stage">
@@ -6525,6 +6820,8 @@
           ` : `
             <div class="sp-flash-en-wrap">
               <div class="sp-flash-en">${escapeHtml(cur.w)}</div>
+              ${spFlashPhLineHtml}
+              ${spFlashIpaHtml}
               <div class="sp-flash-en-tools">
                 <button type="button" class="btn btn-sm" id="btn-sp-flash-replay">🔊 再听 (R)</button>
                 <button type="button" class="dict-inline-btn sp-flash-dict-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖 查词</button>
@@ -6563,6 +6860,7 @@
               <span class="sfr-sub">自动进阶艾宾浩斯</span>
             </button>
           </div>
+          ${spFlashLegendHtml}
         ` : ''}
       </div>
     `;
@@ -6589,7 +6887,7 @@
           </select>
         ` : ''}
         <button type="button" class="btn btn-sm" id="btn-sp-flash-shuffle">🎲 洗牌本块</button>
-        ${st.flashItems.length ? `<button type="button" class="btn btn-sm ${st.flashPreviewOpen ? 'btn-primary' : ''}" id="btn-sp-flash-preview-toggle">${st.flashPreviewOpen ? '← 返回快刷' : `👀 预热词表 (${st.flashItems.length})`}</button>` : ''}
+        ${st.flashItems.length ? `<button type="button" class="btn btn-sm ${st.flashPreviewOpen ? 'btn-primary' : ''}" id="btn-sp-flash-preview-toggle">${st.flashPreviewOpen ? ((st.flashIdx > 0 || (st.flashRoundStats && st.flashRoundStats.total > 0)) ? '← 返回快刷' : '▶ 进入快刷') : `👀 预热词表 (${st.flashItems.length})`}</button>` : ''}
       </div>
     `;
 
@@ -6617,9 +6915,10 @@
     const stageHtml = renderSpeakingFlashStageHtml(data, modPacks);
 
     const kbdTips = `
+      <span><span class="kbd-key">Enter</span>预热页开始快刷 / 揭示后秒出</span>
       <span><span class="kbd-key">Space</span>揭示并自动朗读 / 重播原音</span>
       <span><span class="kbd-key">R</span>重播原音</span>
-      <span><span class="kbd-key">1</span>忘了 · <span class="kbd-key">2</span>想了下 · <span class="kbd-key">3</span>/<span class="kbd-key">Enter</span>秒出</span>
+      <span><span class="kbd-key">1</span>忘了 · <span class="kbd-key">2</span>想了下 · <span class="kbd-key">3</span>秒出</span>
       <span><span class="kbd-key">←</span>回看上一词</span>
     `;
 
@@ -6641,6 +6940,7 @@
     onClickId('btn-sp-mode-flash', () => {
       if (st.mode === 'flash') return;
       if (st.isRecording) { showToast('录音进行中，请先停止后再切到极速快刷'); return; }
+      if (typeof stopSpeakingShadowPlayback === 'function') stopSpeakingShadowPlayback(st, { stopAudio: true });
       cleanupSpeakingResources({ keepUsedPhrases: true });
       st.mode = 'flash';
       if (!st.flashItems.length && !st.flashSessionDone) {
@@ -6665,8 +6965,11 @@
     bindCrossModuleNextBtn(host);
     bindTrainerSpeakBtns(host);
 
-    // Preview panel interactions
+    // Preview panel interactions (preserve .tp-grid scrollTop across peek/mask re-renders)
+    const flashGrid = host && typeof host.querySelector === 'function' ? host.querySelector('#sp-flash-preview-panel .tp-grid') : null;
+    if (flashGrid && st._flashPreviewScrollTop > 0) flashGrid.scrollTop = st._flashPreviewScrollTop;
     onClickId('btn-sp-flash-toggle-en', () => {
+      st._flashPreviewScrollTop = flashGrid ? flashGrid.scrollTop : 0;
       st.flashPreviewHideEn = !(st.flashPreviewHideEn !== false);
       st._flashPeekSet = new Set();
       renderTrainerStageOnly('speaking');
@@ -6674,6 +6977,7 @@
     onClickId('btn-sp-flash-preview-exit', () => {
       if (st.flashIdx > 0 || (st.flashRoundStats && st.flashRoundStats.total > 0)) {
         st.flashPreviewOpen = false;
+        st._flashPreviewScrollTop = 0;
         renderTrainerStageOnly('speaking');
       } else {
         performTrainerExit('speaking');
@@ -6681,6 +6985,7 @@
     });
     const startFlash = () => {
       st.flashPreviewOpen = false;
+      st._flashPreviewScrollTop = 0;
       renderTrainerStageOnly('speaking');
     };
     onClickId('btn-sp-flash-start', startFlash);
@@ -6690,6 +6995,7 @@
         e.stopPropagation();
         const idx = Number(btn.dataset.spFlashPeek);
         if (isNaN(idx)) return;
+        st._flashPreviewScrollTop = flashGrid ? flashGrid.scrollTop : 0;
         if (!(st._flashPeekSet instanceof Set)) st._flashPeekSet = new Set();
         if (st._flashPeekSet.has(idx)) st._flashPeekSet.delete(idx);
         else {
@@ -6704,12 +7010,16 @@
       btn.addEventListener('click', e => {
         e.stopPropagation();
         const w = btn.dataset.spFlashSpeak || '';
-        if (w) speakSpeakingFlashWord(w);
+        if (w) {
+          speakSpeakingFlashWord(w);
+          const cardEl = btn.closest('.tp-item, .w-chunk-recap-item');
+          if (cardEl) pulseSpeakingCard(cardEl, host);
+        }
       });
     });
     host.querySelectorAll('.tp-item[data-sp-flash-card-w]').forEach(cardEl => {
       cardEl.addEventListener('click', e => {
-        if (e.target.closest('button, a, [data-open-dict], [data-sp-flash-peek], [data-sp-flash-speak]')) return;
+        if (e.target.closest('button, a, [data-open-dict], [data-speak-word], [data-sp-flash-peek], [data-sp-flash-speak]')) return;
         if (cardEl.hasAttribute('data-tp-en-hidden')) return;
         const w = cardEl.dataset.spFlashCardW || '';
         if (w) { speakSpeakingFlashWord(w); pulseSpeakingCard(cardEl, host); }
@@ -6742,6 +7052,7 @@
       selectSpeakingFlashChunk(getMergedData(), st.flashChunkIdx, { openPreview: false });
       renderTrainerStageOnly('speaking');
     });
+    if (typeof hydrateSpeakingIpaDom === 'function') hydrateSpeakingIpaDom(host);
   }
 
   function bindSpeakingFlashTrack(container, data) {
@@ -6779,12 +7090,14 @@
     onClickId('btn-sp-flash-shuffle', () => {
       if (!st.flashItems.length) return;
       st.flashItems = shuffleArray(st.flashItems.filter(it => !it._isFlashRetry)).map(it => ({ ...it, _isFlashRetry: false }));
+      st.flashResumeInfo = null;
       st.flashIdx = 0;
       st.flashRevealed = false;
       st.flashRetryQueue = [];
       st.flashSessionDone = false;
       st.flashRoundStats = { fast: 0, fuzzy: 0, forgot: 0, total: 0 };
       st.flashHistory = [];
+      st._flashPreviewScrollTop = 0;
       renderTrainerStageOnly('speaking');
       showToast('已洗牌本块口语词块顺序');
     });
@@ -6909,8 +7222,28 @@
     const spDueList = spDuePart.fullOrderedList;
     const spDueCount = spDuePart.requiredCount;
     const hasCardIdioms = Boolean(card.idioms && card.idioms.length);
-    const refHintHtml = renderSpeakingRefHintCard(card.id, data, false);
-    const fbObj = typeof getExaminerFeedback === 'function' ? getExaminerFeedback(data, card.id) : null;
+    const qLabel = (!isP2 && questions.length > 1) ? `Q${st.qIdx + 1}` : '';
+    const fbRes = typeof resolveSpeakingFeedbackForSlot === 'function'
+      ? resolveSpeakingFeedbackForSlot(data, card.id, slotKey, card, st.fbScopeView)
+      : (() => {
+          const legacyFb = typeof getExaminerFeedback === 'function' ? getExaminerFeedback(data, card.id, card) : null;
+          return { active: legacyFb, activeScope: legacyFb ? 'single' : null, singleFb: legacyFb, topicFb: null, hasBoth: false, otherGradedSlots: [] };
+        })();
+    const fbObj = fbRes.active;
+    const fbVerbatim = fbRes.singleFb
+      ? String(fbRes.singleFb.verbatimTranscript || fbRes.singleFb.verbatim_transcript || fbRes.singleFb.audioTranscript || '').trim()
+      : '';
+    const refHintHtml = fbObj
+      ? renderSpeakingRefHintCard(card.id, data, false, {
+          fbOverride: fbObj,
+          slotKey,
+          activeScope: fbRes.activeScope,
+          hasBoth: fbRes.hasBoth,
+          otherGradedSlots: fbRes.otherGradedSlots,
+          qLabel,
+          questionCount: questions.length
+        })
+      : '';
     const localDiag = (st.localDiagBySlot && st.localDiagBySlot[slotKey]) || null;
 
     const hasShadow = getSpeakingShadowOptions(card, st.qIdx).length > 0;
@@ -6922,13 +7255,20 @@
     const shadowCardHtml = isShadowMode ? renderSpeakingShadowCardHtml(card, st) : '';
 
     const activeTab = st.studyTab || 'models';
-    const studyTabBody = renderSpeakingStudySectionHtml(card, activeTab, refHintHtml);
+    const studyTabBody = renderSpeakingStudySectionHtml(card, activeTab, refHintHtml, {
+      slotKey,
+      qLabel,
+      questionCount: questions.length,
+      fbResolution: fbRes,
+      data
+    });
 
     const studyDrawerHtml = `<details class="sp-study-drawer" id="sp-study-drawer" ${st.studyDrawerOpen ? 'open' : ''}><summary class="sp-study-summary"><span>📚 考后学习与精评（范答 · 地道表达 · 发音 · 考官评语${fbObj ? ' ●' : ''}）</span><span class="sp-study-caret">展开 / 收起</span></summary><div class="sp-study-body"><div class="sp-study-tabs"><button type="button" class="mode-pill ${activeTab === 'models' ? 'active' : ''}" data-sp-study-tab="models">Band 8.0+ 范答</button><button type="button" class="mode-pill ${activeTab === 'idioms' ? 'active' : ''}" data-sp-study-tab="idioms">地道表达 (${(card.idioms || []).length})</button><button type="button" class="mode-pill ${activeTab === 'pr' ? 'active' : ''}" data-sp-study-tab="pr">发音提示</button><button type="button" class="mode-pill ${activeTab === 'feedback' ? 'active' : ''}" data-sp-study-tab="feedback">考官评语${fbObj ? ' ●' : ''}</button></div><div class="sp-study-panel">${studyTabBody}</div></div></details>`;
 
     const recorderHtml = renderSpeakingRecorderBoxHtml(card, st, slotKey, {
-      topicBtnHtml: (!isP2 && questions.length > 1) ? `<button type="button" class="btn btn-sm" id="btn-sp-copy-topic-prompt" title="打包 Q1..Q${questions.length} 全部回答">📦 全话题包</button>` : '',
+      topicBtnHtml: (!isP2 && questions.length > 1) ? `<button type="button" class="btn btn-sm" id="btn-sp-copy-topic-prompt" title="一键复制整话题评审指令 + 自动拼接下载 Q1–Q${questions.length}.wav">📦 整话题打包</button>` : '',
       extraFootHtml: '<button type="button" class="btn btn-sm" id="btn-sp-save-session" title="保存本次录音与进度">✓ 保存记录</button>',
+      aiVerbatim: fbVerbatim,
       localDiag
     });
 
@@ -6943,6 +7283,10 @@
       return renderTrainerGroupPreviewPanel('speaking', spItems, st, spLbl);
     }
 
+    const showPhonetics = typeof getSpeakingPhoneticsEnabled === 'function'
+      ? getSpeakingPhoneticsEnabled(st, 'showPhonetics')
+      : (st.showPhonetics !== false);
+
     return `
       <div class="speaking-trainer-grid">
         <div class="sp-col-left">
@@ -6956,6 +7300,7 @@
                 ${hasCardIdioms ? `<button type="button" class="mode-pill ${st._phrasesSourceActual === 'topic' ? 'active' : ''}" id="btn-speak-phrase-src" data-sp-phrase-src="topic" style="padding:2px 8px;font-size:11px;">🎯 本题表达</button>` : ''}
                 <button type="button" class="mode-pill ${st._phrasesSourceActual === 'pack' ? 'active' : ''}" data-sp-phrase-src="pack" style="padding:2px 8px;font-size:11px;">📦 SRS词库</button>
                 <button type="button" class="mode-pill ${st._phrasesSourceActual === 'due' ? 'active' : ''}" data-sp-phrase-src="due" style="padding:2px 8px;font-size:11px;" title="拉取口语待复习 SRS 队列作为本轮必用弹药库">🔁 待复习 (${spDueCount})</button>
+                <button type="button" class="btn btn-sm${showPhonetics ? ' btn-accent-soft' : ''}" id="btn-sp-toggle-phonetics" style="padding:2px 7px;font-size:11px;" title="开关音标与连读/弱读/浊化/失爆通识标注">🎵 标音: ${showPhonetics ? '开' : '关'}</button>
                 <button type="button" class="btn btn-sm" id="btn-speak-toggle-cn" style="padding:2px 7px;font-size:11px;">${st.showPhraseCn ? '隐中文' : '显中文'}</button>
                 <button type="button" class="btn btn-sm" id="btn-speak-draw" style="padding:2px 7px;font-size:11px;">换一批</button>
               </div>
@@ -6979,16 +7324,23 @@
                   ? formatVocabMeaning(ph.m, 'inline', { w: ph.w, word: ph.w, tip: ph.tip || '', k: phKind, kind: phKind, showCountability: true })
                   : escapeHtml(ph.m);
                 const phLeechHtml = renderLeechPillHtml(data, 'speaking', ph.w);
+                const phEnHtml = (showPhonetics && typeof renderSpeakingPhraseEnHtml === 'function')
+                  ? renderSpeakingPhraseEnHtml(ph.w, used, true)
+                  : `${used ? '✓ ' : '○ '}${escapeHtml(ph.w)}`;
+                const phIpaLineHtml = (showPhonetics && typeof renderSpeakingIpaChipsHtml === 'function')
+                  ? renderSpeakingIpaChipsHtml(ph.w, { variant: 'inline', maxCount: 3 })
+                  : '';
                 return `
                   <div role="button" tabindex="0" class="phrase-chip ${used ? 'is-used' : ''}${wEntry ? ' is-retry' : ''}" data-use-phrase="${escapeHtml(ph.w)}" data-use-m="${escapeHtml(ph.m)}" title="${escapeHtml(ph.m)}">
                     <div class="phrase-chip-top">
-                      <span class="phrase-chip-en">${used ? '✓ ' : '○ '}${escapeHtml(ph.w)}</span>
+                      <span class="phrase-chip-en${showPhonetics ? ' has-phonetics' : ''}">${phEnHtml}</span>
                       <span class="phrase-chip-acts">
                         ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="phrase-chip-tts" data-speak="${escapeHtml(ph.w)}" title="朗读词块">🔊</button>` : ''}
                         <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(ph.w)}" title="查牛津离线词典">📖</button>
                         <button type="button" class="phrase-chip-miss" data-miss-phrase="${escapeHtml(ph.w)}" data-miss-m="${escapeHtml(ph.m || '')}" data-miss-tip="${escapeHtml(ph.tip || '')}" title="标错/卡壳：自动入队，需连续成功用对 2 次通关">✗</button>
                       </span>
                     </div>
+                    ${phIpaLineHtml}
                     ${phLeechHtml}
                     ${wEntry ? `<span class="kind-pill is-wrong-retry${wEntry.okCount > 0 ? ' is-wrong-progress' : ''} sp-chip-retry">${wEntry.okCount > 0 ? `🔁 巩固 ${wEntry.okCount}/2` : '🔁 错词 0/2'}</span>` : ''}
                     ${st.showPhraseCn ? `<span class="phrase-chip-cn">${phMeaningHtml}</span>` : ''}
@@ -7007,7 +7359,7 @@
           </div>
           ${fbObj && !st.studyDrawerOpen ? `
             <div class="sp-fb-banner">
-              <span>📌 本题已有考官评语（Overall <strong>${Number((fbObj.scores && fbObj.scores.overall) || fbObj.overall || 7.0).toFixed(1)}</strong>）</span>
+              <span>${fbRes.activeScope === 'topic' ? `📦 本话题已有整话题综合评语` : (qLabel ? `🎯 ${escapeHtml(qLabel)} 已有单问考官评语` : '📌 本题已有考官评语')}（Overall <strong>${Number((fbObj.scores && fbObj.scores.overall) || fbObj.overall || 7.0).toFixed(1)}</strong>）</span>
               <button type="button" class="btn btn-sm" id="btn-sp-open-fb-tab">查看评语与升格版</button>
             </div>
           ` : ''}
@@ -7113,18 +7465,170 @@
       st.showPhraseCn = !st.showPhraseCn;
       renderTrainerStageOnly('speaking');
     });
+    onClick('btn-sp-toggle-phonetics', () => {
+      if (st.isRecording) { showToast('录音进行中，请先停止录音'); return; }
+      const curOn = typeof getSpeakingPhoneticsEnabled === 'function'
+        ? getSpeakingPhoneticsEnabled(st, 'showPhonetics')
+        : (st.showPhonetics !== false);
+      if (typeof setSpeakingPhoneticsEnabled === 'function') setSpeakingPhoneticsEnabled(st, 'showPhonetics', !curOn);
+      else st.showPhonetics = !curOn;
+      renderTrainerStageOnly('speaking');
+    });
+    onClick('btn-sh-phonetics', () => {
+      if (typeof stopSpeakingShadowPlayback === 'function') stopSpeakingShadowPlayback(st, { stopAudio: true });
+      const curOn = typeof getSpeakingPhoneticsEnabled === 'function'
+        ? getSpeakingPhoneticsEnabled(st, 'shadowPhonetics')
+        : (st.shadowPhonetics !== false);
+      if (typeof setSpeakingPhoneticsEnabled === 'function') setSpeakingPhoneticsEnabled(st, 'shadowPhonetics', !curOn);
+      else st.shadowPhonetics = !curOn;
+      renderTrainerStageOnly('speaking');
+    });
     host.querySelectorAll('[data-sh-stance]').forEach(btn => btn.addEventListener('click', () => {
+      if (typeof stopSpeakingShadowPlayback === 'function') stopSpeakingShadowPlayback(st, { stopAudio: true });
       st.shadowStanceIdx = Number(btn.dataset.shStance) || 0;
       st.shadowPeeked = new Set();
       renderTrainerStageOnly('speaking');
     }));
+
+    const stopShadowLocal = stopAudio => {
+      if (typeof stopSpeakingShadowPlayback === 'function') {
+        stopSpeakingShadowPlayback(st, { stopAudio: stopAudio !== false });
+      }
+    };
+    const updateShadowRateButtons = () => {
+      const rate = Number(st.shadowRate) === 0.85 ? 0.85 : 1.0;
+      const slowBtn = byId('btn-sh-tts-slow');
+      const normBtn = byId('btn-sh-tts-norm');
+      if (slowBtn) slowBtn.classList.toggle('btn-primary', rate === 0.85);
+      if (normBtn) normBtn.classList.toggle('btn-primary', rate !== 0.85);
+    };
+    const playShadowSentenceAt = (sentEls, idx, playOpts) => {
+      const po = playOpts || {};
+      const el = sentEls && sentEls[idx];
+      if (!el || !el.isConnected) { stopShadowLocal(true); return; }
+      const cleanText = (el.dataset.shadowSentText || el.dataset.speakSent || '').trim();
+      if (!cleanText) return;
+      stopShadowLocal(false);
+      const mySeq = (st._shadowPlaySeq = (st._shadowPlaySeq || 0) + 1);
+      st._shadowPlayingIdx = idx;
+      st._shadowPlayingEl = el;
+      el.classList.add('is-playing');
+      const rate = Number(po.rate) > 0 ? Number(po.rate) : (Number(st.shadowRate) === 0.85 ? 0.85 : 1.0);
+      const res = speakText(cleanText, {
+        rate,
+        onEnd: () => {
+          if (st._shadowPlaySeq !== mySeq) return;
+          if (!el.isConnected) { stopShadowLocal(false); return; }
+          if (po.mode === 'sequence') {
+            el.classList.remove('is-playing');
+            const nextIdx = idx + 1;
+            if (nextIdx < sentEls.length) {
+              st._shadowLoopTimer = setTimeout(() => {
+                if (st._shadowPlaySeq !== mySeq) return;
+                playShadowSentenceAt(sentEls, nextIdx, po);
+              }, 260);
+            } else {
+              st._shadowPlayingIdx = -1;
+              st._shadowPlayingEl = null;
+            }
+            return;
+          }
+          if (po.allowLoop && st.shadowLoopSent) {
+            el.classList.remove('is-playing');
+            el.classList.add('is-repeat-pause');
+            st._shadowRepeatPause = true;
+            if (!el.querySelector('.sp-sent-repeat-badge')) {
+              const badge = document.createElement('span');
+              badge.className = 'sp-sent-repeat-badge';
+              badge.textContent = '跟读中...';
+              el.appendChild(badge);
+            }
+            st._shadowLoopTimer = setTimeout(() => {
+              if (st._shadowPlaySeq !== mySeq || !st.shadowLoopSent || !el.isConnected) {
+                stopShadowLocal(false);
+                return;
+              }
+              playShadowSentenceAt(sentEls, idx, po);
+            }, 1800);
+            return;
+          }
+          el.classList.remove('is-playing');
+          st._shadowPlayingIdx = -1;
+          st._shadowPlayingEl = null;
+        },
+        onError: () => {
+          if (st._shadowPlaySeq !== mySeq) return;
+          stopShadowLocal(false);
+        }
+      });
+      if (res && res.ok === false) {
+        stopShadowLocal(false);
+      }
+    };
+
+    const bindClickableSentGroup = (rootEl, allowLoop) => {
+      if (!rootEl) return [];
+      const sentEls = Array.from(rootEl.querySelectorAll('.sp-shadow-sent'));
+      sentEls.forEach((el, idx) => {
+        const trigger = e => {
+          if (e && e.target && e.target.closest('.sp-cloze-blank, .dict-inline-btn')) return;
+          if (el.classList.contains('is-playing') || el.classList.contains('is-repeat-pause')) {
+            stopShadowLocal(true);
+            return;
+          }
+          playShadowSentenceAt(sentEls, idx, { mode: 'single', allowLoop: Boolean(allowLoop) });
+        };
+        el.addEventListener('click', trigger);
+        el.addEventListener('keydown', e => {
+          if (e.target === el && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            trigger(e);
+          }
+        });
+      });
+      return sentEls;
+    };
+
+    const shadowCardEl = byId('sp-shadow-card');
+    const shadowSentEls = bindClickableSentGroup(shadowCardEl, true);
+    host.querySelectorAll('.sp-model-sents').forEach(modelBox => bindClickableSentGroup(modelBox, false));
+
     const activeShadow = st.practiceMode === 'shadow' ? getActiveShadowScript(card, st) : null;
     if (activeShadow) {
-      onClick('btn-sh-tts-slow', () => speakText(activeShadow.text, { rate: 0.85 }));
-      onClick('btn-sh-tts-norm', () => speakText(activeShadow.text, { rate: 1.0 }));
+      onClick('btn-sh-tts-slow', () => {
+        st.shadowRate = 0.85;
+        updateShadowRateButtons();
+        if (shadowSentEls.length) playShadowSentenceAt(shadowSentEls, 0, { mode: 'sequence', rate: 0.85 });
+        else speakText(activeShadow.text, { rate: 0.85 });
+      });
+      onClick('btn-sh-tts-norm', () => {
+        st.shadowRate = 1.0;
+        updateShadowRateButtons();
+        if (shadowSentEls.length) playShadowSentenceAt(shadowSentEls, 0, { mode: 'sequence', rate: 1.0 });
+        else speakText(activeShadow.text, { rate: 1.0 });
+      });
+      onClick('btn-sp-shadow-loop', () => {
+        st.shadowLoopSent = !st.shadowLoopSent;
+        const loopBtn = byId('btn-sp-shadow-loop');
+        if (loopBtn) {
+          loopBtn.classList.toggle('btn-accent-soft', st.shadowLoopSent);
+          loopBtn.classList.toggle('is-loop-on', st.shadowLoopSent);
+          loopBtn.setAttribute('aria-pressed', st.shadowLoopSent ? 'true' : 'false');
+          loopBtn.textContent = st.shadowLoopSent ? '🔁 单句循环: 开' : '🔁 单句循环';
+        }
+        if (!st.shadowLoopSent && st._shadowRepeatPause) {
+          stopShadowLocal(false);
+        }
+      });
     }
-    onClick('btn-sh-cloze', () => { st.shadowCloze = !st.shadowCloze; st.shadowPeeked = new Set(); renderTrainerStageOnly('speaking'); });
-    host.querySelectorAll('[data-sh-peek]').forEach(btn => btn.addEventListener('click', () => {
+    onClick('btn-sh-cloze', () => {
+      stopShadowLocal(true);
+      st.shadowCloze = !st.shadowCloze;
+      st.shadowPeeked = new Set();
+      renderTrainerStageOnly('speaking');
+    });
+    host.querySelectorAll('[data-sh-peek]').forEach(btn => btn.addEventListener('click', e => {
+      e.stopPropagation();
       const si = Number(btn.dataset.shPeek), w = btn.dataset.shW || '';
       if (!(st.shadowPeeked instanceof Set)) st.shadowPeeked = new Set();
       const on = !st.shadowPeeked.has(si);
@@ -7132,20 +7636,43 @@
       btn.classList.toggle('is-open', on);
       btn.textContent = on ? w : '_'.repeat(Math.min(8, Math.max(4, w.length)));
     }));
-    if (card) onClick('btn-sp-examiner-tts', () => speakText(activeQ, { rate: 1.0 }));
+    if (card) onClick('btn-sp-examiner-tts', () => { stopShadowLocal(false); speakText(activeQ, { rate: 1.0 }); });
     onClick('btn-sp-peek-text', () => {
       if (!st.blindListen) { st.blindListen = true; st.qTextRevealed = false; } else st.qTextRevealed = !st.qTextRevealed;
       renderTrainerStageOnly('speaking');
     });
     onClick('btn-sp-toggle-hints', () => { st.hintsOpen = !st.hintsOpen; renderTrainerStageOnly('speaking'); });
-    host.querySelectorAll('[data-sp-qidx]').forEach(btn => btn.addEventListener('click', () => {
-      const qi = Number(btn.dataset.spQidx) || 0;
-      if (qi === st.qIdx) return;
+    const switchSpeakingQuestionIdx = (qi, extraAfter) => {
+      if (qi === st.qIdx || qi < 0 || qi >= questions.length) return;
+      stopShadowLocal(true);
       cleanupSpeakingResources({ keepUsedPhrases: true });
       if (typeof stopAllAudio === 'function') stopAllAudio();
       st.qIdx = qi;
       applySpeakingCardDefaults(card, { keepQuestion: true, keepBlind: true });
-      preloadSpeakingTopicAudio(getSpeakingAudioSlotKey(card, qi));
+      const nextSlot = getSpeakingAudioSlotKey(card, qi);
+      st.asrStatus = (st.asrStatusBySlot && st.asrStatusBySlot[nextSlot]) || 'idle';
+      st.asrErrorCode = (st.asrErrorCodeBySlot && st.asrErrorCodeBySlot[nextSlot]) || '';
+      if (typeof extraAfter === 'function') extraAfter();
+      preloadSpeakingTopicAudio(nextSlot);
+      renderTrainerStageOnly('speaking');
+    };
+    host.querySelectorAll('[data-sp-qidx]').forEach(btn => btn.addEventListener('click', () => {
+      switchSpeakingQuestionIdx(Number(btn.dataset.spQidx) || 0);
+    }));
+    host.querySelectorAll('[data-sp-jump-slot]').forEach(btn => btn.addEventListener('click', () => {
+      const targetIdx = Number(btn.dataset.spJumpSlot);
+      if (!isNaN(targetIdx) && targetIdx >= 0) {
+        switchSpeakingQuestionIdx(targetIdx, () => {
+          st.studyTab = 'feedback';
+          st.studyDrawerOpen = true;
+          st._scrollStudyIntoView = true;
+        });
+      }
+    }));
+    host.querySelectorAll('[data-sp-fb-scope]').forEach(btn => btn.addEventListener('click', () => {
+      const nextScope = btn.dataset.spFbScope === 'topic' ? 'topic' : 'single';
+      if (st.fbScopeView === nextScope) return;
+      st.fbScopeView = nextScope;
       renderTrainerStageOnly('speaking');
     }));
     const studyDrawer = byId('sp-study-drawer');
@@ -7184,14 +7711,21 @@
         pill.remove();
       }
     };
+    const setPhraseChipEn = (enEl, w, used) => {
+      if (!enEl) return;
+      const showPh = typeof getSpeakingPhoneticsEnabled === 'function'
+        ? getSpeakingPhoneticsEnabled(st, 'showPhonetics')
+        : (st.showPhonetics !== false);
+      if (showPh && typeof updateSpeakingPhraseChipEnEl === 'function') updateSpeakingPhraseChipEnEl(enEl, w, used, true);
+      else enEl.textContent = (used ? '✓ ' : '○ ') + w;
+    };
     const markPhraseUsedInDom = (w, m, silent) => {
       const res = markSpeakingPhraseUsed(w, m, silent);
       if (!res || !res.changed) return false;
       const chip = host.querySelector(`[data-use-phrase="${CSS.escape(w)}"]`);
       if (chip) {
         chip.classList.add('is-used');
-        const enEl = chip.querySelector('.phrase-chip-en');
-        if (enEl) enEl.textContent = '✓ ' + w;
+        setPhraseChipEn(chip.querySelector('.phrase-chip-en'), w, true);
         syncSpeakingChipRetryDom(chip, w);
       }
       const fresh = getMergedData();
@@ -7214,11 +7748,45 @@
       });
     };
     const trInput = byId('sp-transcript-input');
-    if (trInput) trInput.addEventListener('input', () => { if (!st.transcripts) st.transcripts = {}; st.transcripts[slotKey] = trInput.value; autoLightChunksFromText(trInput.value); });
+    if (trInput) trInput.addEventListener('input', () => {
+      if (!st.transcripts) st.transcripts = {};
+      st.transcripts[slotKey] = trInput.value;
+      autoLightChunksFromText(trInput.value);
+      const hasTxt = Boolean(String(trInput.value || '').trim());
+      const hintEl = byId('sp-asr-status-hint');
+      if (hintEl && hasTxt && !st.isRecording) hintEl.hidden = true;
+      const fillBtn = byId('btn-sp-fill-ai-verbatim');
+      if (fillBtn) fillBtn.style.display = hasTxt ? 'none' : '';
+    });
     const selfCheckDetails = byId('sp-local-selfcheck-details');
     if (selfCheckDetails) {
       selfCheckDetails.addEventListener('toggle', () => { st.localSelfCheckOpen = selfCheckDetails.open; });
     }
+    onClick('btn-sp-fill-ai-verbatim', () => {
+      const freshData = typeof getMergedData === 'function' ? getMergedData() : data;
+      const fbResFresh = (card && typeof resolveSpeakingFeedbackForSlot === 'function')
+        ? resolveSpeakingFeedbackForSlot(freshData, card.id, slotKey, card)
+        : null;
+      const fb = fbResFresh ? fbResFresh.singleFb : (card && typeof getExaminerFeedback === 'function' ? getExaminerFeedback(freshData, card.id) : null);
+      const verbatim = fb ? String(fb.verbatimTranscript || fb.verbatim_transcript || fb.audioTranscript || '').trim() : '';
+      if (!verbatim) { showToast('当前问位暂无已导入的 AI 考官逐字稿'); return; }
+      if (!st.transcripts) st.transcripts = {};
+      st.transcripts[slotKey] = verbatim;
+      if (trInput) trInput.value = verbatim;
+      autoLightChunksFromText(verbatim);
+      const dur = (st.recordedSlots && st.recordedSlots[slotKey] && st.recordedSlots[slotKey].durationSec) || st.recSeconds || getSpeakingTimerElapsedSec(st);
+      if (!st.localDiagBySlot) st.localDiagBySlot = {};
+      st.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({ card, part, transcript: verbatim, durationSec: dur, acousticStats: (st.acousticBySlot && st.acousticBySlot[slotKey]) || null, targetPhrases: st.activePhrases, referenceScript: st.practiceMode === 'shadow' ? getActiveShadowScript(card, st) : null });
+      if (!st.asrStatusBySlot) st.asrStatusBySlot = {};
+      if (!st.asrErrorCodeBySlot) st.asrErrorCodeBySlot = {};
+      st.asrStatus = 'ok';
+      st.asrErrorCode = '';
+      st.asrStatusBySlot[slotKey] = 'ok';
+      st.asrErrorCodeBySlot[slotKey] = '';
+      st.localSelfCheckOpen = true;
+      if (!st.isRecording) renderTrainerStageOnly('speaking');
+      showToast('✨ 已填入 AI 考官逐字稿，并刷新词块命中与本地体检！');
+    });
     onClick('btn-sp-run-check', () => {
       const tr = (st.transcripts && st.transcripts[slotKey]) || '';
       autoLightChunksFromText(tr);
@@ -7237,7 +7805,7 @@
         st.usedPhrases.delete(w); btn.classList.remove('is-used');
         if (st.manualUsedPhrases instanceof Set) st.manualUsedPhrases.delete(w);
         if (st.autoUsedPhrasesBySlot && st.autoUsedPhrasesBySlot[slotKey] instanceof Set) st.autoUsedPhrasesBySlot[slotKey].delete(w);
-        if (enEl) enEl.textContent = '○ ' + w;
+        setPhraseChipEn(enEl, w, false);
         const cntEl = byId('sp-used-count');
         if (cntEl) cntEl.textContent = String(st.activePhrases.filter(p => st.usedPhrases.has(p.w)).length);
       } else {
@@ -7256,8 +7824,7 @@
         const chip = btn.closest('[data-use-phrase]');
         if (chip) {
           chip.classList.remove('is-used');
-          const enEl = chip.querySelector('.phrase-chip-en');
-          if (enEl) enEl.textContent = '○ ' + w;
+          setPhraseChipEn(chip.querySelector('.phrase-chip-en'), w, false);
           syncSpeakingChipRetryDom(chip, w);
         }
         const cntEl = byId('sp-used-count');
@@ -7265,7 +7832,7 @@
       });
     });
     host.querySelectorAll('[data-use-phrase]').forEach(btn => {
-      btn.addEventListener('click', e => { if (!e.target || !e.target.closest('[data-speak], [data-miss-phrase], [data-open-dict], [data-wf-more], .wf-strip')) toggleSpeakingPhraseChip(btn); });
+      btn.addEventListener('click', e => { if (!e.target || !e.target.closest('[data-speak], [data-speak-word], [data-miss-phrase], [data-open-dict], [data-wf-more], .wf-strip')) toggleSpeakingPhraseChip(btn); });
       btn.addEventListener('keydown', e => { if (e.target === btn && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleSpeakingPhraseChip(btn); } });
     });
 
@@ -7279,11 +7846,21 @@
     onClick('btn-rec-wav', () => triggerSpeakingAudioExport(slotKey));
     if (card) onClick('btn-sp-copy-prompt', () => copySpeakingGradingBundle(card, slotKey, questions, 'single'));
     if (card) onClick('btn-sp-copy-topic-prompt', () => copySpeakingGradingBundle(card, slotKey, questions, 'topic'));
-    host.querySelectorAll('[data-open-sf-modal]').forEach(btn => btn.addEventListener('click', () => openSpeakingFeedbackModal(btn.dataset.openSfModal, 'speaking')));
+    const hasMultiQCard = part !== 'P2' && questions.length > 1;
+    const curQLabel = hasMultiQCard ? `Q${st.qIdx + 1}` : '';
+    host.querySelectorAll('[data-open-sf-modal]').forEach(btn => btn.addEventListener('click', () => {
+      openSpeakingFeedbackModal(btn.dataset.openSfModal, btn.dataset.sfMod || 'speaking', {
+        slotKey: btn.dataset.sfSlot || slotKey,
+        scope: btn.dataset.sfScope || '',
+        qLabel: btn.dataset.sfQlabel || curQLabel,
+        hasMultiQ: hasMultiQCard
+      });
+    }));
     const saveSessBtn = byId('btn-sp-save-session');
     if (saveSessBtn && card) saveSessBtn.addEventListener('click', () => saveSpeakingAttemptSession(card, slotKey, questions, {
       onAfterSave: () => { if (!st.isRecording) renderTrainerStageOnly('speaking'); }
     }));
+    if (typeof hydrateSpeakingIpaDom === 'function') hydrateSpeakingIpaDom(host);
   }
 
   function bindSpeakingTrainer(container, data) {
@@ -7301,6 +7878,7 @@
 
     const starterBtn = byId('btn-speak-toggle-starters');
     if (starterBtn) starterBtn.addEventListener('click', () => {
+      if (typeof stopSpeakingShadowPlayback === 'function') stopSpeakingShadowPlayback(st, { stopAudio: true });
       cleanupSpeakingResources();
       st.includeStarters = !st.includeStarters;
       st.cardIdx = 0;
@@ -7309,6 +7887,7 @@
     });
     const cardSel = byId('speak-card-sel');
     if (cardSel) cardSel.addEventListener('change', () => {
+      if (typeof stopSpeakingShadowPlayback === 'function') stopSpeakingShadowPlayback(st, { stopAudio: true });
       cleanupSpeakingResources();
       if (typeof stopAllAudio === 'function') stopAllAudio();
       st.cardIdx = Number(cardSel.value) || 0;
@@ -7330,6 +7909,7 @@
     });
     onClickId('btn-sp-mode-shadow', () => {
       if (st.isRecording) { showToast('录音中，请先停止'); return; }
+      if (typeof stopSpeakingShadowPlayback === 'function') stopSpeakingShadowPlayback(st, { stopAudio: true });
       st.practiceMode = st.practiceMode === 'shadow' ? 'blind' : 'shadow';
       st.shadowCloze = false; st.shadowPeeked = new Set();
       if (part === 'P2' && !st.timerRunning) {

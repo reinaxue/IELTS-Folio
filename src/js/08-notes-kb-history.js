@@ -132,6 +132,7 @@
       hasDirectFb ||
       nMem.lastAttempt ||
       nMem.examinerFeedback ||
+      (nMem.examinerFeedbackBySlot && typeof nMem.examinerFeedbackBySlot === 'object' && Object.keys(nMem.examinerFeedbackBySlot).length > 0) ||
       (nMem.bestScore !== undefined && nMem.bestScore !== null) ||
       (Number(nMem.reviewCount) || 0) > 0 ||
       (Array.isArray(nMem.highlights) && nMem.highlights.length > 0)
@@ -450,6 +451,17 @@
       if (n.module === 'speaking') memPills.push(`最高 Overall ${Number(nMem.bestScore).toFixed(1)}`);
       else if (n.module === 'writing') memPills.push(`最高 ${nMem.bestScore} 词`);
       else memPills.push(`最高 ${nMem.bestScore}%`);
+    }
+    if (n.module === 'speaking' && nMem && nMem.examinerFeedbackBySlot && typeof nMem.examinerFeedbackBySlot === 'object') {
+      const fbSlots = Object.keys(nMem.examinerFeedbackBySlot).filter(k => nMem.examinerFeedbackBySlot[k]);
+      if (fbSlots.length > 0) {
+        const slotLabels = fbSlots.sort((a, b) => {
+          if (/#ALL$/i.test(a)) return 1;
+          if (/#ALL$/i.test(b)) return -1;
+          return a.localeCompare(b);
+        }).map(k => (/#ALL$/i.test(k) ? '整话题' : (k.includes('#') ? k.split('#')[1] : '单评')));
+        memPills.push(`评语 ${slotLabels.join('/')}`);
+      }
     }
     if (nMem && nMem.highlights && nMem.highlights.length) memPills.push(`高亮 ${nMem.highlights.length} 处`);
     if (nMem && nMem.lastReviewed) memPills.push(`上次 ${nMem.lastReviewed}`);
@@ -1817,7 +1829,7 @@
     });
     document.querySelectorAll('[data-cycle-accent]').forEach(btn => {
       btn.textContent = meta.short;
-      btn.title = `切换离线发音口音（当前：${meta.label}，点击循环英/美/澳）`;
+      btn.title = `切换发音口音（当前：${meta.label}，点击循环英/美/澳）`;
     });
   }
 
@@ -1831,8 +1843,9 @@
     if (typeof setTtsAccent === 'function') setTtsAccent(next, true);
     syncAccentCycleButtons(next);
     const meta = (typeof ACCENT_META !== 'undefined' && ACCENT_META[next]) || { label: next };
+    const modeTag = typeof getActiveVoiceModeTag === 'function' ? getActiveVoiceModeTag(next) : '';
     if (!(opts && opts.silent) && typeof showToast === 'function') {
-      showToast(`已切换离线发音口音为 ${meta.label}`);
+      showToast(`已切换发音口音为 ${meta.label}${modeTag}`);
     }
     return next;
   }
@@ -1859,7 +1872,7 @@
         const meta = (typeof ACCENT_META !== 'undefined' && ACCENT_META[acc]) || { short: accentLabelNode.textContent || '🇬🇧 英', label: '英式英语 (UK)' };
         document.querySelectorAll('[data-cycle-accent]').forEach(btn => {
           if (btn.textContent !== meta.short) btn.textContent = meta.short;
-          btn.title = `切换离线发音口音（当前：${meta.label}，点击循环英/美/澳）`;
+          btn.title = `切换发音口音（当前：${meta.label}，点击循环英/美/澳）`;
         });
       });
       accentObs.observe(accentLabelNode, { childList: true, characterData: true, subtree: true });
@@ -2327,7 +2340,11 @@
       scopeEl.querySelectorAll('[data-open-sf-modal]').forEach(btn => {
         btn.addEventListener('click', e => {
           e.stopPropagation();
-          openSpeakingFeedbackModal(btn.dataset.openSfModal, btn.dataset.sfMod || 'speaking');
+          const sfOpts = {};
+          if (btn.dataset.sfSlot) sfOpts.slotKey = btn.dataset.sfSlot;
+          if (btn.dataset.sfScope) sfOpts.scope = btn.dataset.sfScope;
+          if (btn.dataset.sfQlabel) sfOpts.qLabel = btn.dataset.sfQlabel;
+          openSpeakingFeedbackModal(btn.dataset.openSfModal, btn.dataset.sfMod || 'speaking', sfOpts);
         });
       });
       scopeEl.querySelectorAll('[data-speak-text]').forEach(btn => {

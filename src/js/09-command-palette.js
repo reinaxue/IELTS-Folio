@@ -467,6 +467,160 @@
     return cands;
   }
 
+  function formatDictIpaText(ipaRaw) {
+    const raw = String(ipaRaw || '').trim();
+    if (!raw) return '';
+    if ((raw.startsWith('/') && raw.endsWith('/')) || (raw.startsWith('[') && raw.endsWith(']'))) return raw;
+    return `/${raw.replace(/^\/+|\/+$/g, '')}/`;
+  }
+
+  function getIpaInflectionCandidates(wordLow) {
+    const w = String(wordLow || '').trim().toLowerCase();
+    const out = [];
+    const add = c => {
+      const s = String(c || '').trim().toLowerCase();
+      if (s && s !== w && /^[a-z][a-z'-]*$/.test(s) && !out.includes(s)) out.push(s);
+    };
+    if (!w) return out;
+    if (w.endsWith("'s") && w.length >= 3) add(w.slice(0, -2));
+    const irregMap = getDictIrregLemmas();
+    if (irregMap[w]) add(irregMap[w]);
+    if (typeof UK_US_EQUIV !== 'undefined' && UK_US_EQUIV && UK_US_EQUIV[w]) add(UK_US_EQUIV[w]);
+    const isDoubleCons = stem => stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2] && /[bcdfghjklmnpqrstvwxz]/.test(stem[stem.length - 1]);
+    if (w.length >= 5 && w.endsWith('ies')) add(w.slice(0, -3) + 'y');
+    if (w.length >= 5 && w.endsWith('ied')) add(w.slice(0, -3) + 'y');
+    if (w.length >= 5 && w.endsWith('ier')) add(w.slice(0, -3) + 'y');
+    if (w.length >= 6 && w.endsWith('iest')) add(w.slice(0, -4) + 'y');
+    if (w.length >= 5 && w.endsWith('ves')) {
+      add(w.slice(0, -3) + 'f');
+      add(w.slice(0, -3) + 'fe');
+    }
+    if (w.length >= 5 && w.endsWith('ing')) {
+      if (w.endsWith('ying')) add(w.slice(0, -4) + 'ie');
+      const stem = w.slice(0, -3);
+      if (isDoubleCons(stem)) add(stem.slice(0, -1));
+      add(stem);
+      add(stem + 'e');
+    }
+    if (w.length >= 4 && w.endsWith('ed')) {
+      const stem = w.slice(0, -2);
+      if (isDoubleCons(stem)) add(stem.slice(0, -1));
+      add(stem);
+      add(stem + 'e');
+    }
+    if (w.length >= 4 && w.endsWith('er')) {
+      const stem = w.slice(0, -2);
+      if (isDoubleCons(stem)) add(stem.slice(0, -1));
+      add(stem);
+      add(stem + 'e');
+    }
+    if (w.length >= 5 && w.endsWith('est')) {
+      const stem = w.slice(0, -3);
+      if (isDoubleCons(stem)) add(stem.slice(0, -1));
+      add(stem);
+      add(stem + 'e');
+    }
+    if (w.length >= 5 && w.endsWith('ly')) {
+      if (w.endsWith('ily')) add(w.slice(0, -3) + 'y');
+      if (w.endsWith('ally') && w.length >= 6) {
+        add(w.slice(0, -2));
+        add(w.slice(0, -4));
+      }
+      const stem = w.slice(0, -2);
+      add(stem);
+      add(stem + 'e');
+      if (w.endsWith('bly') || w.endsWith('ply') || w.endsWith('tly') || w.endsWith('dly') || w.endsWith('gly')) {
+        add(w.slice(0, -1) + 'e');
+      }
+    }
+    if (w.length >= 4 && w.endsWith('es')) {
+      add(w.slice(0, -2));
+      add(w.slice(0, -1));
+    }
+    if (w.length >= 4 && w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') && !w.endsWith('is')) {
+      add(w.slice(0, -1));
+    }
+    return out;
+  }
+
+  function lookupDictIpaSync(word) {
+    const raw = String(word || '').trim().toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
+    if (!raw || !/^[a-z]/.test(raw)) return '';
+    const pick = cand => {
+      const c = String(cand || '').trim().toLowerCase();
+      if (!c) return '';
+      const ch = c[0];
+      if (!/^[a-z]$/.test(ch)) return '';
+      const shard = dictState.letters && dictState.letters[ch];
+      if (!shard || typeof shard !== 'object') return '';
+      const tup = shard[c];
+      if (Array.isArray(tup) && tup[0] && String(tup[0]).trim()) {
+        return formatDictIpaText(tup[0]);
+      }
+      return '';
+    };
+    const exact = pick(raw);
+    if (exact) return exact;
+    const cands = getIpaInflectionCandidates(raw);
+    for (let i = 0; i < cands.length; i++) {
+      const hit = pick(cands[i]);
+      if (hit) return hit;
+    }
+    return '';
+  }
+
+  function ensureDictIpaWords(words, onReady) {
+    const notify = loaded => {
+      if (typeof onReady === 'function') {
+        try { onReady(Boolean(loaded)); } catch (e) {}
+      }
+      return Boolean(loaded);
+    };
+    const list = Array.isArray(words) ? words : (words && typeof words[Symbol.iterator] === 'function' ? Array.from(words) : []);
+    if (!list.length) return Promise.resolve(notify(false));
+    if (dictState.manifestFailed && !dictState.mounted) return Promise.resolve(notify(false));
+
+    const irregMap = getDictIrregLemmas();
+    const collectMissing = () => {
+      const letters = new Set();
+      for (let i = 0; i < list.length; i++) {
+        const w = String(list[i] || '').trim().toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
+        if (!w || !/^[a-z]/.test(w)) continue;
+        const ch = w[0];
+        if (!dictState.letters[ch] && !dictState.failed[`${ch}.js`]) letters.add(ch);
+        const irr = irregMap[w];
+        if (irr && /^[a-z]/.test(irr)) {
+          const ich = irr[0];
+          if (!dictState.letters[ich] && !dictState.failed[`${ich}.js`]) letters.add(ich);
+        }
+      }
+      return Array.from(letters);
+    };
+
+    const runLoad = () => {
+      const missing = collectMissing();
+      if (!missing.length) return Promise.resolve(notify(false));
+      return Promise.all(missing.map(ch => ensureDictLetter(ch).catch(() => null)))
+        .then(res => notify(res.some(Boolean)))
+        .catch(() => notify(false));
+    };
+
+    if (!dictState.mounted && !dictState.manifestLoaded && !dictState.manifestFailed) {
+      return ensureDictManifest()
+        .then(m => {
+          if (!m && !dictState.mounted) return notify(false);
+          return runLoad();
+        })
+        .catch(() => notify(false));
+    }
+    return runLoad();
+  }
+
+  if (typeof window !== 'undefined') {
+    window.lookupDictIpaSync = lookupDictIpaSync;
+    window.ensureDictIpaWords = ensureDictIpaWords;
+  }
+
   function dictEntryFromTuple(wordKey, tuple, extra) {
     const arr = Array.isArray(tuple) ? tuple : [];
     const displayWord = (arr[5] && String(arr[5]).trim()) ? String(arr[5]).trim() : String(wordKey || '').trim();
@@ -1144,7 +1298,7 @@
           <div class="dict-head-left">
             <span class="dict-headword">${escapeHtml(entry.word)}</span>
             ${entry.ipa ? `<span class="dict-ipa">${escapeHtml(entry.ipa)}</span>` : ''}
-            <button type="button" class="btn btn-sm dict-speak-btn" data-speak="${escapeHtml(entry.word)}" title="离线朗读发音">🔊 发音</button>
+            <button type="button" class="btn btn-sm dict-speak-btn" data-speak="${escapeHtml(entry.word)}" title="朗读发音">🔊 发音</button>
           </div>
           ${lemmaHintHtml}
           ${pillsHtml ? `<div class="dict-pills-row">${pillsHtml}</div>` : ''}
@@ -1465,7 +1619,8 @@
     const next = order[(order.indexOf(cur) + 1) % order.length];
     if (typeof setTtsAccent === 'function') setTtsAccent(next, true);
     const meta = (typeof ACCENT_META !== 'undefined' && ACCENT_META[next]) ? ACCENT_META[next] : { label: next };
-    if (typeof showToast === 'function') showToast(`已切换全局离线发音口音为 ${meta.label}`);
+    const modeTag = typeof getActiveVoiceModeTag === 'function' ? getActiveVoiceModeTag(next) : '';
+    if (typeof showToast === 'function') showToast(`已切换全局发音口音为 ${meta.label}${modeTag}`);
   }
 
   function getCmdpCommands() {
@@ -1583,11 +1738,20 @@
       {
         id: 'cmd-accent-cycle',
         icon: '🔊',
-        title: `切换离线发音口音（${curAccShort} → ${nextAccShort}）`,
+        title: `切换发音口音（${curAccShort} → ${nextAccShort}）`,
         meta: '一键循环切换英式 en-GB / 美式 en-US / 澳式 en-AU',
         keywords: 'accent tts voice audio uk us au 口音 发音 英音 美音 澳音 语音',
         featured: true,
         run: () => cycleGlobalAccentFromCmdp()
+      },
+      {
+        id: 'cmd-audio-diag',
+        icon: '🩺',
+        title: '打开语音体检 · 音色切换 & 挂载本地音频',
+        meta: '检测系统离线/在线英语语音、指定音色、试听发音或挂载本地音频文件夹',
+        keywords: 'audio diag tts voice speech local mp3 check 语音 体检 朗读 发音 音色 离线 在线 音频 没声音',
+        featured: true,
+        run: () => { if (typeof openAudioDiagModal === 'function') openAudioDiagModal(); }
       },
       {
         id: 'cmd-export-html',
@@ -1626,36 +1790,39 @@
         id: 'cmd-accent-uk',
         icon: '🇬🇧',
         title: '切换为英式英语发音（en-GB）',
-        meta: '设置全局离线朗读口音为 British English',
+        meta: '设置全局朗读口音为 British English',
         keywords: 'uk gb british english 英音 英式 发音 口音',
         featured: false,
         run: () => {
           if (typeof setTtsAccent === 'function') setTtsAccent('en-GB', true);
-          if (typeof showToast === 'function') showToast('已切换离线口音为 英式英语 (UK)');
+          const modeTag = typeof getActiveVoiceModeTag === 'function' ? getActiveVoiceModeTag('en-GB') : '';
+          if (typeof showToast === 'function') showToast(`已切换发音口音为 英式英语 (UK)${modeTag}`);
         }
       },
       {
         id: 'cmd-accent-us',
         icon: '🇺🇸',
         title: '切换为美式英语发音（en-US）',
-        meta: '设置全局离线朗读口音为 American English',
+        meta: '设置全局朗读口音为 American English',
         keywords: 'us american english 美音 美式 发音 口音',
         featured: false,
         run: () => {
           if (typeof setTtsAccent === 'function') setTtsAccent('en-US', true);
-          if (typeof showToast === 'function') showToast('已切换离线口音为 美式英语 (US)');
+          const modeTag = typeof getActiveVoiceModeTag === 'function' ? getActiveVoiceModeTag('en-US') : '';
+          if (typeof showToast === 'function') showToast(`已切换发音口音为 美式英语 (US)${modeTag}`);
         }
       },
       {
         id: 'cmd-accent-au',
         icon: '🇦🇺',
         title: '切换为澳式英语发音（en-AU）',
-        meta: '设置全局离线朗读口音为 Australian English',
+        meta: '设置全局朗读口音为 Australian English',
         keywords: 'au australian english 澳音 澳式 发音 口音',
         featured: false,
         run: () => {
           if (typeof setTtsAccent === 'function') setTtsAccent('en-AU', true);
-          if (typeof showToast === 'function') showToast('已切换离线口音为 澳式英语 (AU)');
+          const modeTag = typeof getActiveVoiceModeTag === 'function' ? getActiveVoiceModeTag('en-AU') : '';
+          if (typeof showToast === 'function') showToast(`已切换发音口音为 澳式英语 (AU)${modeTag}`);
         }
       },
       {

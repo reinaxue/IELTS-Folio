@@ -157,6 +157,16 @@
     audioEl: null
   };
 
+  if (typeof registerMasterVolumeMediaHook === 'function') {
+    registerMasterVolumeMediaHook((eff, muted) => {
+      if (cdState.audioEl) {
+        try { cdState.audioEl.volume = eff; } catch (e) {}
+        try { cdState.audioEl.muted = muted; } catch (e) {}
+      }
+      if (cdState.session) cdState.session.listenVolume = eff;
+    });
+  }
+
   // ---- Safe Bridges to Global Helpers & Stage API ----
   function cdEsc(s) {
     if (typeof escapeHtml === 'function') return escapeHtml(s);
@@ -2026,7 +2036,7 @@
     if (cdState.partTransitionTimer) { clearTimeout(cdState.partTransitionTimer); cdState.partTransitionTimer = null; }
     if (cdState.audioEl) { try { cdState.audioEl.pause(); cdState.audioEl.src = ''; } catch (e) {} }
     if (typeof stopAllAudio === 'function') stopAllAudio();
-    try { if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
+    else { try { if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {} }
     if (s) s.ttsPlaying = false;
     stopSpeakingRecorder(true);
     if (cdState.spPrepTimer) { clearInterval(cdState.spPrepTimer); cdState.spPrepTimer = null; }
@@ -2140,7 +2150,7 @@
       endAt: null,
       pausedByReload: Boolean(ro && !ro._skipReloadPause && !restoredSubmitted),
       listenPhase: restoredListenPhase, // 'ready' | 'playing' | 'review2m' | 'done'
-      listenVolume: 0.9,
+      listenVolume: (typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : 1.0),
       listenSpeed: 1.0,
       listenProgressPct: 0,
       audioErrorMsg: '',
@@ -2324,6 +2334,7 @@
       cdState.audioEl = document.createElement('audio');
       cdState.audioEl.preload = 'auto';
     }
+    if (typeof applyMasterVolumeToAllMedia === 'function') applyMasterVolumeToAllMedia();
     return ov;
   }
 
@@ -2655,6 +2666,12 @@
       return;
     }
     if (e.key === 'Escape') {
+      if (typeof isMasterVolumePopoverOpen === 'function' && isMasterVolumePopoverOpen()) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof closeMasterVolumePopover === 'function') closeMasterVolumePopover();
+        return;
+      }
       if (cdNotePopCtx) {
         e.preventDefault();
         e.stopPropagation();
@@ -2920,6 +2937,12 @@
         cdToast('全真模式每段仅支持单遍朗读，可切换下一 Part 或进入 02:00 检查');
         return;
       }
+      const effVolExam = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : 1.0;
+      const mutedExam = (typeof isMasterMuted === 'function' && isMasterMuted()) || effVolExam <= 0;
+      if (mutedExam) {
+        cdToast('当前已静音（点击顶栏音量图标可恢复）');
+        return;
+      }
       if (s.pausedByReload) resumeCdSessionFromReload();
       s.ttsUsedParts[s.partIdx] = true;
       s.listenPhase = 'playing';
@@ -2939,38 +2962,53 @@
           syncListeningControlsDom();
         }
       };
+      if (typeof speakText === 'function') {
+        const ttsRes = speakText(p.transcript, { rate: 1.0, forceTts: true, onEnd: onTtsFinish, onError: onTtsFinish });
+        if (ttsRes && ttsRes.ok) {
+          const modeTag = typeof getActiveVoiceModeTag === 'function' ? getActiveVoiceModeTag() : '';
+          cdToast(`🔊 无本地 MP3，已启动单遍语音回退朗读${modeTag}`);
+        } else {
+          onTtsFinish();
+        }
+        return;
+      }
       if (typeof window !== 'undefined' && window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined') {
         try {
           window.speechSynthesis.cancel();
           const u = new SpeechSynthesisUtterance(p.transcript);
           u.lang = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
           u.rate = 1.0;
+          u.volume = effVolExam;
           u.onend = onTtsFinish;
           u.onerror = onTtsFinish;
           window.speechSynthesis.speak(u);
-          cdToast('🔊 无本地 MP3，已启动单遍离线语音回退朗读');
+          cdToast('🔊 无本地 MP3，已启动单遍语音回退朗读');
           return;
         } catch (e) {}
       }
-      if (typeof speakText === 'function') {
-        speakText(p.transcript, { rate: 1.0, onEnd: onTtsFinish });
-        cdToast('🔊 无本地 MP3，已启动单遍离线语音回退朗读');
-      } else {
-        onTtsFinish();
-      }
+      onTtsFinish();
       return;
     }
 
     // Practice mode: freely replayable TTS
-    if (typeof speakText === 'function') speakText(p.transcript, { rate: s.listenSpeed });
-    else if (typeof window !== 'undefined' && window.speechSynthesis) {
+    if (typeof speakText === 'function') {
+      const res = speakText(p.transcript, { rate: s.listenSpeed });
+      if (res && res.muted) return;
+    } else if (typeof window !== 'undefined' && window.speechSynthesis) {
+      const effVolPr = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : 1.0;
+      if ((typeof isMasterMuted === 'function' && isMasterMuted()) || effVolPr <= 0) {
+        cdToast('当前已静音（点击顶栏音量图标可恢复）');
+        return;
+      }
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(p.transcript);
       u.lang = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
       u.rate = s.listenSpeed;
+      u.volume = effVolPr;
       window.speechSynthesis.speak(u);
     }
-    cdToast('🔊 正在用本地离线语音朗读本段听力原文');
+    const modeTagPr = typeof getActiveVoiceModeTag === 'function' ? getActiveVoiceModeTag() : '';
+    cdToast(`🔊 正在用语音朗读本段听力原文${modeTagPr}`);
   }
 
   function playListeningPart(partIdx) {
@@ -2991,7 +3029,10 @@
       syncListeningControlsDom();
       return;
     }
-    au.volume = s.listenVolume;
+    const effVol = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : s.listenVolume;
+    s.listenVolume = effVol;
+    au.volume = effVol;
+    au.muted = (typeof isMasterMuted === 'function' && isMasterMuted()) || effVol <= 0;
     au.playbackRate = s.mode === 'exam' ? 1.0 : s.listenSpeed;
     au.src = info.src;
     au.ontimeupdate = () => {
@@ -3095,8 +3136,111 @@
     }
   }
 
+  const CD_ASR_FATAL_ERRORS = new Set(['network', 'not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported']);
+
+  function setCdAsrState(s, slotKey, status, errorCode) {
+    if (!s || !slotKey) return;
+    if (!s.speakingAsrStatus) s.speakingAsrStatus = {};
+    if (!s.speakingAsrErrorCode) s.speakingAsrErrorCode = {};
+    s.speakingAsrStatus[slotKey] = status || 'idle';
+    s.speakingAsrErrorCode[slotKey] = errorCode || '';
+  }
+
+  function getCdAsrState(s, slotKey) {
+    if (!s || !slotKey) return { status: 'idle', errorCode: '' };
+    return {
+      status: (s.speakingAsrStatus && s.speakingAsrStatus[slotKey]) || 'idle',
+      errorCode: (s.speakingAsrErrorCode && s.speakingAsrErrorCode[slotKey]) || ''
+    };
+  }
+
+  function buildCdAsrHintInfo(status, errorCode, isRec, hasText) {
+    if (hasText && !isRec) return null;
+    switch (status) {
+      case 'network':
+        return {
+          tone: 'info',
+          badge: '离线/网络受限',
+          text: isRec
+            ? '浏览器实时转写未连上语音服务，.wav 原声正常录制中。'
+            : '浏览器实时转写未连上语音服务（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地核对，可聚焦下方输入框按 Win+H（系统语音输入）或粘贴英文文本。'
+        };
+      case 'denied':
+        return {
+          tone: 'warn',
+          badge: '转写权限受限',
+          text: isRec
+            ? '浏览器未开放实时转写权限，.wav 原声正常录制中。'
+            : '浏览器未开放实时转写权限（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地核对，可按 Win+H（系统语音输入）或粘贴英文文本。'
+        };
+      case 'unsupported':
+        return {
+          tone: 'info',
+          badge: '无实时转写',
+          text: isRec
+            ? '当前浏览器不支持实时转写，.wav 原声正常录制中。'
+            : '当前浏览器不支持实时转写（.wav 原声录制与 AI 考官盲听不受影响）。如需本地核对，可按 Win+H（系统语音输入）或粘贴英文文本。'
+        };
+      case 'no-speech':
+        if (isRec) return null;
+        return {
+          tone: 'info',
+          badge: '未捕获到文本',
+          text: '本次未捕获到实时转写（.wav 原声已保存，可试听后交卷供 AI 考官盲听）。如需本地核对，可按 Win+H（系统语音输入）或粘贴英文文本。'
+        };
+      case 'error':
+        return {
+          tone: 'warn',
+          badge: '实时转写中断',
+          text: isRec
+            ? `浏览器实时转写中断${errorCode ? `（${errorCode}）` : ''}，.wav 原声正常录制中。`
+            : `浏览器实时转写中断${errorCode ? `（${errorCode}）` : ''}（.wav 原声已保存，AI 考官会直接盲听）。如需本地核对，可按 Win+H（系统语音输入）或粘贴英文文本。`
+        };
+      case 'listening':
+        if (!isRec) return null;
+        return {
+          tone: 'live',
+          badge: '实时转写中',
+          text: '正在后台尝试实时转写（受网络环境影响，不影响 .wav 原声录制）。'
+        };
+      default:
+        return null;
+    }
+  }
+
+  function renderCdAsrHintHtml(status, errorCode, isRec, hasText) {
+    const info = buildCdAsrHintInfo(status, errorCode, isRec, hasText);
+    if (!info) return '<div class="sp-asr-hint" id="cd-sp-asr-hint" hidden></div>';
+    return `<div class="sp-asr-hint is-${cdEsc(info.tone)}" id="cd-sp-asr-hint"><span class="sp-asr-pill">${cdEsc(info.badge)}</span><span class="sp-asr-text">${cdEsc(info.text)}</span></div>`;
+  }
+
+  function updateCdAsrHintDom(s, slotKey, isRec) {
+    const el = document.getElementById('cd-sp-asr-hint');
+    if (!el || !s) return;
+    const st = getCdAsrState(s, slotKey);
+    const hasText = Boolean(s.speakingTranscripts && String(s.speakingTranscripts[slotKey] || '').trim());
+    const info = buildCdAsrHintInfo(st.status, st.errorCode, isRec, hasText);
+    if (!info) {
+      el.className = 'sp-asr-hint';
+      el.hidden = true;
+      el.innerHTML = '';
+      return;
+    }
+    el.className = `sp-asr-hint is-${info.tone}`;
+    el.hidden = false;
+    el.innerHTML = `<span class="sp-asr-pill">${cdEsc(info.badge)}</span><span class="sp-asr-text">${cdEsc(info.text)}</span>`;
+  }
+
   function stopSpeakingRecorder(silent) {
     if (cdState.spRecTimer) { clearInterval(cdState.spRecTimer); cdState.spRecTimer = null; }
+    if (!silent && typeof cdState.spAsrFlush === 'function') {
+      try { cdState.spAsrFlush(); } catch (e) {}
+    }
+    if (typeof cdState.spAsrCancel === 'function') {
+      try { cdState.spAsrCancel(); } catch (e) {}
+    }
+    cdState.spAsrFlush = null;
+    cdState.spAsrCancel = null;
     if (cdState.spRecognition) {
       try {
         cdState.spRecognition.onresult = null;
@@ -3106,6 +3250,17 @@
       } catch (e) {}
       cdState.spRecognition = null;
     }
+    if (!silent && cdState.session && cdState.spAsrSlotKey) {
+      const s = cdState.session;
+      const sk = cdState.spAsrSlotKey;
+      const trVal = String((s.speakingTranscripts && s.speakingTranscripts[sk]) || '').trim();
+      if (trVal) setCdAsrState(s, sk, 'ok', '');
+      else {
+        const cur = getCdAsrState(s, sk);
+        if (cur.status === 'listening') setCdAsrState(s, sk, 'no-speech', 'no-speech');
+      }
+    }
+    cdState.spAsrSlotKey = null;
     if (cdState.session) cdState.session.speakingTimerOnly = false;
     const mr = cdState.spMediaRecorder;
     if (mr) {
@@ -3140,6 +3295,12 @@
     }
     if (s.speakingTranscripts && Object.prototype.hasOwnProperty.call(s.speakingTranscripts, slotKey)) {
       delete s.speakingTranscripts[slotKey];
+    }
+    if (s.speakingAsrStatus && Object.prototype.hasOwnProperty.call(s.speakingAsrStatus, slotKey)) {
+      delete s.speakingAsrStatus[slotKey];
+    }
+    if (s.speakingAsrErrorCode && Object.prototype.hasOwnProperty.call(s.speakingAsrErrorCode, slotKey)) {
+      delete s.speakingAsrErrorCode[slotKey];
     }
     const ta = document.getElementById('cd-sp-transcript');
     if (ta) ta.value = '';
@@ -3234,29 +3395,110 @@
         if (el) el.textContent = fmtClock(cdState.spRecSec);
       }, 1000);
       // Optional Web Speech API live transcription (local self-check only; synced to user TTS accent)
+      cdState.spAsrSlotKey = slotKey;
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (SR) {
+      if (!SR) {
+        setCdAsrState(s, slotKey, 'unsupported', 'unsupported');
+      } else {
         try {
           const rec = new SR();
-          rec.lang = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
-          rec.continuous = true;
-          rec.interimResults = false;
-          rec.onresult = ev => {
-            if (cdState.spRecognition !== rec) return;
-            let added = '';
-            for (let i = ev.resultIndex; i < ev.results.length; i++) {
-              if (ev.results[i].isFinal) added += ev.results[i][0].transcript + ' ';
+          let fin = '';
+          let lastInterim = '';
+          let fatalStopped = false;
+          let restartCount = 0;
+          let restartTimer = null;
+          let gotResult = false;
+          const commitCdMerged = finalizeInterim => {
+            if (finalizeInterim && lastInterim.trim()) {
+              fin = [fin, lastInterim.trim()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+              lastInterim = '';
             }
-            if (added.trim()) {
-              s.speakingTranscripts[slotKey] = ((s.speakingTranscripts[slotKey] || '') + ' ' + added.trim()).trim();
+            const merged = [fin, lastInterim.trim()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+            if (merged) {
+              s.speakingTranscripts[slotKey] = merged;
               const ta = document.getElementById('cd-sp-transcript');
-              if (ta) ta.value = s.speakingTranscripts[slotKey];
+              if (ta && document.activeElement !== ta) ta.value = merged;
               triggerCdSnapSave();
             }
+            return merged;
           };
-          rec.start();
+          cdState.spAsrFlush = () => {
+            if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+            return commitCdMerged(true);
+          };
+          cdState.spAsrCancel = () => {
+            fatalStopped = true;
+            if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+          };
+          rec.lang = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
+          rec.continuous = true;
+          rec.interimResults = true;
+          rec.onresult = ev => {
+            if (cdState.spRecognition !== rec) return;
+            let inter = '';
+            for (let i = ev.resultIndex; i < ev.results.length; i++) {
+              const t = ev.results[i][0] ? ev.results[i][0].transcript : '';
+              if (ev.results[i].isFinal) fin = [fin, t.trim()].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+              else inter += t;
+            }
+            lastInterim = inter.trim();
+            const merged = commitCdMerged(false);
+            if (merged) {
+              gotResult = true;
+              if (getCdAsrState(s, slotKey).status !== 'ok') {
+                setCdAsrState(s, slotKey, 'ok', '');
+                updateCdAsrHintDom(s, slotKey, true);
+              }
+            }
+          };
+          rec.onerror = ev => {
+            if (cdState.spRecognition !== rec) return;
+            const code = String((ev && ev.error) || 'error').toLowerCase();
+            if (code === 'aborted') {
+              if (!cdState.spMediaRecorder || cdState.spMediaRecorder.state !== 'recording') return;
+              fatalStopped = true;
+              if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+              if (!gotResult) { setCdAsrState(s, slotKey, 'error', 'aborted'); updateCdAsrHintDom(s, slotKey, true); }
+              return;
+            }
+            if (code === 'no-speech') {
+              if (!gotResult && getCdAsrState(s, slotKey).status !== 'ok') setCdAsrState(s, slotKey, 'no-speech', 'no-speech');
+              return;
+            }
+            fatalStopped = true;
+            if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+            const nextStatus = code === 'network'
+              ? 'network'
+              : ((code === 'not-allowed' || code === 'service-not-allowed') ? 'denied' : 'error');
+            setCdAsrState(s, slotKey, nextStatus, code);
+            updateCdAsrHintDom(s, slotKey, true);
+          };
+          rec.onend = () => {
+            commitCdMerged(true);
+            const stillRec = Boolean(cdState.spMediaRecorder && cdState.spMediaRecorder.state === 'recording');
+            if (!stillRec || cdState.spRecognition !== rec || fatalStopped) return;
+            const curCode = getCdAsrState(s, slotKey).errorCode;
+            if (CD_ASR_FATAL_ERRORS.has(curCode) || restartCount >= 6) {
+              fatalStopped = true;
+              return;
+            }
+            restartCount += 1;
+            if (restartTimer) clearTimeout(restartTimer);
+            restartTimer = setTimeout(() => {
+              restartTimer = null;
+              const activeRec = Boolean(cdState.spMediaRecorder && cdState.spMediaRecorder.state === 'recording');
+              if (activeRec && cdState.spRecognition === rec && !fatalStopped) {
+                try { rec.start(); } catch (e) { fatalStopped = true; }
+              }
+            }, 250);
+          };
           cdState.spRecognition = rec;
-        } catch (e) {}
+          setCdAsrState(s, slotKey, 'listening', '');
+          rec.start();
+        } catch (e) {
+          cdState.spRecognition = null;
+          setCdAsrState(s, slotKey, 'error', (e && e.name) || 'start-failed');
+        }
       }
       renderExamOverlay();
     } catch (e) {
@@ -4083,6 +4325,10 @@
     ov.setAttribute('data-cd-contrast', s.contrast);
     ov.setAttribute('data-cd-font', s.fontSize);
 
+    const masterVolBtnHtml = typeof renderMasterVolumeBtnHtml === 'function'
+      ? renderMasterVolumeBtnHtml('cd-tbtn cd-master-vol-btn')
+      : '<button type="button" class="cd-tbtn cd-master-vol-btn" data-master-vol-toggle="1" title="全局总音量控制（控制朗读、听音、录音回放与考场音频）"><span class="mv-icon" aria-hidden="true">🔊</span><span class="mv-pct">100%</span></button>';
+
     const topBarHtml = `
       <header class="cd-topbar">
         <div class="cd-top-left">
@@ -4094,8 +4340,8 @@
           <div class="cd-timer" id="cd-timer-el" title="点击隐藏/显示倒计时">⏱ ${fmtClock(s.remainSec)}</div>
         </div>
         <div class="cd-top-right">
+          ${masterVolBtnHtml}
           ${s.module === 'listening' ? `
-            <span class="cd-vol-wrap">🔊<input type="range" id="cd-vol-slider" min="0" max="1" step="0.05" value="${s.listenVolume}"></span>
             <button type="button" class="cd-tbtn" id="cd-top-mount-audio">📂 音频${cdState.mountedCount ? `(${cdState.mountedCount})` : ''}</button>
             <input type="file" id="cd-top-audio-input" webkitdirectory directory multiple style="display:none">
           ` : ''}
@@ -4180,6 +4426,8 @@
     syncAnswersToRestoredControls(ov, s);
     updateTimerDom();
     bindExamOverlayEvents(ov);
+    if (typeof applyMasterVolumeToAllMedia === 'function') applyMasterVolumeToAllMedia();
+    if (typeof syncMasterVolumeUi === 'function') syncMasterVolumeUi();
     triggerCdSnapSave();
   }
 
@@ -4563,7 +4811,18 @@
     const micSupported = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && typeof MediaRecorder !== 'undefined');
     const url = s.speakingUrls[info.slotKey];
     const tr = s.speakingTranscripts[info.slotKey] || '';
-    const hasPrevSlot = Boolean(url || String(tr).trim());
+    const trTrim = String(tr).trim();
+    const dur = (s.speakingDurations && s.speakingDurations[info.slotKey]) || 0;
+    const trWords = trTrim ? (trTrim.match(/[a-zA-Z]+(?:['’][a-zA-Z]+)?/g) || []).length : 0;
+    const asrState = getCdAsrState(s, info.slotKey);
+    const asrHintHtml = micSupported ? renderCdAsrHintHtml(asrState.status, asrState.errorCode, isRec, Boolean(trTrim)) : '';
+    const selfCheckOpen = !micSupported || Boolean(s.speakingSelfCheckOpen);
+    const summarySegs = [];
+    if (dur > 0) summarySegs.push(`时长 ${dur}s`);
+    if (trWords > 0) summarySegs.push(`${trWords}词`);
+    else if (isRec && micSupported) summarySegs.push(asrState.status === 'network' ? '录音中 · 转写未连网' : '录音中');
+    const summaryMeta = summarySegs.join(' · ');
+    const hasPrevSlot = Boolean(url || trTrim);
     const startTitle = hasPrevSlot
       ? '点击开始新一轮作答（将自动覆盖本题旧录音与转写）'
       : '点击开始本题录音并计时（再次点击将自动覆盖本题旧内容）';
@@ -4604,16 +4863,17 @@
             ${!isRec
               ? `<button type="button" class="btn btn-primary btn-sm" id="cd-sp-rec-start" title="${cdEsc(startTitle)}">${micSupported ? '🎙️ 开始录音作答' : '⏱️ 开始计时作答'}</button>`
               : `<button type="button" class="btn btn-sm cd-btn-rec-stop" id="cd-sp-rec-stop"><span class="cd-rec-dot"></span> ${s.speakingTimerOnly ? '⏹ 停止计时' : '⏹ 停止录音并保存'} (<span id="cd-sp-rec-clock">${fmtClock(cdState.spRecSec)}</span>)</button>`}
-            ${url ? `<button type="button" class="btn btn-sm" id="cd-sp-dl-wav">⬇️ 导出 .wav</button>` : ''}
             <button type="button" class="btn btn-sm" id="cd-sp-prev">◀ 上一题</button>
             <button type="button" class="btn btn-sm" id="cd-sp-next">下一题 ▶</button>
           </div>
-          ${url ? `<audio controls src="${url}" style="width:100%;margin:8px 0;"></audio>` : ''}
+          ${url ? `<div class="sp-audio-strip cd-audio-strip"><audio controls src="${url}"></audio><div class="sp-audio-actions"><span class="sp-audio-meta" title="本地离线 16kHz 单声道 WAV 格式">🔒 16kHz WAV</span><button type="button" class="btn btn-sm sp-wav-btn" id="cd-sp-dl-wav">⬇️ 导出 .wav</button></div></div>` : ''}
           ${s.speakingPart === 2 ? `<textarea id="cd-sp-prep-note" rows="3" style="width:100%;margin:8px 0;padding:8px;border:1px solid var(--cd-border);border-radius:6px;background:var(--cd-input-bg);color:var(--cd-fg);box-sizing:border-box;" placeholder="Part 2 · 1 分钟准备草稿（仅写关键词）...">${cdEsc(s.speakingPrepNote)}</textarea>` : ''}
-          <details class="sp-local-selfcheck" id="cd-sp-local-selfcheck"${!micSupported ? ' open' : ''}>
-            <summary class="sp-local-selfcheck-summary">▸ ${micSupported ? '展开本地转写自查（仅本地自查，有 .wav 录音时不发给 AI 考官）' : '展开文字作答区（无录音纯文字降级作答）'}</summary>
+          <details class="sp-local-selfcheck" id="cd-sp-local-selfcheck"${selfCheckOpen ? ' open' : ''}>
+            <summary class="sp-local-selfcheck-summary"><span class="sp-selfcheck-title">${micSupported ? '本地转写自查' : '文字作答区（无录音降级）'}</span><span class="sp-selfcheck-right">${summaryMeta ? `<span class="sp-selfcheck-meta">${cdEsc(summaryMeta)}</span>` : ''}<span class="sp-selfcheck-toggle${trWords > 0 ? ' is-compact' : ''}" aria-hidden="true"></span></span></summary>
             <div class="sp-local-selfcheck-body">
-              <textarea id="cd-sp-transcript" rows="4" style="width:100%;padding:8px;border:1px solid var(--cd-border);border-radius:6px;background:var(--cd-input-bg);color:var(--cd-fg);box-sizing:border-box;" placeholder="${micSupported ? '录音时后台自动转写，仅用于本地自查（导出 .wav 发给 AI 考官时绝不附带）...' : '当前设备无麦克风，请在此输入英文作答（完卷后将以纯文字降级模式打包给 AI 考官）...'}">${cdEsc(tr)}</textarea>
+              ${asrHintHtml}
+              <textarea id="cd-sp-transcript" rows="4" style="width:100%;padding:8px;border:1px solid var(--cd-border);border-radius:6px;background:var(--cd-input-bg);color:var(--cd-fg);box-sizing:border-box;" placeholder="${micSupported ? '可留空直接导出 .wav 给 AI 考官盲听；若需本地核对，可按 Win+H（系统语音输入）或粘贴英文回答...' : '当前设备无麦克风，请在此输入英文作答...'}">${cdEsc(tr)}</textarea>
+              <div class="cd-selfcheck-note">${micSupported ? '🔒 仅本地自查，有 .wav 录音时不发给 AI 考官' : '无麦克风环境 · 完卷后将以纯文字降级模式打包给 AI 考官'}</div>
             </div>
           </details>
           ${scaffoldHtml}
@@ -5013,6 +5273,7 @@
       s.contrast = btn.dataset.cdContrast;
       ov.setAttribute('data-cd-contrast', s.contrast);
       ov.querySelectorAll('[data-cd-contrast]').forEach(x => x.classList.toggle('active', x.dataset.cdContrast === s.contrast));
+      if (typeof syncMasterVolumePopoverContrast === 'function') syncMasterVolumePopoverContrast(s.contrast);
       triggerCdSnapSave();
     }));
     // Font size toggle: IN-PLACE attribute & button active update (ZERO renderExamOverlay!)
@@ -5101,8 +5362,10 @@
 
     const vol = ov.querySelector('#cd-vol-slider');
     if (vol) vol.addEventListener('input', () => {
-      s.listenVolume = Number(vol.value);
-      if (cdState.audioEl) cdState.audioEl.volume = s.listenVolume;
+      const nextV = Number(vol.value);
+      s.listenVolume = nextV;
+      if (typeof setMasterVolume === 'function') setMasterVolume(nextV);
+      else if (cdState.audioEl) cdState.audioEl.volume = nextV;
     });
     const topMount = ov.querySelector('#cd-top-mount-audio');
     const topInp = ov.querySelector('#cd-top-audio-input');
@@ -5331,10 +5594,16 @@
         const rate = s.mode === 'exam' ? 1.0 : s.listenSpeed;
         if (typeof speakText === 'function') speakText(spoken, { rate });
         else if (typeof window !== 'undefined' && window.speechSynthesis) {
+          const effVol = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : 1.0;
+          if ((typeof isMasterMuted === 'function' && isMasterMuted()) || effVol <= 0) {
+            cdToast('当前已静音（点击顶栏音量图标可恢复）');
+            return;
+          }
           window.speechSynthesis.cancel();
           const u = new SpeechSynthesisUtterance(spoken);
           u.lang = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
           u.rate = rate;
+          u.volume = effVol;
           window.speechSynthesis.speak(u);
         }
       });
@@ -5419,6 +5688,9 @@
       if (s.pausedByReload) resumeCdSessionFromReload();
       const au = cdState.audioEl;
       if (!au.src || au.error) { playListeningPart(s.partIdx); return; }
+      const effVol = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : s.listenVolume;
+      au.volume = effVol;
+      au.muted = (typeof isMasterMuted === 'function' && isMasterMuted()) || effVol <= 0;
       if (au.paused) au.play().then(() => syncListeningControlsDom()).catch(() => {});
       else { au.pause(); syncListeningControlsDom(); }
     });
@@ -5559,9 +5831,15 @@
         const txt = info.text + (info.cuePoints ? '. ' + info.cuePoints.join('. ') : '');
         if (typeof speakText === 'function') speakText(txt, { rate: 1.0 });
         else if (window.speechSynthesis) {
+          const effVol = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : 1.0;
+          if ((typeof isMasterMuted === 'function' && isMasterMuted()) || effVol <= 0) {
+            cdToast('当前已静音（点击顶栏音量图标可恢复）');
+            return;
+          }
           window.speechSynthesis.cancel();
           const u = new SpeechSynthesisUtterance(txt);
           u.lang = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
+          u.volume = effVol;
           window.speechSynthesis.speak(u);
         }
       });
@@ -5590,7 +5868,17 @@
       const pta = ov.querySelector('#cd-sp-prep-note');
       if (pta) pta.addEventListener('input', () => { s.speakingPrepNote = pta.value; triggerCdSnapSave(); });
       const tta = ov.querySelector('#cd-sp-transcript');
-      if (tta) tta.addEventListener('input', () => { s.speakingTranscripts[info.slotKey] = tta.value; triggerCdSnapSave(); });
+      if (tta) tta.addEventListener('input', () => {
+        s.speakingTranscripts[info.slotKey] = tta.value;
+        const hintEl = ov.querySelector('#cd-sp-asr-hint');
+        const stillRec = Boolean((cdState.spMediaRecorder && cdState.spMediaRecorder.state === 'recording') || s.speakingTimerOnly);
+        if (hintEl && String(tta.value || '').trim() && !stillRec) hintEl.hidden = true;
+        triggerCdSnapSave();
+      });
+      const cdSelfCheck = ov.querySelector('#cd-sp-local-selfcheck');
+      if (cdSelfCheck) {
+        cdSelfCheck.addEventListener('toggle', () => { s.speakingSelfCheckOpen = cdSelfCheck.open; });
+      }
       ov.querySelectorAll('[data-cd-spart]').forEach(btn => btn.addEventListener('click', () => {
         stopSpeakingRecorder(true);
         if (cdState.spPrepTimer) { clearInterval(cdState.spPrepTimer); cdState.spPrepTimer = null; }
@@ -5643,6 +5931,7 @@
     bindGlobalExamKeys(false);
     hideHlMenu();
     hideNotePopover();
+    if (typeof closeMasterVolumePopover === 'function') closeMasterVolumePopover();
     const wasNoteExam = Boolean(cdState.session && cdState.session.testObj && cdState.session.testObj.isNoteExam);
     if (cdState.session && cdState.session.speakingUrls) {
       Object.values(cdState.session.speakingUrls).forEach(u => {

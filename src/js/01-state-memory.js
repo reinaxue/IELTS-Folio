@@ -1800,7 +1800,44 @@
     if (Array.isArray(out.highlights)) {
       out.highlights = out.highlights.slice(0, 60);
     }
+    if (out.examinerFeedbackBySlot && typeof out.examinerFeedbackBySlot === 'object' && !Array.isArray(out.examinerFeedbackBySlot)) {
+      const cleanBySlot = {};
+      Object.keys(out.examinerFeedbackBySlot).forEach(sk => {
+        const key = String(sk || '').trim();
+        const val = out.examinerFeedbackBySlot[sk];
+        if (key && val && typeof val === 'object' && !Array.isArray(val)) {
+          cleanBySlot[key] = { ...val };
+        }
+      });
+      if (Object.keys(cleanBySlot).length > 0) out.examinerFeedbackBySlot = cleanBySlot;
+      else delete out.examinerFeedbackBySlot;
+    } else if (Object.prototype.hasOwnProperty.call(out, 'examinerFeedbackBySlot')) {
+      delete out.examinerFeedbackBySlot;
+    }
     return out;
+  }
+
+  function mergeExaminerFeedbackPair(bFb, lFb, bFallbackTs, lFallbackTs, allowCrossFieldCopy) {
+    if (!bFb && !lFb) return null;
+    if (!bFb) return { ...lFb };
+    if (!lFb) return { ...bFb };
+    const bTs = String(bFb.importedAt || bFb.updatedAt || bFallbackTs || '');
+    const lTs = String(lFb.importedAt || lFb.updatedAt || lFallbackTs || '');
+    const pickLocal = lTs >= bTs;
+    const fbWin = pickLocal ? { ...lFb } : { ...bFb };
+    const fbLose = pickLocal ? bFb : lFb;
+    const sameSlot = allowCrossFieldCopy || !fbWin.slotKey || !fbLose.slotKey || fbWin.slotKey === fbLose.slotKey;
+    if (sameSlot && fbLose && typeof fbLose === 'object') {
+      if (!fbWin.upgradedAnswer && fbLose.upgradedAnswer) fbWin.upgradedAnswer = fbLose.upgradedAnswer;
+      if (!fbWin.verbatimTranscript && fbLose.verbatimTranscript) fbWin.verbatimTranscript = fbLose.verbatimTranscript;
+      if ((!Array.isArray(fbWin.questionBreakdown) || !fbWin.questionBreakdown.length) && Array.isArray(fbLose.questionBreakdown) && fbLose.questionBreakdown.length) {
+        fbWin.questionBreakdown = fbLose.questionBreakdown.map(item => (item && typeof item === 'object' ? { ...item } : item));
+      }
+      if ((!Array.isArray(fbWin.pronunciationFixes) || !fbWin.pronunciationFixes.length) && Array.isArray(fbLose.pronunciationFixes) && fbLose.pronunciationFixes.length) {
+        fbWin.pronunciationFixes = fbLose.pronunciationFixes.map(item => (item && typeof item === 'object' ? { ...item } : item));
+      }
+    }
+    return fbWin;
   }
 
   function mergeNoteMemoryMaps(bakedNmRaw, localNmRaw, bakedSfRaw, localSfRaw, bakedTs, localTs) {
@@ -1850,20 +1887,57 @@
         winner.lastAttempt = attWin;
       }
 
-      // Keep latest examinerFeedback by timestamp (preserving upgradedAnswer & verbatimTranscript)
+      // Keep latest examinerFeedback by timestamp (preserving upgradedAnswer & verbatimTranscript when same slot)
       if (bv.examinerFeedback || lv.examinerFeedback) {
-        const bFbTs = bv.examinerFeedback ? String(bv.examinerFeedback.updatedAt || entryTs(bv, bakedTs)) : '';
-        const lFbTs = lv.examinerFeedback ? String(lv.examinerFeedback.updatedAt || entryTs(lv, localTs)) : '';
-        const pickLocalFb = !bv.examinerFeedback || (lv.examinerFeedback && lFbTs >= bFbTs);
-        const fbWin = pickLocalFb ? { ...lv.examinerFeedback } : { ...bv.examinerFeedback };
-        const fbLose = pickLocalFb ? bv.examinerFeedback : lv.examinerFeedback;
-        if (!fbWin.upgradedAnswer && fbLose && fbLose.upgradedAnswer) {
-          fbWin.upgradedAnswer = fbLose.upgradedAnswer;
+        winner.examinerFeedback = mergeExaminerFeedbackPair(
+          bv.examinerFeedback,
+          lv.examinerFeedback,
+          entryTs(bv, bakedTs),
+          entryTs(lv, localTs),
+          false
+        );
+      }
+
+      // Per-slot examinerFeedbackBySlot merge by per-slot importedAt/updatedAt timestamp (never drops any slot!)
+      if (bv.examinerFeedbackBySlot || lv.examinerFeedbackBySlot) {
+        const bSlotMap = (bv.examinerFeedbackBySlot && typeof bv.examinerFeedbackBySlot === 'object') ? { ...bv.examinerFeedbackBySlot } : {};
+        const lSlotMap = (lv.examinerFeedbackBySlot && typeof lv.examinerFeedbackBySlot === 'object') ? { ...lv.examinerFeedbackBySlot } : {};
+        const hasMultiSlotKeys = [...Object.keys(bSlotMap), ...Object.keys(lSlotMap)].some(sk => /#(?:Q\d+|ALL)$/i.test(sk));
+        if (!bv.examinerFeedbackBySlot && bv.examinerFeedback) {
+          const bLegacyKey = inferLegacyExaminerFeedbackSlot(k, bv.examinerFeedback, bv.lastAttempt, hasMultiSlotKeys);
+          if (bLegacyKey && !bSlotMap[bLegacyKey]) {
+            bSlotMap[bLegacyKey] = {
+              ...bv.examinerFeedback,
+              slotKey: bLegacyKey,
+              scope: /#ALL$/i.test(bLegacyKey) ? 'topic' : (bv.examinerFeedback.scope || 'single')
+            };
+          }
         }
-        if (!fbWin.verbatimTranscript && fbLose && fbLose.verbatimTranscript) {
-          fbWin.verbatimTranscript = fbLose.verbatimTranscript;
+        if (!lv.examinerFeedbackBySlot && lv.examinerFeedback) {
+          const lLegacyKey = inferLegacyExaminerFeedbackSlot(k, lv.examinerFeedback, lv.lastAttempt, hasMultiSlotKeys);
+          if (lLegacyKey && !lSlotMap[lLegacyKey]) {
+            lSlotMap[lLegacyKey] = {
+              ...lv.examinerFeedback,
+              slotKey: lLegacyKey,
+              scope: /#ALL$/i.test(lLegacyKey) ? 'topic' : (lv.examinerFeedback.scope || 'single')
+            };
+          }
         }
-        winner.examinerFeedback = fbWin;
+        const mergedBySlot = {};
+        const allSlotKeys = new Set([...Object.keys(bSlotMap), ...Object.keys(lSlotMap)]);
+        allSlotKeys.forEach(sk => {
+          const mergedSlotFb = mergeExaminerFeedbackPair(
+            bSlotMap[sk],
+            lSlotMap[sk],
+            entryTs(bv, bakedTs),
+            entryTs(lv, localTs),
+            true
+          );
+          if (mergedSlotFb) mergedBySlot[sk] = mergedSlotFb;
+        });
+        if (Object.keys(mergedBySlot).length > 0) {
+          winner.examinerFeedbackBySlot = mergedBySlot;
+        }
       }
 
       // Authoritative Reading passage highlights by highlightsUpdatedAt || updatedAt (supports delete & clear to [])
@@ -2877,7 +2951,8 @@
       .trim();
     const got = clean(typoRaw);
     const rawTgt = String(targetRaw || '');
-    if (!got || !rawTgt) return null;
+    const tgtClean = clean(rawTgt);
+    if (!got || !rawTgt || got === tgtClean) return null;
     const cands = rawTgt.split(/\s+\/\s+/).map(clean).filter(Boolean);
     if (!cands.length) return null;
     let exp = cands[0];
@@ -2946,9 +3021,10 @@
       if (modFilter && entry.mod !== modFilter) continue;
       if (isLeechSrsEntry(entry)) leechCount++;
       if (!Array.isArray(entry.recentTypos) || !entry.recentTypos.length) continue;
+      const wNorm = String(entry.w || '').trim().toLowerCase();
       for (let ti = 0; ti < entry.recentTypos.length; ti++) {
         const typo = String(entry.recentTypos[ti] || '').trim();
-        if (!typo) continue;
+        if (!typo || typo.toLowerCase() === wNorm) continue;
         const pat = _classifyTypoPair(typo, entry.w);
         if (!pat || !buckets[pat]) continue;
         totalErrors++;
@@ -3518,17 +3594,212 @@
     return updateNoteMemory(noteId, patch, options.syncMastery);
   }
 
-  function saveExaminerFeedback(topicKey, feedbackObj) {
-    if (!topicKey || !feedbackObj) return null;
-    return updateNoteMemory(topicKey, {
-      examinerFeedback: {
-        ...feedbackObj,
-        updatedAt: getNowIso()
+  function getSpeakingTopicAllSlotKey(topicId) {
+    const raw = String(topicId || '').trim();
+    if (!raw) return '';
+    const hashIdx = raw.indexOf('#');
+    const base = hashIdx >= 0 ? raw.slice(0, hashIdx).trim() : raw;
+    return base ? `${base}#ALL` : '';
+  }
+
+  function extractBaseExaminerTopicId(topicIdOrSlotKey) {
+    const raw = String(topicIdOrSlotKey || '').trim();
+    if (!raw) return '';
+    const hashIdx = raw.indexOf('#');
+    return hashIdx >= 0 ? raw.slice(0, hashIdx).trim() : raw;
+  }
+
+  function inferLegacyExaminerFeedbackSlot(topicId, fb, lastAttempt, isMultiQContext) {
+    const baseId = extractBaseExaminerTopicId(topicId);
+    if (!baseId || !fb || typeof fb !== 'object') return '';
+    const allKey = getSpeakingTopicAllSlotKey(baseId);
+    const rawScope = String(fb.scope || '').trim().toLowerCase();
+    const rawSlot = String(fb.slotKey || '').trim();
+    if (rawScope === 'topic' || /#ALL$/i.test(rawSlot)) return allKey;
+    if (rawSlot) {
+      return rawSlot.includes('#') ? rawSlot : (isMultiQContext ? `${baseId}#Q1` : rawSlot);
+    }
+    if (isMultiQContext) {
+      const laSlot = (lastAttempt && typeof lastAttempt.slotKey === 'string') ? lastAttempt.slotKey.trim() : '';
+      if (laSlot && laSlot.startsWith(`${baseId}#`) && /#Q\d+$/i.test(laSlot)) {
+        return laSlot;
       }
+      return `${baseId}#Q1`;
+    }
+    return baseId;
+  }
+
+  function compareSpeakingSlotOrder(a, b) {
+    const ma = String(a || '').match(/#Q(\d+)$/i);
+    const mb = String(b || '').match(/#Q(\d+)$/i);
+    if (ma && mb) return Number(ma[1]) - Number(mb[1]);
+    if (ma) return -1;
+    if (mb) return 1;
+    return String(a || '').localeCompare(String(b || ''));
+  }
+
+  function resolveSpeakingFeedbackForSlot(data, topicId, slotKey, noteObj, prefView) {
+    let d = data;
+    let rawTopicId = topicId;
+    let rawSlotKey = slotKey;
+    let rawNote = noteObj;
+    let rawPref = prefView;
+    if (typeof data === 'string') {
+      d = null;
+      rawTopicId = data;
+      rawSlotKey = topicId;
+      rawNote = slotKey;
+      rawPref = noteObj;
+    }
+    const merged = (d && (d.noteMemory || Array.isArray(d.notes))) ? d : getMergedData();
+    const cleanTopicArg = String(rawTopicId || '').trim();
+    const cleanSlotArg = String(rawSlotKey || '').trim();
+    const baseId = extractBaseExaminerTopicId(cleanTopicArg || cleanSlotArg || (rawNote && rawNote.id) || '');
+    if (!baseId) {
+      return { active: null, activeScope: null, singleFb: null, topicFb: null, hasBoth: false, otherGradedSlots: [] };
+    }
+
+    const allKey = getSpeakingTopicAllSlotKey(baseId);
+    const effSlotKey = cleanSlotArg || (cleanTopicArg.includes('#') ? cleanTopicArg : baseId);
+    const isAllQuery = /#ALL$/i.test(effSlotKey);
+    const isMultiQSlot = /#Q\d+$/i.test(effSlotKey) || isAllQuery;
+    const nm = (merged && merged.noteMemory) || {};
+    const nMem = (nm[baseId] && typeof nm[baseId] === 'object') ? nm[baseId] : null;
+    const matchedNote = rawNote || ((merged && Array.isArray(merged.notes)) ? merged.notes.find(x => x && x.id === baseId) : null);
+
+    const slotMap = {};
+    if (nMem && nMem.examinerFeedbackBySlot && typeof nMem.examinerFeedbackBySlot === 'object') {
+      Object.keys(nMem.examinerFeedbackBySlot).forEach(sk => {
+        const k = String(sk || '').trim();
+        const v = nMem.examinerFeedbackBySlot[sk];
+        if (k && v && typeof v === 'object') {
+          const normKey = /#ALL$/i.test(k) ? allKey : k;
+          slotMap[normKey] = v;
+        }
+      });
+    }
+
+    let legacyFb = (nMem && nMem.examinerFeedback && typeof nMem.examinerFeedback === 'object') ? nMem.examinerFeedback : null;
+    if (!legacyFb && matchedNote && typeof matchedNote === 'object') {
+      if (matchedNote.examinerFeedback && typeof matchedNote.examinerFeedback === 'object') {
+        legacyFb = matchedNote.examinerFeedback;
+      } else if (matchedNote.speakingCard && matchedNote.speakingCard.examinerFeedback && typeof matchedNote.speakingCard.examinerFeedback === 'object') {
+        legacyFb = matchedNote.speakingCard.examinerFeedback;
+      }
+    }
+    if (legacyFb) {
+      const legacyKey = inferLegacyExaminerFeedbackSlot(baseId, legacyFb, nMem && nMem.lastAttempt, isMultiQSlot);
+      if (legacyKey && !slotMap[legacyKey]) {
+        slotMap[legacyKey] = legacyFb;
+      }
+    }
+
+    const topicFb = slotMap[allKey] || null;
+    let singleFb = null;
+    let usedBaseKeyForQ1 = false;
+    if (!isAllQuery) {
+      if (slotMap[effSlotKey]) {
+        singleFb = slotMap[effSlotKey];
+      } else if (!isMultiQSlot && slotMap[baseId]) {
+        singleFb = slotMap[baseId];
+      } else if (isMultiQSlot && effSlotKey === `${baseId}#Q1` && slotMap[baseId] && String(slotMap[baseId].scope || '').toLowerCase() !== 'topic') {
+        singleFb = slotMap[baseId];
+        usedBaseKeyForQ1 = true;
+      }
+    }
+
+    const otherGradedSlots = Object.keys(slotMap)
+      .filter(k => {
+        if (!slotMap[k]) return false;
+        if (k === allKey || k === effSlotKey) return false;
+        if (usedBaseKeyForQ1 && k === baseId) return false;
+        return true;
+      })
+      .sort(compareSpeakingSlotOrder);
+
+    const hasBoth = Boolean(singleFb && topicFb);
+    let active = null;
+    let activeScope = null;
+    if (isAllQuery) {
+      active = topicFb;
+      activeScope = topicFb ? 'topic' : null;
+    } else if (rawPref === 'topic' && topicFb) {
+      active = topicFb;
+      activeScope = 'topic';
+    } else if (rawPref === 'single' && singleFb) {
+      active = singleFb;
+      activeScope = 'single';
+    } else if (singleFb) {
+      active = singleFb;
+      activeScope = 'single';
+    } else if (topicFb) {
+      active = topicFb;
+      activeScope = 'topic';
+    }
+
+    return { active, activeScope, singleFb, topicFb, hasBoth, otherGradedSlots };
+  }
+
+  function saveExaminerFeedback(topicKey, feedbackObj, opts) {
+    if (!topicKey || !feedbackObj || typeof feedbackObj !== 'object') return null;
+    const rawKey = String(topicKey).trim();
+    const baseId = extractBaseExaminerTopicId(rawKey);
+    if (!baseId) return null;
+
+    const options = (opts && typeof opts === 'object') ? opts : {};
+    const allKey = getSpeakingTopicAllSlotKey(baseId);
+    const keySlotFromArg = rawKey.includes('#') ? rawKey : '';
+    const optSlot = typeof options.slotKey === 'string' ? options.slotKey.trim() : '';
+    const fbSlot = typeof feedbackObj.slotKey === 'string' ? feedbackObj.slotKey.trim() : '';
+    const optScope = typeof options.scope === 'string' ? options.scope.trim().toLowerCase() : '';
+    const fbScope = typeof feedbackObj.scope === 'string' ? feedbackObj.scope.trim().toLowerCase() : '';
+
+    let targetSlotKey = optSlot || keySlotFromArg || fbSlot || baseId;
+    let targetScope = optScope || fbScope || (/#ALL$/i.test(targetSlotKey) ? 'topic' : 'single');
+    if (targetScope === 'topic' || /#ALL$/i.test(targetSlotKey)) {
+      targetScope = 'topic';
+      targetSlotKey = allKey;
+    } else {
+      targetScope = 'single';
+    }
+
+    const merged = getMergedData();
+    const prev = (merged.noteMemory && merged.noteMemory[baseId]) || {};
+    const nextBySlot = (prev.examinerFeedbackBySlot && typeof prev.examinerFeedbackBySlot === 'object')
+      ? { ...prev.examinerFeedbackBySlot }
+      : {};
+
+    // Preserve any pre-existing legacy unscoped examinerFeedback (e.g. Q1) before updating top-level pointer
+    const isMultiQWrite = /#(?:Q\d+|ALL)$/i.test(targetSlotKey);
+    if (prev.examinerFeedback && typeof prev.examinerFeedback === 'object') {
+      const prevLegacySlot = inferLegacyExaminerFeedbackSlot(baseId, prev.examinerFeedback, prev.lastAttempt, isMultiQWrite);
+      if (prevLegacySlot && prevLegacySlot !== targetSlotKey && !nextBySlot[prevLegacySlot]) {
+        nextBySlot[prevLegacySlot] = {
+          ...prev.examinerFeedback,
+          slotKey: prevLegacySlot,
+          scope: /#ALL$/i.test(prevLegacySlot) ? 'topic' : (prev.examinerFeedback.scope || 'single')
+        };
+      }
+    }
+
+    const now = getNowIso();
+    const savedFb = {
+      ...feedbackObj,
+      slotKey: targetSlotKey,
+      scope: targetScope,
+      importedAt: feedbackObj.importedAt || now,
+      updatedAt: now
+    };
+    nextBySlot[targetSlotKey] = savedFb;
+
+    return updateNoteMemory(baseId, {
+      examinerFeedbackBySlot: nextBySlot,
+      examinerFeedback: savedFb
     });
   }
 
   // Supports both getExaminerFeedback(topicKey, noteObj?) and legacy getExaminerFeedback(data, topicKey, noteObj?)
+  // Also supports slot-qualified keys like 'S-001#Q2' or 'S-001#ALL' via resolveSpeakingFeedbackForSlot.
   function getExaminerFeedback(arg1, arg2, arg3) {
     let data = null;
     let topicKey = '';
@@ -3559,9 +3830,24 @@
     if (!topicKey && !noteObj) return null;
 
     const d = data || getMergedData();
+    if (topicKey && topicKey.includes('#')) {
+      const baseId = extractBaseExaminerTopicId(topicKey);
+      return resolveSpeakingFeedbackForSlot(d, baseId, topicKey, noteObj).active;
+    }
+
     const nm = (d && d.noteMemory) || {};
-    if (topicKey && nm[topicKey] && nm[topicKey].examinerFeedback) {
-      return nm[topicKey].examinerFeedback;
+    if (topicKey && nm[topicKey]) {
+      if (nm[topicKey].examinerFeedback) return nm[topicKey].examinerFeedback;
+      const bySlot = nm[topicKey].examinerFeedbackBySlot;
+      if (bySlot && typeof bySlot === 'object') {
+        const allKey = getSpeakingTopicAllSlotKey(topicKey);
+        if (bySlot[allKey]) return bySlot[allKey];
+        const slotKeys = Object.keys(bySlot).filter(k => bySlot[k] && typeof bySlot[k] === 'object');
+        if (slotKeys.length) {
+          slotKeys.sort((a, b) => String((bySlot[b] && (bySlot[b].updatedAt || bySlot[b].importedAt)) || '').localeCompare(String((bySlot[a] && (bySlot[a].updatedAt || bySlot[a].importedAt)) || '')));
+          return bySlot[slotKeys[0]];
+        }
+      }
     }
     const n = noteObj || ((d && Array.isArray(d.notes) && topicKey) ? d.notes.find(x => x && x.id === topicKey) : null);
     if (n && typeof n === 'object') {
@@ -5228,6 +5514,14 @@
           if (Array.isArray(entry.highlights)) entry.highlightsUpdatedAt = effTs;
           if (entry.examinerFeedback && typeof entry.examinerFeedback === 'object') {
             entry.examinerFeedback = { ...entry.examinerFeedback, updatedAt: effTs };
+          }
+          if (entry.examinerFeedbackBySlot && typeof entry.examinerFeedbackBySlot === 'object') {
+            const stampedBySlot = {};
+            Object.keys(entry.examinerFeedbackBySlot).forEach(sk => {
+              const sv = entry.examinerFeedbackBySlot[sk];
+              if (sv && typeof sv === 'object') stampedBySlot[sk] = { ...sv, updatedAt: effTs };
+            });
+            entry.examinerFeedbackBySlot = stampedBySlot;
           }
         });
       }

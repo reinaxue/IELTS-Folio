@@ -1982,6 +1982,23 @@
       // Compute bounded daily catch-up ceiling <= ceil(1.35 * baseDaily) (Fixes #4!)
       const catchUpCap = baseDaily > 0 ? Math.max(1, Math.ceil(baseDaily * 1.35)) : 15;
 
+      // Unscaled scheduled daily rate (computed independently of weekend 0.35x scaling & frozen storedModTarget)
+      let unscaledDailyRate = 0;
+      if (roadmap.hasSchedule && unseenAtStartOfDay > 0) {
+        let rawDaily = 0;
+        if (stageDaysLeft !== null && stageDaysLeft > 0) {
+          const effStageDays = Math.max(1, stageDaysLeft * studyRatio);
+          rawDaily = Math.ceil(unseenAtStartOfDay / effStageDays);
+        } else {
+          // Sliding remaining window to Sprint (eliminates the stageDaysLeft<=0 -> 14 cliff!)
+          const effToSprint = Math.max(1, (daysToSprint || 1) * studyRatio);
+          const rateWithFuture = Math.ceil((unseenAtStartOfDay + futureUnseenInMod) / effToSprint);
+          const rateStageOnly = Math.ceil(unseenAtStartOfDay / effToSprint);
+          rawDaily = Math.max(rateWithFuture, rateStageOnly);
+        }
+        unscaledDailyRate = Math.max(1, Math.min(rawDaily, catchUpCap));
+      }
+
       let mandatoryNew = 0;
       let projectedSlipDays = 0;
       let exceedsSprintCapacity = false;
@@ -2001,18 +2018,7 @@
         mandatoryNew = Math.max(0, storedModTarget);
       } else if (unseenAtStartOfDay > 0) {
         if (roadmap.hasSchedule) {
-          let rawDaily = 0;
-          if (stageDaysLeft !== null && stageDaysLeft > 0) {
-            const effStageDays = Math.max(1, stageDaysLeft * studyRatio);
-            rawDaily = Math.ceil(unseenAtStartOfDay / effStageDays);
-          } else {
-            // Sliding remaining window to Sprint (eliminates the stageDaysLeft<=0 -> 14 cliff!)
-            const effToSprint = Math.max(1, (daysToSprint || 1) * studyRatio);
-            const rateWithFuture = Math.ceil((unseenAtStartOfDay + futureUnseenInMod) / effToSprint);
-            const rateStageOnly = Math.ceil(unseenAtStartOfDay / effToSprint);
-            rawDaily = Math.max(rateWithFuture, rateStageOnly);
-          }
-          mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, Math.min(rawDaily, catchUpCap)));
+          mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, unscaledDailyRate));
         } else {
           mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, baseDaily || 12));
         }
@@ -2030,24 +2036,28 @@
         mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, Math.round(mandatoryNew * 0.35)));
       }
 
-      // Projected slip days (invariant mid-day & free of double-ceil false +1d on Day 1!)
+      // Projected slip days (invariant mid-day, free of double-ceil false +1d on Day 1,
+      // and extrapolated at true future daily capacity rather than today's 0.35x weekend quota or weekend-frozen storedModTarget)
       if (roadmap.hasSchedule && !roadmap.inSprint && !activeStageConquered && unseenInStage > 0 && mandatoryNew > 0) {
-        const effRate = Math.max(1, mandatoryNew);
+        const futureCapRate = Math.max(1, catchUpCap);
+        const overdueFutureRate = Math.max(1, unscaledDailyRate || catchUpCap);
         const remCalWindow = Math.max(0, stageDaysLeft !== null ? stageDaysLeft : 0);
+        const remainingTodayQuota = Math.max(0, mandatoryNew - effectiveNewToday);
+        const afterTodayUnseen = Math.max(0, unseenInStage - remainingTodayQuota);
         if (remCalWindow <= 0) {
-          const neededEffDays = Math.ceil(unseenInStage / effRate);
-          projectedSlipDays = Math.max(1, Math.ceil(neededEffDays / Math.max(0.14, studyRatio)));
-        } else {
-          const remainingTodayQuota = Math.max(0, mandatoryNew - effectiveNewToday);
-          const afterTodayUnseen = Math.max(0, unseenInStage - remainingTodayQuota);
-          if (afterTodayUnseen > 0) {
-            const afterTodayCalDays = Math.max(0, remCalWindow - 1);
-            const afterTodayCap = effRate * (afterTodayCalDays * studyRatio);
-            const shortfallWords = afterTodayUnseen - afterTodayCap;
-            if (shortfallWords > 0.001) {
-              const extraEffDays = Math.ceil(shortfallWords / effRate);
-              projectedSlipDays = Math.max(1, Math.ceil(extraEffDays / Math.max(0.14, studyRatio)));
-            }
+          if (afterTodayUnseen <= 0) {
+            projectedSlipDays = 1;
+          } else {
+            const extraEffDays = Math.ceil(afterTodayUnseen / overdueFutureRate);
+            projectedSlipDays = 1 + Math.ceil(extraEffDays / Math.max(0.14, studyRatio));
+          }
+        } else if (afterTodayUnseen > 0) {
+          const afterTodayCalDays = Math.max(0, remCalWindow - 1);
+          const afterTodayCap = futureCapRate * (afterTodayCalDays * studyRatio);
+          const shortfallWords = afterTodayUnseen - afterTodayCap;
+          if (shortfallWords > 0.001) {
+            const extraEffDays = Math.ceil(shortfallWords / futureCapRate);
+            projectedSlipDays = Math.max(1, Math.ceil(extraEffDays / Math.max(0.14, studyRatio)));
           }
         }
         const totalModRemUnseen = unseenInStage + futureUnseenInMod;

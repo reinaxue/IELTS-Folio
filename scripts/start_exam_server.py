@@ -1426,7 +1426,8 @@ def build_pwa_sw_bytes(
 const APP_CACHE = {json.dumps(app_cache_name)};
 const DICT_CACHE = 'ielts-folio-dict-v1';
 const PAPERS_CACHE = 'ielts-folio-papers-v1';
-const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE]);
+const AUDIO_PACK_CACHE = 'ielts-folio-audio-v1';
+const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE, AUDIO_PACK_CACHE]);
 const ENTRY_FILE = {entry_json};
 const ENTRY_PATH = '/' + ENTRY_FILE;
 const NAV_TIMEOUT_MS = 2500;
@@ -1435,6 +1436,7 @@ const DICT_FILES = {dict_files_json};
 const DICT_FILE_SET = new Set(DICT_FILES);
 const DEFAULT_PAPER_FILES = {default_papers_json};
 const AUDIO_PATH_RE = /^\\/papers\\/.+\\.(?:mp3|wav|m4a|ogg|opus|aac|m4b)$/i;
+const AUDIO_PACK_CLIP_RE = /^\\/audio\\/(?:manifest\\.js|[a-z0-9_-]+\\/[a-f0-9]{{2}}\\/[a-f0-9]+\\.(?:mp3|wav|m4a|ogg))$/i;
 const PAPER_JS_RE = /^\\/papers\\/(?:index|cam[a-z0-9_-]*)\\.js$/i;
 
 self.addEventListener('install', (event) => {{
@@ -1450,6 +1452,11 @@ self.addEventListener('install', (event) => {{
       const dictCache = await caches.open(DICT_CACHE);
       const res = await fetch('/dict/manifest.js', {{ cache: 'no-cache' }});
       if (res && res.ok) await dictCache.put('/dict/manifest.js', res.clone());
+    }} catch (_e) {{}}
+    try {{
+      const audioCache = await caches.open(AUDIO_PACK_CACHE);
+      const res = await fetch('/audio/manifest.js', {{ cache: 'no-cache' }});
+      if (res && res.ok) await audioCache.put('/audio/manifest.js', res.clone());
     }} catch (_e) {{}}
     await self.skipWaiting();
   }})());
@@ -1579,6 +1586,28 @@ self.addEventListener('fetch', (event) => {{
 
   if (p.startsWith('/dict/') && p.endsWith('.js')) {{
     event.respondWith(handleDictCacheFirst(req, p, event));
+    return;
+  }}
+
+  if (AUDIO_PACK_CLIP_RE.test(p)) {{
+    event.respondWith((async () => {{
+      const audioCache = await caches.open(AUDIO_PACK_CACHE);
+      const cached = (await audioCache.match(p)) || (await audioCache.match(req));
+      if (cached) {{
+        if (p === '/audio/manifest.js') {{
+          event.waitUntil(fetchWithTimeout(req, DICT_TIMEOUT_MS).then((res) => {{
+            if (res && res.ok) audioCache.put(p, res.clone()).catch(() => null);
+          }}).catch(() => null));
+        }}
+        return cached;
+      }}
+      const netRes = await fetchWithTimeout(req, DICT_TIMEOUT_MS).catch(() => null);
+      if (netRes && netRes.ok) {{
+        audioCache.put(p, netRes.clone()).catch(() => null);
+        return netRes;
+      }}
+      return new Response('', {{ status: 503 }});
+    }})());
     return;
   }}
 
@@ -3579,8 +3608,10 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
     def _cache_control_for_static(self, rel_posix: str, ext: str) -> str:
         low = rel_posix.lower()
-        if (low.startswith("dict/") or low.startswith("papers/")) and ext == ".js":
+        if (low.startswith("dict/") or low.startswith("papers/") or low == "audio/manifest.js") and ext == ".js":
             return "public, max-age=86400, must-revalidate"
+        if low.startswith("audio/") and ext in (".mp3", ".wav", ".m4a", ".ogg"):
+            return "public, max-age=604800"
         if ext in (".mp3", ".wav", ".m4a", ".ogg"):
             return "public, max-age=86400"
         if ext in (".html", ".htm") and self.cfg.lan_enabled and self.cfg.profile == "personal":
@@ -3823,6 +3854,115 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         )
         return True
 
+    def _handle_api_tts(self, query_params: dict[str, list[str]], head_only: bool = False) -> None:
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        if auth_status != "ok":
+            self._send_unauthorized()
+            return
+
+        raw_text = ((query_params.get("text") or [""])[0] or "").strip()
+        accent = ((query_params.get("accent") or ["en-GB"])[0] or "en-GB").strip()
+        if accent not in ("en-GB", "en-US", "en-AU"):
+            accent = "en-GB"
+        clean = re.sub(r"[\x00-\x1f\x7f]+", " ", raw_text).strip()
+        if not clean or len(clean) > 400:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Query parameter 'text' must be 1..400 characters"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        if sys.platform != "win32":
+            self._send_json(
+                HTTPStatus.NOT_IMPLEMENTED,
+                {"ok": False, "error": "Local SAPI5 offline TTS fallback is Windows-only"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        cache = getattr(self.cfg, "_offline_tts_cache", None)
+        if cache is None:
+            cache = {}
+            setattr(self.cfg, "_offline_tts_cache", cache)
+        cache_key = (accent, clean.lower())
+        wav_bytes = cache.get(cache_key)
+        if wav_bytes is None:
+            import base64 as _b64
+            import tempfile as _tmp
+
+            tmp_fd, tmp_wav = _tmp.mkstemp(prefix="folio_tts_", suffix=".wav")
+            os.close(tmp_fd)
+            try:
+                ps_script = (
+                    "Add-Type -AssemblyName System.Speech; "
+                    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                    "$acc = $env:FOLIO_TTS_ACCENT; "
+                    "$voices = $s.GetInstalledVoices() | Where-Object { $_.Enabled }; "
+                    "$pick = $voices | Where-Object { $_.VoiceInfo.Culture.Name -ieq $acc } | Select-Object -First 1; "
+                    "if (-not $pick) { $pick = $voices | Where-Object { $_.VoiceInfo.Culture.Name -like 'en-*' } | Select-Object -First 1 }; "
+                    "if ($pick) { $s.SelectVoice($pick.VoiceInfo.Name) }; "
+                    "$s.SetOutputToWaveFile($env:FOLIO_TTS_OUT); "
+                    "$s.Speak($env:FOLIO_TTS_TEXT); "
+                    "$s.Dispose()"
+                )
+                enc_cmd = _b64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+                sub_env = dict(os.environ)
+                sub_env["FOLIO_TTS_TEXT"] = clean
+                sub_env["FOLIO_TTS_ACCENT"] = accent
+                sub_env["FOLIO_TTS_OUT"] = tmp_wav
+                proc = subprocess.run(
+                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc_cmd],
+                    env=sub_env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=10,
+                )
+                if proc.returncode == 0 and os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) > 44:
+                    with open(tmp_wav, "rb") as fh:
+                        wav_bytes = fh.read()
+                    if len(cache) >= 64:
+                        try:
+                            cache.pop(next(iter(cache)))
+                        except StopIteration:
+                            pass
+                    cache[cache_key] = wav_bytes
+            except Exception:
+                wav_bytes = None
+            finally:
+                try:
+                    os.unlink(tmp_wav)
+                except OSError:
+                    pass
+
+        if not wav_bytes:
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"ok": False, "error": "Local offline TTS unavailable"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        extra = {"Cache-Control": "public, max-age=3600"}
+        if should_set_cookie:
+            cookie_val = self._build_auth_cookie_header()
+            if cookie_val:
+                extra["Set-Cookie"] = cookie_val
+        self._send_bytes_response(
+            HTTPStatus.OK,
+            wav_bytes,
+            "audio/wav",
+            extra_headers=extra,
+            allow_gzip=False,
+            head_only=head_only,
+        )
+
     def _dispatch_get_head(self, head_only: bool) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         route = parsed.path
@@ -3836,6 +3976,9 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             return
         if route == "/api/state":
             self._handle_api_state(query_params, head_only=head_only)
+            return
+        if route == "/api/tts":
+            self._handle_api_tts(query_params, head_only=head_only)
             return
         if route == "/manifest.webmanifest":
             self._send_bytes_response(

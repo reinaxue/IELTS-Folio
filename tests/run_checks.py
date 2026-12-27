@@ -1018,7 +1018,8 @@ def test_v25_dynamic_sw_fingerprint() -> None:
             assert st1 == 200
             assert "no-cache" in hdrs1.get("cache-control", "").lower()
             assert f'const APP_CACHE = "ielts-folio-app-{ver1}"' in sw1, f"Missing ver1 {ver1} in /sw.js"
-            assert "const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE])" in sw1
+            assert "const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE, AUDIO_PACK_CACHE])" in sw1
+            assert "AUDIO_PACK_CLIP_RE" in sw1 and "/audio/manifest.js" in sw1
 
             # Unchanged entry HTML returns exact cached /sw.js bytes
             st1b, _hdrs1b, sw1b = fetch_sw()
@@ -1051,6 +1052,82 @@ def test_v25_dynamic_sw_fingerprint() -> None:
     print("  [PASS] V25 /sw.js dynamic APP_CACHE fingerprint refreshes immediately on HTML (mtime_ns, size) change")
 
 
+def test_v254_offline_audio_pack_and_server_tts() -> None:
+    """Verify V25.4 build_offline_audio.py hash parity, manifest writer & local /api/tts."""
+    import http.client
+    import importlib.util
+    import socket
+    import threading
+
+    boa_spec = importlib.util.spec_from_file_location("build_offline_audio", ROOT / "scripts" / "build_offline_audio.py")
+    assert boa_spec and boa_spec.loader
+    boa = importlib.util.module_from_spec(boa_spec)
+    boa_spec.loader.exec_module(boa)
+
+    assert boa.format_phrase_for_tts("arrive at/in") == "arrive at, in"
+    assert boa.format_phrase_for_tts("be familiar with sth") == "be familiar with something"
+    assert boa.compute_auto_audio_hash(boa.normalize_auto_audio_key("arrive at/in")) == "03628f56f0ec"
+    assert boa.compute_auto_audio_hash(boa.normalize_auto_audio_key("on one's own")) == "5cc611e26a75"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        audio_root = Path(tmp) / "audio"
+        clip = audio_root / "en-GB" / "03" / "03628f56f0ec.mp3"
+        clip.parent.mkdir(parents=True, exist_ok=True)
+        clip.write_bytes(b"ID3" + b"\x00" * 600)
+        counts = boa.write_manifest_js(audio_root, {"en-GB": "en-GB-SoniaNeural"})
+        assert counts == {"en-GB": 1}
+        mf = (audio_root / "manifest.js").read_text(encoding="utf-8")
+        assert "03628f56f0ec" in mf and "__IELTS_AUDIO_MANIFEST" in mf
+
+        tmp_root = Path(tmp)
+        data_root = tmp_root / "data"
+        serve_dir = tmp_root / "dist" / "personal"
+        serve_dir.mkdir(parents=True, exist_ok=True)
+        _create_temp_profile(data_root, "personal")
+        (serve_dir / "ielts-notes.html").write_text("<html></html>", encoding="utf-8")
+
+        port = srv_mod.find_free_port("127.0.0.1", 18910)
+        cfg = srv_mod.FolioServerConfig(
+            serve_dir=serve_dir,
+            entry_file="ielts-notes.html",
+            profile="personal",
+            data_dir=data_root,
+            host="127.0.0.1",
+            port=port,
+            lan_enabled=False,
+            pair_code="",
+            https_enabled=False,
+        )
+
+        def handler_factory(*h_args, **h_kwargs):
+            return srv_mod.RangeExamRequestHandler(*h_args, directory=str(serve_dir), **h_kwargs)
+
+        httpd = srv_mod.FolioHTTPServer(("127.0.0.1", port), handler_factory, config=cfg)
+        th = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        th.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+            conn.request("GET", "/api/tts?text=")
+            r_bad = conn.getresponse()
+            r_bad.read()
+            assert r_bad.status == 400
+            conn.close()
+
+            if sys.platform == "win32":
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                conn.request("GET", "/api/tts?text=arrive+at,+in&accent=en-GB")
+                r_ok = conn.getresponse()
+                wav_data = r_ok.read()
+                conn.close()
+                assert r_ok.status == 200, f"Expected 200 from local SAPI5 /api/tts, got {r_ok.status}"
+                assert wav_data[:4] == b"RIFF" and len(wav_data) > 1000
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    print("  [PASS] V25.4 build_offline_audio.py hash parity/manifest & local server offline /api/tts WAV synthesis")
+
+
 def main() -> int:
     print("Running IELTS Folio Python regression checks...")
     test_py_compile()
@@ -1064,6 +1141,7 @@ def main() -> int:
     test_server_crypto_qr_mdns_pwa_and_http_security()
     test_v24_daily_review_cap_validation_and_merge()
     test_v25_dynamic_sw_fingerprint()
+    test_v254_offline_audio_pack_and_server_tts()
     print("ALL PYTHON REGRESSION CHECKS PASSED.")
     return 0
 

@@ -5705,6 +5705,7 @@ function loadV10Harness(opts = {}) {
       '03-utils-shell.js',
       '04-focus-pacing-ui.js',
       '05-exam-shell.js',
+      '05-speaking-phonetics.js',
       '06-packs.js',
       '07-trainers.js',
       '08-notes-kb-history.js',
@@ -7383,6 +7384,7 @@ function loadV10Harness(opts = {}) {
       '03-utils-shell.js',
       '04-focus-pacing-ui.js',
       '05-exam-shell.js',
+      '05-speaking-phonetics.js',
       '06-packs.js',
       '07-trainers.js',
       '08-notes-kb-history.js',
@@ -8315,6 +8317,7 @@ function loadV10Harness(opts = {}) {
       '03-utils-shell.js',
       '04-focus-pacing-ui.js',
       '05-exam-shell.js',
+      '05-speaking-phonetics.js',
       '06-packs.js',
       '07-trainers.js',
       '08-notes-kb-history.js',
@@ -8835,6 +8838,2314 @@ function loadV10Harness(opts = {}) {
   }
 
   console.log('  [PASS] V25.1: .tp-panel flex scroll, writing multi-task task3/task4, F5 unfiltered restore + custom prompt + 40m timer, empty-queue #btn-tp-open, reading missed drill reset, #btn-import-json, single exam CTA, draft sync flag, #cd-note-popover strip, note exam zero mockHistory pollution & -ises/-izes');
+}
+
+// ============================================================================
+// 29. V25.2a: Weekend projectedSlipDays Fix + Speaking Self-Check, Live ASR
+//     Error Handling, Interim Flush, Acoustic-Only Precheck & Pure-Audio Prompt
+// ============================================================================
+{
+  const readStyle = name => fs.readFileSync(path.join(ROOT, 'src', 'styles', name), 'utf8');
+  const allOrderedJsFiles = () => fs.readdirSync(JS_DIR).filter(f => /^\d{2}-.+\.js$/.test(f)).sort();
+
+  assert.ok(allOrderedJsFiles().includes('05-speaking-phonetics.js'), 'src/js must include 05-speaking-phonetics.js in build order');
+  assert.ok(
+    allOrderedJsFiles().indexOf('05-speaking-phonetics.js') > allOrderedJsFiles().indexOf('05-exam-shell.js') &&
+    allOrderedJsFiles().indexOf('05-speaking-phonetics.js') < allOrderedJsFiles().indexOf('06-packs.js'),
+    '05-speaking-phonetics.js must sort strictly between 05-exam-shell.js and 06-packs.js'
+  );
+
+  // Controllable calendar-date pacing harness (simulates exact Fri/Sat/Sun/Mon dates)
+  const makeDatePacingEnv = (fixedDateIso, opts = {}) => {
+    const RealDate = Date;
+    const fixedMs = new RealDate(`${fixedDateIso}T12:00:00`).getTime();
+    class FakeDate extends RealDate {
+      constructor(...args) {
+        if (args.length === 0) super(fixedMs);
+        else super(...args);
+      }
+      static now() { return fixedMs; }
+    }
+    const storageMap = new Map();
+    const dummyEl = () => ({
+      style: {}, dataset: {}, value: '', textContent: '', innerHTML: '',
+      classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      setAttribute() {}, getAttribute() { return ''; },
+      addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; },
+      closest() { return null; }, focus() {}, select() {}, scrollIntoView() {}
+    });
+    const baseData = opts.baseData || {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: 'v252-pacing-nb',
+        lastUpdated: fixedDateIso,
+        stateUpdatedAt: `${fixedDateIso}T01:00:00Z`,
+        srs: opts.srs || {},
+        dailyLog: opts.dailyLog || {},
+        studyPlan: opts.studyPlan
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: opts.packs
+    };
+    const sandbox = {
+      console, Date: FakeDate, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+      requestAnimationFrame: () => 0, performance: { now: () => fixedMs },
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+      URLSearchParams, Blob: class MockBlob { constructor(p) { this.parts = p; } },
+      location: { search: '', href: 'file:///v252.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: () => {}, removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      renderAll: () => {},
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: { clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false,
+        documentElement: { getAttribute: () => '', setAttribute: () => {}, cloneNode: () => dummyEl() },
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } } },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(baseData) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          return null;
+        },
+        querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, createElement: () => dummyEl()
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    const files = ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js'];
+    vm.runInContext(`(function(){
+      ${files.map(readJs).join('\n;\n')}
+      globalThis.__P252 = { getTodayIso, getMergedData, computeAdaptivePacingSnapshot, srsKey };
+    })();`, ctx);
+    return ctx.__P252;
+  };
+
+  // Build realistic multi-part packs (16 parts x 25 words = 400 words for Writing T1, plus core T1 for other modules)
+  const makePartedPacks = (mod, tier, partCount, perPart) => Array.from({ length: partCount }, (_, pi) => ({
+    id: `PK-${mod[0].toUpperCase()}-${tier}-${String(pi + 1).padStart(2, '0')}`,
+    module: mod,
+    tier,
+    part: `Part ${String(pi + 1).padStart(2, '0')}`,
+    title: `${mod} ${tier} Part ${String(pi + 1).padStart(2, '0')}`,
+    items: Array.from({ length: perPart }, (_, wi) => ({
+      w: `${mod}_${tier}_p${pi + 1}_w${wi + 1}`,
+      m: `n. 释义 ${pi + 1}-${wi + 1}`,
+      k: 'word',
+      t: tier,
+      f: '高频'
+    }))
+  }));
+
+  const v252Packs = [
+    ...makePartedPacks('listening', 'T1', 12, 25),
+    ...makePartedPacks('reading', 'T1', 16, 25),
+    ...makePartedPacks('writing', 'T1', 16, 25),
+    ...makePartedPacks('speaking', 'T1', 10, 20)
+  ];
+
+  // 29a-1: Fresh Day-1 plan on Sunday (2026-12-27), Saturday (2026-12-26) & Monday (2026-12-28)
+  {
+    const planBase = {
+      examDate: '2027-02-01',
+      planStartDate: '2026-12-27',
+      targetOverall: 7.5,
+      targets: { listening: 8.0, reading: 8.0, writing: 7.0, speaking: 7.0 },
+      vocabScope: 'T1',
+      weekdayMinutes: 150,
+      weekendMinutes: 300,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7
+    };
+    const sunEnv = makeDatePacingEnv('2026-12-27', { packs: v252Packs, studyPlan: planBase });
+    const satEnv = makeDatePacingEnv('2026-12-26', { packs: v252Packs, studyPlan: { ...planBase, planStartDate: '2026-12-26' } });
+    const monEnv = makeDatePacingEnv('2026-12-28', { packs: v252Packs, studyPlan: { ...planBase, planStartDate: '2026-12-28' } });
+
+    const snapSun = sunEnv.computeAdaptivePacingSnapshot(sunEnv.getMergedData());
+    const snapSat = satEnv.computeAdaptivePacingSnapshot(satEnv.getMergedData());
+    const snapMon = monEnv.computeAdaptivePacingSnapshot(monEnv.getMergedData());
+
+    assert.equal(snapSun.dayType, 'weekend', '2026-12-27 (Sunday) must be weekend');
+    assert.equal(snapSat.dayType, 'weekend', '2026-12-26 (Saturday) must be weekend');
+    assert.equal(snapMon.dayType, 'weekday', '2026-12-28 (Monday) must be weekday');
+
+    for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+      assert.equal(snapSun.checkpoints[m].projectedSlipDays, 0, `Fresh Day-1 Sunday ${m} projectedSlipDays must be 0, got ${snapSun.checkpoints[m].projectedSlipDays}`);
+      assert.equal(snapSat.checkpoints[m].projectedSlipDays, 0, `Fresh Day-1 Saturday ${m} projectedSlipDays must be 0`);
+      assert.equal(snapMon.checkpoints[m].projectedSlipDays, 0, `Fresh Day-1 Monday ${m} projectedSlipDays must be 0`);
+      assert.ok(snapSun.checkpoints[m].mandatoryNew < snapMon.checkpoints[m].mandatoryNew, `Sunday ${m} mandatoryNew must remain weekend-scaled (~0.35x)`);
+    }
+    const sunRatio = snapSun.dailyNewQuota / Math.max(1, snapMon.dailyNewQuota);
+    assert.ok(sunRatio >= 0.25 && sunRatio <= 0.45, `Fresh Day-1 Sunday quota ratio must stay ~0.35x, got ${sunRatio.toFixed(3)}`);
+  }
+
+  // 29a-2: On-track module (Writing Part 08 / Part 08) on Sat/Sun/Mon + weekend-frozen storedModTarget + mid-day completion
+  {
+    const onTrackSrs = {};
+    // 180 of 400 writing T1 words touched -> Part 08 (words 176..200) matching planned Part 08!
+    for (let pi = 1; pi <= 7; pi++) {
+      for (let wi = 1; wi <= 25; wi++) {
+        const w = `writing_t1_p${pi}_w${wi}`;
+        onTrackSrs[`w:writing:${w}`] = { mod: 'writing', w, level: 2, due: '2027-01-03', streak: 1, wrong: 0, updated: '2026-12-25', updatedAt: '2026-12-25T10:00:00Z' };
+      }
+    }
+    for (let wi = 1; wi <= 5; wi++) {
+      const w = `writing_t1_p8_w${wi}`;
+      onTrackSrs[`w:writing:${w}`] = { mod: 'writing', w, level: 2, due: '2027-01-03', streak: 1, wrong: 0, updated: '2026-12-26', updatedAt: '2026-12-26T10:00:00Z' };
+    }
+    const onTrackPlan = {
+      examDate: '2027-01-21',
+      planStartDate: '2026-12-14',
+      targetOverall: 7.5,
+      targets: { listening: 8.0, reading: 8.0, writing: 7.5, speaking: 7.0 },
+      vocabScope: 'T1',
+      weekdayMinutes: 150,
+      weekendMinutes: 300,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7,
+      aheadStrategy: 'keep_pace'
+    };
+    const sunOnTrack = makeDatePacingEnv('2026-12-27', { packs: v252Packs, srs: onTrackSrs, studyPlan: onTrackPlan });
+    const satOnTrack = makeDatePacingEnv('2026-12-26', { packs: v252Packs, srs: onTrackSrs, studyPlan: onTrackPlan });
+    const monOnTrack = makeDatePacingEnv('2026-12-28', { packs: v252Packs, srs: onTrackSrs, studyPlan: onTrackPlan });
+
+    const cpSun = sunOnTrack.computeAdaptivePacingSnapshot(sunOnTrack.getMergedData()).checkpoints.writing;
+    const cpSat = satOnTrack.computeAdaptivePacingSnapshot(satOnTrack.getMergedData()).checkpoints.writing;
+    const cpMon = monOnTrack.computeAdaptivePacingSnapshot(monOnTrack.getMergedData()).checkpoints.writing;
+
+    assert.equal(cpSun.actualTouched, 180, 'On-track test fixture must register 180 touched writing T1 words (Part 08)');
+    assert.equal(cpSun.projectedSlipDays, 0, `On-track Writing on Sunday must have 0 slip, got +${cpSun.projectedSlipDays}d`);
+    assert.equal(cpSat.projectedSlipDays, 0, `On-track Writing on Saturday must have 0 slip, got +${cpSat.projectedSlipDays}d`);
+    assert.equal(cpMon.projectedSlipDays, 0, `On-track Writing on Monday must have 0 slip, got +${cpMon.projectedSlipDays}d`);
+    assert.ok(cpSun.mandatoryNew > 0 && cpSun.mandatoryNew < cpMon.mandatoryNew, `Sunday Writing mandatoryNew (${cpSun.mandatoryNew}) must be ~0.35x of Monday (${cpMon.mandatoryNew})`);
+
+    // Weekend-frozen storedModTarget (page reload on Sunday after startTargets froze at 0.35x) + mid-day progress!
+    const frozenTarget = cpSun.mandatoryNew;
+    const sunFrozen = makeDatePacingEnv('2026-12-27', {
+      packs: v252Packs,
+      srs: onTrackSrs,
+      studyPlan: onTrackPlan,
+      dailyLog: { '2026-12-27': { done: 0, correct: 0, minutes: 0, startTargets: { writing: frozenTarget } } }
+    });
+    const cpFrozen0 = sunFrozen.computeAdaptivePacingSnapshot(sunFrozen.getMergedData()).checkpoints.writing;
+    assert.equal(cpFrozen0.mandatoryNew, frozenTarget, 'Weekend-frozen storedModTarget must preserve today quota');
+    assert.equal(cpFrozen0.projectedSlipDays, 0, 'Weekend-frozen storedModTarget on on-track module must STILL give 0 slip!');
+
+    // Completing half of today's frozen quota mid-day must stay 0 slip (mid-day invariant)
+    const midSrs = { ...onTrackSrs };
+    for (let wi = 6; wi < 6 + Math.min(3, frozenTarget); wi++) {
+      const w = `writing_t1_p8_w${wi}`;
+      midSrs[`w:writing:${w}`] = { mod: 'writing', w, level: 1, due: '2026-12-28', streak: 1, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T11:00:00Z' };
+    }
+    const sunMid = makeDatePacingEnv('2026-12-27', {
+      packs: v252Packs,
+      srs: midSrs,
+      studyPlan: onTrackPlan,
+      dailyLog: { '2026-12-27': { done: 3, correct: 3, minutes: 5, startTargets: { writing: frozenTarget } } }
+    });
+    assert.equal(sunMid.computeAdaptivePacingSnapshot(sunMid.getMergedData()).checkpoints.writing.projectedSlipDays, 0, 'Mid-day progress on Sunday must keep projectedSlipDays === 0');
+  }
+
+  // 29a-3: Genuinely lagging module exceeding catchUpCap across Fri -> Sat -> Sun -> Mon (smooth, NO 3x weekend jump!)
+  {
+    const lagPlan = {
+      examDate: '2027-01-12',
+      planStartDate: '2026-12-01',
+      targetOverall: 7.5,
+      targets: { listening: 8.0, reading: 8.0, writing: 7.5, speaking: 7.0 },
+      vocabScope: 'T1',
+      weekdayMinutes: 120,
+      weekendMinutes: 240,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7
+    };
+    // 0 touched out of 400 writing T1 words with ~9 days to sprint -> genuinely lagging beyond catchUpCap!
+    const slips = {};
+    for (const [label, iso] of [['fri', '2026-12-25'], ['sat', '2026-12-26'], ['sun', '2026-12-27'], ['mon', '2026-12-28']]) {
+      const env = makeDatePacingEnv(iso, { packs: v252Packs, srs: {}, studyPlan: lagPlan });
+      const cp = env.computeAdaptivePacingSnapshot(env.getMergedData()).checkpoints.writing;
+      slips[label] = cp.projectedSlipDays;
+      assert.ok(cp.projectedSlipDays > 0, `Genuinely lagging Writing on ${label} (${iso}) must have projectedSlipDays > 0`);
+    }
+    assert.ok(Math.abs(slips.sat - slips.fri) <= 2, `Fri (${slips.fri}) -> Sat (${slips.sat}) must be smooth with NO weekend spike`);
+    assert.ok(Math.abs(slips.sun - slips.sat) <= 2, `Sat (${slips.sat}) -> Sun (${slips.sun}) must be smooth with NO weekend spike`);
+    assert.ok(Math.abs(slips.mon - slips.sun) <= 2, `Sun (${slips.sun}) -> Mon (${slips.mon}) must be smooth with NO weekend cliff`);
+    assert.ok(slips.sun < slips.mon * 1.5, `Sunday slip (${slips.sun}) must NEVER 3x spike over Monday (${slips.mon})`);
+  }
+
+  // 29b & 29c: Speaking self-check chevron, ASR error handling, interim preservation, acoustic-only precheck & pure-audio isolation
+  {
+    const examShellSrc = readJs('05-exam-shell.js');
+    const cdExamSrc = readJs('10-cdielts-exam.js');
+    const v4Css = readStyle('v4-ergonomics.css');
+    const v5Css = readStyle('v5-cdielts.css');
+
+    assert.ok(!examShellSrc.includes('▸ 展开'), '05-exam-shell.js must NOT hardcode static "▸ 展开"');
+    assert.ok(!cdExamSrc.includes('▸ 展开'), '10-cdielts-exam.js must NOT hardcode static "▸ 展开"');
+    assert.ok(v4Css.includes('.sp-local-selfcheck[open]') && v4Css.includes('rotate(-45deg)') && v4Css.includes('rotate(45deg)'), 'v4-ergonomics.css must animate chevron 90deg (-45deg -> 45deg) on [open]');
+    assert.ok(v4Css.includes('收起'), 'v4-ergonomics.css must switch collapse label to "收起" on [open]');
+    assert.ok(v5Css.includes('.cd-audio-strip') || v4Css.includes('.sp-audio-strip'), 'CSS must style .sp-audio-strip');
+    assert.ok(!examShellSrc.includes('听写') && !cdExamSrc.includes('听写'), 'Speaking JS files must NEVER contain forbidden word');
+
+    // Full V25.2 VM harness with controllable SpeechRecognition & AudioContext
+    const makeV252Env = (opts = {}) => {
+      const storageMap = new Map();
+      const elements = new Map();
+      const winListeners = new Map();
+      const docListeners = new Map();
+      const spoken = [];
+      const toasts = [];
+      const copiedTexts = [];
+      const downloads = [];
+      const audioEls = [];
+      const timers = new Map();
+      let nextTimerId = 1;
+      const srInstances = [];
+      const idbAudioMap = new Map(opts.idbAudio || []);
+
+      const addL = (map, ev, fn) => {
+        if (!map.has(ev)) map.set(ev, []);
+        map.get(ev).push(fn);
+      };
+      const mkEl = (id = '', tag = 'DIV') => {
+        const cls = new Set();
+        const attrs = new Map();
+        const listeners = new Map();
+        const children = [];
+        let _innerHTML = '';
+        const el = {
+          id,
+          nodeType: 1,
+          tagName: String(tag || 'DIV').toUpperCase(),
+          style: {
+            _props: new Map(),
+            setProperty(k, v) { this._props.set(k, String(v)); this[k] = String(v); },
+            getPropertyValue(k) { return this._props.get(k) || this[k] || ''; }
+          },
+          dataset: {},
+          value: '',
+          textContent: '',
+          title: '',
+          hidden: false,
+          open: false,
+          checked: false,
+          disabled: false,
+          volume: 1,
+          muted: false,
+          href: '',
+          download: '',
+          parentNode: null,
+          isConnected: true,
+          children,
+          get childNodes() { return children; },
+          get innerHTML() { return _innerHTML; },
+          set innerHTML(v) { _innerHTML = String(v ?? ''); },
+          classList: {
+            add(...ks) { ks.forEach(k => cls.add(k)); },
+            remove(...ks) { ks.forEach(k => cls.delete(k)); },
+            toggle(k, force) { const on = force === undefined ? !cls.has(k) : Boolean(force); if (on) cls.add(k); else cls.delete(k); return on; },
+            contains: k => cls.has(k)
+          },
+          get className() { return Array.from(cls).join(' '); },
+          set className(v) { cls.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach(k => cls.add(k)); },
+          setAttribute(k, v) {
+            attrs.set(String(k), String(v));
+            if (k === 'hidden') el.hidden = true;
+            if (String(k).startsWith('data-')) {
+              const ds = String(k).slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+              el.dataset[ds] = String(v);
+            }
+          },
+          getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+          removeAttribute(k) { attrs.delete(String(k)); if (k === 'hidden') el.hidden = false; },
+          addEventListener(ev, fn) { addL(listeners, ev, fn); },
+          removeEventListener() {},
+          dispatchEvent(evObj) {
+            const ev = typeof evObj === 'string' ? { type: evObj, target: el, preventDefault() {}, stopPropagation() {} } : evObj;
+            if (!ev.target) ev.target = el;
+            (listeners.get(ev.type) || []).forEach(fn => fn(ev));
+          },
+          click() {
+            if (el.tagName === 'A' && el.download) downloads.push({ download: el.download, href: el.href });
+            el.dispatchEvent('click');
+          },
+          appendChild(ch) { if (ch) { ch.parentNode = el; children.push(ch); if (ch.id) elements.set(ch.id, ch); } return ch; },
+          removeChild(ch) { const i = children.indexOf(ch); if (i >= 0) children.splice(i, 1); if (ch) ch.parentNode = null; return ch; },
+          remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+          getBoundingClientRect: () => ({ top: 40, bottom: 72, left: 100, right: 170, width: 70, height: 32 }),
+          querySelector(sel) {
+            if (!sel) return null;
+            if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+            return el.querySelectorAll(sel)[0] || null;
+          },
+          querySelectorAll(sel) {
+            if (!sel) return [];
+            if (sel === 'audio, video') return audioEls;
+            const out = [];
+            const walk = node => {
+              for (const ch of (node.children || [])) {
+                if (sel === '[data-ipa-word]' && (ch.getAttribute('data-ipa-word') || ch.dataset.ipaWord)) out.push(ch);
+                else if (sel === '[data-master-vol-toggle]' && (ch.getAttribute('data-master-vol-toggle') || ch.dataset.masterVolToggle)) out.push(ch);
+                else if (sel.startsWith('.') && ch.classList.contains(sel.slice(1))) out.push(ch);
+                walk(ch);
+              }
+            };
+            walk(el);
+            return out;
+          },
+          closest: () => null,
+          contains(node) { let cur = node; while (cur) { if (cur === el) return true; cur = cur.parentNode; } return false; },
+          focus() {}, select() {}, scrollIntoView() {}
+        };
+        if (id) elements.set(id, el);
+        return el;
+      };
+
+      const bodyEl = mkEl('mock-body', 'BODY');
+      const docEl = mkEl('mock-html', 'HTML');
+      docEl.appendChild(bodyEl);
+      const contentArea = mkEl('content-area', 'DIV');
+      bodyEl.appendChild(contentArea);
+      const toastEl = mkEl('toast', 'DIV');
+      bodyEl.appendChild(toastEl);
+
+      class MockSpeechRecognition {
+        constructor() {
+          this.lang = '';
+          this.continuous = false;
+          this.interimResults = false;
+          this.startCount = 0;
+          this.stopCount = 0;
+          this.abortCount = 0;
+          this.onresult = null;
+          this.onerror = null;
+          this.onend = null;
+          srInstances.push(this);
+        }
+        start() { this.startCount += 1; }
+        stop() { this.stopCount += 1; }
+        abort() { this.abortCount += 1; }
+      }
+
+      class MockBlob {
+        constructor(parts, blobOpts = {}) {
+          this.parts = parts || [];
+          this.type = blobOpts.type || '';
+          const bufs = this.parts.map(p => {
+            if (p instanceof ArrayBuffer) return new Uint8Array(p);
+            if (ArrayBuffer.isView(p)) return new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+            return new TextEncoder().encode(String(p));
+          });
+          const total = bufs.reduce((s, b) => s + b.byteLength, 0);
+          const merged = new Uint8Array(total);
+          let off = 0;
+          bufs.forEach(b => { merged.set(b, off); off += b.byteLength; });
+          this._bytes = merged;
+          this.size = merged.byteLength;
+        }
+        async arrayBuffer() {
+          return this._bytes.buffer.slice(this._bytes.byteOffset, this._bytes.byteOffset + this._bytes.byteLength);
+        }
+      }
+
+      class MockAudioContext {
+        decodeAudioData(ab) {
+          const dv = new DataView(ab);
+          // Decode standard 16-bit mono PCM WAV (44-byte header)
+          const sr = dv.byteLength >= 44 ? dv.getUint32(24, true) : 16000;
+          const dataBytes = dv.byteLength >= 44 ? dv.getUint32(40, true) : 0;
+          const n = Math.max(1, Math.floor(dataBytes / 2));
+          const pcm = new Float32Array(n);
+          for (let i = 0; i < n; i++) {
+            const off = 44 + i * 2;
+            pcm[i] = off + 1 < dv.byteLength ? dv.getInt16(off, true) / 32768 : 0;
+          }
+          return Promise.resolve({
+            sampleRate: sr,
+            numberOfChannels: 1,
+            length: n,
+            duration: n / sr,
+            getChannelData: () => pcm
+          });
+        }
+        close() {}
+      }
+
+      class MockUtterance {
+        constructor(text) {
+          this.text = text;
+          this.lang = '';
+          this.rate = 1;
+          this.volume = 1;
+          this.voice = null;
+          this.onend = null;
+          this.onerror = null;
+        }
+      }
+
+      const basePayload = opts.baseData || {
+        meta: {
+          version: '3.0',
+          profile: 'personal',
+          notebookId: 'v252-full-nb',
+          lastUpdated: '2026-12-27',
+          stateUpdatedAt: '2026-12-27T01:00:00Z',
+          srs: opts.srs || {},
+          dailyLog: {},
+          studyPlan: {},
+          noteMemory: opts.noteMemory || {},
+          kbMemory: {},
+          mockHistory: [],
+          uiMemory: opts.uiMemory || {}
+        },
+        modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+        notes: opts.notes || [],
+        knowledge: [],
+        packs: opts.packs || [
+          {
+            id: 'PK-S-01', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'Speaking Core',
+            items: [
+              { w: 'work out', m: 'phrv. (费用或数量) 算下来是; 锻炼身体、做运动; 找...的答案、解决; 进展顺利', k: 'phrase', t: 'T1', f: '高频' },
+              { w: 'sort out', m: 'phrv. (从 ... 中) 区分出来、辨别出来; 解决、处理 (难题或困境)', k: 'phrase', t: 'T1', f: '高频' },
+              { w: 'get a lot done', m: '短语 完成很多事', k: 'phrase', t: 'T1', f: '高频' },
+              { w: 'without getting distracted', m: '短语 不分心', k: 'phrase', t: 'T1', f: '高频' }
+            ]
+          }
+        ]
+      };
+      const dataStoreEl = mkEl('ielts-data-store', 'SCRIPT');
+      dataStoreEl.textContent = JSON.stringify(basePayload);
+      bodyEl.appendChild(dataStoreEl);
+
+      const sandbox = {
+        console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+        Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder,
+        parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+        Event: class MockEvent { constructor(type) { this.type = type; } },
+        setTimeout: (fn, ms) => { const id = nextTimerId++; timers.set(id, { fn, ms }); return id; },
+        clearTimeout: id => { timers.delete(id); },
+        setInterval: () => 0, clearInterval: () => {},
+        requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+        performance: { now: () => Date.now() },
+        URL: { createObjectURL: () => 'blob:v252-wav', revokeObjectURL: () => {} },
+        URLSearchParams,
+        Blob: MockBlob,
+        AudioContext: MockAudioContext,
+        SpeechRecognition: MockSpeechRecognition,
+        SpeechSynthesisUtterance: MockUtterance,
+        speechSynthesis: {
+          getVoices: () => [
+            { name: 'UK Local', lang: 'en-GB', voiceURI: 'uk-local', localService: true },
+            { name: 'US Local', lang: 'en-US', voiceURI: 'us-local', localService: true }
+          ],
+          speak: u => { spoken.push(u); },
+          cancel: () => {}
+        },
+        innerWidth: 1440,
+        innerHeight: 900,
+        location: { protocol: 'file:', origin: 'null', host: '', hostname: '', pathname: '/ielts-notes.html', search: '', href: 'file:///ielts-notes.html', hash: '' },
+        history: { replaceState() {} },
+        addEventListener: (ev, fn) => addL(winListeners, ev, fn),
+        removeEventListener: () => {},
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        localStorage: {
+          getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+          setItem: (k, v) => storageMap.set(k, String(v)),
+          removeItem: k => storageMap.delete(k)
+        },
+        navigator: {
+          onLine: true,
+          mediaDevices: { getUserMedia: async () => ({ getTracks: () => [] }) },
+          clipboard: { writeText: async txt => { copiedTexts.push(String(txt || '')); } }
+        },
+        MediaRecorder: class MockMR { static isTypeSupported() { return true; } },
+        window: null,
+        document: {
+          hidden: false,
+          readyState: 'complete',
+          activeElement: bodyEl,
+          documentElement: docEl,
+          head: mkEl('mock-head', 'HEAD'),
+          body: bodyEl,
+          getElementById: id => {
+            if (id === 'ielts-data-store') return dataStoreEl;
+            if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+            if (elements.has(id)) return elements.get(id);
+            if (id === 'cd-exam-overlay' || id === 'master-vol-popover') return null;
+            return mkEl(id, 'DIV');
+          },
+          querySelector: sel => {
+            if (!sel) return null;
+            if (sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+            return bodyEl.querySelector(sel);
+          },
+          querySelectorAll: sel => bodyEl.querySelectorAll(sel),
+          addEventListener: (ev, fn) => addL(docListeners, ev, fn),
+          removeEventListener: () => {},
+          createElement: tag => mkEl('', tag)
+        }
+      };
+      sandbox.window = sandbox;
+      sandbox.globalThis = sandbox;
+
+      const ctx = vm.createContext(sandbox);
+      const files = allOrderedJsFiles();
+      vm.runInContext(`(function(){
+        ${files.map(readJs).join('\n;\n')}
+        const __origShowToast = showToast;
+        showToast = function (msg) {
+          globalThis.__V252_TOASTS.push(String(msg || ''));
+          return __origShowToast.apply(this, arguments);
+        };
+        if (typeof loadTopicAudio === 'function') {
+          loadTopicAudio = async function (slotKey) {
+            return globalThis.__V252_IDB.get(slotKey) || null;
+          };
+        }
+        globalThis.__V252 = {
+          trainerState,
+          SPEAKING_STARTER_CARDS,
+          getMergedData,
+          mergeNoteMemoryMaps,
+          getSpeakingTopicAllSlotKey,
+          resolveSpeakingFeedbackForSlot,
+          saveExaminerFeedback,
+          getExaminerFeedback,
+          resolveCardAiVerbatim,
+          startSpeakingLiveAsr,
+          stopSpeakingTelemetry,
+          getSpeakingSlotAsrState,
+          renderSpeakingAsrHintHtml,
+          analyzeSpeakingLocalCheck,
+          renderLocalPrecheckCardHtml,
+          renderSpeakingRecorderBoxHtml,
+          renderSpeakingStudySectionHtml,
+          renderSpeakingShadowCardHtml,
+          buildSpeakingGradingPrompt,
+          encodeAudioBufferToWavBlob,
+          buildMergedTopicWavBlob,
+          splitSpeakingShadowSentences,
+          renderSpeakingTrainer,
+          renderSpeakingFlashTrack,
+          renderSpeakingFlashPreviewHtml,
+          renderTrainerGroupPreviewPanel,
+          renderTrainerCompactHead,
+          splitMeaningSenses,
+          prioritizeMeaningSenses,
+          parsePreviewMeaningMeta,
+          renderPreviewMeaningLinesHtml,
+          setTtsAccent,
+          getTtsAccent,
+          speakText,
+          getMasterVolume,
+          isMasterMuted,
+          getEffectiveVolume,
+          setMasterVolume,
+          toggleMasterMute,
+          applyMasterVolumeToAllMedia,
+          renderMasterVolumeBtnHtml,
+          lookupDictIpaSync,
+          ensureDictIpaWords,
+          lookupSpeakingIpa,
+          lookupSpeakingIpaMeta,
+          analyzeConnectedSpeech,
+          renderConnectedSpeechHtml,
+          renderSpeakingPhoneticLegendHtml,
+          extractKeyPronunciationWords,
+          renderSpeakingIpaChipsHtml,
+          renderSpeakingPronunciationGuideHtml,
+          renderSpeakingPhraseEnHtml,
+          hydrateSpeakingIpaDom,
+          dictState,
+          setModView(m, vw) { currentModule = m; currentView = vw; }
+        };
+      })();`, ctx);
+      sandbox.__V252_TOASTS = toasts;
+      sandbox.__V252_IDB = idbAudioMap;
+
+      return {
+        v: sandbox.__V252,
+        win: sandbox,
+        cd: sandbox.__CD_IELTS_TEST_API__,
+        elements,
+        mkEl,
+        bodyEl,
+        srInstances,
+        spoken,
+        toasts,
+        copiedTexts,
+        downloads,
+        audioEls,
+        timers,
+        storageMap,
+        idbAudioMap
+      };
+    };
+
+    // 29b: startSpeakingLiveAsr error handling (network / not-allowed / service-not-allowed -> NO infinite loop) + interim flush
+    const env = makeV252Env();
+    const { v, srInstances, timers } = env;
+    const sp = v.trainerState.speaking;
+    sp.asrEnabled = true;
+
+    for (const [errCode, wantStatus] of [['network', 'network'], ['not-allowed', 'denied'], ['service-not-allowed', 'denied']]) {
+      sp.isRecording = true;
+      sp.transcripts = {};
+      timers.clear();
+      const beforeN = srInstances.length;
+      v.startSpeakingLiveAsr(sp, 'S-STARTER-P1#Q1');
+      assert.equal(srInstances.length, beforeN + 1);
+      const rec = srInstances[srInstances.length - 1];
+      assert.equal(rec.startCount, 1);
+      rec.onerror({ error: errCode });
+      assert.equal(sp.asrStatus, wantStatus, `onerror('${errCode}') must set asrStatus='${wantStatus}'`);
+      assert.equal(sp.asrErrorCode, errCode, `onerror('${errCode}') must record asrErrorCode`);
+      // onend after fatal error must NOT schedule restart or call start() again!
+      rec.onend();
+      Array.from(timers.values()).forEach(t => t.fn());
+      assert.equal(rec.startCount, 1, `Fatal ASR error '${errCode}' must NOT restart rec.start() in a loop`);
+
+      // Honest hint rendered without forbidden word
+      const hintHtml = v.renderSpeakingAsrHintHtml(sp.asrStatus, sp.asrErrorCode, { isRecording: false, hasText: false });
+      assert.ok(hintHtml.includes('Win+H') && hintHtml.includes('.wav'), `ASR hint for ${errCode} must guide Win+H & reassure .wav`);
+      assert.ok(!hintHtml.includes('听写'), `ASR hint for ${errCode} must NEVER contain forbidden word`);
+    }
+
+    // Interim transcript preservation on stop (_flushSpeakingAsr + stopSpeakingTelemetry)
+    {
+      sp.isRecording = true;
+      sp.transcripts = {};
+      v.startSpeakingLiveAsr(sp, 'S-STARTER-P1#Q1');
+      const rec = srInstances[srInstances.length - 1];
+      rec.onresult({
+        resultIndex: 0,
+        results: [Object.assign([{ transcript: 'I am definitely a morning person' }], { isFinal: false })]
+      });
+      assert.equal(sp.transcripts['S-STARTER-P1#Q1'], 'I am definitely a morning person', 'Interim result must be captured live');
+      assert.equal(typeof sp._flushSpeakingAsr, 'function');
+      const flushed = sp._flushSpeakingAsr();
+      v.stopSpeakingTelemetry(sp);
+      sp.isRecording = false;
+      assert.equal(flushed, 'I am definitely a morning person', '_flushSpeakingAsr must preserve interim transcript on stop');
+      assert.equal(sp.transcripts['S-STARTER-P1#Q1'], 'I am definitely a morning person', 'stopSpeakingTelemetry must NOT wipe flushed interim transcript');
+    }
+
+    // 29c: analyzeSpeakingLocalCheck + renderLocalPrecheckCardHtml (empty transcript vs real text) + DOM IDs + pure-audio prompt
+    {
+      const card = v.SPEAKING_STARTER_CARDS[0];
+      const diagEmpty = v.analyzeSpeakingLocalCheck({
+        card,
+        part: 'P1',
+        transcript: '',
+        durationSec: 27,
+        acousticStats: { durationSec: 27, speechPct: 78, hesitationPauses: 1, maxSilenceSec: 1.8 },
+        targetPhrases: ['get a lot done', 'without getting distracted']
+      });
+      assert.equal(diagEmpty.acousticOnly, true, '27s + empty transcript must set acousticOnly=true');
+      const htmlEmpty = v.renderLocalPrecheckCardHtml(diagEmpty);
+      assert.ok(!htmlEmpty.includes('>0个<'), 'Acoustic-only precheck must NOT show misleading "0个" chunk hits');
+      assert.ok(htmlEmpty.includes('待文本'), 'Acoustic-only precheck must display "待文本"');
+      assert.ok(htmlEmpty.includes('仅声学体检'), 'Acoustic-only precheck must explain acoustic-only mode');
+
+      const realText = 'I am definitely a morning person because I can get a lot done without getting distracted before everyone else wakes up and starts messaging me.';
+      const diagFull = v.analyzeSpeakingLocalCheck({
+        card,
+        part: 'P1',
+        transcript: realText,
+        durationSec: 27,
+        acousticStats: { durationSec: 27, speechPct: 82, hesitationPauses: 0, maxSilenceSec: 0.9 },
+        targetPhrases: ['get a lot done', 'without getting distracted', 'wind down']
+      });
+      assert.equal(diagFull.acousticOnly, false);
+      assert.ok(diagFull.wpm > 40 && diagFull.wpm < 100, `25 words / 27s must compute accurate WPM (~56), got ${diagFull.wpm}`);
+      assert.equal(diagFull.matchedChunks.length, 2, 'Must match 2 target chunks accurately');
+      const htmlFull = v.renderLocalPrecheckCardHtml(diagFull);
+      assert.ok(htmlFull.includes('2个'), 'Real transcript precheck must render accurate matched chunk count');
+
+      // DOM IDs & recorder box check
+      sp.recAudioUrl = 'blob:v252-rec';
+      sp.recAudioTopicId = `${card.id}#Q1`;
+      sp.transcripts = { [`${card.id}#Q1`]: 'SECRET_BROWSER_ASR_TEXT_MUST_NEVER_LEAK' };
+      sp.localDiagBySlot = { [`${card.id}#Q1`]: diagEmpty };
+      const recBoxHtml = v.renderSpeakingRecorderBoxHtml(card, sp, `${card.id}#Q1`, {
+        mainToolHtml: '<button type="button" id="btn-sp-save-session">✓ 保存记录</button>'
+      });
+      for (const reqId of ['btn-rec-wav', 'btn-sp-save-session', 'sp-local-selfcheck-details', 'sp-transcript-input', 'btn-sp-run-check', 'speak-rec-audio']) {
+        assert.ok(recBoxHtml.includes(`id="${reqId}"`), `Recorder box must preserve DOM ID #${reqId}`);
+      }
+      assert.ok(recBoxHtml.includes('class="sp-audio-strip"'), 'Recorder box must wrap <audio> + .wav in .sp-audio-strip');
+      assert.ok(!recBoxHtml.includes('▸ 展开'), 'Recorder box summary must NOT hardcode static "▸ 展开"');
+
+      // Pure-audio AI prompt invariant (Speaking Studio + CD-IELTS with audio blob)
+      const studioPrompt = v.buildSpeakingGradingPrompt(card, '', [], {
+        part: 'P1',
+        qIdx: 0,
+        slotKey: `${card.id}#Q1`,
+        scope: 'single',
+        durationSec: 27
+      });
+      assert.ok(!studioPrompt.includes('SECRET_BROWSER_ASR_TEXT_MUST_NEVER_LEAK'), 'Speaking Studio AI prompt must NEVER leak browser ASR transcript');
+
+      // CD-IELTS pure-audio invariant when speakingBlobs is non-empty
+      let cdCopyHandler = null;
+      const origCreate = env.win.document.createElement;
+      env.win.document.createElement = tag => {
+        const el = origCreate(tag);
+        const origQ = el.querySelector.bind(el);
+        el.querySelector = sel => {
+          if (sel === '#cd-rep-copy-ai') return { addEventListener: (ev, fn) => { if (ev === 'click') cdCopyHandler = fn; } };
+          return origQ(sel);
+        };
+        return el;
+      };
+      const mockSpTest = {
+        id: 'V252-SP-PURE', bookId: 'v252', testNum: 1, title: 'V252 Speaking Pure Audio',
+        speaking: {
+          part1: { topic: 'Mornings', questions: ['Are you a morning person?'] },
+          part2: { cueCardTitle: 'Describe a routine', cuePoints: ['when it is'] },
+          part3: { topic: 'Habits', questions: ['Why do routines matter?'] }
+        }
+      };
+      env.idbAudioMap.set('cd_sp::V252-SP-PURE::P1-Q1', { blob: new env.win.Blob(['audio']), durationSec: 27 });
+      env.cd.openCdExamSession(mockSpTest, 'speaking', 'practice', null, {
+        speakingDurations: { 'P1-Q1': 27 },
+        speakingTranscripts: { 'P1-Q1': 'CD_SECRET_ASR_NEVER_INJECT_WITH_AUDIO' },
+        submitted: true,
+        report: { durationSec: 27 },
+        _skipReloadPause: true
+      });
+      await new Promise(r => setImmediate(r));
+      env.win.document.createElement = origCreate;
+      assert.equal(typeof cdCopyHandler, 'function', 'CD-IELTS Speaking report must wire #cd-rep-copy-ai');
+      env.copiedTexts.length = 0;
+      cdCopyHandler();
+      assert.equal(env.copiedTexts.length, 1);
+      assert.ok(env.copiedTexts[0].includes('V252-SP-PURE_P1-Q1.wav'), 'CD-IELTS AI prompt must reference attached .wav when audio blob exists');
+      assert.ok(!env.copiedTexts[0].includes('CD_SECRET_ASR_NEVER_INJECT_WITH_AUDIO'), 'CD-IELTS AI prompt must NEVER inject browser ASR text when audio blob exists');
+      env.cd.closeExamOverlay();
+    }
+  }
+
+  console.log('  [PASS] V25.2a (Group 29): Weekend projectedSlipDays fix (Sat/Sun/Mon + frozen target + lag smoothness), Speaking self-check chevron, ASR fatal-error no-loop + interim flush, acoustic-only precheck & pure-audio prompt isolation');
+}
+
+// ============================================================================
+// 30. V25.2b: Speaking Pronunciation IPA & Universal Connected-Speech Engine
+//     (05-speaking-phonetics.js + 09-command-palette.js IPA bridge + UI wiring)
+// ============================================================================
+{
+  const allOrderedJsFiles = () => fs.readdirSync(JS_DIR).filter(f => /^\d{2}-.+\.js$/.test(f)).sort();
+  const makePhoneticsEnv = () => {
+    const storageMap = new Map();
+    const elements = new Map();
+    const mkEl = (id = '', tag = 'DIV') => {
+      const cls = new Set();
+      const attrs = new Map();
+      const children = [];
+      const el = {
+        id, tagName: tag.toUpperCase(), style: {}, dataset: {}, value: '', textContent: '', innerHTML: '',
+        children, parentNode: null, isConnected: true,
+        classList: {
+          add(...ks) { ks.forEach(k => cls.add(k)); },
+          remove(...ks) { ks.forEach(k => cls.delete(k)); },
+          toggle(k, f) { const on = f === undefined ? !cls.has(k) : Boolean(f); if (on) cls.add(k); else cls.delete(k); return on; },
+          contains: k => cls.has(k)
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); if (k.startsWith('data-')) el.dataset[k.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase())] = String(v); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        addEventListener() {}, removeEventListener() {},
+        appendChild(ch) { if (ch) { ch.parentNode = el; children.push(ch); } return ch; },
+        querySelector() { return null; },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = n => {
+            for (const c of (n.children || [])) {
+              if (sel === '[data-ipa-word]' && (c.getAttribute('data-ipa-word') || c.dataset.ipaWord)) out.push(c);
+              walk(c);
+            }
+          };
+          walk(el);
+          return out;
+        }
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+    const bodyEl = mkEl('body', 'BODY');
+    const dataStore = mkEl('ielts-data-store', 'SCRIPT');
+    dataStore.textContent = JSON.stringify({
+      meta: { version: '3.0', profile: 'personal', notebookId: 'v252-ph', lastUpdated: '2026-12-27', srs: {}, uiMemory: {} },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [], knowledge: [],
+      packs: [{
+        id: 'PK-S-01', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'Speaking Core',
+        items: [
+          { w: 'get a lot done', m: '短语 完成很多事', k: 'phrase', t: 'T1', f: '高频' },
+          { w: 'without getting distracted', m: '短语 不分心', k: 'phrase', t: 'T1', f: '高频' }
+        ]
+      }]
+    });
+    bodyEl.appendChild(dataStore);
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: fn => { if (typeof fn === 'function') fn(); return 1; }, clearTimeout: () => {},
+      setInterval: () => 0, clearInterval: () => {}, requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }, URLSearchParams,
+      Blob: class { constructor(p) { this.parts = p; } },
+      location: { protocol: 'file:', search: '', href: 'file:///ph.html', hash: '' },
+      history: { replaceState() {} }, addEventListener: () => {}, removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: { getItem: k => (storageMap.has(k) ? storageMap.get(k) : null), setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
+      navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false, readyState: 'complete', documentElement: mkEl('html', 'HTML'), head: mkEl('head', 'HEAD'), body: bodyEl,
+        getElementById: id => (id === 'ielts-data-store' ? dataStore : (id === 'ielts-prompt-spec' ? { textContent: '{"version":"3.0","base":{},"templates":[]}' } : (elements.get(id) || mkEl(id, 'DIV')))),
+        querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, removeEventListener: () => {}, createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(`(function(){
+      ${allOrderedJsFiles().map(readJs).join('\n;\n')}
+      globalThis.__PH = {
+        trainerState, SPEAKING_STARTER_CARDS, getMergedData,
+        setTtsAccent, getTtsAccent,
+        lookupDictIpaSync, ensureDictIpaWords, lookupSpeakingIpa, lookupSpeakingIpaMeta,
+        analyzeConnectedSpeech, renderConnectedSpeechHtml, renderSpeakingPhoneticLegendHtml,
+        extractKeyPronunciationWords, renderSpeakingIpaChipsHtml, renderSpeakingPronunciationGuideHtml,
+        renderSpeakingPhraseEnHtml, hydrateSpeakingIpaDom,
+        renderSpeakingShadowCardHtml, renderSpeakingStudySectionHtml, buildSpeakingGradingPrompt,
+        renderSpeakingTrainer, renderSpeakingFlashTrack,
+        dictState,
+        setModView(m, vw) { currentModule = m; currentView = vw; }
+      };
+    })();`, ctx);
+    return { ph: sandbox.__PH, win: sandbox, mkEl };
+  };
+
+  const { ph, win, mkEl } = makePhoneticsEnv();
+
+  // 30a: Connected speech linguistic accuracy (C+V, silent-e, silent-h, /juː/ & /w/ exclusions, r-link, weak forms, s-voicing, US vs GB flap-T, elision, assimilation)
+  {
+    // C+V linking + silent-e + silent-h
+    const cvTake = ph.renderConnectedSpeechHtml('take it', { accent: 'en-GB' });
+    assert.ok(cvTake.includes('sp-ph-link') && cvTake.includes('‿'), 'Silent-e "take it" must emit C+V link ‿');
+    const cvHour = ph.renderConnectedSpeechHtml('an hour', { accent: 'en-GB' });
+    assert.ok(cvHour.includes('sp-ph-link') && cvHour.includes('‿'), 'Silent-h "an hour" must emit C+V link ‿');
+    const cvHonest = ph.renderConnectedSpeechHtml('be honest', { accent: 'en-GB' });
+    assert.ok(cvHonest.includes('‿'), 'Silent-h "be honest" must link');
+
+    // Exclusions: /juː/ (university, useful, unique) & /w/ (one, once) must NOT trigger C+V link!
+    for (const excl of ['at university', 'good useful', 'big unique', 'that one', 'not once']) {
+      const a = ph.analyzeConnectedSpeech(excl, { accent: 'en-GB' });
+      const hasCvLink = (a.items && a.items.links || []).some(l => l.kind === 'cv' || l.kind === 'r');
+      assert.equal(hasCvLink, false, `"${excl}" must NOT emit C+V link because next word begins with /j/ or /w/`);
+    }
+
+    // r-linking
+    const rLink = ph.renderConnectedSpeechHtml('for example after all', { accent: 'en-GB' });
+    assert.ok(rLink.includes('is-rlink') && rLink.includes('‿'), '"for example" / "after all" must emit r-linking');
+
+    // Glide V+V linking
+    const glideW = ph.renderConnectedSpeechHtml('go out', { accent: 'en-GB' });
+    const glideJ = ph.renderConnectedSpeechHtml('be able', { accent: 'en-GB' });
+    assert.ok(glideW.includes('‿ʷ'), '"go out" must emit ‿ʷ glide link');
+    assert.ok(glideJ.includes('‿ʲ'), '"be able" must emit ‿ʲ glide link');
+
+    // Weak forms + clause-final / single-word / ALL-CAPS guards
+    const wfMid = ph.analyzeConnectedSpeech('I go to the park for a walk', { accent: 'en-GB' });
+    const toTok = wfMid.tokens.find(t => t.lower === 'to');
+    const forTok = wfMid.tokens.find(t => t.lower === 'for');
+    assert.ok(toTok && toTok.weakIpa === '/tə/', '"to" before consonant must be weak /tə/');
+    assert.ok(forTok && forTok.weakIpa === '/fə/', '"for" mid-clause must be weak /fə/');
+    const wfVowel = ph.analyzeConnectedSpeech('to eat the apple', { accent: 'en-GB' });
+    assert.equal(wfVowel.tokens.find(t => t.lower === 'to').weakIpa, '/tu/', '"to" before vowel must use /tu/');
+    assert.equal(wfVowel.tokens.find(t => t.lower === 'the').weakIpa, '/ði/', '"the" before vowel must use /ði/');
+
+    assert.equal(ph.analyzeConnectedSpeech('what for', { accent: 'en-GB' }).tokens.find(t => t.lower === 'for').weakIpa, '', 'Sentence-final "for" must NOT be weak');
+    assert.equal(ph.analyzeConnectedSpeech('looking forward to', { accent: 'en-GB' }).tokens.find(t => t.lower === 'to').weakIpa, '', 'Sentence-final "to" must NOT be weak');
+    assert.equal(ph.analyzeConnectedSpeech('to', { accent: 'en-GB' }).tokens[0].weakIpa, '', 'Single-word "to" must NOT be weak');
+    assert.equal(ph.analyzeConnectedSpeech('go FOR it', { accent: 'en-GB' }).tokens.find(t => t.lower === 'for').weakIpa, '', 'ALL-CAPS "FOR" must NOT be weak');
+
+    // S-cluster onset voicing WITHOUT false positives on final -st/-sp/-sk codas
+    for (const [w, expectedArrow] of [['stress', '→dr'], ['speak', '→b'], ['study', '→d'], ['skill', '→g'], ['distracted', '→dr'], ['instead', '→d']]) {
+      const h = ph.renderConnectedSpeechHtml(w, { accent: 'en-GB' });
+      assert.ok(h.includes('sp-ph-voice') && h.includes(expectedArrow), `s-onset "${w}" must mark voicing ${expectedArrow}, got ${h}`);
+    }
+    for (const coda of ['first', 'most', 'last', 'fast', 'just', 'best', 'desk', 'ask', 'risk', 'grasp']) {
+      const h = ph.renderConnectedSpeechHtml(coda, { accent: 'en-GB' });
+      assert.ok(!h.includes('sp-ph-voice'), `Final coda "${coda}" must NOT trigger s-voicing false positive, got ${h}`);
+    }
+
+    // Accent-aware Flap-T: US marks →ɾ, GB does NOT
+    const usWater = ph.renderConnectedSpeechHtml('better water getting', { accent: 'en-US' });
+    const gbWater = ph.renderConnectedSpeechHtml('better water getting', { accent: 'en-GB' });
+    assert.ok(usWater.includes('is-flap') && usWater.includes('→ɾ'), 'US accent must mark intervocalic Flap-T →ɾ');
+    assert.ok(!gbWater.includes('is-flap'), 'GB accent must NOT force US Flap-T');
+
+    // Unreleased stops (elision) & same-consonant junction
+    const elide = ph.renderConnectedSpeechHtml('without getting distracted', { accent: 'en-GB' });
+    assert.ok(elide.includes('sp-ph-elide') && elide.includes('(t)'), '"without getting" must mark unreleased stop (t)');
+    const sameC = ph.renderConnectedSpeechHtml('wind down', { accent: 'en-GB' });
+    assert.ok(sameC.includes('sp-ph-elide') && sameC.includes('(d)'), '"wind down" must mark same-consonant unreleased (d)');
+
+    // Assimilation t+y→tʃ & d+y→dʒ
+    const assimT = ph.renderConnectedSpeechHtml('not yet', { accent: 'en-GB' });
+    const assimD = ph.renderConnectedSpeechHtml('would you', { accent: 'en-GB' });
+    assert.ok(assimT.includes('sp-ph-assim') && assimT.includes('t+y→tʃ'), '"not yet" must mark t+y→tʃ assimilation');
+    assert.ok(assimD.includes('sp-ph-assim') && assimD.includes('d+y→dʒ'), '"would you" must mark d+y→dʒ assimilation');
+  }
+
+  // 30b: Fallback IPA + Oxford Dict shard bridge + inflection stripping + in-place DOM hydration
+  {
+    assert.ok(ph.lookupSpeakingIpa('morning').startsWith('/') && ph.lookupSpeakingIpa('morning').endsWith('/'), 'Offline fallback must provide /IPA/ for "morning"');
+    assert.ok(ph.lookupSpeakingIpa('distracted').startsWith('/'), 'Offline fallback must provide /IPA/ for "distracted"');
+    assert.ok(ph.lookupSpeakingIpa('comfortable').startsWith('/'), 'Offline fallback must provide /IPA/ for "comfortable"');
+
+    // Inject mock Oxford dict shards via register callback
+    win.__IELTS_DICT_LOAD__('g', {
+      get: ['get', 'v. obtain', 'v. 获得', 'zk', ''],
+      go: ['gəʊ', 'v. move', 'v. 去', 'zk', '']
+    });
+    win.__IELTS_DICT_LOAD__('r', {
+      run: ['rʌn', 'v. move fast', 'v. 跑', 'zk', '']
+    });
+    win.__IELTS_DICT_LOAD__('s', {
+      stop: ['stɒp', 'v. cease', 'v. 停止', 'zk', ''],
+      study: ['ˈstʌdi', 'v. learn', 'v. 学习', 'zk', '']
+    });
+    win.__IELTS_DICT_LOAD__('x', {
+      xylophone: ['ˈzaɪləfəʊn', 'n. instrument', 'n. 木琴', '', '']
+    });
+
+    assert.equal(ph.lookupDictIpaSync('getting'), '/get/', 'Double-consonant inflection "getting" must resolve to "get" IPA');
+    assert.equal(ph.lookupDictIpaSync('running'), '/rʌn/', 'Double-consonant inflection "running" must resolve to "run" IPA');
+    assert.equal(ph.lookupDictIpaSync('stopped'), '/stɒp/', 'Double-consonant inflection "stopped" must resolve to "stop" IPA');
+    assert.equal(ph.lookupDictIpaSync('studies'), '/ˈstʌdi/', '-ies inflection "studies" must resolve to "study" IPA');
+    assert.equal(ph.lookupDictIpaSync('went'), '/gəʊ/', 'Irregular lemma "went" must resolve to "go" IPA');
+    assert.equal(ph.lookupSpeakingIpaMeta('xylophone').source, 'dict', 'Oxford dict shard must take priority');
+
+    // In-place DOM hydration
+    const host = mkEl('ph-host', 'DIV');
+    const slotEl = mkEl('', 'SPAN');
+    slotEl.setAttribute('data-ipa-word', 'xylophone');
+    slotEl.textContent = '';
+    host.appendChild(slotEl);
+    ph.hydrateSpeakingIpaDom(host);
+    assert.equal(slotEl.textContent, '/ˈzaɪləfəʊn/', 'hydrateSpeakingIpaDom must populate [data-ipa-word] in place');
+  }
+
+  // 30c: Speaking Studio, Flash Track, Shadowing & AI Prompt phonetics wiring
+  {
+    const d = ph.getMergedData();
+    const card = ph.SPEAKING_STARTER_CARDS[0];
+    ph.setModView('speaking', 'train');
+    ph.trainerState.speaking.mode = 'studio';
+    ph.trainerState.speaking.showPhonetics = true;
+    const studioHtml = ph.renderSpeakingTrainer(d);
+    assert.ok(studioHtml.includes('id="btn-sp-toggle-phonetics"'), 'Speaking Studio must render #btn-sp-toggle-phonetics');
+    assert.ok(studioHtml.includes('phrase-chip-en has-phonetics'), 'Phrase chips must render .has-phonetics when enabled');
+    assert.ok(studioHtml.includes('sp-chip-ipa-line'), 'Phrase chips must render compact .sp-chip-ipa-line');
+
+    ph.trainerState.speaking.showPhonetics = false;
+    const studioOffHtml = ph.renderSpeakingTrainer(d);
+    assert.ok(!studioOffHtml.includes('phrase-chip-en has-phonetics'), 'Disabling phonetics must render plain phrase chips');
+    ph.trainerState.speaking.showPhonetics = true;
+
+    const shadowHtml = ph.renderSpeakingShadowCardHtml(card, ph.trainerState.speaking);
+    assert.ok(shadowHtml.includes('id="btn-sh-phonetics"'), 'Shadowing card must render #btn-sh-phonetics toggle');
+    assert.ok(shadowHtml.includes('sp-ph-legend'), 'Shadowing card must render compact phonetic legend');
+
+    const prGuideHtml = ph.renderSpeakingStudySectionHtml(card, 'pr', '');
+    assert.ok(prGuideHtml.includes('sp-ph-legend') && prGuideHtml.includes('sp-ipa-glossary'), 'Pronunciation tab must render legend & clickable /IPA/ glossary');
+
+    ph.trainerState.speaking.mode = 'flash';
+    ph.trainerState.speaking.flashPreviewOpen = false;
+    ph.trainerState.speaking.flashRevealed = true;
+    const flashHtml = ph.renderSpeakingTrainer(d);
+    assert.ok(flashHtml.includes('sp-flash-ph-line') && flashHtml.includes('sp-ipa-glossary'), 'Revealed Speaking Flash card must render connected-speech line & /IPA/ glossary');
+
+    const aiPrompt = ph.buildSpeakingGradingPrompt(card, '', [], { part: 'P1', qIdx: 0 });
+    assert.ok(aiPrompt.includes('/IPA/') && aiPrompt.includes('‿'), 'Speaking AI grading prompt must request /IPA/ & connected-speech notation in pronunciationFixes');
+  }
+
+  console.log('  [PASS] V25.2b (Group 30): Speaking Pronunciation IPA & Universal Connected-Speech Engine (C+V/r/glide linking, weak-form guards, s-voicing w/o coda false positives, US/GB Flap-T, elision, assimilation, Oxford IPA bridge & UI wiring)');
+}
+
+// ============================================================================
+// 31. V25.2c: Global Master Volume, Per-Slot/Whole-Topic Feedback Isolation,
+//     Pure-JS WAV Stitcher, Click-a-Sentence Shadowing & Preview Card Layout
+// ============================================================================
+{
+  const readStyle = name => fs.readFileSync(path.join(ROOT, 'src', 'styles', name), 'utf8');
+  const templateHtml = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+  const allOrderedJsFiles = () => fs.readdirSync(JS_DIR).filter(f => /^\d{2}-.+\.js$/.test(f)).sort();
+
+  const makeV252cEnv = (opts = {}) => {
+    const storageMap = new Map();
+    const elements = new Map();
+    const spoken = [];
+    const toasts = [];
+    const audioEls = opts.audioEls || [];
+    const idbMap = new Map(opts.idbAudio || []);
+
+    const mkEl = (id = '', tag = 'DIV') => {
+      const cls = new Set();
+      const attrs = new Map();
+      const children = [];
+      const el = {
+        id, tagName: tag.toUpperCase(),
+        style: { setProperty(k, v) { this[k] = String(v); } },
+        dataset: {}, value: '', textContent: '', innerHTML: '', hidden: false, volume: 1, muted: false,
+        children, parentNode: null, isConnected: true,
+        classList: {
+          add(...ks) { ks.forEach(k => cls.add(k)); },
+          remove(...ks) { ks.forEach(k => cls.delete(k)); },
+          toggle(k, f) { const on = f === undefined ? !cls.has(k) : Boolean(f); if (on) cls.add(k); else cls.delete(k); return on; },
+          contains: k => cls.has(k)
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        removeAttribute(k) { attrs.delete(k); },
+        addEventListener() {}, removeEventListener() {},
+        appendChild(ch) { if (ch) { ch.parentNode = el; children.push(ch); if (ch.id) elements.set(ch.id, ch); } return ch; },
+        removeChild(ch) { const i = children.indexOf(ch); if (i >= 0) children.splice(i, 1); return ch; },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: sel => (sel === 'audio, video' ? audioEls : []),
+        closest: () => null, focus() {}, select() {}, scrollIntoView() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    class MockBlob {
+      constructor(parts, o = {}) {
+        this.parts = parts || [];
+        this.type = o.type || '';
+        const bufs = this.parts.map(p => (p instanceof ArrayBuffer ? new Uint8Array(p) : (ArrayBuffer.isView(p) ? new Uint8Array(p.buffer, p.byteOffset, p.byteLength) : new TextEncoder().encode(String(p)))));
+        const total = bufs.reduce((s, b) => s + b.byteLength, 0);
+        const out = new Uint8Array(total);
+        let off = 0;
+        bufs.forEach(b => { out.set(b, off); off += b.byteLength; });
+        this._bytes = out;
+        this.size = out.byteLength;
+      }
+      async arrayBuffer() { return this._bytes.buffer.slice(this._bytes.byteOffset, this._bytes.byteOffset + this._bytes.byteLength); }
+    }
+
+    class MockAudioContext {
+      decodeAudioData(ab) {
+        const dv = new DataView(ab);
+        const sr = dv.getUint32(24, true);
+        const dataBytes = dv.getUint32(40, true);
+        const n = Math.floor(dataBytes / 2);
+        const pcm = new Float32Array(n);
+        for (let i = 0; i < n; i++) pcm[i] = dv.getInt16(44 + i * 2, true) / 32768;
+        return Promise.resolve({ sampleRate: sr, numberOfChannels: 1, length: n, duration: n / sr, getChannelData: () => pcm });
+      }
+      close() {}
+    }
+
+    class MockUtterance {
+      constructor(t) { this.text = t; this.lang = ''; this.rate = 1; this.volume = 1; this.voice = null; }
+    }
+
+    const bodyEl = mkEl('body', 'BODY');
+    const dataStore = mkEl('ielts-data-store', 'SCRIPT');
+    dataStore.textContent = JSON.stringify({
+      meta: {
+        version: '3.0', profile: 'personal', notebookId: 'v252c-nb', lastUpdated: '2026-12-27',
+        stateUpdatedAt: '2026-12-27T01:00:00Z',
+        srs: {}, dailyLog: {}, studyPlan: {},
+        noteMemory: opts.noteMemory || {},
+        kbMemory: {}, mockHistory: [], uiMemory: opts.uiMemory || {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: opts.notes || [],
+      knowledge: [],
+      packs: opts.packs || [{
+        id: 'PK-S-01', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'Speaking Core',
+        items: [
+          { w: 'work out', m: 'phrv. (费用或数量) 算下来是; 锻炼身体、做运动; 找...的答案、解决; 进展顺利', k: 'phrase', t: 'T1', f: '高频' },
+          { w: 'sort out', m: 'phrv. (从 ... 中) 区分出来、辨别出来; 解决、处理 (难题或困境)', k: 'phrase', t: 'T1', f: '高频' }
+        ]
+      }]
+    });
+    bodyEl.appendChild(dataStore);
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:v252c', revokeObjectURL: () => {} }, URLSearchParams,
+      Blob: MockBlob,
+      AudioContext: MockAudioContext,
+      SpeechSynthesisUtterance: MockUtterance,
+      speechSynthesis: {
+        getVoices: () => [{ name: 'UK Local', lang: 'en-GB', voiceURI: 'uk-local', localService: true }],
+        speak: u => { spoken.push(u); },
+        cancel: () => {}
+      },
+      innerWidth: 1440, innerHeight: 900,
+      location: { protocol: 'file:', search: '', href: 'file:///v252c.html', hash: '' },
+      history: { replaceState() {} }, addEventListener: () => {}, removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: { getItem: k => (storageMap.has(k) ? storageMap.get(k) : null), setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
+      navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false, readyState: 'complete', documentElement: mkEl('html', 'HTML'), head: mkEl('head', 'HEAD'), body: bodyEl,
+        getElementById: id => (id === 'ielts-data-store' ? dataStore : (id === 'ielts-prompt-spec' ? { textContent: '{"version":"3.0","base":{},"templates":[]}' } : (elements.get(id) || (id === 'cd-exam-overlay' ? null : mkEl(id, 'DIV'))))),
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: sel => (sel === 'audio, video' ? audioEls : []),
+        addEventListener: () => {}, removeEventListener: () => {}, createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(`(function(){
+      ${allOrderedJsFiles().map(readJs).join('\n;\n')}
+      const __origToast = showToast;
+      showToast = function (m) { globalThis.__C_TOASTS.push(String(m || '')); return __origToast.apply(this, arguments); };
+      loadTopicAudio = async function (k) { return globalThis.__C_IDB.get(k) || null; };
+      globalThis.__C = {
+        trainerState, SPEAKING_STARTER_CARDS, getMergedData, mergeNoteMemoryMaps,
+        getMasterVolume, isMasterMuted, getEffectiveVolume, setMasterVolume, toggleMasterMute,
+        applyMasterVolumeToAllMedia, renderMasterVolumeBtnHtml, speakText,
+        getSpeakingTopicAllSlotKey, resolveSpeakingFeedbackForSlot, saveExaminerFeedback, getExaminerFeedback,
+        resolveCardAiVerbatim, renderSpeakingStudySectionHtml, buildSpeakingGradingPrompt,
+        encodeAudioBufferToWavBlob, buildMergedTopicWavBlob,
+        splitSpeakingShadowSentences, renderSpeakingShadowCardHtml,
+        renderTrainerCompactHead, renderTrainerGroupPreviewPanel, renderSpeakingFlashPreviewHtml,
+        splitMeaningSenses, prioritizeMeaningSenses, parsePreviewMeaningMeta, renderPreviewMeaningLinesHtml
+      };
+    })();`, ctx);
+    sandbox.__C_TOASTS = toasts;
+    sandbox.__C_IDB = idbMap;
+    return { c: sandbox.__C, win: sandbox, cd: sandbox.__CD_IELTS_TEST_API__, spoken, toasts, audioEls, idbMap, storageMap };
+  };
+
+  // 31a: Global Master Volume state, persistence, media sync, TTS volume/mute, topbar/trainer/CD-IELTS buttons
+  {
+    assert.ok(templateHtml.includes('id="btn-master-vol"') && templateHtml.includes('id="master-vol-popover"'), 'template.html must include #btn-master-vol & #master-vol-popover');
+    const mockAudio = { volume: 1, muted: false };
+    const env = makeV252cEnv({ audioEls: [mockAudio] });
+    const { c, spoken, toasts } = env;
+
+    assert.equal(c.getMasterVolume(), 1);
+    assert.equal(c.isMasterMuted(), false);
+    assert.equal(c.getEffectiveVolume(), 1);
+
+    c.setMasterVolume(0.45, { silent: true });
+    assert.equal(c.getMasterVolume(), 0.45);
+    assert.equal(c.getEffectiveVolume(), 0.45);
+    assert.equal(mockAudio.volume, 0.45, 'applyMasterVolumeToAllMedia must sync <audio> elements');
+    assert.equal(mockAudio.muted, false);
+
+    spoken.length = 0;
+    c.speakText('hello world');
+    assert.equal(spoken.length, 1);
+    assert.equal(spoken[0].volume, 0.45, 'speakText utterance must inherit master volume 0.45');
+
+    // Mute -> effectiveVolume 0, <audio>.muted = true, speakText skips & toasts
+    c.toggleMasterMute();
+    assert.equal(c.isMasterMuted(), true);
+    assert.equal(c.getEffectiveVolume(), 0);
+    assert.equal(mockAudio.muted, true);
+    spoken.length = 0;
+    toasts.length = 0;
+    c.speakText('muted check');
+    assert.equal(spoken.length, 0, 'speakText must NOT play while master muted');
+    assert.ok(toasts.some(t => t.includes('已静音')), 'speakText while muted must notify user calmly');
+
+    // Unmuting from 0 restores 0.8
+    c.setMasterVolume(0, { keepMuted: true, silent: true });
+    c.toggleMasterMute();
+    assert.equal(c.isMasterMuted(), false);
+    assert.equal(c.getMasterVolume(), 0.8, 'Unmuting from 0 must restore 0.8');
+
+    const btnHtml = c.renderMasterVolumeBtnHtml('trainer-vol-btn');
+    assert.ok(btnHtml.includes('data-master-vol-toggle="1"') && btnHtml.includes('80%'), 'renderMasterVolumeBtnHtml must render toggle pill with %');
+
+    const compactHead = c.renderTrainerCompactHead(c.getMergedData(), 'speaking', null, {});
+    assert.ok(compactHead.includes('trainer-vol-btn') && compactHead.includes('data-master-vol-toggle="1"'), 'Trainer topbar must mount master volume pill');
+  }
+
+  // 31b: Per-slot (S-001#Q1/Q2/Q3) vs Whole-topic (S-001#ALL) examiner feedback isolation & legacy compat
+  {
+    const legacyQ1Fb = {
+      overall: 6.5, fc: 6.5, lr: 6.5, gra: 6.5, pr: 6.5,
+      summary: 'Legacy Q1 feedback only',
+      verbatimTranscript: 'Q1_VERBATIM_ONLY',
+      importedAt: '2026-12-26T08:00:00Z'
+    };
+    const env = makeV252cEnv({
+      noteMemory: { 'S-001': { examinerFeedback: legacyQ1Fb, updatedAt: '2026-12-26T08:00:00Z' } }
+    });
+    const { c } = env;
+    const d0 = c.getMergedData();
+
+    // Legacy unscoped feedback maps ONLY to #Q1, NEVER leaks into #Q2 or #Q3!
+    const rQ1 = c.resolveSpeakingFeedbackForSlot(d0, 'S-001', 'S-001#Q1');
+    const rQ2 = c.resolveSpeakingFeedbackForSlot(d0, 'S-001', 'S-001#Q2');
+    const rQ3 = c.resolveSpeakingFeedbackForSlot(d0, 'S-001', 'S-001#Q3');
+    assert.equal(rQ1.active && rQ1.active.summary, 'Legacy Q1 feedback only', 'Legacy unscoped feedback must map to Q1');
+    assert.equal(rQ2.active, null, 'Q2 must NOT inherit legacy Q1 feedback');
+    assert.equal(rQ3.active, null, 'Q3 must NOT inherit legacy Q1 feedback');
+    assert.deepEqual(plain(rQ2.otherGradedSlots), ['S-001#Q1'], 'Q2 must know Q1 is graded in otherGradedSlots');
+
+    // Verbatim transcript isolation: Q2 must NOT get Q1's verbatimTranscript!
+    const dummyCard = { id: 'S-001', part: 'Part 1', questions: ['Q1?', 'Q2?', 'Q3?'] };
+    assert.equal(c.resolveCardAiVerbatim(dummyCard, 'S-001#Q1'), 'Q1_VERBATIM_ONLY');
+    assert.equal(c.resolveCardAiVerbatim(dummyCard, 'S-001#Q2'), '', 'Q2 must NOT leak Q1 verbatimTranscript');
+
+    // Save Q2 single feedback -> preserves Q1 in examinerFeedbackBySlot!
+    c.saveExaminerFeedback('S-001', { overall: 7.5, summary: 'Q2 strong', verbatimTranscript: 'Q2_VERBATIM' }, { slotKey: 'S-001#Q2', scope: 'single' });
+    const d1 = c.getMergedData();
+    assert.equal(c.resolveSpeakingFeedbackForSlot(d1, 'S-001', 'S-001#Q1').singleFb.summary, 'Legacy Q1 feedback only', 'Saving Q2 must preserve legacy Q1');
+    assert.equal(c.resolveSpeakingFeedbackForSlot(d1, 'S-001', 'S-001#Q2').singleFb.summary, 'Q2 strong');
+    assert.equal(c.resolveSpeakingFeedbackForSlot(d1, 'S-001', 'S-001#Q3').active, null);
+
+    // Save #ALL whole-topic feedback -> Q2 hasBoth=true, Q3 falls back to topicFb!
+    c.saveExaminerFeedback('S-001', {
+      overall: 7.0,
+      summary: 'Whole topic review Q1-Q3',
+      questionBreakdown: [
+        { q: 'Q1', summary: 'Q1 concise', fix: 'Add example' },
+        { q: 'Q2', summary: 'Q2 fluent', fix: 'Use idiom' }
+      ]
+    }, { slotKey: 'S-001#ALL', scope: 'topic' });
+    const d2 = c.getMergedData();
+    const rQ2Both = c.resolveSpeakingFeedbackForSlot(d2, 'S-001', 'S-001#Q2');
+    const rQ3Fallback = c.resolveSpeakingFeedbackForSlot(d2, 'S-001', 'S-001#Q3');
+    assert.equal(rQ2Both.hasBoth, true, 'Q2 must detect both singleFb and topicFb');
+    assert.equal(rQ2Both.activeScope, 'single', 'Default active view prefers singleFb when present');
+    assert.equal(c.resolveSpeakingFeedbackForSlot(d2, 'S-001', 'S-001#Q2', null, 'topic').activeScope, 'topic', 'prefView="topic" switches to topicFb');
+    assert.equal(rQ3Fallback.activeScope, 'topic', 'Ungraded Q3 falls back cleanly to #ALL topic feedback');
+
+    // Study drawer renders 2-tab switcher when hasBoth, highlights current Q in questionBreakdown, and shows isolated empty state for ungraded slot
+    const studyEmptyQ2Html = c.renderSpeakingStudySectionHtml(dummyCard, 'fb', '', {
+      data: d0, slotKey: 'S-001#Q2', fbResolution: rQ2, questionCount: 3
+    });
+    assert.ok(studyEmptyQ2Html.includes('Q2 暂无考官评语') && studyEmptyQ2Html.includes('已有单评') && studyEmptyQ2Html.includes('Q1'), 'Ungraded Q2 must show isolated empty state & Q1 sibling chip');
+
+    const studyTopicHtml = c.renderSpeakingStudySectionHtml(dummyCard, 'fb', '', {
+      data: d2, slotKey: 'S-001#Q2', fbResolution: c.resolveSpeakingFeedbackForSlot(d2, 'S-001', 'S-001#Q2', dummyCard, 'topic'), questionCount: 3
+    });
+    assert.ok(studyTopicHtml.includes('本问单评') && studyTopicHtml.includes('整话题总评'), 'hasBoth must render 2-tab scope switcher');
+    assert.ok(studyTopicHtml.includes('is-current-q'), 'Whole-topic questionBreakdown must highlight current Q2');
+
+    // mergeNoteMemoryMaps preserves concurrent per-slot feedback from two devices
+    const mergedNm = c.mergeNoteMemoryMaps(
+      { 'S-002': { updatedAt: '2026-12-27T01:00:00Z', examinerFeedbackBySlot: { 'S-002#Q1': { overall: 7.0, summary: 'DevA Q1', updatedAt: '2026-12-27T01:00:00Z' } } } },
+      { 'S-002': { updatedAt: '2026-12-27T02:00:00Z', examinerFeedbackBySlot: { 'S-002#Q2': { overall: 7.5, summary: 'DevB Q2', updatedAt: '2026-12-27T02:00:00Z' } } } },
+      {}, {}, '2026-12-27T01:00:00Z', '2026-12-27T02:00:00Z'
+    );
+    assert.equal(mergedNm['S-002'].examinerFeedbackBySlot['S-002#Q1'].summary, 'DevA Q1', 'mergeNoteMemoryMaps must preserve Q1 from device A');
+    assert.equal(mergedNm['S-002'].examinerFeedbackBySlot['S-002#Q2'].summary, 'DevB Q2', 'mergeNoteMemoryMaps must preserve Q2 from device B');
+  }
+
+  // 31c: Pure-JS Multi-Slot WAV Stitcher (1.5s = 24,000 silence samples) & Unified Export Prompts
+  {
+    const env = makeV252cEnv();
+    const { c, idbMap } = env;
+    const card = { id: 'S-STITCH', part: 'Part 1', questions: ['Q1?', 'Q2?', 'Q3?'] };
+    const wav1 = c.encodeAudioBufferToWavBlob(new Float32Array(16000).fill(0.25), 16000); // 1.0s
+    const wav3 = c.encodeAudioBufferToWavBlob(new Float32Array(16000).fill(-0.25), 16000); // 1.0s
+    idbMap.set('S-STITCH#Q1', { blob: wav1, durationSec: 1 });
+    idbMap.set('S-STITCH#Q3', { blob: wav3, durationSec: 1 });
+
+    const stitched = await c.buildMergedTopicWavBlob(card, card.questions);
+    assert.equal(stitched.count, 2, 'Must stitch 2 recorded slots (Q1 & Q3)');
+    assert.equal(stitched.filename, 'S-STITCH_Q1-Q3.wav');
+    assert.equal(stitched.sampleRate, 16000);
+    assert.equal(stitched.timeline.length, 2);
+    assert.equal(stitched.timeline[0].qTag, 'Q1');
+    assert.equal(stitched.timeline[1].qTag, 'Q3');
+    const ab = await stitched.blob.arrayBuffer();
+    const dv = new DataView(ab);
+    assert.equal(String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3)), 'RIFF');
+    assert.equal(dv.getUint32(24, true), 16000, 'Stitched WAV sample rate must be 16000 Hz');
+    assert.equal(dv.getUint32(40, true), (16000 + 24000 + 16000) * 2, 'Stitched WAV PCM length must be Q1(16k) + 1.5s silence(24k) + Q3(16k)');
+    // Verify silence gap middle sample is exact 0
+    assert.equal(dv.getInt16(44 + (16000 + 12000) * 2, true), 0, '1.5s inter-question gap must be exact digital silence');
+
+    const topicPrompt = c.buildSpeakingGradingPrompt(card, '', [], {
+      part: 'P1', allQuestions: card.questions, scope: 'topic', slotKey: 'S-STITCH#ALL',
+      mergedTimeline: stitched.timeline, mergedFilename: stitched.filename, mergedTotalSec: stitched.totalSec
+    });
+    assert.ok(topicPrompt.includes('"scope":"topic"') && topicPrompt.includes('"slotKey":"S-STITCH#ALL"'), 'Topic prompt must declare scope="topic" and #ALL slotKey');
+    assert.ok(topicPrompt.includes('questionBreakdown') && topicPrompt.includes('S-STITCH_Q1-Q3.wav'), 'Topic prompt must include questionBreakdown & stitched timeline');
+  }
+
+  // 31d: Click-a-Sentence Shadowing (splitSpeakingShadowSentences abbreviations + clickable spans + loop button)
+  {
+    const env = makeV252cEnv();
+    const { c } = env;
+    const sampleScript = 'Dr. Smith wakes up at 6 a.m. in the U.K. / He enjoys outdoor habits, e.g. jogging. / Isn\'t that **really refreshing**? Yes, it is!';
+    const sents = c.splitSpeakingShadowSentences(sampleScript);
+    assert.equal(sents.length, 4, `Expected 4 sentences (preserving Dr., a.m., U.K., e.g.), got ${sents.length}: ${JSON.stringify(sents)}`);
+    assert.ok(sents[0].includes('Dr. Smith') && sents[0].includes('6 a.m.') && sents[0].includes('U.K.'), 'Sentence 1 must keep abbreviations intact');
+    assert.ok(sents[1].includes('e.g. jogging.'), 'Sentence 2 must keep e.g. intact');
+    assert.ok(sents[2].includes('**really refreshing**?'), 'Sentence 3 must keep bold markdown intact');
+
+    const card = c.SPEAKING_STARTER_CARDS[0];
+    const shadowHtml = c.renderSpeakingShadowCardHtml(card, c.trainerState.speaking);
+    assert.ok(shadowHtml.includes('class="sp-shadow-sent"') && shadowHtml.includes('data-shadow-sent-text='), 'Shadowing card must render clickable .sp-shadow-sent spans');
+    assert.ok(shadowHtml.includes('id="btn-sp-shadow-loop"'), 'Shadowing card must render #btn-sp-shadow-loop toggle');
+
+    const modelHtml = c.renderSpeakingStudySectionHtml(card, 'models', '');
+    assert.ok(modelHtml.includes('sp-shadow-sent'), 'Band 8.0+ model answers in Study Drawer must be clickable sentence-by-sentence');
+  }
+
+  // 31e: Warm-up / Group Preview Card Layout (semicolon split outside parens, core-sense promotion/bolding, 3-tier full-width DOM & CSS optical centering)
+  {
+    const env = makeV252cEnv();
+    const { c } = env;
+    const v4Css = readStyle('v4-ergonomics.css');
+
+    // Parenthesis-aware semicolon splitting
+    const splitRes = c.splitMeaningSenses('(费用或数量; 合计) 算下来是; 锻炼身体、做运动；解决（难题；困境）');
+    assert.deepEqual(plain(splitRes), ['(费用或数量; 合计) 算下来是', '锻炼身体、做运动', '解决（难题；困境）'], 'splitMeaningSenses must ignore ;/； inside parentheses');
+
+    // Core-sense prioritization
+    const sortOutOrder = c.prioritizeMeaningSenses(['(从 ... 中) 区分出来、辨别出来', '解决、处理 (难题或困境)'], { w: 'sort out' });
+    assert.equal(sortOutOrder[0], '解决、处理 (难题或困境)', 'sort out must promote core sense "解决、处理" to #1');
+
+    const workOutOrder = c.prioritizeMeaningSenses(['(费用或数量) 算下来是', '锻炼身体、做运动', '找...的答案、解决', '进展顺利'], { w: 'work out' });
+    assert.notEqual(workOutOrder[0], '(费用或数量) 算下来是', 'work out must demote parenthetical niche sense below core everyday senses');
+    assert.equal(workOutOrder[workOutOrder.length - 1], '(费用或数量) 算下来是', 'work out niche parenthetical sense must drop to bottom');
+
+    // Tip overlap boost
+    const tipBoost = c.prioritizeMeaningSenses(['普通义项A', '特定高频搭配目标义'], { w: 'demo', tip: '常考：特定高频搭配' });
+    assert.equal(tipBoost[0], '特定高频搭配目标义', 'item.tip >=2 CJK overlap must boost matching sense to #1');
+
+    // parsePreviewMeaningMeta extracts POS & renders .tp-sense-line.is-primary
+    const metaMulti = c.parsePreviewMeaningMeta('phrv. (从 ... 中) 区分出来、辨别出来; 解决、处理 (难题或困境)', { w: 'sort out' });
+    assert.ok(metaMulti.posHtml.includes('短语'), 'parsePreviewMeaningMeta must extract phrv. into posHtml');
+    assert.ok(metaMulti.bodyHtml.includes('class="tp-sense-list"') && metaMulti.bodyHtml.includes('class="tp-sense-line is-primary"'), 'Multi-sense preview must bold promoted primary sense');
+    assert.ok(!metaMulti.bodyHtml.includes('phrv.'), 'Raw POS prefix must not leak into sense text');
+
+    const metaSingle = c.parsePreviewMeaningMeta('短语 完成很多事', { w: 'get a lot done' });
+    assert.ok(metaSingle.bodyHtml.includes('class="tp-sense-single"'), 'Single-sense preview must render .tp-sense-single');
+
+    // 3-tier vertical DOM structure: .tp-mean.tp-prompt-cn is OUTSIDE .tp-item-top!
+    const d = c.getMergedData();
+    const previewHtml = c.renderTrainerGroupPreviewPanel('speaking', d.packs[0].items, { previewHideCn: true }, '口语预热');
+    const firstItem = previewHtml.split(/<div class="tp-item(?:\s|")/)[1] || '';
+    const headCloseIdx = firstItem.indexOf('</div><div class="tp-mean tp-prompt-cn">');
+    assert.ok(headCloseIdx > 0, '.tp-mean.tp-prompt-cn must be a direct sibling AFTER .tp-item-top (full card width, not squeezed inside .tp-item-top)');
+    assert.ok(firstItem.slice(0, headCloseIdx).includes('tp-head-pos'), 'Extracted POS badge must sit inside Row 1 .tp-item-top header');
+    assert.ok(firstItem.includes('class="tp-en-ans"'), 'Bottom answer bar .tp-en-ans must sit in Row 3');
+
+    // Speaking Flash warm-up preview also uses the exact same 3-tier full-width structure
+    c.trainerState.speaking.flashItems = d.packs[0].items.slice();
+    c.trainerState.speaking.flashPreviewHideEn = true;
+    const spFlashPrevHtml = c.renderSpeakingFlashPreviewHtml(d, c.trainerState.speaking, '口语预热');
+    const firstFlashItem = spFlashPrevHtml.split(/<div class="tp-item(?:\s|")/)[1] || '';
+    assert.ok(firstFlashItem.indexOf('</div><div class="tp-mean tp-prompt-cn">') > 0, 'Speaking Flash preview must place .tp-mean.tp-prompt-cn as direct full-width child outside .tp-item-top');
+
+    // CSS optical centering & primary bolding rules
+    assert.ok(v4Css.includes('.tp-mean.tp-prompt-cn') && v4Css.includes('justify-content: center') && v4Css.includes('align-items: center'), 'v4-ergonomics.css must optically center .tp-mean.tp-prompt-cn');
+    assert.ok(v4Css.includes('.tp-prompt-cn .tp-sense-list') && v4Css.includes('width: fit-content') && v4Css.includes('margin: 0 auto'), 'v4-ergonomics.css must center .tp-sense-list cleanly');
+    assert.ok(v4Css.includes('.tp-sense-line.is-primary') && v4Css.includes('font-weight: 700'), 'v4-ergonomics.css must bold .tp-sense-line.is-primary');
+  }
+
+  console.log('  [PASS] V25.2c (Group 31): Global Master Volume, Per-Slot/#ALL Feedback Isolation, Pure-JS 1.5s-Gap WAV Stitcher, Click-a-Sentence Shadowing & Optically Centered Preview Cards');
+}
+
+// =========================================================================
+// Group 32: V25.3 TTS Resilience, Sanitization, Accurate Hints, Identical Typo Guard & Partial-Resume Preview Divider
+// =========================================================================
+{
+  const readStyle = name => fs.readFileSync(path.join(ROOT, 'src', 'styles', name), 'utf8');
+  const allOrderedJsFiles = () => fs.readdirSync(JS_DIR).filter(f => /^\d{2}-.+\.js$/.test(f)).sort();
+  const templateHtml = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+  const v4Css = readStyle('v4-ergonomics.css');
+
+  const makeV253Env = (opts = {}) => {
+    const storageMap = new Map();
+    const elements = new Map();
+    const docListeners = {};
+    const winListeners = {};
+    const toasts = [];
+    const spoken = [];
+    let cancelCount = 0;
+    let fakeNow = 1000000;
+    let nextTimerId = 1;
+    const timers = new Map();
+    const runDueTimers = (advanceMs) => {
+      const target = fakeNow + advanceMs;
+      while (true) {
+        let best = null;
+        for (const t of timers.values()) {
+          if (t.at <= target && (!best || t.at < best.at || (t.at === best.at && t.id < best.id))) {
+            best = t;
+          }
+        }
+        if (!best) break;
+        timers.delete(best.id);
+        fakeNow = best.at;
+        if (typeof best.fn === 'function') best.fn();
+      }
+      fakeNow = target;
+    };
+
+    const mkEl = (id, tag = 'DIV') => {
+      const cls = new Set();
+      const attrs = new Map();
+      const listeners = {};
+      const el = {
+        id, tagName: tag.toUpperCase(), style: { setProperty() {} }, dataset: {}, value: '', textContent: '', innerHTML: '',
+        checked: false, hidden: false, isConnected: true, offsetWidth: 100, children: [],
+        classList: {
+          add(...c) { c.forEach(x => cls.add(x)); },
+          remove(...c) { c.forEach(x => cls.delete(x)); },
+          toggle(c, f) { const on = f === undefined ? !cls.has(c) : Boolean(f); on ? cls.add(c) : cls.delete(c); return on; },
+          contains: c => cls.has(c)
+        },
+        setAttribute(k, v) { attrs.set(k, String(v)); },
+        getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+        hasAttribute(k) { return attrs.has(k); },
+        removeAttribute(k) { attrs.delete(k); },
+        addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+        dispatchEvent(evObj) {
+          const type = typeof evObj === 'string' ? evObj : evObj.type;
+          const ev = typeof evObj === 'string' ? { type, target: el, preventDefault() {}, stopPropagation() {} } : evObj;
+          (listeners[type] || []).forEach(fn => fn(ev));
+        },
+        click() { el.dispatchEvent('click'); },
+        appendChild(ch) { el.children.push(ch); return ch; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        contains: () => false,
+        focus() {}, select() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const bodyEl = mkEl('body', 'BODY');
+    const dataStore = mkEl('ielts-data-store', 'SCRIPT');
+    const audioDiagModal = mkEl('audio-diag-modal', 'DIV');
+    const audioDiagSummary = mkEl('audio-diag-summary', 'DIV');
+    const audioVoiceSelect = mkEl('audio-voice-select', 'SELECT');
+    const audioVoicesDiagList = mkEl('audio-voices-diag-list', 'DIV');
+    const testVoiceBtn = mkEl('btn-audio-test-voice', 'BUTTON');
+
+    dataStore.textContent = JSON.stringify({
+      meta: {
+        version: '3.0', profile: 'personal', notebookId: 'v253-nb', lastUpdated: '2026-12-27',
+        stateUpdatedAt: '2026-12-27T01:00:00Z',
+        srs: opts.srs || {}, dailyLog: {}, studyPlan: {},
+        noteMemory: {}, kbMemory: {}, mockHistory: [], uiMemory: opts.uiMemory || {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [], knowledge: [],
+      packs: opts.packs || [{
+        id: 'PK-S-V253', module: 'speaking', tier: 'T1', part: 'Part 3', title: 'Core Phrases',
+        items: [
+          { w: "on one's own", m: '习语 独自、单独', k: 'phrase', t: 'T1', f: '高频' },
+          { w: 'arrive at/in', m: '短语 到达（某地）', k: 'phrase', t: 'T1', f: '高频' },
+          { w: 'be familiar with sth', m: '短语 对…熟知的', k: 'phrase', t: 'T1', f: '高频' },
+          { w: 'remind sb of sth', m: '短语 使某人想起某事', k: 'phrase', t: 'T1', f: '高频' }
+        ]
+      }]
+    });
+    bodyEl.appendChild(dataStore);
+
+    const mockVoices = opts.voices || [
+      { name: 'Microsoft Libby Online (Natural) - English (United Kingdom)', lang: 'en-GB', voiceURI: 'uri-libby-gb', localService: false },
+      { name: 'Microsoft Aria Online (Natural) - English (United States)', lang: 'en-US', voiceURI: 'uri-aria-us', localService: false }
+    ];
+
+    class MockUtterance {
+      constructor(text) {
+        this.text = text;
+        this.lang = '';
+        this.rate = 1;
+        this.volume = 1;
+        this.voice = null;
+        this.onstart = null;
+        this.onend = null;
+        this.onerror = null;
+        this._createdAt = fakeNow;
+      }
+    }
+
+    const synthState = {
+      speaking: false,
+      pending: false,
+      paused: false,
+      getVoices: () => mockVoices,
+      speak: u => {
+        u._spokenAt = fakeNow;
+        synthState.speaking = true;
+        spoken.push(u);
+      },
+      cancel: () => {
+        cancelCount += 1;
+        synthState.speaking = false;
+        synthState.pending = false;
+        if (opts.fireCancelError && spoken.length) {
+          const last = spoken[spoken.length - 1];
+          if (last && typeof last.onerror === 'function') last.onerror({ error: 'canceled' });
+        }
+      },
+      resume: () => { synthState.paused = false; },
+      addEventListener: () => {}
+    };
+
+    const FakeDate = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [fakeNow])); }
+      static now() { return fakeNow; }
+    };
+
+    const sandbox = {
+      console, Date: FakeDate, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: (fn, ms = 0) => {
+        const id = nextTimerId++;
+        timers.set(id, { id, fn, at: fakeNow + Math.max(0, Number(ms) || 0) });
+        return id;
+      },
+      clearTimeout: id => { timers.delete(id); },
+      setInterval: () => 0,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => fakeNow },
+      URL: { createObjectURL: () => 'blob:v253', revokeObjectURL: () => {} },
+      URLSearchParams,
+      SpeechSynthesisUtterance: MockUtterance,
+      speechSynthesis: synthState,
+      innerWidth: 1440, innerHeight: 900,
+      location: { protocol: 'file:', search: '', href: 'file:///v253.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: (ev, fn) => { (winListeners[ev] ||= []).push(fn); },
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      navigator: { onLine: opts.onLine !== false, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edg/131.0', clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false, readyState: 'complete', documentElement: mkEl('html', 'HTML'), head: mkEl('head', 'HEAD'), body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return dataStore;
+          if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+          if (elements.has(id)) return elements.get(id);
+          return id === 'cd-exam-overlay' ? null : mkEl(id, 'DIV');
+        },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: () => [],
+        addEventListener: (ev, fn) => { (docListeners[ev] ||= []).push(fn); },
+        removeEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(`(function(){
+      ${allOrderedJsFiles().map(readJs).join('\n;\n')}
+      const __origToast = showToast;
+      showToast = function (m) { globalThis.__V253_TOASTS.push(String(m || '')); return __origToast.apply(this, arguments); };
+      globalThis.__V253 = {
+        formatPhraseForTts, speakText, speakWord, stopAllAudio, cancelTts,
+        setTtsAccent, getTtsAccent, pickBestVoiceForAccent, getActiveVoiceModeTag,
+        setMasterVolume, toggleMasterMute,
+        refreshAudioDiagUi, openAudioDiagModal, resetRemoteTtsCircuit, isRemoteTtsCooldownActive,
+        getCmdpCommands, cycleGlobalAccentFromCmdp, cycleTtsAccent,
+        classifyTypoPatterns,
+        trainerState, getMergedData, srsKey,
+        renderTrainerCompactHead, renderTrainerGroupPreviewPanel, renderListeningTrainer,
+        renderSpeakingFlashPreviewHtml, renderSpeakingFlashTrack, bindSpeakingFlashStage, bindSpeakingFlashTrack,
+        setPinnedVoiceURI: uri => { currentTtsVoiceURI = uri; },
+        getRemoteUnreachable: () => remoteTtsUnreachable,
+        getSpeakSeq: () => speakSeq,
+        mountFakeLocalFile: (accent, word) => {
+          localAudioStore.byAccent[accent].set(normalizeAudioKey(word), { name: word + '.mp3' });
+          localAudioStore.totalFiles += 1;
+        }
+      };
+    })();`, ctx);
+    sandbox.__V253_TOASTS = toasts;
+    return {
+      c: sandbox.__V253, win: sandbox, synthState, spoken, toasts,
+      audioDiagModal, audioDiagSummary, audioVoiceSelect, testVoiceBtn,
+      docListeners, winListeners, runDueTimers,
+      getCancelCount: () => cancelCount,
+      advanceNow: ms => { fakeNow += ms; }
+    };
+  };
+
+  // 32a: TTS sanitization (formatPhraseForTts + speakText utterance cleaning + raw word lookup preservation)
+  {
+    const env = makeV253Env();
+    const { c, spoken } = env;
+    const cases = [
+      ['arrive at/in', 'arrive at, in'],
+      ['be familiar with sth', 'be familiar with something'],
+      ['remind sb of sth', 'remind somebody of something'],
+      ['remind sb. of sth.', 'remind somebody of something'],
+      ["have sb's best interests at heart", "have somebody's best interests at heart"],
+      ['no matter...', 'no matter'],
+      ['no matter…', 'no matter'],
+      ['(be) interested in', 'be interested in'],
+      ['crack down on sth/sb', 'crack down on something, somebody'],
+      ['schedule /ˈskedʒuːl/ (UK) 安排', 'schedule'],
+      ['schedule (n./v.)', 'schedule'],
+      ['colour (UK/US)', 'colour'],
+      ['mitigate (formal, written)', 'mitigate'],
+      ['student(s)', 'student'],
+      ['depend(s) on sth', 'depend on something'],
+      ['a(n) example', 'a example'],
+      ["take sth's place", "take something's place"],
+      ['pick‿up on sth', 'pick up on something'],
+      ['Dr. Smith wakes up. / He enjoys 24/7 sports.', 'Dr. Smith wakes up. He enjoys 24/7 sports.'],
+      ["on one's own", "on one's own"]
+    ];
+    for (const [input, expected] of cases) {
+      const actual = c.formatPhraseForTts(input);
+      assert.equal(actual, expected, `formatPhraseForTts(${JSON.stringify(input)}) expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+      assert.equal(c.formatPhraseForTts(actual), actual, `formatPhraseForTts must be idempotent for ${JSON.stringify(input)}`);
+    }
+
+    // speakText sanitizes utterance text directly without injecting "or" or reading "/" / "sth" / "sb"
+    c.speakText('arrive at/in');
+    assert.equal(spoken[spoken.length - 1].text, 'arrive at, in', 'speakText must sanitize arrive at/in -> arrive at, in');
+    env.synthState.speaking = false;
+    c.speakText('be familiar with sth');
+    assert.equal(spoken[spoken.length - 1].text, 'be familiar with something');
+    env.synthState.speaking = false;
+    c.speakWord('remind sb of sth');
+    assert.equal(spoken[spoken.length - 1].text, 'remind somebody of something');
+
+    // Local audio lookup still receives the raw word before TTS sanitization
+    c.mountFakeLocalFile('en-GB', 'arrive at/in');
+    env.synthState.speaking = false;
+    let localPlayed = false;
+    env.win.Audio = class MockLocalAudio {
+      constructor() { localPlayed = true; this.playbackRate = 1; this.volume = 1; this.muted = false; }
+      addEventListener() {}
+      play() { return Promise.resolve(); }
+      pause() {}
+    };
+    const localRes = c.speakText('arrive at/in');
+    assert.equal(localRes.source, 'local', 'speakText must match raw word in localAudioStore before TTS sanitization');
+    assert.equal(localPlayed, true);
+  }
+
+  // 32b: TTS resilience — Edge cold-start survival, 0-local-voice retry, >=120ms settle, cross-accent lang sync, canceled guard & circuit reset
+  {
+    // (1) Edge Online TTS cold-start (0 local English voices): survives 4.1s handshake without 1800ms kill!
+    const env = makeV253Env();
+    const { c, spoken, toasts, synthState, runDueTimers, audioVoiceSelect, testVoiceBtn, winListeners } = env;
+    let started = 0;
+    let errors = 0;
+    c.speakText("on one's own", { onStart: () => { started++; }, onError: () => { errors++; } });
+    assert.equal(spoken.length, 1);
+    assert.equal(spoken[0].voice.voiceURI, 'uri-libby-gb');
+    assert.equal(spoken[0].lang, 'en-GB');
+    runDueTimers(4100); // Cold start takes 4.1s — MUST still be alive!
+    assert.equal(spoken.length, 1, 'Edge cold-start at 4.1s must NOT be killed by 1800ms watchdog');
+    assert.equal(errors, 0);
+    spoken[0].onstart();
+    assert.equal(started, 1);
+    spoken[0].onend();
+    synthState.speaking = false;
+
+    // (2) Remote attempt 0 timeout with 0 local voices -> retries ONCE on attempt 1 with remote voice after >=120ms settle
+    //     CRITICAL: simulate Edge firing async u0.onerror('interrupted') AFTER dispatchTts(1) arms pendingSpeakTimer!
+    spoken.length = 0;
+    toasts.length = 0;
+    let retryErrs = 0;
+    c.speakText('arrive at/in', { onError: () => { retryErrs++; } });
+    assert.equal(spoken.length, 1);
+    const u0TimedOut = spoken[0];
+    runDueTimers(5500); // Attempt 0 watchdog fires -> cancel() + schedules attempt 1 at +120ms
+    // Edge fires u0.onerror('interrupted') asynchronously 1ms later — MUST NOT clear attempt 1's pendingSpeakTimer!
+    u0TimedOut.onerror({ error: 'interrupted' });
+    assert.equal(spoken.length, 1, 'Retry after cancel must respect >=120ms settle gap');
+    runDueTimers(120);
+    assert.equal(spoken.length, 2, '0-local-voice remote timeout must still execute attempt 1 even after async u0 interrupted error');
+    assert.equal(spoken[1].voice.voiceURI, 'uri-libby-gb', 'Attempt 1 remote retry must still assign remote voice');
+    assert.equal(retryErrs, 0);
+    // Attempt 1 also times out -> non-silent toast (no false "计时已暂停"), circuit opens with cooldown
+    runDueTimers(6000);
+    assert.equal(retryErrs, 1);
+    assert.equal(c.getRemoteUnreachable(), true);
+    assert.ok(toasts.some(t => t.includes('语音体检') && !t.includes('计时已暂停')), `Failure toast must point to 语音体检 without false 计时已暂停, got: ${JSON.stringify(toasts)}`);
+
+    // (3) Circuit breaker resets on setTtsAccent, voice select change, test button, online event & 20s cooldown
+    assert.equal(c.isRemoteTtsCooldownActive(), true);
+    env.advanceNow(20001);
+    assert.equal(c.isRemoteTtsCooldownActive(), false, 'Remote TTS circuit breaker must auto-recover after 20s cooldown');
+
+    // Re-trip and verify setTtsAccent / voice select / online / test-voice reset
+    c.speakText('re-trip'); runDueTimers(140 + 5500 + 120 + 6000);
+    assert.equal(c.getRemoteUnreachable(), true);
+    c.setTtsAccent('en-US', false);
+    assert.equal(c.getRemoteUnreachable(), false, 'setTtsAccent must reset remoteTtsUnreachable');
+
+    c.speakText('re-trip2'); runDueTimers(140 + 5500 + 120 + 6000);
+    assert.equal(c.getRemoteUnreachable(), true);
+    audioVoiceSelect.value = 'uri-libby-gb';
+    audioVoiceSelect.dispatchEvent('change');
+    assert.equal(c.getRemoteUnreachable(), false, 'audio-voice-select change must reset remoteTtsUnreachable');
+
+    c.speakText('re-trip3'); runDueTimers(140 + 5500 + 120 + 6000);
+    assert.equal(c.getRemoteUnreachable(), true);
+    (winListeners.online || []).forEach(fn => fn({ type: 'online' }));
+    assert.equal(c.getRemoteUnreachable(), false, 'window online event must reset remoteTtsUnreachable');
+
+    c.speakText('re-trip4'); runDueTimers(140 + 5500 + 120 + 6000);
+    assert.equal(c.getRemoteUnreachable(), true);
+    testVoiceBtn.click();
+    assert.equal(c.getRemoteUnreachable(), false, 'btn-audio-test-voice click must reset remoteTtsUnreachable');
+    c.stopAllAudio();
+    env.advanceNow(500);
+
+    // (4) Busy interruption waits >=120ms settle gap after cancel() before speaking next word
+    spoken.length = 0;
+    c.setTtsAccent('en-GB', false);
+    c.speakText('first word');
+    assert.equal(spoken.length, 1);
+    assert.equal(synthState.speaking, true);
+    const tBeforeSecond = env.win.Date.now();
+    c.speakText('second word');
+    assert.equal(spoken.length, 1, 'Interrupting active speech must wait >=120ms settle gap');
+    runDueTimers(119);
+    assert.equal(spoken.length, 1);
+    runDueTimers(1);
+    assert.equal(spoken.length, 2);
+    assert.ok(spoken[1]._spokenAt - tBeforeSecond >= 120, 'Second utterance must fire >=120ms after cancel');
+
+    // (5) u.onerror('canceled' / 'interrupted') NEVER retries or poisons remoteTtsUnreachable, and cancelTts/toggleMasterMute call stopAllAudio
+    spoken.length = 0;
+    toasts.length = 0;
+    c.speakText('cancel test');
+    runDueTimers(120);
+    const uCancel = spoken[spoken.length - 1];
+    uCancel.onerror({ error: 'canceled' });
+    runDueTimers(500);
+    assert.equal(spoken.length, 1, 'onerror("canceled") must NOT re-speak canceled word');
+    assert.equal(c.getRemoteUnreachable(), false, 'onerror("canceled") must NOT poison remoteTtsUnreachable');
+    assert.equal(toasts.length, 0);
+
+    const seqBeforeCancelTts = c.getSpeakSeq();
+    c.cancelTts();
+    assert.ok(c.getSpeakSeq() > seqBeforeCancelTts, 'cancelTts() must delegate to stopAllAudio() and advance speakSeq');
+
+    c.speakText('mute cancel test');
+    runDueTimers(140);
+    const seqBeforeMute = c.getSpeakSeq();
+    c.toggleMasterMute();
+    assert.ok(c.getSpeakSeq() > seqBeforeMute, 'toggleMasterMute() must call stopAllAudio() when muting active speech');
+    c.toggleMasterMute();
+
+    // (6) Cross-accent fallback syncs u.lang = voice.lang & local watchdog survives 1178ms Chrome OneCore latency
+    const localEnv = makeV253Env({
+      voices: [{ name: 'Microsoft David Desktop', lang: 'en-US', voiceURI: 'uri-david-us', localService: true }]
+    });
+    localEnv.c.setTtsAccent('en-AU', false);
+    localEnv.c.speakText('cross accent test');
+    assert.equal(localEnv.spoken.length, 1);
+    assert.equal(localEnv.spoken[0].voice.voiceURI, 'uri-david-us');
+    assert.equal(localEnv.spoken[0].lang, 'en-US', 'Cross-accent fallback voice must sync u.lang = voice.lang');
+    localEnv.runDueTimers(1500); // > 1178ms Chrome OneCore startup
+    assert.equal(localEnv.spoken.length, 1, 'Local voice watchdog must survive 1500ms (>=2200ms)');
+    localEnv.spoken[0].onstart();
+    localEnv.spoken[0].onend();
+
+    // (7) Flagship remote voice (Sonia/Libby/Ryan) outranks arbitrary v.default extended voice (Hollie)
+    const tierEnv = makeV253Env({
+      voices: [
+        { name: 'Microsoft Hollie Online (Natural) - English (United Kingdom)', lang: 'en-GB', voiceURI: 'uri-hollie-gb', localService: false, default: true },
+        { name: 'Microsoft Sonia Online (Natural) - English (United Kingdom)', lang: 'en-GB', voiceURI: 'uri-sonia-gb', localService: false, default: false }
+      ]
+    });
+    tierEnv.c.setTtsAccent('en-GB', false);
+    assert.equal(tierEnv.c.pickBestVoiceForAccent('en-GB').voiceURI, 'uri-sonia-gb', 'Flagship voice Sonia must outrank slow extended v.default voice Hollie');
+
+    // (8) Spontaneous Edge cloud onerror('interrupted') before onstart MUST retry on attempt 1 instead of silently dying
+    const spIntEnv = makeV253Env();
+    let spIntStarted = 0;
+    let spIntErrs = 0;
+    spIntEnv.c.speakText('arrive at/in', { onStart: () => { spIntStarted++; }, onError: () => { spIntErrs++; } });
+    assert.equal(spIntEnv.spoken.length, 1);
+    spIntEnv.runDueTimers(200);
+    // Spontaneous Azure drop while active & not started (no cancel from our code)
+    spIntEnv.spoken[0].onerror({ error: 'interrupted' });
+    spIntEnv.runDueTimers(120);
+    assert.equal(spIntEnv.spoken.length, 2, 'Spontaneous remote interrupted before onstart must trigger attempt 1 retry');
+    spIntEnv.spoken[1].onstart();
+    assert.equal(spIntStarted, 1);
+    assert.equal(spIntErrs, 0);
+    spIntEnv.spoken[1].onend();
+
+    // (9) Offline fast-fail (navigator.onLine === false, 0 local voices): no pointless 2nd cloud retry + offline toast
+    const offEnv = makeV253Env({ onLine: false });
+    let offReason = '';
+    offEnv.c.speakText('arrive at/in', { onError: info => { offReason = info && info.reason; } });
+    assert.equal(offEnv.spoken.length, 1);
+    offEnv.runDueTimers(1500);
+    assert.equal(offEnv.spoken.length, 1, 'Offline remote TTS with 0 local voices must NOT burn a 2nd cloud retry');
+    assert.equal(offReason, 'offline-no-local');
+    assert.ok(offEnv.toasts.some(t => t.includes('离线状态') && t.includes('语音体检')), `Offline toast must report 离线状态, got: ${JSON.stringify(offEnv.toasts)}`);
+
+    // (10) 10-cdielts-exam.js must not call raw speechSynthesis.cancel() unconditionally after stopAllAudio()
+    const examJsSrc = readJs('10-cdielts-exam.js');
+    assert.ok(
+      examJsSrc.includes("if (typeof stopAllAudio === 'function') stopAllAudio();\n    else {"),
+      'stopExamTimersAndAudio must delegate exclusively to stopAllAudio when defined'
+    );
+  }
+
+  // 32c: Hint Set A & Hint Set B — Trainer Focus 语音体检, Ctrl+K command, online voice label accuracy, Speaking Flash & Group preview hints
+  {
+    const env = makeV253Env();
+    const { c, audioDiagModal, audioDiagSummary, docListeners, toasts } = env;
+    const d = c.getMergedData();
+
+    // Trainer Focus Mode header mounts 语音体检 button & does not claim 离线发音口音
+    const headHtml = c.renderTrainerCompactHead(d, 'speaking', null, {});
+    assert.ok(headHtml.includes('data-open-audio-diag="1"') && headHtml.includes('语音体检'), 'Trainer compact head must expose 语音体检 button');
+    assert.ok(!headHtml.includes('离线发音口音'), 'Trainer compact head must not unconditionally claim 离线发音口音');
+
+    // Global click delegation on [data-open-audio-diag] opens #audio-diag-modal
+    assert.equal(audioDiagModal.classList.contains('open'), false);
+    const fakeDiagBtn = { closest: sel => (sel === '[data-open-audio-diag]' ? fakeDiagBtn : null) };
+    (docListeners.click || []).forEach(fn => fn({ target: fakeDiagBtn, preventDefault() {}, stopPropagation() {} }));
+    assert.equal(audioDiagModal.classList.contains('open'), true, 'Clicking [data-open-audio-diag] must open #audio-diag-modal');
+
+    // Ctrl+K includes cmd-audio-diag and does not claim 离线口音 when voice is online
+    const cmds = c.getCmdpCommands();
+    const diagCmd = cmds.find(x => x.id === 'cmd-audio-diag');
+    assert.ok(diagCmd && diagCmd.featured, 'Ctrl+K must include featured cmd-audio-diag command');
+    const accCmd = cmds.find(x => x.id === 'cmd-accent-cycle');
+    assert.ok(accCmd && !accCmd.title.includes('离线'), 'Ctrl+K accent cycle must not unconditionally claim 离线');
+    toasts.length = 0;
+    c.cycleGlobalAccentFromCmdp();
+    assert.ok(toasts[0] && toasts[0].includes('在线语音') && !toasts[0].includes('离线发音口音'), `Online accent switch toast must report 在线语音, got: ${toasts[0]}`);
+
+    // refreshAudioDiagUi shows 自动命中 vs 已指定
+    c.setTtsAccent('en-GB', false);
+    c.setPinnedVoiceURI('');
+    c.refreshAudioDiagUi();
+    assert.ok(audioDiagSummary.innerHTML.includes('自动命中：'), 'Unpinned voice summary must show 自动命中：');
+    c.setPinnedVoiceURI('uri-libby-gb');
+    c.refreshAudioDiagUi();
+    assert.ok(audioDiagSummary.innerHTML.includes('已指定：'), 'Pinned voice summary must show 已指定：');
+
+    // template.html alignment check
+    assert.ok(templateHtml.includes('✅ 本机离线语音') && templateHtml.includes('[离线]'), 'template.html guide must match actual offline badges');
+    assert.ok(!templateHtml.includes('带「离线可用」标识'), 'template.html must not contain stale 离线可用 wording');
+    assert.ok(!templateHtml.includes('全局离线发音口音'), 'template.html must not unconditionally claim 全局离线发音口音');
+
+    // Speaking Flash preview hints (hideEn=false vs hideEn=true, unstarted 0/10 vs mid-session, kbdTips Enter, 🔊 pulse)
+    const spSt = c.trainerState.speaking;
+    spSt.flashItems = d.packs[0].items.slice();
+    spSt.flashFullPool = d.packs[0].items.slice();
+    spSt.flashChunks = [spSt.flashItems];
+    spSt.flashIdx = 0;
+    spSt.flashRoundStats = { fast: 0, fuzzy: 0, forgot: 0, total: 0 };
+    spSt.flashPreviewOpen = true;
+    spSt.flashPreviewHideEn = false;
+
+    const spPrevVisible = c.renderSpeakingFlashPreviewHtml(d, spSt, 'T1 · Part 3');
+    assert.ok(!spPrevVisible.includes('点击 👁 核对'), 'Speaking Flash preview with hideEn=false must NOT mention 点击 👁 核对');
+    assert.ok(spPrevVisible.includes('预热快捷键') && spPrevVisible.includes('开始本组快刷'), 'Speaking Flash preview footer must describe preview Enter shortcut instead of contradicting it');
+    assert.ok(!spPrevVisible.includes('3</span> / <span class="kbd-key">Enter</span> 秒出'), 'Speaking Flash preview footer must NOT claim Enter is 秒出 on preview page');
+
+    spSt.flashPreviewHideEn = true;
+    const spPrevHidden = c.renderSpeakingFlashPreviewHtml(d, spSt, 'T1 · Part 3');
+    assert.ok(spPrevHidden.includes('点 🔊 听音或点 👁 核对英文'), 'Speaking Flash preview with hideEn=true must guide 🔊 & 👁');
+
+    const spTrackUnstarted = c.renderSpeakingFlashTrack(d, d.packs, null, null);
+    assert.ok(spTrackUnstarted.includes('▶ 进入快刷') && !spTrackUnstarted.includes('← 返回快刷'), 'Unstarted Speaking Flash preview toolbar must show ▶ 进入快刷, not ← 返回快刷');
+    assert.ok(spTrackUnstarted.includes('预热页开始快刷'), 'Speaking Flash ⌨️ 快捷键 popover must include preview Enter');
+
+    spSt.flashIdx = 2;
+    const spTrackMid = c.renderSpeakingFlashTrack(d, d.packs, null, null);
+    assert.ok(spTrackMid.includes('← 返回快刷'), 'Mid-session Speaking Flash preview toolbar must show ← 返回快刷');
+
+    // Speaking Flash 🔊 button pulses card with .is-speaking & [data-sp-flash-peek] saves/restores .tp-grid scrollTop
+    let speakClickFn = null;
+    let peekClickFn = null;
+    const cardCls = new Set();
+    const fakeGrid = { scrollTop: 300 };
+    const fakeCard = {
+      offsetWidth: 100,
+      classList: { add: x => cardCls.add(x), remove: x => cardCls.delete(x), contains: x => cardCls.has(x) }
+    };
+    const fakeSpeakBtn = {
+      dataset: { spFlashSpeak: "on one's own" },
+      addEventListener: (ev, fn) => { if (ev === 'click') speakClickFn = fn; },
+      closest: () => fakeCard
+    };
+    const fakePeekBtn = {
+      dataset: { spFlashPeek: '0' },
+      addEventListener: (ev, fn) => { if (ev === 'click') peekClickFn = fn; }
+    };
+    const fakeHost = {
+      querySelectorAll: sel => (sel === '[data-sp-flash-speak]' ? [fakeSpeakBtn] : (sel === '[data-sp-flash-peek]' ? [fakePeekBtn] : [])),
+      querySelector: sel => (sel === '#sp-flash-preview-panel .tp-grid' ? fakeGrid : null)
+    };
+    c.bindSpeakingFlashStage(fakeHost, d);
+    assert.equal(typeof speakClickFn, 'function');
+    speakClickFn({ stopPropagation() {} });
+    assert.equal(cardCls.has('is-speaking'), true, 'Clicking Speaking Flash preview 🔊 must pulseSpeakingCard');
+    assert.equal(typeof peekClickFn, 'function');
+    peekClickFn({ stopPropagation() {} });
+    assert.equal(spSt._flashPreviewScrollTop, 300, 'Clicking Speaking Flash preview 👁 must save .tp-grid scrollTop');
+    const restoredGrid = { scrollTop: 0 };
+    c.bindSpeakingFlashStage({ querySelectorAll: () => [], querySelector: sel => (sel === '#sp-flash-preview-panel .tp-grid' ? restoredGrid : null) }, d);
+    assert.equal(restoredGrid.scrollTop, 300, 'Re-binding Speaking Flash preview must restore saved scrollTop');
+
+    // Speaking Flash shuffle button clears stale flashResumeInfo
+    spSt.flashResumeInfo = { isPartialResume: true, remainingCount: 2, total: 4, consolidatedCount: 2 };
+    const fakeContainer = { querySelectorAll: () => [], querySelector: () => null };
+    c.bindSpeakingFlashTrack(fakeContainer, d);
+    env.win.document.getElementById('btn-sp-flash-shuffle').click();
+    assert.equal(spSt.flashResumeInfo, null, 'Speaking Flash shuffle must clear stale flashResumeInfo');
+
+    // Unstarted ready lobby #btn-tp-open shows ▶ 开始练习 instead of ← 返回练习
+    const lSt = c.trainerState.listening;
+    lSt.queue = d.packs[0].items.slice();
+    lSt.previewOpen = true;
+    lSt._isReadyLobby = true;
+    const lHtmlLobby = c.renderListeningTrainer(d);
+    assert.ok(lHtmlLobby.includes('id="btn-tp-open">▶ 开始练习</button>'), 'Unstarted Listening ready lobby #btn-tp-open must say ▶ 开始练习');
+    lSt._isReadyLobby = false;
+    const lHtmlMid = c.renderListeningTrainer(d);
+    assert.ok(lHtmlMid.includes('id="btn-tp-open">← 返回练习</button>'), 'Mid-session Listening preview #btn-tp-open must say ← 返回练习');
+
+    // Group preview subtitle accuracy for (isOut && hideCn) vs visible
+    const lPrevMasked = c.renderTrainerGroupPreviewPanel('listening', d.packs[0].items, { previewHideCn: true }, 'T1 · Part 7');
+    assert.ok(lPrevMasked.includes('点 🔊 听音，点 👁 英文核对后再点卡片可发音'), 'Masked output preview must not claim blank-card tap speaks');
+    const lPrevShown = c.renderTrainerGroupPreviewPanel('listening', d.packs[0].items, { previewHideCn: false }, 'T1 · Part 7');
+    assert.ok(lPrevShown.includes('点击卡片空白或单词即可发音'), 'Unmasked preview must retain blank-card tap hint');
+  }
+
+  // 32d: Identical typo filter in classifyTypoPatterns & Partial-resume visual divider in preview panels
+  {
+    const srsFixtures = {
+      'w:listening:endangered species': { mod: 'listening', w: 'endangered species', level: 1, wrong: 2, recentTypos: ['endangered species', 'Endangered Species', 'endangerous species'] },
+      'w:listening:take / do a course': { mod: 'listening', w: 'take / do a course', level: 1, wrong: 1, recentTypos: ['take / do a course'] },
+      'w:listening:studied1': { mod: 'listening', w: 'studied1', level: 3, streak: 2 },
+      'w:listening:studied2': { mod: 'listening', w: 'studied2', level: 2, streak: 1 }
+    };
+    const env = makeV253Env({ srs: srsFixtures });
+    const { c } = env;
+    const d = c.getMergedData();
+
+    const report = c.classifyTypoPatterns(d, 'listening');
+    assert.equal(report.totalErrors, 1, 'Identical wrong===right (including case & " / " targets) must be filtered out');
+    assert.equal(report.topPatterns[0].key, 'suffix_form');
+    assert.deepEqual(plain(report.topPatterns[0].examples), ['endangerous species → endangered species']);
+
+    // Partial-resume preview divider between remaining unseen/L1 cards and already-studied cards
+    const mixedItems = [
+      { w: 'unseen1', m: 'n. 未学1', k: 'word' },
+      { w: 'unseen2', m: 'n. 未学2', k: 'word' },
+      { w: 'studied1', m: 'n. 已学1', k: 'word' },
+      { w: 'studied2', m: 'n. 已学2', k: 'word' }
+    ];
+    const htmlDiv = c.renderTrainerGroupPreviewPanel('listening', mixedItems, {
+      previewHideCn: true,
+      resumeInfo: { isPartialResume: true, remainingCount: 2, total: 4, consolidatedCount: 2 }
+    }, 'T1 · Part 7');
+    assert.ok(htmlDiv.includes('class="tp-resume-divider"'), 'Partial-resume preview must render .tp-resume-divider');
+    assert.ok(htmlDiv.includes('以下 2 条为已学词条') && htmlDiv.includes('上方 2 条未学/生疏词已置顶优先练'), 'Divider must accurately reflect split counts');
+    const divPos = htmlDiv.indexOf('class="tp-resume-divider"');
+    const unseen2Pos = htmlDiv.indexOf('data-tp-word="unseen2"');
+    const studied1Pos = htmlDiv.indexOf('data-tp-word="studied1"');
+    assert.ok(unseen2Pos > 0 && divPos > unseen2Pos && studied1Pos > divPos, 'Divider must sit strictly between last unlearned item and first already-studied item');
+    assert.ok(htmlDiv.includes('is-already-studied') && htmlDiv.includes('class="tp-studied-tag"'), 'Already-studied tail cards must carry visual studied indicator');
+
+    // Dynamic boundary when 1 leading item was shifted out (1 remaining + 2 studied) -> BOTH divider & subtitle update live!
+    const htmlShifted = c.renderTrainerGroupPreviewPanel('listening', mixedItems.slice(1), {
+      previewHideCn: true,
+      resumeInfo: { isPartialResume: true, remainingCount: 2, total: 4, consolidatedCount: 2 }
+    }, 'T1 · Part 7');
+    assert.ok(htmlShifted.includes('以下 2 条为已学词条') && htmlShifted.includes('上方 1 条未学/生疏词已置顶优先练'), 'Divider must dynamically adapt to shifted queue boundary');
+    assert.ok(htmlShifted.includes('（剩余 1/3 置顶）') && !htmlShifted.includes('（剩余 2/4 置顶）'), 'Subtitle resumeHint must reflect live shifted count (1/3), not stale 2/4');
+
+    // Mid-session Reading/Writing/Speaking Flash (idx=1 where item 0 just reached L3, item 1 is L0, items 2-3 are L3): divider MUST NOT vanish!
+    const midSessionItems = [
+      { w: 'studied1', m: 'n. 本轮刚答完', k: 'word' },
+      { w: 'unseen2', m: 'n. 未学2', k: 'word' },
+      { w: 'studied1', m: 'n. 已学1', k: 'word' },
+      { w: 'studied2', m: 'n. 已学2', k: 'word' }
+    ];
+    const htmlMidRead = c.renderTrainerGroupPreviewPanel('listening', midSessionItems, {
+      previewHideCn: true,
+      idx: 1,
+      resumeInfo: { isPartialResume: true, remainingCount: 2, total: 4, consolidatedCount: 2 }
+    }, 'T1 · Part 7');
+    // For reading/writing with active idx=1, pass reading module with matching SRS
+    const envMid = makeV253Env({
+      srs: {
+        'w:reading:justdone': { mod: 'reading', w: 'justdone', level: 3, streak: 1 },
+        'w:reading:studied1': { mod: 'reading', w: 'studied1', level: 3, streak: 2 },
+        'w:reading:studied2': { mod: 'reading', w: 'studied2', level: 2, streak: 1 }
+      }
+    });
+    const htmlMidReading = envMid.c.renderTrainerGroupPreviewPanel('reading', [
+      { w: 'justdone', m: 'n. 刚答对', k: 'word' },
+      { w: 'unseen2', m: 'n. 未学2', k: 'word' },
+      { w: 'studied1', m: 'n. 已学1', k: 'word' },
+      { w: 'studied2', m: 'n. 已学2', k: 'word' }
+    ], {
+      previewHideCn: true,
+      idx: 1,
+      mcqPicked: null,
+      resumeInfo: { isPartialResume: true, remainingCount: 2, total: 4, consolidatedCount: 2 }
+    }, 'T1 · Part 1');
+    assert.ok(htmlMidReading.includes('class="tp-resume-divider"'), 'Mid-session Reading preview (idx=1) must keep .tp-resume-divider after item 0 becomes L3');
+    assert.ok(htmlMidReading.includes('上方 2 条含剩余 1 条未学/生疏词已置顶优先练') && htmlMidReading.includes('（剩余 1/4 置顶）'), 'Mid-session preview must report live 1 remaining inside 2 pinned front items');
+    assert.ok(!htmlMidRead.includes('class="tp-resume-divider"'), 'Listening (idx ignored) with L3 at index 0 before L0 does not misplace divider');
+
+    // Shuffled/unpartitioned list must NOT render misplaced divider OR stale 置顶 subtitle
+    const htmlShuffled = c.renderTrainerGroupPreviewPanel('listening', [mixedItems[2], mixedItems[0], mixedItems[3]], {
+      previewHideCn: true,
+      resumeInfo: { isPartialResume: true, remainingCount: 1, total: 3, consolidatedCount: 2 }
+    }, 'T1 · Part 7');
+    assert.ok(!htmlShuffled.includes('class="tp-resume-divider"'), 'Unpartitioned list must not render misplaced divider');
+    assert.ok(!htmlShuffled.includes('置顶）'), 'Unpartitioned/shuffled list must NOT keep stale 置顶 subtitle');
+
+    // CSS rule presence check (divider + multi-tab trainer header wrap protection)
+    assert.ok(v4Css.includes('.tp-resume-divider') && v4Css.includes('grid-column:1/-1'), 'v4-ergonomics.css must style full-width .tp-resume-divider');
+    assert.ok(v4Css.includes('.trainer-compact-head:has(.sp-track-switch, .trainer-mode-tabs)'), 'v4-ergonomics.css must allow Reading/Writing multi-tab compact headers to wrap cleanly');
+  }
+
+  console.log('  [PASS] V25.3 (Group 32): TTS Cold-Start/Retry/Settle/Sanitization, Audio Diag Reachability, Accurate Hints, Identical Typo Filter & Partial-Resume Preview Divider');
+}
+
+// =========================================================================
+// 33. V25.4 Zero-Config Auto-Mounted Offline Audio Pack & Fallback Suite
+// =========================================================================
+{
+  const makeV254Env = (opts = {}) => {
+    const playedUrls = [];
+    const spokenUtterances = [];
+    const toasts = [];
+    const elements = new Map();
+    const mkEl = (id = '') => {
+      const attrs = {};
+      const el = {
+        id,
+        style: {},
+        dataset: {},
+        textContent: '',
+        innerHTML: '',
+        value: '',
+        children: [],
+        classList: {
+          _s: new Set(),
+          add(...c) { c.forEach(x => this._s.add(x)); },
+          remove(...c) { c.forEach(x => this._s.delete(x)); },
+          toggle(c, f) { const on = f === undefined ? !this._s.has(c) : Boolean(f); if (on) this._s.add(c); else this._s.delete(c); },
+          contains(c) { return this._s.has(c); }
+        },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        getAttribute(k) { return attrs[k] || ''; },
+        removeAttribute(k) { delete attrs[k]; },
+        appendChild(ch) { this.children.push(ch); return ch; },
+        removeChild(ch) { const i = this.children.indexOf(ch); if (i >= 0) this.children.splice(i, 1); return ch; },
+        addEventListener() {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+    const badgeEl = mkEl('local-audio-badge');
+    const statusEl = mkEl('local-audio-status');
+    const sumEl = mkEl('audio-diag-summary');
+    const clearBtn = mkEl('btn-clear-audio-folder');
+
+    class MockAudio {
+      constructor(url) {
+        this.src = url;
+        this.playbackRate = 1;
+        this.volume = 1;
+        this.muted = false;
+        this._listeners = {};
+        playedUrls.push(this);
+      }
+      addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+      pause() {}
+      play() {
+        const shouldFail = opts.failUrls && opts.failUrls.some(p => this.src.includes(p));
+        setImmediate(() => {
+          if (shouldFail) {
+            (this._listeners.error || []).forEach(fn => fn());
+          } else {
+            (this._listeners.playing || []).forEach(fn => fn());
+            (this._listeners.ended || []).forEach(fn => fn());
+          }
+        });
+        return Promise.resolve();
+      }
+    }
+
+    const storageMap = new Map();
+    const dataStore = {
+      textContent: JSON.stringify({
+        meta: { version: '3.0', profile: 'demo', notebookId: 'v254-test', uiMemory: { ttsAccent: opts.accent || 'en-GB', masterVolume: 0.9, masterMuted: false }, srs: {}, dailyLog: {} },
+        modules: { listening: {}, reading: {}, writing: {}, speaking: {} },
+        notes: [], knowledge: [], packs: []
+      })
+    };
+    const sandbox = {
+      console, Math, Date, JSON, RegExp, Array, Object, Set, Map, WeakMap, Number, String, Boolean, Error, Promise,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder, URLSearchParams,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout, clearTimeout, setInterval: () => 0, clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      URL: { createObjectURL: () => 'blob:v254', revokeObjectURL: () => {} },
+      encodeURIComponent, decodeURIComponent,
+      Audio: MockAudio,
+      SpeechSynthesisUtterance: class { constructor(t) { this.text = t; this.lang = ''; this.rate = 1; this.volume = 1; } },
+      speechSynthesis: {
+        speaking: false, pending: false, paused: false,
+        getVoices: () => opts.voices || [],
+        speak: u => { spokenUtterances.push(u); if (opts.failBrowserTts && u.onerror) setImmediate(() => u.onerror({ error: 'network' })); else if (u.onstart) setImmediate(() => { u.onstart(); if (u.onend) u.onend(); }); },
+        cancel() {}, resume() {}, addEventListener() {}
+      },
+      innerWidth: 1440, innerHeight: 900,
+      navigator: { onLine: opts.onLine !== false, userAgent: 'Mozilla/5.0 Chrome/159.0', clipboard: { writeText: async () => {} } },
+      location: { protocol: opts.protocol || 'http:', hostname: opts.hostname || '127.0.0.1', search: '', href: 'http://127.0.0.1/ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener() {}, removeEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      document: {
+        hidden: false, readyState: 'complete',
+        documentElement: mkEl('html'), body: mkEl('body'), head: null,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return dataStore;
+          if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+          if (elements.has(id)) return elements.get(id);
+          return id === 'cd-exam-overlay' ? null : mkEl(id);
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {}, removeEventListener() {},
+        createElement: () => mkEl('')
+      },
+      __V254_TOASTS: toasts
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    const orderedJs = fs.readdirSync(path.join(ROOT, 'src', 'js'))
+      .filter(f => /^\d{2}-.+\.js$/.test(f))
+      .sort()
+      .map(f => fs.readFileSync(path.join(ROOT, 'src', 'js', f), 'utf8'))
+      .join('\n;\n');
+    vm.runInContext(`(function(){
+      ${orderedJs}
+      const __origToast = showToast;
+      showToast = function (m) { globalThis.__V254_TOASTS.push(String(m || '')); return __origToast.apply(this, arguments); };
+      globalThis.__v254 = { formatPhraseForTts, normalizeAutoAudioKey, fnv1a32Hex, computeAutoAudioHash, registerAutoAudioManifest, findAutoAudioEntry, speakText, getActiveVoiceModeTag, refreshAudioDiagUi, autoAudioStore };
+    })();`, ctx);
+    return { api: ctx.__v254, playedUrls, spokenUtterances, toasts, badgeEl, statusEl, sumEl, clearBtn };
+  };
+
+  // 1) Exact JS <-> Python hash parity verification against scripts/build_offline_audio.py constants
+  const env = makeV254Env();
+  const parityExpected = [
+    ['arrive at/in', 'arrive at in', '03628f56f0ec'],
+    ['be familiar with sth', 'be familiar with something', '2c470e59c18e'],
+    ['remind sb of sth', 'remind somebody of something', 'c5f2a661b526'],
+    ["on one's own", "on one's own", '5cc611e26a75'],
+    ['no matter...', 'no matter', '7efc8e77ab79'],
+    ['student(s)', 'student', '003131204fe0'],
+    ["take sth's place", "take something's place", 'c40e38efe695'],
+    ['My favourite part is the **evening** after dinner. /', 'my favourite part is the evening after dinner', 'a91d2942f935']
+  ];
+  for (const [raw, expNorm, expHash] of parityExpected) {
+    const nk = env.api.normalizeAutoAudioKey(raw);
+    assert.equal(nk, expNorm, `normalizeAutoAudioKey(${raw}) mismatch`);
+    assert.equal(env.api.computeAutoAudioHash(nk), expHash, `JS/Python hash parity mismatch for ${raw}`);
+  }
+
+  // 2) Manifest registration, UI status badges, exact-accent playback & offline playback
+  const regCnt = env.api.registerAutoAudioManifest({
+    v: 1,
+    baseUrl: 'audio/',
+    accents: {
+      'en-GB': { voice: 'en-GB-SoniaNeural', ext: 'mp3', hashes: '03628f56f0ec,5cc611e26a75,2c470e59c18e' }
+    }
+  });
+  assert.equal(regCnt, 3, 'registerAutoAudioManifest must parse all 3 en-GB hashes');
+  assert.equal(env.api.getActiveVoiceModeTag('en-GB'), '（离线语音包）');
+  assert.ok(env.badgeEl.textContent.includes('离线 3'), 'Badge must display offline pack count');
+  assert.ok(env.sumEl.innerHTML.includes('已挂载离线语音包') && env.sumEl.innerHTML.includes('en-GB-SoniaNeural'), 'Audio diag summary must confirm mounted offline pack');
+
+  const hitRes = env.api.speakText('arrive at/in', { accent: 'en-GB', rate: 0.85 });
+  assert.equal(hitRes.ok, true);
+  assert.equal(hitRes.source, 'auto-offline-pack');
+  assert.equal(env.playedUrls.length, 1);
+  assert.equal(env.playedUrls[0].src, 'audio/en-GB/03/03628f56f0ec.mp3');
+  assert.equal(env.playedUrls[0].playbackRate, 0.85);
+  assert.equal(env.playedUrls[0].volume, 0.9);
+  assert.equal(env.spokenUtterances.length, 0, 'Offline pack hit must NOT invoke browser cloud TTS');
+
+  // 3) Offline mode cross-accent fallback (user on en-US while offline -> falls back to mounted en-GB clip)
+  const envOff = makeV254Env({ onLine: false, accent: 'en-US' });
+  envOff.api.registerAutoAudioManifest({
+    v: 1,
+    baseUrl: 'audio/',
+    accents: { 'en-GB': { voice: 'en-GB-SoniaNeural', ext: 'mp3', hashes: '5cc611e26a75' } }
+  });
+  const offRes = envOff.api.speakText("on one's own", { accent: 'en-US' });
+  assert.equal(offRes.source, 'auto-offline-pack');
+  assert.equal(envOff.playedUrls[0].src, 'audio/en-GB/5c/5cc611e26a75.mp3');
+
+  // 4) Unlisted custom sentence while offline on local server -> tries /api/tts fallback cleanly
+  const envSrv = makeV254Env({ onLine: false, accent: 'en-GB', voices: [{ name: 'Google UK', lang: 'en-GB', localService: false }], failBrowserTts: true, protocol: 'http:', hostname: '127.0.0.1' });
+  envSrv.api.speakText('Brand new custom offline sentence.', { accent: 'en-GB', silent: true });
+  setTimeout(() => {}, 0);
+  // Check server offline TTS URL helper via direct miss when browser TTS unsupported
+  const envNoTts = makeV254Env({ onLine: false, accent: 'en-GB', protocol: 'http:', hostname: '127.0.0.1' });
+  // Triggering a non-pack phrase while offline with 0 local voices falls through gracefully
+  assert.equal(envNoTts.api.findAutoAudioEntry('not in pack', 'en-GB'), null);
+
+  console.log('  [PASS] V25.4 (Group 33): Auto-Mounted Offline Audio Pack (JS/Python hash parity, zero-CORS manifest, offline exact/cross-accent playback & diag badges)');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

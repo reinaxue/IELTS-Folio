@@ -522,22 +522,60 @@
       ? v.map(x => sanitizeTerms(String(x || '').trim())).filter(Boolean)
       : (typeof v === 'string' && v.trim() ? v.split(/\n+/).map(x => sanitizeTerms(x.replace(/^[-*•\d.)\s]+/, '').trim())).filter(Boolean) : []);
 
+    const rawTopicId = String((rawObj && (rawObj.topicId || rawObj.noteId || rawObj.targetId)) || '').trim();
+    const rawSlotKey = String((src && src.slotKey) || (rawObj && rawObj.slotKey) || (rawTopicId.includes('#') ? rawTopicId : '')).trim();
+    const cleanTopicId = rawTopicId.includes('#') ? rawTopicId.slice(0, rawTopicId.indexOf('#')).trim() : rawTopicId;
+    const rawScope = String((src && src.scope) || (rawObj && rawObj.scope) || '').trim().toLowerCase();
+    const resolvedScope = (rawScope === 'topic' || /#ALL$/i.test(rawSlotKey))
+      ? 'topic'
+      : (rawScope === 'single' ? 'single' : '');
+
     const out = {
       source: sanitizeTerms(String((src && src.source) || sourceFallback || '外部考官 AI 批改').trim()),
       scores,
       summary: sanitizeTerms(String((src && (src.summary || src.verdict || src.comment)) || '').trim()),
       strengths: toStrArr(src && src.strengths),
       improvements: toStrArr(src && (src.improvements || src.suggestions || src.advice)),
-      topicId: String((rawObj && (rawObj.topicId || rawObj.noteId || rawObj.targetId)) || '').trim(),
+      topicId: cleanTopicId,
       modHint: isWriting ? 'writing' : 'speaking',
       updatedAt: getNowIso()
     };
+    if (rawSlotKey) out.slotKey = rawSlotKey;
+    if (resolvedScope) out.scope = resolvedScope;
     if (src && typeof src.upgradedAnswer === 'string' && src.upgradedAnswer.trim()) {
       out.upgradedAnswer = sanitizeTerms(src.upgradedAnswer.trim());
     }
     const rawVerbatim = src && (src.verbatimTranscript || src.verbatim_transcript || src.audioTranscript);
     if (typeof rawVerbatim === 'string' && rawVerbatim.trim()) {
       out.verbatimTranscript = sanitizeTerms(rawVerbatim.trim()).slice(0, 4000);
+    }
+    const rawQb = Array.isArray(src && src.questionBreakdown)
+      ? src.questionBreakdown
+      : (Array.isArray(rawObj && rawObj.questionBreakdown) ? rawObj.questionBreakdown : null);
+    if (rawQb && rawQb.length) {
+      const cleanQb = rawQb.map((item, idx) => {
+        if (!item) return null;
+        if (typeof item === 'string') {
+          const s = sanitizeTerms(item.trim());
+          return s ? { q: `Q${idx + 1}`, summary: s, fix: '' } : null;
+        }
+        if (typeof item !== 'object') return null;
+        const q = sanitizeTerms(String(item.q || item.label || item.questionId || `Q${idx + 1}`).trim());
+        const summary = sanitizeTerms(String(item.summary || item.comment || item.feedback || item.verdict || '').trim());
+        const fix = sanitizeTerms(String(item.fix || item.improvement || item.upgrade || item.advice || '').trim());
+        const rec = { q, summary, fix };
+        if (typeof item.question === 'string' && item.question.trim()) rec.question = sanitizeTerms(item.question.trim());
+        const bVal = item.band !== undefined && item.band !== null && item.band !== '' ? Number(item.band) : undefined;
+        if (bVal !== undefined && !isNaN(bVal) && bVal >= 1 && bVal <= 9) rec.band = bVal;
+        return (summary || fix) ? rec : null;
+      }).filter(Boolean).slice(0, 12);
+      if (cleanQb.length) out.questionBreakdown = cleanQb;
+    }
+    const rawPrFixes = Array.isArray(src && src.pronunciationFixes)
+      ? src.pronunciationFixes
+      : (Array.isArray(rawObj && rawObj.pronunciationFixes) ? rawObj.pronunciationFixes : null);
+    if (rawPrFixes && rawPrFixes.length) {
+      out.pronunciationFixes = rawPrFixes.filter(Boolean).slice(0, 16);
     }
     return mirrorExaminerScoresOnObj(out, scores, isWriting);
   }
@@ -1800,7 +1838,10 @@
           if (addIdx >= 0) localState.addedNotes[addIdx] = mergedNote;
           localState.editedNotes[ex.id] = mergedNote;
           if (it.embeddedFeedback && typeof saveExaminerFeedback === 'function') {
-            saveExaminerFeedback(ex.id, it.embeddedFeedback);
+            saveExaminerFeedback(ex.id, it.embeddedFeedback, {
+              slotKey: it.embeddedFeedback.slotKey,
+              scope: it.embeddedFeedback.scope
+            });
           }
           mergedNotes++;
           lastMod = ex.module;
@@ -1813,7 +1854,10 @@
           }
           localState.addedNotes.push(n);
           if (it.embeddedFeedback && typeof saveExaminerFeedback === 'function') {
-            saveExaminerFeedback(n.id, it.embeddedFeedback);
+            saveExaminerFeedback(n.id, it.embeddedFeedback, {
+              slotKey: it.embeddedFeedback.slotKey,
+              scope: it.embeddedFeedback.scope
+            });
           }
           addedNotes++;
           lastMod = n.module;
@@ -1860,7 +1904,10 @@
       } else if (it.kind === 'feedback') {
         const tid = it.data.topicId;
         if (tid && typeof saveExaminerFeedback === 'function') {
-          saveExaminerFeedback(tid, it.data);
+          saveExaminerFeedback(tid, it.data, {
+            slotKey: it.data.slotKey,
+            scope: it.data.scope
+          });
           addedFeedbacks++;
           lastMod = it.data.modHint === 'writing' ? 'writing' : 'speaking';
           if (!lastView) lastView = 'notes';
@@ -2312,31 +2359,283 @@
   // =========================================================================
   const sfModal = document.getElementById('speaking-feedback-modal');
   let activeSfMod = 'speaking';
+  let activeSfTopicId = '';
+  let activeSfHasMultiQ = false;
+  let activeSfQuestionCount = 1;
+  let activeSfScope = 'single';
+  let activeSfSingleSlotKey = '';
+  let activeSfQLabel = '';
+  let sfScopeManuallyPicked = false;
+  let sfAutoDetectMsg = '';
   const sfScoreDirty = { 'sf-fc': false, 'sf-lr': false, 'sf-gra': false, 'sf-pr': false };
   const sfScorePrefilled = { 'sf-fc': '', 'sf-lr': '', 'sf-gra': '', 'sf-pr': '' };
 
-  function openSpeakingFeedbackModal(topicId, modHint) {
-    if (!sfModal) return;
+  function getActiveSfTargetSlotKey() {
+    if (activeSfMod === 'speaking' && activeSfHasMultiQ) {
+      if (activeSfScope === 'topic') {
+        return typeof getSpeakingTopicAllSlotKey === 'function'
+          ? getSpeakingTopicAllSlotKey(activeSfTopicId)
+          : `${activeSfTopicId}#ALL`;
+      }
+      return activeSfSingleSlotKey || `${activeSfTopicId}#Q1`;
+    }
+    return activeSfTopicId;
+  }
+
+  function extractQLabelFromSlotKey(slotKey, fallback) {
+    const m = String(slotKey || '').match(/#(Q\d+)$/i);
+    if (m) return m[1].toUpperCase();
+    return fallback || 'Q1';
+  }
+
+  function ensureSfScopeBarEl() {
+    if (!sfModal) return null;
+    let bar = document.getElementById('sf-scope-bar');
+    if (!bar) {
+      const bodyEl = sfModal.querySelector('.modal-body');
+      const tidEl = document.getElementById('sf-topic-id');
+      if (!bodyEl) return null;
+      bar = document.createElement('div');
+      bar.id = 'sf-scope-bar';
+      bar.className = 'sf-scope-bar';
+      if (tidEl && tidEl.parentNode === bodyEl) {
+        tidEl.insertAdjacentElement('afterend', bar);
+      } else {
+        bodyEl.insertBefore(bar, bodyEl.firstChild);
+      }
+    }
+    return bar;
+  }
+
+  function updateSfModalTitleAndScopeBar() {
+    const titleEl = document.getElementById('sf-modal-title');
+    const targetSlot = getActiveSfTargetSlotKey();
+    if (titleEl) {
+      if (activeSfMod === 'writing') {
+        titleEl.textContent = `📥 导入第三方写作批改反馈 · ${activeSfTopicId}`;
+      } else if (activeSfHasMultiQ) {
+        const scopeTag = activeSfScope === 'topic'
+          ? `整话题综合 (Q1–Q${activeSfQuestionCount})`
+          : `单问 ${activeSfQLabel} (${targetSlot})`;
+        titleEl.textContent = `📥 导入口语批改反馈 · ${activeSfTopicId} · ${scopeTag}`;
+      } else {
+        titleEl.textContent = `📥 导入第三方口语批改反馈 · ${activeSfTopicId}`;
+      }
+    }
+
+    const bar = ensureSfScopeBarEl();
+    if (!bar) return;
+    if (activeSfMod !== 'speaking' || !activeSfHasMultiQ) {
+      bar.style.display = 'none';
+      bar.innerHTML = '';
+      return;
+    }
+
+    const allSlot = typeof getSpeakingTopicAllSlotKey === 'function'
+      ? getSpeakingTopicAllSlotKey(activeSfTopicId)
+      : `${activeSfTopicId}#ALL`;
+    const singleSlot = activeSfSingleSlotKey || `${activeSfTopicId}#Q1`;
+    const qRangeLabel = `Q1–Q${Math.max(2, activeSfQuestionCount)}`;
+    const qQuickPills = (activeSfScope === 'single' && activeSfQuestionCount > 1)
+      ? `<span class="sf-scope-q-picker">${Array.from({ length: activeSfQuestionCount }, (_, i) => {
+          const ql = `Q${i + 1}`;
+          const sk = `${activeSfTopicId}#${ql}`;
+          const isCur = sk === singleSlot;
+          return `<button type="button" class="sf-scope-q-chip${isCur ? ' active' : ''}" data-sf-pick-slot="${escapeHtml(sk)}">${ql}</button>`;
+        }).join('')}</span>`
+      : '';
+
+    bar.style.display = '';
+    bar.innerHTML = `
+      <div class="sf-scope-row">
+        <span class="sf-scope-label">归属范围：</span>
+        <div class="sf-scope-pills" role="group" aria-label="考官评语归属范围">
+          <button type="button" class="sf-scope-pill${activeSfScope === 'single' ? ' active' : ''}" data-sf-scope-choice="single" title="仅归属到当前单问，不污染其他问位">🎯 当前单问 ${escapeHtml(activeSfQLabel)} (${escapeHtml(singleSlot)})</button>
+          <button type="button" class="sf-scope-pill${activeSfScope === 'topic' ? ' active' : ''}" data-sf-scope-choice="topic" title="归属到整话题综合评语（${escapeHtml(allSlot)}），可在各问位自由切换对照">📦 整话题综合 (${escapeHtml(qRangeLabel)})</button>
+        </div>
+        ${qQuickPills}
+      </div>
+      ${sfAutoDetectMsg ? `<div class="sf-scope-autodetect" id="sf-scope-autodetect-note">${escapeHtml(sfAutoDetectMsg)}</div>` : ''}
+    `;
+
+    bar.querySelectorAll('[data-sf-scope-choice]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextScope = btn.dataset.sfScopeChoice === 'topic' ? 'topic' : 'single';
+        if (activeSfScope === nextScope) return;
+        activeSfScope = nextScope;
+        sfScopeManuallyPicked = true;
+        sfAutoDetectMsg = '';
+        updateSfModalTitleAndScopeBar();
+        syncSfModalExistingPreview(true);
+      });
+    });
+    bar.querySelectorAll('[data-sf-pick-slot]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextSlot = btn.dataset.sfPickSlot || '';
+        if (!nextSlot || nextSlot === activeSfSingleSlotKey) return;
+        activeSfScope = 'single';
+        activeSfSingleSlotKey = nextSlot;
+        activeSfQLabel = extractQLabelFromSlotKey(nextSlot, activeSfQLabel);
+        sfScopeManuallyPicked = true;
+        sfAutoDetectMsg = '';
+        updateSfModalTitleAndScopeBar();
+        syncSfModalExistingPreview(true);
+      });
+    });
+  }
+
+  function resolveExactSfExistingForModal(data, noteObj) {
+    if (!activeSfTopicId) return null;
+    if (activeSfMod === 'speaking' && activeSfHasMultiQ && typeof resolveSpeakingFeedbackForSlot === 'function') {
+      const targetSlot = getActiveSfTargetSlotKey();
+      const res = resolveSpeakingFeedbackForSlot(data, activeSfTopicId, targetSlot, noteObj, activeSfScope);
+      return activeSfScope === 'topic' ? res.topicFb : res.singleFb;
+    }
+    return typeof getExaminerFeedback === 'function' ? getExaminerFeedback(data, activeSfTopicId, noteObj) : null;
+  }
+
+  function syncSfModalExistingPreview(preserveUserRaw) {
     const data = getMergedData();
-    const noteObj = (data.notes || []).find(n => n && n.id === topicId) || null;
-    const existing = (topicId && typeof getExaminerFeedback === 'function')
-      ? getExaminerFeedback(data, topicId, noteObj)
-      : null;
+    const noteObj = (data.notes || []).find(n => n && n.id === activeSfTopicId) || null;
+    const existing = resolveExactSfExistingForModal(data, noteObj);
     const sc = typeof normalizeExaminerScores === 'function' ? normalizeExaminerScores(existing) : {};
+
+    const scoreIds = ['sf-fc', 'sf-lr', 'sf-gra', 'sf-pr'];
+    const scoreVals = activeSfMod === 'writing'
+      ? [sc.tr !== undefined ? sc.tr : (sc.ta !== undefined ? sc.ta : ''), sc.cc !== undefined ? sc.cc : '', sc.lr !== undefined ? sc.lr : '', sc.gra !== undefined ? sc.gra : '']
+      : [sc.fc !== undefined ? sc.fc : '', sc.lr !== undefined ? sc.lr : '', sc.gra !== undefined ? sc.gra : '', sc.pr !== undefined ? sc.pr : ''];
+
+    const rawEl = document.getElementById('sf-raw-input');
+    const keepUserDraft = Boolean(preserveUserRaw && rawEl && rawEl.dataset.userEdited === '1' && rawEl.value.trim());
+
+    if (!keepUserDraft) {
+      scoreIds.forEach((id, idx) => {
+        const inp = document.getElementById(id);
+        const valStr = (scoreVals[idx] !== undefined && scoreVals[idx] !== null && scoreVals[idx] !== '')
+          ? String(scoreVals[idx])
+          : '';
+        if (inp) inp.value = valStr;
+        sfScoreDirty[id] = false;
+        sfScorePrefilled[id] = valStr;
+      });
+      const srcEl = document.getElementById('sf-source');
+      if (srcEl) srcEl.value = (existing && existing.source) || '';
+      if (rawEl) {
+        if (existing && (existing.summary || (existing.improvements && existing.improvements.length) || (existing.strengths && existing.strengths.length) || existing.upgradedAnswer || existing.verbatimTranscript || (existing.questionBreakdown && existing.questionBreakdown.length))) {
+          const previewObj = {
+            ...sc,
+            summary: existing.summary || '',
+            strengths: existing.strengths || [],
+            improvements: existing.improvements || []
+          };
+          if (existing.scope) previewObj.scope = existing.scope;
+          if (existing.slotKey) previewObj.slotKey = existing.slotKey;
+          if (existing.verbatimTranscript) previewObj.verbatimTranscript = existing.verbatimTranscript;
+          if (existing.upgradedAnswer) previewObj.upgradedAnswer = existing.upgradedAnswer;
+          if (Array.isArray(existing.questionBreakdown) && existing.questionBreakdown.length) {
+            previewObj.questionBreakdown = existing.questionBreakdown;
+          }
+          if (Array.isArray(existing.pronunciationFixes) && existing.pronunciationFixes.length) {
+            previewObj.pronunciationFixes = existing.pronunciationFixes;
+          }
+          rawEl.value = JSON.stringify(previewObj, null, 2);
+        } else {
+          rawEl.value = '';
+        }
+        rawEl.dataset.userEdited = '0';
+      }
+    }
+  }
+
+  function autoDetectSfScopeFromRawInput(rawText) {
+    if (activeSfMod !== 'speaking' || !activeSfHasMultiQ) return;
+    const raw = String(rawText || '').trim();
+    if (!raw) {
+      if (sfAutoDetectMsg) {
+        sfAutoDetectMsg = '';
+        updateSfModalTitleAndScopeBar();
+      }
+      return;
+    }
+    const jsonTry = tryParseTolerantJson(raw);
+    if (!jsonTry.ok || !jsonTry.value || typeof jsonTry.value !== 'object' || Array.isArray(jsonTry.value)) return;
+    const obj = (jsonTry.value.examinerFeedback && typeof jsonTry.value.examinerFeedback === 'object')
+      ? jsonTry.value.examinerFeedback
+      : jsonTry.value;
+    const rawScope = String(obj.scope || jsonTry.value.scope || '').trim().toLowerCase();
+    const rawSlot = String(obj.slotKey || jsonTry.value.slotKey || '').trim();
+    const hasQb = Array.isArray(obj.questionBreakdown || jsonTry.value.questionBreakdown) && (obj.questionBreakdown || jsonTry.value.questionBreakdown).length > 0;
+
+    if (rawScope === 'topic' || /#ALL$/i.test(rawSlot) || (hasQb && rawScope !== 'single' && !/#Q\d+$/i.test(rawSlot))) {
+      const allSlot = typeof getSpeakingTopicAllSlotKey === 'function' ? getSpeakingTopicAllSlotKey(activeSfTopicId) : `${activeSfTopicId}#ALL`;
+      activeSfScope = 'topic';
+      sfScopeManuallyPicked = false;
+      sfAutoDetectMsg = `✨ 已自动识别 JSON 为整话题综合评语（${allSlot}）`;
+      updateSfModalTitleAndScopeBar();
+    } else if (rawSlot && /#Q\d+$/i.test(rawSlot)) {
+      const m = rawSlot.match(/#(Q\d+)$/i);
+      const qTag = m ? m[1].toUpperCase() : activeSfQLabel;
+      const normalizedSlot = `${activeSfTopicId}#${qTag}`;
+      activeSfScope = 'single';
+      activeSfSingleSlotKey = normalizedSlot;
+      activeSfQLabel = qTag;
+      sfScopeManuallyPicked = false;
+      sfAutoDetectMsg = `✨ 已自动识别 JSON 为单问评语：${qTag}（${normalizedSlot}）`;
+      updateSfModalTitleAndScopeBar();
+    }
+  }
+
+  function openSpeakingFeedbackModal(topicId, modHint, opts) {
+    if (!sfModal) return;
+    const options = (opts && typeof opts === 'object') ? opts : {};
+    const rawArgId = String(topicId || '').trim();
+    const baseId = rawArgId.includes('#') ? rawArgId.slice(0, rawArgId.indexOf('#')).trim() : rawArgId;
+    const slotFromArg = rawArgId.includes('#') ? rawArgId : '';
+    const data = getMergedData();
+    const noteObj = (data.notes || []).find(n => n && n.id === baseId) || null;
+    const legacyExisting = (baseId && typeof getExaminerFeedback === 'function')
+      ? getExaminerFeedback(data, baseId, noteObj)
+      : null;
+    const legacySc = typeof normalizeExaminerScores === 'function' ? normalizeExaminerScores(legacyExisting) : {};
 
     const inferredIsWriting = modHint === 'writing' ||
       (!modHint && noteObj && noteObj.module === 'writing') ||
-      (!modHint && !noteObj && (sc.tr !== undefined || sc.ta !== undefined || sc.cc !== undefined));
+      (!modHint && !noteObj && (legacySc.tr !== undefined || legacySc.ta !== undefined || legacySc.cc !== undefined));
     activeSfMod = inferredIsWriting ? 'writing' : 'speaking';
+    activeSfTopicId = baseId;
 
-    const titleEl = document.getElementById('sf-modal-title');
-    if (titleEl) {
-      titleEl.textContent = activeSfMod === 'writing'
-        ? `📥 导入第三方写作批改反馈 · ${topicId}`
-        : `📥 导入第三方口语批改反馈 · ${topicId}`;
+    const spQuestions = (activeSfMod === 'speaking' && noteObj && typeof normalizeSpeakingNoteCard === 'function' && typeof parseSpeakingQuestions === 'function')
+      ? parseSpeakingQuestions(normalizeSpeakingNoteCard(noteObj))
+      : [];
+    activeSfQuestionCount = Math.max(1, spQuestions.length);
+    activeSfHasMultiQ = activeSfMod === 'speaking' && (options.hasMultiQ !== undefined ? Boolean(options.hasMultiQ) : activeSfQuestionCount > 1);
+
+    const reqSlot = String(options.slotKey || slotFromArg || '').trim();
+    const reqScope = String(options.scope || '').trim().toLowerCase();
+    if (activeSfHasMultiQ) {
+      if (reqScope === 'topic' || /#ALL$/i.test(reqSlot)) {
+        activeSfScope = 'topic';
+        activeSfSingleSlotKey = `${baseId}#Q1`;
+        activeSfQLabel = options.qLabel || 'Q1';
+      } else if (reqSlot && /#Q\d+$/i.test(reqSlot)) {
+        activeSfScope = 'single';
+        activeSfSingleSlotKey = reqSlot;
+        activeSfQLabel = options.qLabel || extractQLabelFromSlotKey(reqSlot, 'Q1');
+      } else {
+        activeSfScope = 'single';
+        activeSfSingleSlotKey = `${baseId}#Q1`;
+        activeSfQLabel = options.qLabel || 'Q1';
+      }
+    } else {
+      activeSfScope = 'single';
+      activeSfSingleSlotKey = baseId;
+      activeSfQLabel = '';
     }
+    sfScopeManuallyPicked = false;
+    sfAutoDetectMsg = '';
+
     const tidEl = document.getElementById('sf-topic-id');
-    if (tidEl) tidEl.value = topicId || '';
+    if (tidEl) tidEl.value = baseId || '';
 
     // Dynamically switch #sf-label-1..4 between Speaking (FC/LR/GRA/PR) and Writing (TR/TA / CC / LR / GRA)
     const scoreLabels = activeSfMod === 'writing'
@@ -2344,20 +2643,9 @@
       : ['FC 流利度', 'LR 词汇', 'GRA 语法', 'PR 发音'];
     const labelIds = ['sf-label-1', 'sf-label-2', 'sf-label-3', 'sf-label-4'];
     const scoreIds = ['sf-fc', 'sf-lr', 'sf-gra', 'sf-pr'];
-    const scoreVals = activeSfMod === 'writing'
-      ? [sc.tr !== undefined ? sc.tr : (sc.ta !== undefined ? sc.ta : ''), sc.cc !== undefined ? sc.cc : '', sc.lr !== undefined ? sc.lr : '', sc.gra !== undefined ? sc.gra : '']
-      : [sc.fc !== undefined ? sc.fc : '', sc.lr !== undefined ? sc.lr : '', sc.gra !== undefined ? sc.gra : '', sc.pr !== undefined ? sc.pr : ''];
 
     scoreIds.forEach((id, idx) => {
       const inp = document.getElementById(id);
-      const valStr = (scoreVals[idx] !== undefined && scoreVals[idx] !== null && scoreVals[idx] !== '')
-        ? String(scoreVals[idx])
-        : '';
-      if (inp) {
-        inp.value = valStr;
-      }
-      sfScoreDirty[id] = false;
-      sfScorePrefilled[id] = valStr;
       const lbl = document.getElementById(labelIds[idx]) || (inp && inp.parentElement && inp.parentElement.querySelector('.mini-label'));
       if (lbl) lbl.textContent = scoreLabels[idx];
     });
@@ -2373,30 +2661,21 @@
 
     const srcEl = document.getElementById('sf-source');
     if (srcEl) {
-      srcEl.value = (existing && existing.source) || '';
       srcEl.placeholder = activeSfMod === 'writing'
         ? '如：Gemini / ChatGPT 写作精批 / 外教批改'
         : '如：Gemini / ChatGPT 音频批改';
     }
     const rawEl = document.getElementById('sf-raw-input');
     if (rawEl) {
+      rawEl.dataset.userEdited = '0';
       rawEl.placeholder = activeSfMod === 'writing'
         ? '支持粘贴 JSON：\n{ "tr": 7.0, "cc": 7.0, "lr": 7.5, "gra": 7.0, "summary": "...", "strengths": ["..."], "improvements": ["..."] }\n或直接粘贴纯文本考官评语（若已填写上方四维分数，此处也可留空直接保存）...'
-        : '支持粘贴 JSON：\n{ "fc": 7.0, "lr": 7.5, "gra": 7.0, "pr": 7.0, "verbatimTranscript": "...", "summary": "...", "strengths": ["..."], "improvements": ["..."] }\n或直接粘贴纯文本考官评语（若已填写上方四维分数，此处也可留空直接保存）...';
-      if (existing && (existing.summary || (existing.improvements && existing.improvements.length) || (existing.strengths && existing.strengths.length) || existing.upgradedAnswer || existing.verbatimTranscript)) {
-        const previewObj = {
-          ...sc,
-          summary: existing.summary || '',
-          strengths: existing.strengths || [],
-          improvements: existing.improvements || []
-        };
-        if (existing.verbatimTranscript) previewObj.verbatimTranscript = existing.verbatimTranscript;
-        if (existing.upgradedAnswer) previewObj.upgradedAnswer = existing.upgradedAnswer;
-        rawEl.value = JSON.stringify(previewObj, null, 2);
-      } else {
-        rawEl.value = '';
-      }
+        : '支持粘贴 JSON（单问带 slotKey，整话题带 scope:"topic" & questionBreakdown）：\n{ "scope": "single", "slotKey": "S-001#Q1", "fc": 7.0, "lr": 7.5, "gra": 7.0, "pr": 7.0, "verbatimTranscript": "...", "summary": "...", "strengths": ["..."], "improvements": ["..."] }\n或直接粘贴纯文本考官评语...';
     }
+
+    updateSfModalTitleAndScopeBar();
+    syncSfModalExistingPreview(false);
+
     sfModal.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
   }
@@ -2410,9 +2689,16 @@
     const btnClose = document.getElementById('btn-close-sf');
     const btnCancel = document.getElementById('btn-cancel-sf');
     const btnSave = document.getElementById('btn-save-sf');
+    const rawEl = document.getElementById('sf-raw-input');
     if (btnClose) btnClose.addEventListener('click', closeSpeakingFeedbackModal);
     if (btnCancel) btnCancel.addEventListener('click', closeSpeakingFeedbackModal);
     if (sfModal) sfModal.addEventListener('click', e => { if (e.target === sfModal) closeSpeakingFeedbackModal(); });
+    if (rawEl) {
+      rawEl.addEventListener('input', () => {
+        rawEl.dataset.userEdited = '1';
+        autoDetectSfScopeFromRawInput(rawEl.value);
+      });
+    }
     ['sf-fc', 'sf-lr', 'sf-gra', 'sf-pr'].forEach(id => {
       const inp = document.getElementById(id);
       if (!inp) return;
@@ -2449,12 +2735,27 @@
           return;
         }
 
+        let targetScope = activeSfHasMultiQ ? activeSfScope : 'single';
+        let targetSlotKey = getActiveSfTargetSlotKey() || topicId;
+
         let parsed = null;
         if (rawText) {
           parsed = parseExaminerFeedbackText(rawText, activeSfMod, srcText || '外部考官 AI 批改');
           if (!parsed) { showToast('无法解析评语内容'); return; }
+          if (activeSfMod === 'speaking' && activeSfHasMultiQ && !sfScopeManuallyPicked) {
+            if (parsed.scope === 'topic' || /#ALL$/i.test(String(parsed.slotKey || '')) || (Array.isArray(parsed.questionBreakdown) && parsed.questionBreakdown.length && parsed.scope !== 'single' && !/#Q\d+$/i.test(String(parsed.slotKey || '')))) {
+              targetScope = 'topic';
+              targetSlotKey = typeof getSpeakingTopicAllSlotKey === 'function' ? getSpeakingTopicAllSlotKey(topicId) : `${topicId}#ALL`;
+            } else if (parsed.slotKey && /#Q\d+$/i.test(String(parsed.slotKey))) {
+              const qm = String(parsed.slotKey).match(/#(Q\d+)$/i);
+              targetScope = 'single';
+              targetSlotKey = qm ? `${topicId}#${qm[1].toUpperCase()}` : String(parsed.slotKey);
+            }
+          }
         } else {
-          const prevFb = typeof getExaminerFeedback === 'function' ? getExaminerFeedback(topicId) : null;
+          const prevData = getMergedData();
+          const prevNote = (prevData.notes || []).find(n => n && n.id === topicId) || null;
+          const prevFb = resolveExactSfExistingForModal(prevData, prevNote);
           parsed = {
             source: sanitizeTerms(srcText || (activeSfMod === 'writing' ? '写作考官四维评分' : '口语考官四维评分')),
             scores: {},
@@ -2465,6 +2766,10 @@
             updatedAt: getNowIso()
           };
           if (prevFb && prevFb.verbatimTranscript) parsed.verbatimTranscript = prevFb.verbatimTranscript;
+          if (prevFb && prevFb.upgradedAnswer) parsed.upgradedAnswer = prevFb.upgradedAnswer;
+          if (prevFb && Array.isArray(prevFb.questionBreakdown) && prevFb.questionBreakdown.length) {
+            parsed.questionBreakdown = prevFb.questionBreakdown;
+          }
         }
         if (srcText) parsed.source = sanitizeTerms(srcText);
         if (!parsed.scores || typeof parsed.scores !== 'object') parsed.scores = {};
@@ -2488,9 +2793,18 @@
           parsed.scores.overall = calcOv;
         }
         mirrorExaminerScoresOnObj(parsed, parsed.scores, isWriting);
+        parsed.scope = targetScope;
+        parsed.slotKey = targetSlotKey;
 
-        if (typeof saveExaminerFeedback === 'function') saveExaminerFeedback(topicId, parsed);
-        else updateNoteMemory(topicId, { examinerFeedback: parsed });
+        if (typeof saveExaminerFeedback === 'function') {
+          saveExaminerFeedback(topicId, parsed, { slotKey: targetSlotKey, scope: targetScope });
+        } else {
+          updateNoteMemory(topicId, { examinerFeedback: parsed });
+        }
+
+        if (activeSfMod === 'speaking' && typeof trainerState !== 'undefined' && trainerState && trainerState.speaking) {
+          trainerState.speaking.fbScopeView = targetScope;
+        }
 
         closeSpeakingFeedbackModal();
         const refreshed = getMergedData();
@@ -2503,7 +2817,10 @@
             refreshModuleCheckpointStrip(currentModule);
           }
         }
-        showToast(`已保存 ${topicId} 第三方考官评语参考提示卡！`);
+        const savedLabel = (activeSfMod === 'speaking' && activeSfHasMultiQ)
+          ? (targetScope === 'topic' ? `${topicId} 整话题综合评语` : `${topicId} · ${extractQLabelFromSlotKey(targetSlotKey, 'Q1')} 单问评语`)
+          : `${topicId} 第三方考官评语参考提示卡`;
+        showToast(`已保存 ${savedLabel}！`);
       });
     }
   })();

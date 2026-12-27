@@ -1103,19 +1103,81 @@ mark.cd-hl {
   font-size: 12px;
   font-weight: 700;
 }
+.cd-speaking-card .sp-audio-strip {
+  margin: 8px 0;
+  background: var(--cd-panel);
+  border-color: var(--cd-border);
+}
+.cd-speaking-card .sp-audio-meta {
+  color: var(--cd-muted);
+}
+.cd-exam-overlay[data-cd-contrast="black"] .sp-audio-strip audio,
+.cd-exam-overlay[data-cd-contrast="yellow"] .sp-audio-strip audio {
+  color-scheme: dark;
+}
 .cd-speaking-card .sp-local-selfcheck {
   margin-top: 8px;
   background: var(--cd-panel);
   border-color: var(--cd-border);
 }
+.cd-speaking-card .sp-local-selfcheck[open] {
+  background: var(--cd-bg);
+  border-color: var(--cd-accent);
+}
 .cd-speaking-card .sp-local-selfcheck-summary {
   color: var(--cd-muted);
 }
+.cd-speaking-card .sp-local-selfcheck-summary:hover {
+  color: var(--cd-fg);
+  background: var(--cd-panel);
+}
 .cd-speaking-card .sp-local-selfcheck[open] > .sp-local-selfcheck-summary {
   color: var(--cd-fg);
+  background: var(--cd-panel);
+}
+.cd-speaking-card .sp-selfcheck-meta {
+  color: var(--cd-muted);
+}
+.cd-speaking-card .sp-selfcheck-toggle {
+  background: var(--cd-bg);
+  border-color: var(--cd-border);
+  color: var(--cd-muted);
+}
+.cd-speaking-card .sp-local-selfcheck[open] > .sp-local-selfcheck-summary .sp-selfcheck-toggle {
+  border-color: var(--cd-accent);
+  background: var(--cd-bg);
+  color: var(--cd-accent);
 }
 .cd-speaking-card .sp-local-selfcheck-body {
   border-top-color: var(--cd-border);
+}
+.cd-speaking-card .sp-asr-hint {
+  background: var(--cd-panel);
+  border-color: var(--cd-border);
+  color: var(--cd-fg);
+}
+.cd-speaking-card .sp-asr-hint.is-warn {
+  background: var(--cd-warn-bg);
+  border-color: var(--cd-warn);
+}
+.cd-speaking-card .sp-asr-hint.is-live {
+  border-color: var(--cd-accent);
+}
+.cd-speaking-card .sp-asr-pill {
+  background: var(--cd-bg);
+  border-color: var(--cd-border);
+  color: var(--cd-accent);
+}
+.cd-speaking-card .sp-asr-hint.is-warn .sp-asr-pill {
+  border-color: var(--cd-warn);
+  color: var(--cd-warn);
+}
+.cd-speaking-card .sp-asr-text {
+  color: var(--cd-muted);
+}
+.cd-speaking-card .cd-selfcheck-note {
+  font-size: 11.8px;
+  color: var(--cd-muted);
 }
 .cd-ai-crit-row {
   display: flex;

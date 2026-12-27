@@ -1,0 +1,753 @@
+/* ==========================================================================
+   v6-phonetics.css · Speaking IPA & Universal Connected-Speech Typography
+   100% Semantic Theme Tokens (Botanical / Oxford / Minimal / CD-IELTS, Light & Dark)
+   ========================================================================== */
+
+/* ---- Inline Connected-Speech Annotations ---- */
+.sp-ph-inline {
+  display: inline;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.sp-chip-mark {
+  flex: 0 0 auto;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.phrase-chip-en.has-phonetics {
+  align-items: flex-start;
+  line-height: 1.5;
+}
+
+.sp-ph-link {
+  display: inline;
+  color: var(--accent);
+  font-weight: 700;
+  vertical-align: -0.14em;
+  padding: 0 1px;
+  font-size: 0.96em;
+  cursor: help;
+}
+
+.sp-ph-link.is-rlink {
+  color: var(--accent-deep);
+}
+
+.sp-ph-link.is-glide {
+  color: var(--slate);
+  font-weight: 600;
+  font-size: 0.88em;
+  opacity: 0.9;
+}
+
+.sp-ph-weak {
+  color: var(--ink-muted);
+  font-weight: 400;
+  text-decoration: underline dotted var(--line-strong);
+  text-underline-offset: 2px;
+  cursor: help;
+}
+
+.sp-ph-weak-ipa {
+  font-family: "Lucida Sans Unicode", "Segoe UI", system-ui, sans-serif;
+  font-size: 0.68em;
+  font-weight: 400;
+  color: var(--ink-faint);
+  margin-left: 1px;
+  vertical-align: -0.18em;
+  text-decoration: none;
+  display: inline-block;
+}
+
+.sp-ph-voice {
+  color: var(--ochre);
+  background: var(--ochre-bg);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 700;
+  cursor: help;
+}
+
+.sp-ph-voice.is-flap {
+  color: var(--slate);
+  background: var(--slate-bg);
+}
+
+.sp-ph-sub {
+  font-family: "Lucida Sans Unicode", "Segoe UI", system-ui, sans-serif;
+  font-size: 0.66em;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: -0.22em;
+  margin-left: 1px;
+  letter-spacing: -0.02em;
+}
+
+.sp-ph-sub.is-flap {
+  color: var(--slate);
+}
+
+.sp-ph-sub.is-assim {
+  color: var(--plum);
+  font-size: 0.68em;
+  margin-left: 1px;
+}
+
+.sp-ph-elide {
+  color: var(--ink-faint);
+  font-weight: 400;
+  opacity: 0.82;
+  cursor: help;
+}
+
+.sp-ph-assim {
+  color: var(--plum);
+  background: var(--plum-bg);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 700;
+  vertical-align: -0.06em;
+  cursor: help;
+}
+
+.sp-ph-assim-word {
+  color: var(--plum);
+}
+
+/* ---- Compact Phrase-Chip & Warm-up Preview IPA Line ---- */
+.sp-chip-ipa-line,
+.sp-preview-ipa-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  margin-top: 2px;
+  font-family: "Lucida Sans Unicode", "Segoe UI", system-ui, sans-serif;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--slate);
+}
+
+.sp-preview-ipa-line {
+  margin-top: 4px;
+  padding-left: 2px;
+}
+
+.sp-chip-ipa-line.is-empty,
+.sp-preview-ipa-line.is-empty,
+.sp-ipa-glossary.is-empty {
+  display: none;
+}
+
+.sp-ipa-token {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  white-space: nowrap;
+  border-radius: 4px;
+  padding: 0 3px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.sp-ipa-token:hover {
+  background: var(--slate-bg);
+  color: var(--accent-deep);
+}
+
+.sp-ipa-token.is-pending,
+.sp-ipa-chip.is-pending {
+  display: none;
+}
+
+.sp-ipa-w {
+  font-family: var(--font-en);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.sp-ipa-val {
+  font-family: "Lucida Sans Unicode", "Segoe UI", system-ui, sans-serif;
+  font-size: 11.5px;
+  color: var(--slate);
+  letter-spacing: 0.01em;
+}
+
+/* ---- Clickable IPA Glossary Pills (Study Drawer / Shadowing / Flash) ---- */
+.sp-ipa-glossary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.sp-ipa-glossary.is-flash {
+  justify-content: center;
+  margin-top: 2px;
+}
+
+.sp-ipa-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--slate-border);
+  border-radius: var(--radius-pill);
+  background: var(--slate-bg);
+  color: var(--ink);
+  font-family: var(--font-en);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, transform 0.1s ease;
+}
+
+.sp-ipa-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+
+.sp-ipa-chip:active {
+  transform: translateY(1px);
+}
+
+.sp-ipa-chip-w {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sp-ipa-chip .sp-ipa-val {
+  font-size: 11.8px;
+  color: var(--slate);
+}
+
+.sp-ipa-vbadge {
+  font-family: "Lucida Sans Unicode", "Segoe UI", system-ui, sans-serif;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 0 4px;
+  border-radius: 4px;
+  color: var(--ochre);
+  background: var(--ochre-bg);
+  border: 1px solid var(--ochre-border);
+}
+
+.sp-ipa-vbadge.is-flap {
+  color: var(--slate);
+  background: var(--paper);
+  border-color: var(--slate-border);
+}
+
+/* ---- Universal Phonetic Legend Bar ---- */
+.sp-ph-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--subtle);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}
+
+.sp-ph-legend.is-compact {
+  padding: 4px 8px;
+  margin-top: 6px;
+  margin-bottom: 0;
+  font-size: 11px;
+  justify-content: center;
+  background: var(--canvas);
+}
+
+.sp-leg-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.sp-leg-dot {
+  color: var(--line-strong);
+  user-select: none;
+}
+
+.sp-leg-sym {
+  font-family: "Lucida Sans Unicode", "Segoe UI", system-ui, sans-serif;
+  font-weight: 700;
+  padding: 0 3px;
+  border-radius: 3px;
+}
+
+.sp-leg-sym.is-ipa {
+  color: var(--slate);
+  background: var(--slate-bg);
+}
+
+.sp-leg-sym.is-link {
+  color: var(--accent);
+}
+
+.sp-leg-sym.is-weak {
+  color: var(--ink-muted);
+  font-weight: 400;
+  text-decoration: underline dotted var(--line-strong);
+}
+
+.sp-leg-sym.is-voice {
+  color: var(--ochre);
+  background: var(--ochre-bg);
+}
+
+.sp-leg-sym.is-elide {
+  color: var(--ink-faint);
+  font-weight: 400;
+}
+
+.sp-leg-sym.is-assim {
+  color: var(--plum);
+  background: var(--plum-bg);
+}
+
+.sp-leg-sym.is-slash {
+  color: var(--accent);
+}
+
+/* ---- Pronunciation Study Drawer Sections & Connected-Speech Demo ---- */
+.sp-ph-sec {
+  margin-bottom: 10px;
+}
+
+.sp-ph-sec-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+  margin-bottom: 5px;
+}
+
+.sp-ph-demo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sp-ph-demo-card {
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+}
+
+.sp-ph-demo-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.sp-ph-demo-tag {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent-deep);
+}
+
+.sp-ph-demo-text {
+  font-family: var(--font-en);
+  font-size: 14px;
+  line-height: 1.75;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+/* ---- Shadowing Card Phonetics Strip ---- */
+.sp-shadow-text {
+  line-height: 1.78;
+}
+
+.sp-shadow-ipa-wrap {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--line);
+}
+
+/* ---- Speaking Flash Track Connected-Speech Line & IPA ---- */
+.sp-flash-ph-line {
+  font-family: var(--font-en);
+  font-size: clamp(14.5px, 1.8vw, 17px);
+  line-height: 1.55;
+  color: var(--ink);
+  background: var(--subtle);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  padding: 5px 12px;
+  max-width: 100%;
+  word-break: break-word;
+  text-align: center;
+}
+
+/* ---- Mobile <= 480px Polish (390px viewport zero overflow) ---- */
+@media (max-width: 480px) {
+  .sp-ph-legend {
+    padding: 5px 8px;
+    gap: 3px 5px;
+    font-size: 10.8px;
+  }
+  .sp-ipa-chip {
+    padding: 3px 7px;
+    font-size: 11.5px;
+    max-width: 100%;
+    white-space: normal;
+    flex-wrap: wrap;
+  }
+  .sp-chip-ipa-line,
+  .sp-preview-ipa-line {
+    font-size: 11px;
+    gap: 2px 6px;
+  }
+  .sp-ph-demo-text {
+    font-size: 13.5px;
+    line-height: 1.7;
+  }
+  .sp-flash-ph-line {
+    font-size: 14px;
+    padding: 5px 9px;
+  }
+}
+
+/* ==========================================================================
+   V25.2 Speaking Flow: Click-a-Sentence Shadowing, Feedback Scope & Modal Pills
+   100% Verified Semantic Theme Tokens
+   ========================================================================== */
+
+/* ---- Click-a-Sentence Shadowing & Model Sentences ---- */
+.sp-shadow-sent {
+  display: inline;
+  padding: 1px 4px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, box-shadow 0.14s ease, color 0.14s ease;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.sp-shadow-sent:hover,
+.sp-shadow-sent:focus-visible {
+  background: var(--accent-wash);
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+.sp-sent-ico {
+  display: inline-block;
+  font-size: 0.76em;
+  opacity: 0.38;
+  margin-right: 3px;
+  vertical-align: 0.04em;
+  user-select: none;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.sp-shadow-sent:hover .sp-sent-ico,
+.sp-shadow-sent:focus-visible .sp-sent-ico {
+  opacity: 0.85;
+}
+
+.sp-shadow-sent.is-playing {
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--ink);
+}
+
+.sp-shadow-sent.is-playing .sp-sent-ico {
+  opacity: 1;
+  transform: scale(1.08);
+}
+
+.sp-shadow-sent.is-repeat-pause {
+  background: var(--ochre-bg);
+  box-shadow: inset 0 0 0 1px var(--ochre-border);
+  animation: spSentRepeatPulse 1.4s ease-in-out infinite;
+}
+
+.sp-sent-repeat-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--ochre-bg);
+  border: 1px solid var(--ochre-border);
+  color: var(--ochre);
+  font-family: var(--font-cn);
+  font-size: 10.5px;
+  font-weight: 700;
+  vertical-align: 0.08em;
+}
+
+@keyframes spSentRepeatPulse {
+  0%, 100% { box-shadow: inset 0 0 0 1px var(--ochre-border); }
+  50% { box-shadow: inset 0 0 0 1.5px var(--ochre); }
+}
+
+.sp-model-sents {
+  line-height: 1.78;
+}
+
+.sp-model-para + .sp-model-para {
+  margin-top: 6px;
+}
+
+.sp-shadow-head {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+#btn-sp-shadow-loop.is-loop-on {
+  border-color: var(--accent);
+  color: var(--accent-deep);
+  font-weight: 600;
+}
+
+/* ---- Per-Slot vs Whole-Topic Feedback Scope UI ---- */
+.sp-fb-scope-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.sp-fb-scope-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.sp-fb-scope-badge.is-single {
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  border: 1px solid var(--accent-border);
+}
+
+.sp-fb-scope-badge.is-topic {
+  background: var(--slate-bg);
+  color: var(--slate);
+  border: 1px solid var(--slate-border);
+}
+
+.sp-fb-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0;
+}
+
+.sp-fb-qb-item {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.sp-fb-qb-item.is-current-q {
+  background: var(--accent-wash);
+  border-color: var(--accent-border);
+}
+
+.sp-fb-qb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.sp-fb-qb-tag {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent-deep);
+}
+
+.sp-fb-qb-sum {
+  color: var(--ink);
+}
+
+.sp-fb-qb-fix {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.sp-fb-pr-fixes {
+  margin-top: 2px;
+}
+
+.sp-fb-extra-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.sp-fb-empty-state {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--subtle);
+  border: 1px dashed var(--line-strong);
+}
+
+.sp-fb-empty-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sp-fb-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sp-fb-empty-siblings {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.sp-fb-sib-chip {
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sp-fb-sib-chip:hover {
+  border-color: var(--accent);
+}
+
+/* ---- Import Feedback Modal Scope Selector ---- */
+.sf-scope-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+
+.sf-scope-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sf-scope-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.sf-scope-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.sf-scope-pill {
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.sf-scope-pill:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
+.sf-scope-pill.active {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+
+.sf-scope-q-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+}
+
+.sf-scope-q-chip {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sf-scope-q-chip.active {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: var(--ink-on-solid);
+}
+
+.sf-scope-autodetect {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-deep);
+}
+
+@media (max-width: 480px) {
+  .sf-scope-row {
+    align-items: flex-start;
+  }
+  .sf-scope-q-picker {
+    margin-left: 0;
+  }
+  .sf-scope-pill {
+    font-size: 11.5px;
+    padding: 3px 8px;
+  }
+  .sp-fb-extra-cta {
+    align-items: flex-start;
+  }
+}

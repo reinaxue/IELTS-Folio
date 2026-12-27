@@ -135,21 +135,25 @@
           </div>
         </div>
         <div class="accent-popover-wrap" id="accent-popover-wrap">
-          <button type="button" class="btn btn-sm header-pill-btn accent-popover-trigger" id="btn-accent-popover" aria-haspopup="true" aria-expanded="false" title="切换英/美/澳离线发音口音与语音体检">
+          <button type="button" class="btn btn-sm header-pill-btn accent-popover-trigger" id="btn-accent-popover" aria-haspopup="true" aria-expanded="false" title="切换英/美/澳发音口音与语音体检">
             <span id="accent-popover-label">🇬🇧 英</span>
             <span id="local-audio-badge" class="local-audio-badge" style="display:none"></span>
             <span class="accent-caret" aria-hidden="true">▾</span>
           </button>
           <div class="accent-popover-menu" id="accent-popover-menu" role="menu" aria-label="发音口音与语音体检">
-            <div class="accent-popover-heading">全局离线发音口音</div>
-            <div class="accent-switcher-group" id="global-accent-group" role="group" aria-label="全局离线发音口音">
+            <div class="accent-popover-heading">全局发音口音</div>
+            <div class="accent-switcher-group" id="global-accent-group" role="group" aria-label="全局发音口音">
               <button type="button" class="accent-btn active" data-set-accent="en-GB" title="英式英语 en-GB">🇬🇧 英</button>
               <button type="button" class="accent-btn" data-set-accent="en-US" title="美式英语 en-US">🇺🇸 美</button>
               <button type="button" class="accent-btn" data-set-accent="en-AU" title="澳式英语 en-AU">🇦🇺 澳</button>
             </div>
-            <button type="button" class="btn btn-sm audio-diag-trigger accent-popover-diag-btn" id="btn-open-audio-diag" title="本机离线语音体检、系统语音包指引与挂载本地音频文件夹">🔊 语音体检 &amp; 本地音频目录</button>
+            <button type="button" class="btn btn-sm audio-diag-trigger accent-popover-diag-btn" id="btn-open-audio-diag" title="语音体检、音色切换、系统语音包指引与挂载本地音频文件夹">🔊 语音体检 &amp; 本地音频目录</button>
           </div>
         </div>
+        <button type="button" class="btn btn-sm header-pill-btn btn-master-vol" id="btn-master-vol" data-master-vol-toggle="1" aria-haspopup="true" aria-expanded="false" aria-label="全局总音量控制：100%" title="全局总音量控制（控制朗读、听音、录音回放与考场音频）">
+          <span class="mv-icon" aria-hidden="true">🔊</span>
+          <span class="mv-pct">100%</span>
+        </button>
       </div>
     </header>
 
@@ -296,7 +300,7 @@
 <div class="modal-backdrop" id="audio-diag-modal">
   <div class="modal modal-wide">
     <div class="modal-head">
-      <strong style="font-size:15px;">🔊 本机离线语音体检 · 英/美/澳口音 & 挂载本地音频</strong>
+      <strong style="font-size:15px;">🔊 语音体检 · 英/美/澳口音 & 挂载本地音频</strong>
       <button type="button" class="btn btn-sm" id="btn-close-audio-diag">关闭</button>
     </div>
     <div class="modal-body">
@@ -304,7 +308,7 @@
         <div class="audio-diag-row">
           <div>
             <div style="font-weight:700;font-size:13.5px;color:var(--ink);">全局发音口音与优先音色</div>
-            <div id="audio-diag-summary" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">正在检测本机离线语音引擎...</div>
+            <div id="audio-diag-summary" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">正在检测浏览器语音引擎...</div>
           </div>
           <div class="accent-switcher-group" id="audio-diag-accent-group">
             <button type="button" class="accent-btn active" data-set-accent="en-GB">🇬🇧 英音 en-GB</button>
@@ -329,7 +333,7 @@
         <div class="audio-diag-row">
           <div>
             <div style="font-weight:700;font-size:13.5px;color:var(--ink);">📁 本地音频文件夹挂载（离线最高优先级）</div>
-            <div id="local-audio-status" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">未挂载本地音频文件夹。挂载后，所有朗读将优先播放匹配的本地 MP3/WAV/M4A，未命中时自动回退至本机离线语音。</div>
+            <div id="local-audio-status" style="font-size:12px;color:var(--ink-muted);margin-top:3px;">未挂载本地音频文件夹。挂载后，所有朗读将优先播放匹配的本地 MP3/WAV/M4A，未命中时自动回退至浏览器语音（优先本机离线语音）。</div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <input type="file" id="local-audio-folder-input" webkitdirectory multiple style="display:none">
@@ -350,7 +354,7 @@
       <details class="audio-os-guide">
         <summary>💡 免费安装系统官方离线英/美/澳语音包指引（Windows / macOS，纯离线零联网）</summary>
         <div class="audio-os-guide-body">
-          <p><strong>Windows 10 / 11：</strong>打开「设置 → 时间和语言 → 语言和区域 → 添加语言」，分别添加 <code>英语（英国）</code>、<code>英语（美国）</code>、<code>英语（澳大利亚）</code>，勾选「文本到语音转换（Text-to-Speech）」完成免费下载后，重启浏览器即可在上方看到带「离线可用」标识的本地音色。</p>
+          <p><strong>Windows 10 / 11：</strong>打开「设置 → 时间和语言 → 语言和区域 → 添加语言」，分别添加 <code>英语（英国）</code>、<code>英语（美国）</code>、<code>英语（澳大利亚）</code>，勾选「文本到语音转换（Text-to-Speech）」完成免费下载后，重启浏览器即可在上方看到带「✅ 本机离线语音」/「[离线]」标识的本地音色。</p>
           <p><strong>macOS：</strong>打开「系统设置 → 辅助功能 → 朗读内容 → 系统声音 → 管理声音」，搜索并免费下载 <code>English (United Kingdom)</code>（如 Daniel / Serena）、<code>English (United States)</code>（如 Samantha）、<code>English (Australia)</code>（如 Karen）的增强/高质量离线语音包，刷新页面立即生效。</p>
         </div>
       </details>
@@ -1029,6 +1033,28 @@
     <button type="button" class="btn btn-primary btn-sm" id="btn-pwa-reload">点击刷新生效</button>
     <button type="button" class="pwa-update-dismiss" id="btn-pwa-update-dismiss" title="稍后刷新" aria-label="稍后刷新">×</button>
   </div>
+</div>
+
+<!-- Shared Global Master Volume Popover -->
+<div class="master-vol-popover" id="master-vol-popover" role="dialog" aria-label="全局总音量控制" hidden>
+  <div class="mvp-head">
+    <div class="mvp-title-wrap">
+      <span class="mvp-title">全局总音量</span>
+      <span class="mvp-readout" id="master-vol-readout">100%</span>
+    </div>
+    <button type="button" class="btn btn-sm mvp-mute-btn" id="btn-master-vol-mute" title="一键静音或恢复音量">🔊 静音</button>
+  </div>
+  <div class="mvp-slider-row">
+    <input type="range" class="master-vol-slider" id="master-vol-slider" min="0" max="100" step="5" value="100" aria-label="全局总音量百分比">
+  </div>
+  <div class="master-vol-presets" id="master-vol-presets">
+    <button type="button" class="mvp-preset-btn" data-master-vol-preset="mute">静音</button>
+    <button type="button" class="mvp-preset-btn" data-master-vol-preset="30">30%</button>
+    <button type="button" class="mvp-preset-btn" data-master-vol-preset="60">60%</button>
+    <button type="button" class="mvp-preset-btn" data-master-vol-preset="100">100%</button>
+    <button type="button" class="mvp-preset-btn mvp-preview-btn" id="btn-master-vol-preview" title="按当前音量播放一声轻柔提示音试听">试听</button>
+  </div>
+  <div class="mvp-scope-hint">统一控制朗读、听音、录音回放与考场音频</div>
 </div>
 
 <div class="toast" id="toast"></div>
