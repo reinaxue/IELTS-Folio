@@ -1279,10 +1279,12 @@ def test_v2551_speaking_qidx_validation() -> None:
 
 def test_v26_papers_validator() -> None:
     """Verify validate_papers_dir catches duplicate MP3 MD5, footnote mismatch, spoiler/trivial optionsBox, paper wording, malformed SVG, multi/match & parenthesized answers."""
-    # 1. Real demo papers dir must pass cleanly with zero warnings
-    ok_demo, errs_demo, warns_demo, stats_demo = validate_mod.validate_papers_dir(ROOT / "dist" / "demo" / "papers")
-    assert ok_demo and not errs_demo and not warns_demo, f"Demo papers invalid: errs={errs_demo}, warns={warns_demo}"
-    assert stats_demo["packs"] >= 1 and stats_demo["questions"] >= 80
+    # 1. Real demo papers dir (if built locally; dist/ is gitignored in CI) must pass cleanly with zero warnings
+    demo_papers = ROOT / "dist" / "demo" / "papers"
+    if demo_papers.is_dir():
+        ok_demo, errs_demo, warns_demo, stats_demo = validate_mod.validate_papers_dir(demo_papers)
+        assert ok_demo and not errs_demo and not warns_demo, f"Demo papers invalid: errs={errs_demo}, warns={warns_demo}"
+        assert stats_demo["packs"] >= 1 and stats_demo["questions"] >= 80
 
     # 2. Real personal papers dir (if present) must pass in default mode and fail in strict_audio mode on documented corrupt-duplicate MP3
     personal_papers = ROOT / "dist" / "personal" / "papers"
@@ -1294,7 +1296,72 @@ def test_v26_papers_validator() -> None:
         ok_strict, errs_strict, _, _ = validate_mod.validate_papers_dir(personal_papers, strict_audio=True)
         assert not ok_strict and any("ba8c9b8778a64ef2b5789d9605083972" in e for e in errs_strict)
 
-    # 3. Synthetic broken paper pack must trigger every Track A guardrail
+    # 3. Synthetic clean paper pack must pass cleanly even in CI where dist/demo/papers/ does not exist
+    with tempfile.TemporaryDirectory() as tmp_clean:
+        clean_dist = Path(tmp_clean) / "dist"
+        clean_pdir = clean_dist / "papers"
+        clean_aud = clean_pdir / "audio" / "demo"
+        clean_aud.mkdir(parents=True, exist_ok=True)
+        (clean_aud / "ok_p1.mp3").write_bytes(b"ID3" + (b"\x11" * 60_000))
+        clean_pack = {
+            "bookId": "demo_clean",
+            "tests": [
+                {
+                    "id": "CLN-01",
+                    "listening": {
+                        "parts": [
+                            {
+                                "partNum": 1,
+                                "audioRel": "papers/audio/demo/ok_p1.mp3",
+                                "groups": [
+                                    {
+                                        "range": [1, 2],
+                                        "type": "match",
+                                        "instruction": "Label the map below. Choose the correct letter, A-B.",
+                                        "chartSvg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='5' y='5' width='40' height='40'/></svg>",
+                                        "optionKeys": ["A", "B"],
+                                    }
+                                ],
+                            }
+                        ],
+                        "answers": {"1": ["A"], "2": ["B"]},
+                    },
+                    "reading": {
+                        "passages": [
+                            {
+                                "passageNum": 1,
+                                "paragraphs": [
+                                    {"label": "A", "text": "A well-documented term* appears here."},
+                                    {"label": "", "text": "* term: a brief glossary explanation"},
+                                ],
+                                "groups": [
+                                    {
+                                        "range": [1, 2],
+                                        "type": "gap",
+                                        "instruction": "Complete the summary below.",
+                                        "body": "Use {{1}} and {{2}} here.",
+                                    }
+                                ],
+                            }
+                        ],
+                        "answers": {"1": ["string", "strings"], "2": ["glossary"]},
+                    },
+                }
+            ],
+        }
+        (clean_pdir / "demo_clean.js").write_text(
+            "window.__IELTS_PAPERS__ = window.__IELTS_PAPERS__ || {};\n"
+            + "window.__IELTS_PAPERS__['demo_clean'] = "
+            + json.dumps(clean_pack)
+            + ";\n",
+            encoding="utf-8",
+        )
+        ok_c, errs_c, warns_c, stats_c = validate_mod.validate_papers_dir(clean_pdir)
+        assert ok_c and not errs_c and not warns_c, f"Clean synthetic pack failed: errs={errs_c}, warns={warns_c}"
+        assert stats_c["packs"] == 1 and stats_c["tests"] == 1 and stats_c["questions"] == 4
+        assert stats_c["svgs"] == 1 and stats_c["audio_files"] == 1
+
+    # 4. Synthetic broken paper pack must trigger every Track A guardrail
     with tempfile.TemporaryDirectory() as tmp:
         dist_base = Path(tmp) / "dist"
         pdir = dist_base / "papers"
