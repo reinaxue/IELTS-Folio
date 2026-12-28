@@ -1,0 +1,573 @@
+/* ==========================================================================
+   v7-visual-lexicon.css · V26.0 Parametric Visual Disambiguation Lexicon
+   Uses exclusively verified themes.css tokens (Light & Dark across all 4 themes)
+   ========================================================================== */
+
+/* ---- Dictionary Inline Collapsible Visual Section ---- */
+.dict-visual-wrap {
+  margin-top: 2px;
+}
+
+.dict-visual-details {
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm);
+  background: var(--accent-wash);
+  overflow: hidden;
+}
+
+.dict-visual-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 11px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  font-size: 12.2px;
+  font-weight: 700;
+  color: var(--accent-deep);
+  background: var(--accent-bg);
+  border-bottom: 1px solid transparent;
+  transition: background-color 0.14s ease;
+}
+
+.dict-visual-summary::-webkit-details-marker {
+  display: none;
+}
+
+.dict-visual-details[open] > .dict-visual-summary {
+  border-bottom-color: var(--accent-border);
+}
+
+.dict-visual-summary-meta {
+  font-size: 11.2px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.dict-visual-body {
+  padding: 8px;
+  background: var(--paper);
+}
+
+/* ---- Core Visual Disambiguation Card (Dictionary & Modal) ---- */
+.vl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.vl-card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.vl-card-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vl-card-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--ink);
+  line-height: 1.35;
+}
+
+.vl-cat-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-deep);
+}
+
+.vl-arch-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+}
+
+.vl-group-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vl-group-tab {
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  color: var(--ink-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.vl-group-tab.is-active {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+
+@media (hover: hover) {
+  .vl-group-tab:hover:not(.is-active) {
+    border-color: var(--accent-border);
+    color: var(--ink);
+  }
+}
+
+/* ---- Responsive Interactive SVG Stage ---- */
+.vl-svg-stage {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-soft);
+  background: var(--subtle);
+  padding: 4px;
+  box-sizing: border-box;
+}
+
+.vl-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-width: 100%;
+  user-select: none;
+}
+
+.vl-hit {
+  cursor: pointer;
+  outline: none;
+  transition: opacity 0.14s ease;
+}
+
+@media (hover: hover) {
+  .vl-hit:hover {
+    opacity: 0.92;
+  }
+}
+
+.vl-hit:focus-visible > rect:first-child,
+.vl-hit:focus-visible > circle:first-child {
+  stroke: var(--accent);
+  stroke-width: 2.6;
+}
+
+/* ---- Clickable Sibling Word Pills Strip ---- */
+.vl-sibling-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vl-sib-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  color: var(--ink-muted);
+  font-family: var(--font-en);
+  font-size: 12.2px;
+  font-weight: 600;
+  line-height: 1.35;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+.vl-sib-pill:active {
+  transform: scale(0.96);
+}
+
+.vl-sib-pill.is-active.is-acc-primary,
+.vl-sib-pill.is-active.is-acc-ok {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent-deep);
+}
+
+.vl-sib-pill.is-active.is-acc-c1 {
+  background: var(--slate-bg);
+  border-color: var(--slate);
+  color: var(--slate);
+}
+
+.vl-sib-pill.is-active.is-acc-c2 {
+  background: var(--plum-bg);
+  border-color: var(--plum);
+  color: var(--plum);
+}
+
+.vl-sib-pill.is-active.is-acc-warn {
+  background: var(--ochre-bg);
+  border-color: var(--ochre);
+  color: var(--ochre);
+}
+
+.vl-sib-pill.is-active.is-acc-err {
+  background: var(--clay-bg);
+  border-color: var(--clay);
+  color: var(--clay);
+}
+
+@media (hover: hover) {
+  .vl-sib-pill:hover:not(.is-active) {
+    border-color: var(--line-strong);
+    background: var(--paper);
+    color: var(--ink);
+  }
+}
+
+/* ---- Selected Sibling Detail Spotlight Panel ---- */
+.vl-detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  border-left: 3.5px solid var(--accent);
+  background: var(--paper);
+}
+
+.vl-detail-panel.is-acc-c1 { border-left-color: var(--slate); }
+.vl-detail-panel.is-acc-c2 { border-left-color: var(--plum); }
+.vl-detail-panel.is-acc-ok { border-left-color: var(--accent-deep); }
+.vl-detail-panel.is-acc-warn { border-left-color: var(--ochre); }
+.vl-detail-panel.is-acc-err { border-left-color: var(--clay); }
+
+.vl-detail-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vl-detail-word-wrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.vl-detail-word {
+  font-family: var(--font-en);
+  font-size: 15.5px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+/* Look-alike spelling difference highlighter (*...* in vis.hl) */
+.vl-hl-char {
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  font-weight: 900;
+  padding: 0 1px;
+  border-radius: 3px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1.8px;
+}
+
+.vl-sib-pill.is-acc-c1 .vl-hl-char,
+.vl-detail-panel.is-acc-c1 .vl-hl-char {
+  background: var(--slate-bg);
+  color: var(--slate);
+}
+
+.vl-sib-pill.is-acc-c2 .vl-hl-char,
+.vl-detail-panel.is-acc-c2 .vl-hl-char {
+  background: var(--plum-bg);
+  color: var(--plum);
+}
+
+.vl-sib-pill.is-acc-warn .vl-hl-char,
+.vl-detail-panel.is-acc-warn .vl-hl-char {
+  background: var(--ochre-bg);
+  color: var(--ochre);
+}
+
+.vl-sib-pill.is-acc-err .vl-hl-char,
+.vl-detail-panel.is-acc-err .vl-hl-char {
+  background: var(--clay-bg);
+  color: var(--clay);
+}
+
+.vl-speak-btn {
+  padding: 1px 7px;
+  min-height: 22px;
+  font-size: 11.5px;
+}
+
+.vl-reg-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--slate-bg);
+  border: 1px solid var(--slate-border);
+  color: var(--slate);
+}
+
+.vl-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  color: var(--ink-muted);
+}
+
+.vl-dict-jump-btn {
+  padding: 2px 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+}
+
+@media (hover: hover) {
+  .vl-dict-jump-btn:hover {
+    background: var(--accent-solid);
+    border-color: var(--accent-solid);
+    color: var(--ink-on-solid);
+  }
+}
+
+.vl-detail-cn {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.vl-detail-diff,
+.vl-detail-colloc {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 12.4px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.vl-detail-lbl {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--subtle);
+  border: 1px solid var(--line-soft);
+  color: var(--ink-faint);
+}
+
+.vl-detail-colloc code {
+  font-family: var(--font-en);
+  font-size: 12.4px;
+  font-weight: 600;
+  color: var(--accent-deep);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  padding: 1px 7px;
+  border-radius: 6px;
+  word-break: break-word;
+}
+
+/* ---- Related Groups Cross-Links ---- */
+.vl-related-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.vl-related-lbl {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-faint);
+}
+
+.vl-related-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vl-rel-chip {
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--plum-border);
+  background: var(--plum-bg);
+  color: var(--plum);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.14s ease, transform 0.1s ease;
+}
+
+@media (hover: hover) {
+  .vl-rel-chip:hover {
+    opacity: 0.85;
+  }
+}
+
+.vl-rel-chip:active {
+  transform: scale(0.96);
+}
+
+/* ---- Trainer Post-Reveal Compact `🎨 辨析` Pill ---- */
+.vl-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 1px 7px;
+  min-height: 22px;
+  margin-left: 4px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--plum-border);
+  background: var(--plum-bg);
+  color: var(--plum);
+  font-family: inherit;
+  font-size: 11.4px;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  vertical-align: middle;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+
+@media (hover: hover) {
+  .vl-pill-btn:hover {
+    border-color: var(--plum);
+    background: var(--paper);
+  }
+}
+
+.vl-pill-btn:active {
+  transform: scale(0.95);
+}
+
+.vl-inline-tools {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+/* ---- Lightweight Visual Disambiguation Modal (#visual-lex-modal) ---- */
+#visual-lex-modal {
+  z-index: 1240;
+}
+
+.vl-modal-box {
+  width: min(740px, calc(100vw - 24px));
+  max-height: min(86vh, calc(var(--vvh, 100dvh) - 28px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.vl-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.vl-modal-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.vl-modal-sub {
+  font-size: 11.5px;
+  color: var(--ink-faint);
+}
+
+.vl-modal-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 14px 14px;
+}
+
+.vl-empty-state {
+  padding: 24px 14px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ink-muted);
+  line-height: 1.6;
+}
+
+/* ---- Mobile Touch Ergonomics (<= 600px, zero horizontal overflow) ---- */
+@media (max-width: 600px) {
+  .vl-modal-box {
+    width: calc(100vw - 16px);
+    max-height: min(88vh, calc(var(--vvh, 100dvh) - 20px));
+    border-radius: var(--radius);
+  }
+
+  .vl-modal-body {
+    padding: 10px 10px 12px;
+  }
+
+  .dict-visual-body {
+    padding: 6px;
+  }
+
+  .vl-svg-stage {
+    padding: 2px;
+  }
+
+  .vl-detail-panel {
+    padding: 9px 10px;
+  }
+
+  .vl-sib-pill {
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .vl-pill-btn {
+    min-height: 28px;
+    padding: 2px 9px;
+    font-size: 11.8px;
+  }
+}

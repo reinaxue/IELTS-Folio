@@ -28,6 +28,419 @@
       .trim();
   }
 
+  // =========================================================================
+  // Unified Input-Modality, Platform, Shortcut Formatting & visualViewport Layer
+  // =========================================================================
+  const VALID_SHORTCUT_HINT_MODES = ['auto', 'show', 'hide'];
+  let _hwKeyboardDetected = false;
+  let _inputModalityListenersBound = false;
+  let _inputModalityFlipScheduled = false;
+
+  function isApplePlatform() {
+    if (typeof navigator === 'undefined' || !navigator) return false;
+    const ua = String(navigator.userAgent || '');
+    const plat = String(navigator.platform || '');
+    const mtp = Number(navigator.maxTouchPoints || 0);
+    if (/iPhone|iPad|iPod|Macintosh/i.test(ua)) return true;
+    if (/iPhone|iPad|iPod|Mac/i.test(plat)) return true;
+    if (plat === 'MacIntel' && mtp > 1) return true;
+    return false;
+  }
+
+  function isIosTouchDevice() {
+    if (typeof navigator === 'undefined' || !navigator) return false;
+    const ua = String(navigator.userAgent || '');
+    const plat = String(navigator.platform || '');
+    const mtp = Number(navigator.maxTouchPoints || 0);
+    if (/iPhone|iPad|iPod/i.test(ua) || /iPhone|iPad|iPod/i.test(plat)) return true;
+    if ((plat === 'MacIntel' || /Macintosh/i.test(ua)) && mtp > 1) return true;
+    return false;
+  }
+
+  function isCoarseTouchPointer() {
+    if (isIosTouchDevice()) return true;
+    try {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        if (window.matchMedia('(pointer: coarse)').matches) return true;
+        if (window.matchMedia('(any-pointer: coarse)').matches && !window.matchMedia('(pointer: fine)').matches) {
+          return true;
+        }
+      }
+    } catch (e) {}
+    if (typeof navigator !== 'undefined' && navigator) {
+      const ua = String(navigator.userAgent || '');
+      const mtp = Number(navigator.maxTouchPoints || 0);
+      if (mtp > 0 && /iPad|iPhone|iPod|Android|Mobile|Tablet/i.test(ua)) return true;
+    }
+    return false;
+  }
+
+  function getShortcutHintMode() {
+    try {
+      const merged = typeof getMergedData === 'function' ? getMergedData() : null;
+      const fromMerged = merged && merged.uiMemory ? merged.uiMemory.shortcutHintMode : '';
+      if (VALID_SHORTCUT_HINT_MODES.includes(fromMerged)) return fromMerged;
+      if (typeof localState !== 'undefined' && localState && localState.uiMemory && VALID_SHORTCUT_HINT_MODES.includes(localState.uiMemory.shortcutHintMode)) {
+        return localState.uiMemory.shortcutHintMode;
+      }
+    } catch (e) {}
+    return 'auto';
+  }
+
+  function getInputModality() {
+    const mode = getShortcutHintMode();
+    if (mode === 'show') return 'kbd';
+    if (mode === 'hide') return 'touch';
+    if (isIosTouchDevice() || isCoarseTouchPointer()) {
+      return _hwKeyboardDetected ? 'kbd' : 'touch';
+    }
+    return 'kbd';
+  }
+
+  function isTouchInputMode() {
+    return getInputModality() === 'touch';
+  }
+
+  function isEscapeLikeKey(e) {
+    if (!e) return false;
+    if (e.key === 'Escape') return true;
+    return Boolean(e.metaKey && !e.ctrlKey && !e.altKey && (e.key === '.' || e.code === 'Period'));
+  }
+
+  function formatShortcutLabel(winLabel) {
+    const raw = String(winLabel == null ? '' : winLabel);
+    if (!raw || !isApplePlatform()) return raw;
+    return raw
+      .replace(/\bCtrl\+Alt\+/gi, '⌃⌥')
+      .replace(/\bCtrl\+/gi, '⌘')
+      .replace(/\bAlt\+/gi, '⌥')
+      .replace(/\bEsc\b(?!\/⌘\.)/g, 'Esc/⌘.');
+  }
+
+  function kbdHintHtml(label, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const formatted = formatShortcutLabel(label);
+    let prefix = typeof o.prefix === 'string' ? o.prefix : '';
+    let suffix = typeof o.suffix === 'string' ? o.suffix : '';
+    if (!o.prefix && !o.suffix) {
+      if (o.paren) {
+        prefix = (o.space ? ' ' : '') + '(';
+        suffix = ')';
+      } else if (o.space) {
+        prefix = ' ';
+      }
+    }
+    const cls = o.className ? `kbd-hint ${escapeHtml(String(o.className))}` : 'kbd-hint';
+    return `<span class="${cls}">${escapeHtml(prefix + formatted + suffix)}</span>`;
+  }
+
+  function getAsrFallbackHint() {
+    if (isIosTouchDevice()) return '点击键盘 🎙️ 语音输入键';
+    if (isApplePlatform()) return '按系统语音输入快捷键（连按 Fn / 🌐）';
+    return '按 Win+H 调用系统语音输入';
+  }
+
+  function focusIfKbdMode(el) {
+    if (!el || typeof el.focus !== 'function') return false;
+    if (isTouchInputMode()) return false;
+    if (typeof getTopOpenModal === 'function') {
+      const topM = getTopOpenModal();
+      if (topM && typeof topM.contains === 'function' && !topM.contains(el)) return false;
+    }
+    try {
+      el.focus({ preventScroll: true });
+    } catch (e) {
+      try { el.focus(); } catch (__) {}
+    }
+    return true;
+  }
+
+  function focusForExplicitTyping(el, opts) {
+    if (!el || typeof el.focus !== 'function') return false;
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    try {
+      el.focus({ preventScroll: o.preventScroll !== false });
+    } catch (e) {
+      try { el.focus(); } catch (__) {}
+    }
+    if (o.select && typeof el.select === 'function') {
+      try { el.select(); } catch (e) {}
+    }
+    return true;
+  }
+
+  function isReviewSourceForModule(mod, st) {
+    const s = st || (typeof trainerState !== 'undefined' && trainerState ? trainerState[mod] : null);
+    if (!s || typeof s !== 'object') return false;
+    if (mod === 'speaking') {
+      if (s.mode === 'studio') return s._phrasesSourceActual === 'due';
+      return s.flashSource === 'due';
+    }
+    return s.source === 'due' || s.source === 'customErrors';
+  }
+
+  function updateVisualViewportVars() {
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    if (!docEl || !docEl.style || typeof docEl.style.setProperty !== 'function') return;
+    const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+    const innerH = (typeof window !== 'undefined' && typeof window.innerHeight === 'number' && window.innerHeight > 0)
+      ? window.innerHeight
+      : 0;
+    if (vv && typeof vv.height === 'number' && vv.height > 0) {
+      const vvh = Math.round(vv.height);
+      const offsetTop = (typeof vv.offsetTop === 'number' && isFinite(vv.offsetTop)) ? vv.offsetTop : 0;
+      const kbOffset = innerH > 0 ? Math.max(0, Math.round(innerH - vv.height - offsetTop)) : 0;
+      docEl.style.setProperty('--vvh', `${vvh}px`);
+      docEl.style.setProperty('--vv-kb-offset', `${kbOffset}px`);
+    } else if (innerH > 0) {
+      docEl.style.setProperty('--vvh', `${Math.round(innerH)}px`);
+      docEl.style.setProperty('--vv-kb-offset', '0px');
+    }
+  }
+
+  function syncShortcutHintModeButtons() {
+    if (typeof document === 'undefined') return;
+    const pref = getShortcutHintMode();
+    if (typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('#shortcut-hint-mode-group [data-shortcut-hint-mode]').forEach(btn => {
+        const isAct = btn.dataset && btn.dataset.shortcutHintMode === pref;
+        if (btn.classList) btn.classList.toggle('active', isAct);
+        if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+      });
+    }
+    const descEl = typeof document.getElementById === 'function' ? document.getElementById('shortcut-hint-mode-desc') : null;
+    if (descEl) {
+      if (pref === 'show') {
+        descEl.textContent = isApplePlatform()
+          ? '始终显示快捷键提示（Apple 键盘显示 ⌘ / ⌥ / ⌘.）'
+          : '始终显示快捷键提示（适合桌面端与外接键盘）';
+      } else if (pref === 'hide') {
+        descEl.textContent = '始终保持触屏洁净界面，隐藏所有桌面键盘快捷键角标';
+      } else {
+        descEl.textContent = isTouchInputMode()
+          ? '当前自动识别为触屏洁净态，检测到外接键盘时将自动切换显示快捷键'
+          : (isApplePlatform()
+            ? '当前已启用 Apple 键盘快捷键提示（⌘ / ⌥ / ⌘.）'
+            : '当前已启用键盘快捷键提示；在触屏设备上将自动保持洁净界面');
+      }
+    }
+  }
+
+  function syncInputModalityShellLabels() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const touch = isTouchInputMode();
+    const apple = isApplePlatform();
+    const kbdCmdp = document.querySelector && document.querySelector('#btn-open-cmdp .cmdp-kbd');
+    if (kbdCmdp) kbdCmdp.textContent = apple ? '⌘K' : 'Ctrl K';
+    const cmdpBtn = document.getElementById('btn-open-cmdp');
+    if (cmdpBtn) {
+      const t = touch
+        ? '全局快查词库 / 派生词 / 笔记 / 快捷命令'
+        : `全局快查词库 / 派生词 / 笔记 / 快捷命令（${formatShortcutLabel('Ctrl+K')}）`;
+      cmdpBtn.title = t;
+      if (typeof cmdpBtn.setAttribute === 'function') {
+        cmdpBtn.setAttribute('aria-label', touch ? '全局快查' : `全局快查（${formatShortcutLabel('Ctrl+K')}）`);
+      }
+    }
+    const sidebarToggle = document.getElementById('btn-sidebar-toggle');
+    if (sidebarToggle) {
+      sidebarToggle.title = touch
+        ? '切换侧栏：展开 ↔ 极简图标栏'
+        : `切换侧栏：展开 ↔ 极简图标栏（快捷键 [ 或 ${formatShortcutLabel('Ctrl+\\')}）`;
+    }
+    const sidebarReopen = document.getElementById('btn-sidebar-reopen');
+    if (sidebarReopen) {
+      sidebarReopen.title = touch ? '展开侧栏' : `展开侧栏 ([ 或 ${formatShortcutLabel('Ctrl+\\')})`;
+    }
+    const qnBtn = document.getElementById('btn-open-quick-note');
+    if (qnBtn) {
+      qnBtn.title = touch
+        ? '3 秒随手记小技巧或专题笔记'
+        : `3 秒随手记小技巧或专题笔记（快捷键 ${formatShortcutLabel('Alt+N')}）`;
+      const qnKbd = typeof qnBtn.querySelector === 'function' ? qnBtn.querySelector('kbd') : null;
+      if (qnKbd) qnKbd.textContent = formatShortcutLabel('Alt+N');
+    }
+    const searchInp = document.getElementById('search-input');
+    if (searchInp) {
+      searchInp.placeholder = touch
+        ? '搜索原题、高分表达、搭配、词汇或标签...'
+        : `搜索原题、高分表达、搭配、词汇或标签...（${formatShortcutLabel('Ctrl+K')} 或 /）`;
+    }
+    const mobileDictBtns = typeof document.querySelectorAll === 'function' ? document.querySelectorAll('.mobile-dict-btn') : [];
+    mobileDictBtns.forEach(btn => {
+      btn.title = touch ? '打开离线双语词典' : `打开离线双语词典（快捷键 ${formatShortcutLabel('Alt+D')}）`;
+    });
+    const saveQnBtn = document.getElementById('btn-save-quick-note');
+    if (saveQnBtn && typeof saveQnBtn.querySelector === 'function') {
+      const hint = saveQnBtn.querySelector('.kbd-hint');
+      if (hint) hint.textContent = `（${formatShortcutLabel('Ctrl+Enter')}）`;
+    }
+    syncShortcutHintModeButtons();
+    try {
+      if (typeof syncCmdpModalityUi === 'function') syncCmdpModalityUi();
+    } catch (e) {}
+  }
+
+  function syncInputModalityDom(opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const modality = getInputModality();
+    const platform = isApplePlatform() ? 'apple' : 'other';
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    if (docEl) {
+      if (docEl.dataset) {
+        docEl.dataset.inputMode = modality;
+        docEl.dataset.platform = platform;
+      }
+      if (typeof docEl.setAttribute === 'function') {
+        docEl.setAttribute('data-input-mode', modality);
+        docEl.setAttribute('data-platform', platform);
+      }
+    }
+    syncInputModalityShellLabels();
+    if (o.rerender && typeof renderAll === 'function' && !(typeof isCdExamOverlayOpen === 'function' && isCdExamOverlayOpen())) {
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const contentArea = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+        ? document.getElementById('content-area')
+        : null;
+      const isEditingInContent = Boolean(
+        active &&
+        contentArea &&
+        typeof contentArea.contains === 'function' &&
+        contentArea.contains(active) &&
+        (['INPUT', 'TEXTAREA'].includes(String(active.tagName || '').toUpperCase()) || active.isContentEditable)
+      );
+      const savedInput = (isEditingInContent && active.id)
+        ? {
+            id: active.id,
+            val: typeof active.value === 'string' ? active.value : null,
+            selStart: typeof active.selectionStart === 'number' ? active.selectionStart : null,
+            selEnd: typeof active.selectionEnd === 'number' ? active.selectionEnd : null
+          }
+        : null;
+      renderAll();
+      if (savedInput && typeof document.getElementById === 'function') {
+        const nextEl = document.getElementById(savedInput.id);
+        if (nextEl) {
+          if (savedInput.val !== null && typeof nextEl.value === 'string' && nextEl.value !== savedInput.val) {
+            nextEl.value = savedInput.val;
+          }
+          try { nextEl.focus({ preventScroll: true }); }
+          catch (e) { try { nextEl.focus(); } catch (__) {} }
+          if (savedInput.selStart !== null && typeof nextEl.setSelectionRange === 'function') {
+            try { nextEl.setSelectionRange(savedInput.selStart, savedInput.selEnd != null ? savedInput.selEnd : savedInput.selStart); } catch (e) {}
+          }
+        }
+      } else if (active && active.isConnected && typeof active.closest === 'function' && active.closest('.modal-backdrop.open')) {
+        try { active.focus({ preventScroll: true }); }
+        catch (e) { try { active.focus(); } catch (__) {} }
+      }
+    }
+    return modality;
+  }
+
+  function setShortcutHintMode(mode) {
+    const target = VALID_SHORTCUT_HINT_MODES.includes(String(mode || '').trim().toLowerCase())
+      ? String(mode).trim().toLowerCase()
+      : 'auto';
+    if (typeof saveUiMemory === 'function') {
+      saveUiMemory({ shortcutHintMode: target });
+    } else if (typeof localState !== 'undefined' && localState) {
+      if (!localState.uiMemory || typeof localState.uiMemory !== 'object') localState.uiMemory = {};
+      localState.uiMemory.shortcutHintMode = target;
+    }
+    return syncInputModalityDom({ rerender: true });
+  }
+
+  function isGenuineHardwareKeyboardEvent(e) {
+    if (!e || e.isComposing) return false;
+    const key = String(e.key || '');
+    const code = String(e.code || '');
+    if (e.ctrlKey || e.metaKey || e.altKey) {
+      return Boolean(key && key !== 'Unidentified');
+    }
+    if (key === 'Escape' || key === 'Tab' || /^F([1-9]|1[0-2])$/.test(key)) {
+      return true;
+    }
+    const ae = typeof document !== 'undefined' ? document.activeElement : null;
+    const tag = ae && ae.tagName ? String(ae.tagName).toUpperCase() : '';
+    const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(ae && ae.isContentEditable);
+    if (isTyping) return false;
+    if (
+      key === 'ArrowUp' || key === 'ArrowDown' || key === 'ArrowLeft' || key === 'ArrowRight' ||
+      key === 'PageUp' || key === 'PageDown' || key === 'Home' || key === 'End' ||
+      key === 'Enter' || key === ' ' || code === 'Space' ||
+      key === '/' || code === 'Slash' || key === '[' || code === 'BracketLeft' || key === ']' || code === 'BracketRight' ||
+      /^[a-zA-Z0-9]$/.test(key)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function initInputModalityController() {
+    syncInputModalityDom({ rerender: false });
+    updateVisualViewportVars();
+    if (_inputModalityListenersBound) return;
+    _inputModalityListenersBound = true;
+
+    const onHardwareKbdDetect = e => {
+      if (_hwKeyboardDetected) return;
+      if (!isGenuineHardwareKeyboardEvent(e)) return;
+      const prevModality = getInputModality();
+      _hwKeyboardDetected = true;
+      const nextModality = getInputModality();
+      if (nextModality !== prevModality) {
+        syncInputModalityDom({ rerender: false });
+        if (!_inputModalityFlipScheduled) {
+          _inputModalityFlipScheduled = true;
+          const doRefresh = () => {
+            _inputModalityFlipScheduled = false;
+            syncInputModalityDom({ rerender: true });
+          };
+          if (typeof setTimeout === 'function') setTimeout(doRefresh, 0);
+          else doRefresh();
+        }
+      }
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', onHardwareKbdDetect, true);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', onHardwareKbdDetect, true);
+    }
+
+    if (typeof window !== 'undefined') {
+      const vv = window.visualViewport;
+      if (vv && typeof vv.addEventListener === 'function') {
+        vv.addEventListener('resize', updateVisualViewportVars);
+        vv.addEventListener('scroll', updateVisualViewportVars);
+      }
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener('resize', updateVisualViewportVars);
+        window.addEventListener('orientationchange', updateVisualViewportVars);
+      }
+    }
+  }
+
+  if (typeof window !== 'undefined') {
+    window.isApplePlatform = isApplePlatform;
+    window.isIosTouchDevice = isIosTouchDevice;
+    window.isCoarseTouchPointer = isCoarseTouchPointer;
+    window.getShortcutHintMode = getShortcutHintMode;
+    window.setShortcutHintMode = setShortcutHintMode;
+    window.getInputModality = getInputModality;
+    window.isTouchInputMode = isTouchInputMode;
+    window.isEscapeLikeKey = isEscapeLikeKey;
+    window.formatShortcutLabel = formatShortcutLabel;
+    window.kbdHintHtml = kbdHintHtml;
+    window.getAsrFallbackHint = getAsrFallbackHint;
+    window.focusIfKbdMode = focusIfKbdMode;
+    window.focusForExplicitTyping = focusForExplicitTyping;
+    window.isReviewSourceForModule = isReviewSourceForModule;
+    window.initInputModalityController = initInputModalityController;
+  }
+
   // Safely render freeform markdown-lite note text (### headings, bullets, numbered lists,
   // blank-line paragraphs, > quotes, plus inline formatRich) with 100% XSS escaping via formatRich.
   function formatNoteBody(rawText) {
@@ -2471,7 +2884,7 @@
     });
 
     document.addEventListener('keydown', e => {
-      if (e && e.key === 'Escape' && isMasterVolumePopoverOpen()) {
+      if (e && isEscapeLikeKey(e) && isMasterVolumePopoverOpen()) {
         e.preventDefault();
         e.__folioEscHandled = true;
         closeMasterVolumePopover();
@@ -3950,7 +4363,12 @@
     }
   }
 
+  function isNarrowViewportSidebarLocked() {
+    return typeof window !== 'undefined' && typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 860;
+  }
+
   function toggleSidebarMode() {
+    if (isNarrowViewportSidebarLocked()) return;
     if (sidebarMode === 'hidden') {
       applySidebarMode(preExamSidebarMode || 'expanded', !examState.active);
     } else if (sidebarMode === 'expanded') {
@@ -4208,7 +4626,7 @@
       return;
     }
 
-    if (e.key === 'Escape') {
+    if (isEscapeLikeKey(e)) {
       if (e.__folioEscHandled) return;
       const confirmModalEl = document.getElementById('folio-confirm-modal');
       if (confirmModalEl && confirmModalEl.classList.contains('open')) {
@@ -4261,12 +4679,14 @@
       return;
     }
     if (isCdExamOverlayOpen()) return;
-    if ((e.ctrlKey || e.metaKey) && (e.key === '\\' || e.code === 'Backslash')) {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === '\\' || e.code === 'Backslash')) {
+      if (isNarrowViewportSidebarLocked()) return;
       e.preventDefault();
       toggleSidebarMode();
       return;
     }
-    if (e.key === '[' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if ((e.key === '[' || (e.code === 'BracketLeft' && !e.shiftKey)) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (isNarrowViewportSidebarLocked()) return;
       const ae = document.activeElement;
       const tag = ae && ae.tagName ? ae.tagName.toUpperCase() : '';
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(ae && ae.isContentEditable);
@@ -4805,6 +5225,7 @@
   }
   function openSettingsModal() {
     syncThemeButtons();
+    syncShortcutHintModeButtons();
     renderSettingsSyncHealthCard();
     refreshSettingsStorageInfo();
     if (settingsModal) settingsModal.classList.add('open');
@@ -5013,6 +5434,7 @@
       ['listening', 'reading', 'writing'].includes(targetMod) &&
       (targetMod !== prevMod || targetView !== prevView) &&
       !(opts && opts.skipLobby) &&
+      !isReviewSourceForModule(targetMod, typeof trainerState !== 'undefined' && trainerState ? trainerState[targetMod] : null) &&
       typeof getTrainerSessionAnsweredCount === 'function' &&
       getTrainerSessionAnsweredCount(targetMod) === 0 &&
       typeof shouldOpenReadyLobby === 'function' &&
@@ -5186,7 +5608,7 @@
         }, 180);
       });
       si.addEventListener('keydown', e => {
-        if (e.key === 'Enter') triggerSearchRenderNow();
+        if (e.key === 'Enter' && !e.isComposing) triggerSearchRenderNow();
       });
       si.addEventListener('search', triggerSearchRenderNow);
     }
@@ -5541,3 +5963,5 @@
     }
     updateDirtyBadge();
   }
+
+  initInputModalityController();

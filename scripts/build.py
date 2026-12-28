@@ -39,10 +39,12 @@ SRC_DIR = ROOT_DIR / "src"
 PROMPTS_DIR = ROOT_DIR / "prompts"
 
 if __package__:
+    from . import build_visual_lexicon as build_visual_lexicon_mod
     from . import validate as validate_mod
 else:
     if str(SCRIPT_DIR) not in sys.path:
         sys.path.insert(0, str(SCRIPT_DIR))
+    import build_visual_lexicon as build_visual_lexicon_mod
     import validate as validate_mod
 
 DEFAULT_OUT_PATHS = {
@@ -2345,12 +2347,18 @@ def bundle_styles(src_dir: Path, minify: bool = True) -> str:
     return minify_css(combined) if minify else combined
 
 
+_JS_MODULE_RE = re.compile(r"^(\d{2})([a-z]?)-.+\.js$")
+
+
 def bundle_js(src_dir: Path, minify: bool = True) -> str:
-    """Concatenate ordered `src/js/NN-*.js` modules into one IIFE (fallback to legacy app.js only if present)."""
+    """Concatenate ordered `src/js/NN[a-z]-*.js` modules into one IIFE (fallback to legacy app.js only if present)."""
     js_dir = src_dir / "js"
-    ordered_modules = sorted(
-        p for p in js_dir.glob("*.js") if re.match(r"^\d{2}-.+\.js$", p.name)
-    )
+    matched_modules: list[tuple[tuple[int, str, str], Path]] = []
+    for p in js_dir.glob("*.js"):
+        m = _JS_MODULE_RE.match(p.name)
+        if m:
+            matched_modules.append(((int(m.group(1)), m.group(2), p.name), p))
+    ordered_modules = [p for _, p in sorted(matched_modules, key=lambda item: item[0])]
     if ordered_modules:
         chunks = [_read_source_text(mod_path).rstrip() for mod_path in ordered_modules]
         combined = "(function() {\n" + "\n\n".join(chunks) + "\n})();"
@@ -2695,10 +2703,37 @@ def build_profile(
             [f"Hygiene gate failed: forbidden term '{FORBIDDEN_TERM_TINGXIE}' found in built HTML"],
         )
 
+    base_data_dir = Path(data_dir) if data_dir is not None else (ROOT_DIR / "data")
+    visuals_dir = base_data_dir / "visuals"
+    has_visuals = visuals_dir.is_dir() and any(p.is_file() for p in visuals_dir.glob("*.json"))
+    if has_visuals:
+        v_pre_ok, _v_groups, v_pre_errs, _v_warns, _v_stats = (
+            build_visual_lexicon_mod.load_and_validate_visuals(visuals_dir=visuals_dir, allow_empty=False)
+        )
+        if not v_pre_ok:
+            return (
+                False,
+                None,
+                [f"Visual lexicon validation failed: {err}" for err in v_pre_errs],
+            )
+
     target_path = Path(out_path) if out_path is not None else DEFAULT_OUT_PATHS[profile]
     target_path.parent.mkdir(parents=True, exist_ok=True)
     with target_path.open("w", encoding="utf-8", newline="\n") as fh:
         fh.write(output_html)
+
+    if has_visuals:
+        v_ok, _v_path, v_errors, _v_stats = build_visual_lexicon_mod.build_visual_shard(
+            target_path.parent / "dict" / "visuals.js",
+            visuals_dir=visuals_dir,
+        )
+        if not v_ok:
+            return (
+                False,
+                None,
+                [f"Visual lexicon shard build failed: {err}" for err in v_errors],
+            )
+
     return True, target_path, []
 
 
@@ -2772,6 +2807,10 @@ def main(argv: list[str] | None = None) -> int:
         f"[OK] built standalone offline HTML for '{profile}' -> {target_path} "
         f"({size_kb:.1f} KiB, 0 external URLs)"
     )
+    visual_shard = target_path.parent / "dict" / "visuals.js"
+    if visual_shard.is_file():
+        v_kb = visual_shard.stat().st_size / 1024
+        print(f"[OK] synced visual lexicon shard -> {visual_shard} ({v_kb:.1f} KiB)")
     return 0
 
 

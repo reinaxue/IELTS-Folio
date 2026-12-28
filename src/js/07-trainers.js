@@ -21,7 +21,47 @@
 
   const byId = id => document.getElementById(id);
   const onClickId = (id, fn) => { const el = byId(id); if (el) el.addEventListener('click', fn); };
-  const srsBtnsHtml = (attr, act, l1, l2, l3) => `<div class="srs-group srs-group-crisp"><button type="button" class="srs-btn srs-1 ${act === 1 ? 'active' : ''}" ${attr}="1">${l1}</button><button type="button" class="srs-btn srs-2 ${act === 2 ? 'active' : ''}" ${attr}="2">${l2}</button><button type="button" class="srs-btn srs-3 ${act === 3 ? 'active' : ''}" ${attr}="3">${l3}</button></div>`;
+  const _trIsApple = () => (typeof isApplePlatform === 'function' ? isApplePlatform() : false);
+  const _trIsTouch = () => (typeof isTouchInputMode === 'function' ? isTouchInputMode() : false);
+  const _trIsEscKey = e => (typeof isEscapeLikeKey === 'function'
+    ? isEscapeLikeKey(e)
+    : Boolean(e && (e.key === 'Escape' || (e.metaKey && !e.ctrlKey && !e.altKey && (e.key === '.' || e.code === 'Period')))));
+  const _trFmtKbd = lbl => (typeof formatShortcutLabel === 'function' ? formatShortcutLabel(lbl) : String(lbl == null ? '' : lbl));
+  const _trKbdHint = (lbl, opts) => {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    if (typeof kbdHintHtml === 'function') return kbdHintHtml(lbl, o);
+    const formatted = _trFmtKbd(lbl);
+    let prefix = typeof o.prefix === 'string' ? o.prefix : '';
+    let suffix = typeof o.suffix === 'string' ? o.suffix : '';
+    if (!o.prefix && !o.suffix) {
+      if (o.paren) {
+        prefix = (o.space ? ' ' : '') + '(';
+        suffix = ')';
+      } else if (o.space) {
+        prefix = ' ';
+      }
+    }
+    return `<span class="kbd-hint">${escapeHtml(prefix + formatted + suffix)}</span>`;
+  };
+  const _trFocusIfKbd = el => {
+    if (!el) return false;
+    if (typeof focusIfKbdMode === 'function') return focusIfKbdMode(el);
+    if (_trIsTouch()) return false;
+    focusNoScroll(el);
+    return true;
+  };
+  const _trIsReviewSource = (mod, st) => {
+    if (typeof isReviewSourceForModule === 'function') return isReviewSourceForModule(mod, st);
+    const s = st || (typeof trainerState !== 'undefined' && trainerState ? trainerState[mod] : null);
+    if (!s || typeof s !== 'object') return false;
+    if (mod === 'speaking') {
+      if (s.mode === 'studio') return s._phrasesSourceActual === 'due' || s.phraseSource === 'due';
+      return s.flashSource === 'due';
+    }
+    return s.source === 'due' || s.source === 'customErrors';
+  };
+  const _wrapSrsKbdNum = lbl => String(lbl == null ? '' : lbl).replace(/^([123]\s+)/, '<span class="srs-kbd-num">$1</span>');
+  const srsBtnsHtml = (attr, act, l1, l2, l3) => `<div class="srs-group srs-group-crisp"><button type="button" class="srs-btn srs-1 ${act === 1 ? 'active' : ''}" ${attr}="1">${_wrapSrsKbdNum(l1)}</button><button type="button" class="srs-btn srs-2 ${act === 2 ? 'active' : ''}" ${attr}="2">${_wrapSrsKbdNum(l2)}</button><button type="button" class="srs-btn srs-3 ${act === 3 ? 'active' : ''}" ${attr}="3">${_wrapSrsKbdNum(l3)}</button></div>`;
   const renderRetryBadgeHtml = (cur, verb) => cur._wrongRetry ? `<span class="kind-pill is-wrong-retry${(Number(cur._wrongOkCount) || 0) > 0 ? ' is-wrong-progress' : ''}">🔁 错词攻坚 · 需${verb} ${Math.max(1, (Number(cur._wrongTarget) || 2) - (Number(cur._wrongOkCount) || 0))} 次（${Number(cur._wrongOkCount) || 0}/${Number(cur._wrongTarget) || 2}）</span>` : (cur._fuzzyRetry ? `<span class="kind-pill is-fuzzy-retry">🔁 模糊词队尾复测${cur._fuzzyRetryNum > 1 ? ` · 第 ${cur._fuzzyRetryNum} 次` : ''}</span>` : '');
   const getCpPartId = cp => (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
   const findCurPack = (st, packs) => (st.source === 'pack' && st.packId) ? packs.find(p => p.id === st.packId) : null;
@@ -60,8 +100,44 @@
       const cpId = getCpPartId(cp);
       st.manualSourceLock = isSrc ? !(st.source === 'pack' && cpId && st.packId === cpId) : Boolean(cpId && st.packId !== cpId);
     };
-    if (srcSel) srcSel.addEventListener('change', () => { const fresh = getMergedData(); const p = Boolean(st.previewOpen); st.source = srcSel.value; updLock(true, fresh); initFn(fresh, { preservePreview: p }); renderAll(); });
-    if (pkSel) pkSel.addEventListener('change', () => { const fresh = getMergedData(); const p = Boolean(st.previewOpen); st.packId = pkSel.value; updLock(false, fresh); initFn(fresh, { preservePreview: p }); renderAll(); });
+    if (srcSel) srcSel.addEventListener('change', () => {
+      const fresh = getMergedData();
+      const prevSrc = st.source;
+      const nextSrc = srcSel.value;
+      st.source = nextSrc;
+      updLock(true, fresh);
+      if (_trIsReviewSource(mod, st)) {
+        st.previewOpen = false;
+        st._isReadyLobby = false;
+        st._pendingLobby = false;
+        initFn(fresh, { preservePreview: false });
+      } else {
+        const wantLobby = nextSrc !== prevSrc && typeof shouldOpenReadyLobby === 'function' && shouldOpenReadyLobby();
+        if (wantLobby) openTrainerReadyLobby(mod);
+        initFn(fresh, { preservePreview: Boolean(st.previewOpen) });
+        if (wantLobby) st._pendingLobby = false;
+      }
+      renderAll();
+    });
+    if (pkSel) pkSel.addEventListener('change', () => {
+      const fresh = getMergedData();
+      const prevPk = st.packId;
+      const nextPk = pkSel.value;
+      st.packId = nextPk;
+      updLock(false, fresh);
+      if (_trIsReviewSource(mod, st)) {
+        st.previewOpen = false;
+        st._isReadyLobby = false;
+        st._pendingLobby = false;
+        initFn(fresh, { preservePreview: false });
+      } else {
+        const wantLobby = nextPk !== prevPk && typeof shouldOpenReadyLobby === 'function' && shouldOpenReadyLobby();
+        if (wantLobby) openTrainerReadyLobby(mod);
+        initFn(fresh, { preservePreview: Boolean(st.previewOpen) });
+        if (wantLobby) st._pendingLobby = false;
+      }
+      renderAll();
+    });
   };
   const scopeDoneHtml = (sc, lbl, cls) => sc ? (cls ? `<div class="${cls}">` : `<p style="font-size:12.5px;color:var(--accent-deep);font-weight:600;">`) + `🎯 当前计划范围（${escapeHtml(sc)}）内${lbl}词包已全部完成！如需进阶更高分级，可在学习计划扩展范围或上方下拉切换。${cls ? '</div>' : '</p>'}` : '';
 
@@ -182,6 +258,7 @@
     const target = getTodayNewPackTarget(freshData, mod);
     const cp = target.cp;
     const pk = target.pack;
+    const wantLobby = typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true;
     st.manualSourceLock = false;
     st._cpAutoAligned = true;
     st._cpNeedsRefresh = false;
@@ -197,8 +274,14 @@
       if (pk) { st.source = 'pack'; st.packId = pk.id; }
       else { st.source = 'starter60'; }
       initListeningQueue(freshData, { preservePreview: false });
-      st.previewOpen = false;
-      st._isReadyLobby = false;
+      if (wantLobby) {
+        openTrainerReadyLobby('listening');
+        st._pendingLobby = false;
+      } else {
+        st.previewOpen = false;
+        st._isReadyLobby = false;
+        st._pendingLobby = false;
+      }
     } else if (mod === 'reading') {
       st.dueIncludeBuffered = false;
       st.dueChunkIdx = 0;
@@ -206,26 +289,49 @@
       if (pk) { st.source = 'pack'; st.packId = pk.id; }
       else { st.source = 'kb'; }
       initReadingVocab(freshData, { preservePreview: false });
-      st.previewOpen = false;
-      st._isReadyLobby = false;
+      if (wantLobby) {
+        openTrainerReadyLobby('reading');
+        st._pendingLobby = false;
+      } else {
+        st.previewOpen = false;
+        st._isReadyLobby = false;
+        st._pendingLobby = false;
+      }
     } else if (mod === 'writing') {
       st.dueIncludeBuffered = false;
       st.mode = 'collocation';
       if (pk) { st.source = 'pack'; st.packId = pk.id; }
       else { st.source = 'notes'; }
       initWritingCollocations(freshData, { preservePreview: false });
-      st.previewOpen = false;
-      st._isReadyLobby = false;
+      if (wantLobby) {
+        openTrainerReadyLobby('writing');
+        st._pendingLobby = false;
+      } else {
+        st.previewOpen = false;
+        st._isReadyLobby = false;
+        st._pendingLobby = false;
+      }
     } else if (mod === 'speaking') {
       st.mode = 'flash';
       st.flashDueIncludeBuffered = false;
       st.flashSource = 'pack';
       if (pk) { st.flashPackId = pk.id; st.packId = pk.id; }
-      initSpeakingFlashQueue(freshData, { openPreview: false });
+      initSpeakingFlashQueue(freshData, { openPreview: wantLobby });
+      if (wantLobby) {
+        st._isReadyLobby = true;
+        st._pendingLobby = false;
+      } else {
+        st.flashPreviewOpen = false;
+        st.previewOpen = false;
+        st._isReadyLobby = false;
+        st._pendingLobby = false;
+      }
     }
     renderAll();
-    if (mod === 'listening') focusNoScroll(byId('listen-spell-input'));
-    else if (mod === 'writing') focusNoScroll(byId('write-cloze-input'));
+    if (!st.previewOpen && !st.flashPreviewOpen) {
+      if (mod === 'listening') _trFocusIfKbd(byId('listen-spell-input'));
+      else if (mod === 'writing') _trFocusIfKbd(byId('write-cloze-input'));
+    }
     showToast(`🎉 今日急需复习已达标！已顺滑切入今日新词（${target.fullLabel}）`);
     return true;
   }
@@ -325,16 +431,22 @@
     const o = opts || {};
     const st = trainerState && trainerState[mod];
     if (!st) return;
+    const keepPrev = Boolean(o.preservePreview && o.openPreview !== false);
+    if (!keepPrev) {
+      st.previewOpen = false;
+      st._isReadyLobby = false;
+      st._pendingLobby = false;
+    }
     if (mod === 'listening') {
       if (typeof o.chunkIdx === 'number') st.dueChunkIdx = o.chunkIdx;
-      initListeningQueue(freshData, { preservePreview: Boolean(o.preservePreview), dueChunkIdx: o.chunkIdx });
+      initListeningQueue(freshData, { preservePreview: keepPrev, dueChunkIdx: o.chunkIdx });
     } else if (mod === 'reading') {
       if (typeof o.chunkIdx === 'number') st.dueChunkIdx = o.chunkIdx;
-      initReadingVocab(freshData, { preservePreview: Boolean(o.preservePreview), dueChunkIdx: o.chunkIdx });
+      initReadingVocab(freshData, { preservePreview: keepPrev, dueChunkIdx: o.chunkIdx });
     } else if (mod === 'writing') {
-      initWritingCollocations(freshData, { preservePreview: Boolean(o.preservePreview), chunkIdx: o.chunkIdx });
+      initWritingCollocations(freshData, { preservePreview: keepPrev, chunkIdx: o.chunkIdx });
     } else if (mod === 'speaking') {
-      initSpeakingFlashQueue(freshData, { preservePreview: Boolean(o.preservePreview), chunkIdx: o.chunkIdx, openPreview: o.openPreview });
+      initSpeakingFlashQueue(freshData, { preservePreview: keepPrev, chunkIdx: o.chunkIdx, openPreview: o.openPreview === true ? true : false });
     }
   }
 
@@ -349,7 +461,7 @@
         if (typeof saveUiMemory === 'function') {
           saveUiMemory(mod === 'speaking' ? { speakingFlashChunkSize: nextSz, dueChunkSize: nextSz } : { dueChunkSize: nextSz });
         }
-        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: 0, preservePreview: true });
+        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: 0, preservePreview: false, openPreview: false });
         renderAll();
         showToast(`已切换待复习微块大小：每块 ${nextSz} 词`);
       });
@@ -357,7 +469,7 @@
     container.querySelectorAll(`[data-due-chunk][data-due-mod="${mod}"]`).forEach(btn => {
       btn.addEventListener('click', () => {
         const ci = Math.max(0, Number(btn.dataset.dueChunk) || 0);
-        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: ci, preservePreview: true });
+        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: ci, preservePreview: false, openPreview: false });
         renderAll();
         showToast(`已切至待复习 第 ${ci + 1} 小块`);
       });
@@ -757,7 +869,7 @@
     stopDrillTimer();
     cancelTts();
     if (preferDue && typeof launchDueReviewForModule === 'function') {
-      launchDueReviewForModule(nextMod, { openLobby: true });
+      launchDueReviewForModule(nextMod, { openLobby: false });
       return true;
     }
     if (typeof jumpToModuleCheckpoint === 'function') {
@@ -1302,7 +1414,8 @@
     if (playBtn) {
       const needsAudio = Boolean(drillTimer.mod === 'listening' && drillTimer.audioBlocked);
       playBtn.classList.toggle('is-needs-audio', needsAudio);
-      playBtn.textContent = needsAudio ? '🔊 点击朗读并开始计时（Space）' : '🔊 朗读单词（Space）';
+      const nextHtml = `${needsAudio ? '🔊 点击朗读并开始计时' : '🔊 朗读单词'}${_trKbdHint('Space', { prefix: '（', suffix: '）' })}`;
+      if (playBtn.innerHTML !== nextHtml) playBtn.innerHTML = nextHtml;
     }
     if (!fill && !pill) return;
     const budgetMs = drillTimer.budgetMs || 10000;
@@ -1957,6 +2070,13 @@
     if (!st) return false;
     const force = Boolean(opts && opts.force);
     st.exitConfirmOpen = false;
+    if (!force && _trIsReviewSource(mod, st)) {
+      st.previewOpen = false;
+      if (mod === 'speaking' && st.mode === 'flash') st.flashPreviewOpen = false;
+      st._isReadyLobby = false;
+      st._pendingLobby = false;
+      return false;
+    }
     if (!force && !shouldOpenReadyLobby()) {
       st._isReadyLobby = false;
       st._pendingLobby = false;
@@ -2105,7 +2225,7 @@
           <span class="teb-msg">已保存 <strong>${answered}</strong> 项进度，下次自动从未学词继续。</span>
         </div>
         <div class="teb-actions">
-          <button type="button" class="btn btn-sm" data-exit-resume="${escapeHtml(mod)}">▶ 继续练习 (Esc)</button>
+          <button type="button" class="btn btn-sm" data-exit-resume="${escapeHtml(mod)}">▶ 继续练习${_trKbdHint('Esc', { paren: true, space: true })}</button>
           ${canPreview ? `<button type="button" class="btn btn-sm" data-exit-preview="${escapeHtml(mod)}">👀 暂看本组词表</button>` : ''}
           <button type="button" class="btn btn-primary btn-sm" data-exit-confirm="${escapeHtml(mod)}">✓ 确认退出 → ${escapeHtml(rt.label || '今日学习')}</button>
         </div>
@@ -2461,7 +2581,8 @@
     if (solidCnt) badgeBits.push(`已巩固 ${solidCnt}`);
     const resumeHint = (resumeSplitIdx > 0 && frontRemainingCnt > 0) ? `（剩余 ${frontRemainingCnt}/${list.length} 置顶）` : '';
     const tapHint = (isOut && hideCn) ? '点 🔊 听音，点 👁 英文核对后再点卡片可发音' : '点击卡片空白或单词即可发音';
-    return `<div class="trainer-stage tp-panel trainer-preview-card ${isLobby ? 'is-lobby' : ''}"><div class="tp-head"><div style="min-width:0;"><div class="tp-title-row"><strong class="tp-title">${isLobby ? '🏁 练前缓冲 · ' : '👀 词表速览 · '}${escapeHtml(labelText)}</strong><span class="tp-lobby-badge is-paused">⏱ 倒计时暂未开始</span></div><div class="tp-sub">${escapeHtml(badgeBits.join(' · '))}${escapeHtml(resumeHint)} · ${tapHint}</div></div><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-toggle-cn">${isOut ? (hideCn ? '👁 显英文' : '🙈 隐英文') : (hideCn ? '👁 显释义' : '🙈 隐释义')}</button><button type="button" class="btn btn-sm" id="btn-tp-exit">${isLobby ? `← 返回${escapeHtml(rt.label || '今日学习')}` : '← 回到当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start">▶ 开始本组练习 (Enter)</button></div></div><div class="tp-grid">${rowsHtml}</div><div class="tp-foot"><label class="tp-lobby-pref" title="勾选后进入本组前先预热，不直接计时"><input type="checkbox" id="chk-tp-lobby-pref" ${skipLobby ? '' : 'checked'}><span>直达本组前先进入缓冲预热页（推荐）</span></label><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-exit-foot">${isLobby ? '← 暂不练，退出' : '← 返回当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start-foot">▶ 开始练习 (Enter) →</button></div></div></div>`;
+    const enterHint = typeof kbdHintHtml === 'function' ? kbdHintHtml('Enter', { paren: true, space: true }) : '<span class="kbd-hint"> (Enter)</span>';
+    return `<div class="trainer-stage tp-panel trainer-preview-card ${isLobby ? 'is-lobby' : ''}"><div class="tp-head"><div style="min-width:0;"><div class="tp-title-row"><strong class="tp-title">${isLobby ? '🏁 练前缓冲 · ' : '👀 词表速览 · '}${escapeHtml(labelText)}</strong><span class="tp-lobby-badge is-paused">⏱ 倒计时暂未开始</span></div><div class="tp-sub">${escapeHtml(badgeBits.join(' · '))}${escapeHtml(resumeHint)} · ${tapHint}</div></div><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-toggle-cn">${isOut ? (hideCn ? '👁 显英文' : '🙈 隐英文') : (hideCn ? '👁 显释义' : '🙈 隐释义')}</button><button type="button" class="btn btn-sm" id="btn-tp-exit">${isLobby ? `← 返回${escapeHtml(rt.label || '今日学习')}` : '← 回到当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start">▶ 开始本组练习${enterHint}</button></div></div><div class="tp-grid">${rowsHtml}</div><div class="tp-foot"><label class="tp-lobby-pref" title="勾选后进入本组前先预热，不直接计时"><input type="checkbox" id="chk-tp-lobby-pref" ${skipLobby ? '' : 'checked'}><span>直达本组前先进入缓冲预热页（推荐）</span></label><div class="trainer-nav-inline"><button type="button" class="btn btn-sm" id="btn-tp-exit-foot">${isLobby ? '← 暂不练，退出' : '← 返回当前题'}</button><button type="button" class="btn btn-primary btn-sm" id="btn-tp-start-foot">▶ 开始练习${enterHint} →</button></div></div></div>`;
   }
 
   function renderTrainerPreStartStrip(count, modLabel) {
@@ -2496,7 +2617,7 @@
       if (shouldResumeSp) startSpeakingTrainerTimer(st);
       if (!st.previewOpen && focusInputId) {
         const inpEl = byId(focusInputId);
-        if (inpEl) setTimeout(() => { try { inpEl.focus(); } catch (e) {} }, 20);
+        if (inpEl) setTimeout(() => _trFocusIfKbd(inpEl), 20);
       }
     });
   }
@@ -2567,7 +2688,7 @@
       if (shouldResumeSp) startSpeakingTrainerTimer(st);
       if (focusInputId) {
         const inpEl = byId(focusInputId);
-        if (inpEl) setTimeout(() => { try { inpEl.focus(); } catch (e) {} }, 20);
+        if (inpEl) setTimeout(() => _trFocusIfKbd(inpEl), 20);
       }
     };
     const exitHandler = () => (st._isReadyLobby ? performTrainerExit(mod) : startHandler());
@@ -2670,29 +2791,32 @@
         <div class="tch-kbd-card">
           ${o.kbdTips}
           <div class="tch-kbd-divider"></div>
-          <span><span class="kbd-key">Esc</span>暂停 / 退出练习</span>
-          <span><span class="kbd-key">Ctrl+K</span>全局快查</span>
-          <span><span class="kbd-key">Alt+D</span>离线词典</span>
-          <span><span class="kbd-key">Alt+N</span>随手记笔记</span>
-          <span><span class="kbd-key">Alt+0~5</span>切科/考场</span>
+          <span><span class="kbd-key">${escapeHtml(_trFmtKbd('Esc'))}</span>暂停 / 退出练习</span>
+          <span><span class="kbd-key">${escapeHtml(_trFmtKbd('Ctrl+K'))}</span>全局快查</span>
+          <span><span class="kbd-key">${escapeHtml(_trFmtKbd('Alt+D'))}</span>离线词典</span>
+          <span><span class="kbd-key">${escapeHtml(_trFmtKbd('Alt+N'))}</span>随手记笔记</span>
+          <span><span class="kbd-key">${escapeHtml(_trFmtKbd('Alt+0~5'))}</span>切科/考场</span>
         </div>
       </details>
     ` : '';
 
+    const noteTitle = _trIsTouch() ? '随手记一条本科技巧或避坑点' : `随手记一条本科技巧或避坑点（${_trFmtKbd('Alt+N')}）`;
+    const cmdpTitle = _trIsTouch() ? '全局快查与命令面板' : `全局快查与命令面板（${_trFmtKbd('Ctrl+K')}）`;
     const miniToolsHtml = `
       <button type="button" class="trainer-mini-tool" data-cycle-accent="1" title="切换发音口音（当前：${escapeHtml(accMeta.label)}，点击循环英/美/澳）">${escapeHtml(accMeta.short)}</button>
       <button type="button" class="trainer-mini-tool" data-open-audio-diag="1" title="语音体检、音色切换与本地音频挂载">🩺 语音体检</button>
       ${typeof renderMasterVolumeBtnHtml === 'function' ? renderMasterVolumeBtnHtml('trainer-vol-btn') : ''}
-      <button type="button" class="trainer-mini-tool" data-trainer-quick-note="${escapeHtml(mod)}" title="随手记一条本科技巧或避坑点（Alt+N）">💡 记一条</button>
-      <button type="button" class="trainer-mini-tool is-icon" data-open-cmdp="1" title="全局快查与命令面板（Ctrl+K）" aria-label="全局快查">🔍</button>
+      <button type="button" class="trainer-mini-tool" data-trainer-quick-note="${escapeHtml(mod)}" title="${escapeHtml(noteTitle)}">💡 记一条</button>
+      <button type="button" class="trainer-mini-tool is-icon" data-open-cmdp="1" title="${escapeHtml(cmdpTitle)}" aria-label="全局快查">🔍</button>
     `;
 
     const rt = trainerReturnTarget || { label: '今日学习' };
+    const exitTitle = `暂停并退出当前练习，返回${rt.label || '今日学习'}（已练进度自动保存${_trIsTouch() ? '' : `，快捷键 ${_trFmtKbd('Esc')}`}）`;
 
     return `
       <div class="trainer-compact-head">
         <div class="tch-left">
-          <button type="button" class="trainer-exit-btn" data-trainer-exit="${escapeHtml(mod)}" title="暂停并退出当前练习，返回${escapeHtml(rt.label || '今日学习')}（已练进度自动保存，快捷键 Esc）">← 退出</button>
+          <button type="button" class="trainer-exit-btn" data-trainer-exit="${escapeHtml(mod)}" title="${escapeHtml(exitTitle)}">← 退出</button>
           <strong class="tch-title">${o.title || ''}</strong>
           ${o.modeTabsHtml || ''}
         </div>
@@ -2731,6 +2855,17 @@
       btn.addEventListener('click', () => {
         const targetMod = btn.dataset.trainerSnapCp || mod;
         syncModuleToCheckpoint(targetMod, 'train');
+        const stTarget = trainerState && trainerState[targetMod];
+        if (stTarget && typeof shouldOpenReadyLobby === 'function' && shouldOpenReadyLobby() && !_trIsReviewSource(targetMod, stTarget)) {
+          if (targetMod === 'speaking' && stTarget.mode === 'flash') {
+            stTarget.flashPreviewOpen = true;
+            stTarget._isReadyLobby = true;
+            stTarget._pendingLobby = false;
+          } else {
+            openTrainerReadyLobby(targetMod);
+            stTarget._pendingLobby = false;
+          }
+        }
         renderAll();
         showToast('已切回当前计划节奏点！');
       });
@@ -2997,7 +3132,7 @@
             </div>
           </div>
           <div class="audio-panel">
-            ${supportsTTS ? `<button type="button" class="btn btn-primary" id="btn-listen-play">🔊 重听此词（Space）</button>` : ''}
+            ${supportsTTS ? `<button type="button" class="btn btn-primary" id="btn-listen-play">🔊 重听此词${_trKbdHint('Space', { prefix: '（', suffix: '）' })}</button>` : ''}
             <span style="font-size:12px;color:var(--ink-faint);">当时输入：<code>${escapeHtml(revEntry.lastInput || '（看答案）')}</code></span>
           </div>
           <div class="diff-box ${revEntry.lastOk ? 'is-ok' : 'is-bad'}">
@@ -3009,6 +3144,7 @@
               <strong>标准拼写：</strong><span class="good-chip">${escapeHtml(rItem.w)}</span>
               ${renderLeechPillHtml(data, 'listening', rItem.w)}
               <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(rItem.w)}" title="查牛津离线词典">📖</button>
+              ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(rItem.w) : ''}
               <span class="listen-std-meaning">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(rItem.m, 'inline', { w: rItem.w, tip: rItem.tip, k: rItem.k, showCountability: true }) : escapeHtml(rItem.m)}</span>
             </div>
             ${typeof renderVocabUsageStrip === 'function' ? renderVocabUsageStrip(rItem.w, rItem.m, rItem.tip, rItem.k, false) : ''}
@@ -3020,8 +3156,8 @@
               ${srsBtnsHtml('data-train-srs', rActiveSrs, '1 生疏 (0天)', '2 模糊 (1天)', '3 牢记 (进阶)')}
               <div class="trainer-nav-inline">
                 ${hasNextHist
-                  ? `<button type="button" class="btn btn-primary btn-sm" id="btn-listen-review-next">下一条历史 (Enter) →</button>`
-                  : `<button type="button" class="btn btn-primary btn-sm" id="btn-listen-return-live-2">${cur ? '回到当前词 (Enter) →' : '返回结算页 (Enter) →'}</button>`}
+                  ? `<button type="button" class="btn btn-primary btn-sm" id="btn-listen-review-next">下一条历史${_trKbdHint('Enter', { paren: true, space: true })} →</button>`
+                  : `<button type="button" class="btn btn-primary btn-sm" id="btn-listen-return-live-2">${cur ? `回到当前词${_trKbdHint('Enter', { paren: true, space: true })} →` : `返回结算页${_trKbdHint('Enter', { paren: true, space: true })} →`}</button>`}
               </div>
             </div>
           </div>
@@ -3061,7 +3197,7 @@
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
             ${crossNextHtml}
             ${isDueMode ? renderDueDoneActionsHtml(data, 'listening') : ''}
-            ${!isDueMode && st.sessionTotal > 0 && nextPack ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-listen-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>` : ''}
+            ${!isDueMode && st.sessionTotal > 0 && nextPack ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-listen-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)}${_trKbdHint('Enter', { paren: true, space: true })} →</button>` : ''}
             ${st.history.length ? `<button type="button" class="btn btn-sm" id="btn-listen-prev">← 回看已练词 (${st.history.length})</button>` : ''}
             ${!isDueMode ? `<button type="button" class="btn ${(st.sessionTotal > 0 && nextPack) || crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-listen-again">↻ 再刷一遍本组</button>` : ''}
             ${!isDueMode && st.source !== 'starter60' ? `<button type="button" class="btn btn-sm" id="btn-listen-use-starter">切换到内置高频 60 词</button>` : ''}
@@ -3087,7 +3223,7 @@
           ? '拼写正确但反应超时，已按软超时记为「模糊 (1天)」强化熟练度，可手动调整'
           : (cur.everWrong
             ? (cur.consecutiveOk >= 2 ? '连续 2 次全对，已彻底巩固移出队列！' : '已连对 1/2 次，稍后再考 1 次即可彻底过关！')
-            : '一次拼对！可查看用法或微调等级，按 Enter 进入下一词'));
+            : (_trIsTouch() ? '一次拼对！可查看用法或微调等级，点击「下一词」继续' : '一次拼对！可查看用法或微调等级，按 Enter 进入下一词')));
       const lTransferHtml = st.lastOk ? renderSlaTransferChipHtml(data, 'listening', cur.w, lLv) : '';
 
       feedbackHtml = `
@@ -3105,6 +3241,7 @@
           <div class="listen-std-row">
             <strong>标准拼写：</strong><span class="good-chip">${escapeHtml(cur.w)}</span>
             <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
+            ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w) : ''}
             <span class="listen-std-meaning">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(cur.m, 'inline', { w: cur.w, tip: cur.tip, k: cur.k, showCountability: true }) : escapeHtml(cur.m)}</span>
           </div>
           ${typeof renderVocabUsageStrip === 'function' ? renderVocabUsageStrip(cur.w, cur.m, cur.tip, cur.k, false) : ''}
@@ -3116,7 +3253,7 @@
             ${srsBtnsHtml('data-train-srs', lActiveSrs, '1 生疏 (0天)', '2 模糊 (1天)', '3 牢记 (进阶)')}
             <div class="trainer-nav-inline">
               ${st.history.length ? `<button type="button" class="btn btn-sm" id="btn-listen-prev-foot">← 上一词</button>` : ''}
-              <button type="button" class="btn btn-primary btn-sm" id="btn-listen-next">下一词 (Enter) →</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-listen-next">下一词${_trKbdHint('Enter', { paren: true, space: true })} →</button>
             </div>
           </div>
         </div>
@@ -3146,7 +3283,7 @@
             ${loopBadgeHtml}
             <div class="audio-panel">
               ${supportsTTS ? `
-                <button type="button" class="btn btn-primary" id="btn-listen-play">🔊 朗读单词（Space）</button>
+                <button type="button" class="btn btn-primary" id="btn-listen-play">🔊 朗读单词${_trKbdHint('Space', { prefix: '（', suffix: '）' })}</button>
                 <div class="speed-group" title="调节朗读语速">
                   ${[0.85, 1.0, 1.15, 1.25].map(sp => `<button type="button" class="speed-btn ${st.speed === sp ? 'active' : ''}" data-listen-speed="${sp}">${sp}x</button>`).join('')}
                 </div>
@@ -3162,10 +3299,10 @@
 
             <div class="spell-input-row">
               <input type="text" class="spell-input ${st.checked ? (st.lastOk ? 'is-ok' : 'is-bad') : ''}" id="listen-spell-input"
-                value="${escapeHtml(st.lastInput)}" autocomplete="off" autocapitalize="off" spellcheck="false"
-                placeholder="盲拼输入听到的英文单词，按 Enter 核对..." ${st.checked ? 'readonly' : ''}>
+                value="${escapeHtml(st.lastInput)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"
+                placeholder="${_trIsTouch() ? '输入拼写后点击核对...' : '盲拼输入听到的英文单词，按 Enter 核对...'}" ${st.checked ? 'readonly' : ''}>
               ${!st.checked
-                ? `<button type="button" class="btn btn-primary" id="btn-listen-submit">核对拼写 (Enter)</button>
+                ? `<button type="button" class="btn btn-primary" id="btn-listen-submit">核对拼写${_trKbdHint('Enter', { paren: true, space: true })}</button>
                    <button type="button" class="btn" id="btn-listen-giveup">看答案</button>`
                 : ''}
             </div>
@@ -3260,7 +3397,7 @@
     renderTrainerStageOnly('listening');
     if (st.reviewPos === -1 && !st.checked) {
       const inp = byId('listen-spell-input');
-      if (inp) focusNoScroll(inp);
+      if (inp) _trFocusIfKbd(inp);
     }
   }
 
@@ -3270,7 +3407,7 @@
     renderTrainerStageOnly('listening');
     if (!st.checked) {
       const inp = byId('listen-spell-input');
-      if (inp) focusNoScroll(inp);
+      if (inp) _trFocusIfKbd(inp);
     }
   }
 
@@ -3308,7 +3445,7 @@
     st._autoPlayedFor = '';
     renderTrainerStageOnly('listening');
     const inp = byId('listen-spell-input');
-    if (inp) focusNoScroll(inp);
+    if (inp) _trFocusIfKbd(inp);
     scrollTrainerStageIntoView();
   }
 
@@ -3379,7 +3516,7 @@
     if (playBtn && activeListenItem) playBtn.addEventListener('click', () => {
       playListeningWordWithTimer(activeListenItem, lKey, { rate: st.speed, isManual: true });
       const inpEl = byId('listen-spell-input');
-      if (inpEl && !st.checked) focusNoScroll(inpEl);
+      if (inpEl && !st.checked) _trFocusIfKbd(inpEl);
     });
     host.querySelectorAll('[data-listen-speed]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -3401,7 +3538,7 @@
 
     const inp = byId('listen-spell-input');
     if (inp) {
-      if (!st.checked) setTimeout(() => focusNoScroll(inp), 20);
+      if (!st.checked) setTimeout(() => _trFocusIfKbd(inp), 20);
       inp.addEventListener('input', () => {
         if (drillTimer.pausedByReload) resumeDrillTimerFromReload();
         else releaseDrillTimerAudioWait(lKey);
@@ -3463,7 +3600,18 @@
 
     bindTrainerSourceSelects('listening', data, 'listen-source-sel', 'listen-pack-sel', initListeningQueue);
     const batchSel = byId('listen-batch-sel');
-    if (batchSel) batchSel.addEventListener('change', () => { const p = Boolean(st.previewOpen); st.starterBatch = batchSel.value; st.manualSourceLock = true; initListeningQueue(getMergedData(), { preservePreview: p }); renderAll(); });
+    if (batchSel) batchSel.addEventListener('change', () => {
+      const fresh = getMergedData();
+      const prevBatch = st.starterBatch;
+      const nextBatch = batchSel.value;
+      st.starterBatch = nextBatch;
+      st.manualSourceLock = true;
+      const wantLobby = nextBatch !== prevBatch && typeof shouldOpenReadyLobby === 'function' && shouldOpenReadyLobby();
+      if (wantLobby) openTrainerReadyLobby('listening');
+      initListeningQueue(fresh, { preservePreview: Boolean(st.previewOpen) });
+      if (wantLobby) st._pendingLobby = false;
+      renderAll();
+    });
     onClickId('btn-listen-restart', () => { initListeningQueue(getMergedData()); st.queue = shuffleArray(st.queue); st.resumeInfo = null; renderTrainerStageOnly('listening'); showToast('已重新洗牌本组词条'); });
     onClickId('btn-listen-toggle-cn', () => { st.showHintCn = !st.showHintCn; renderTrainerStageOnly('listening'); });
 
@@ -3736,7 +3884,7 @@
               <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
                 ${crossNextHtml}
                 ${isDueDone ? renderDueDoneActionsHtml(data, 'reading') : ''}
-                ${!isDueDone && nextPack ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-read-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>` : ''}
+                ${!isDueDone && nextPack ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-read-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)}${_trKbdHint('Enter', { paren: true, space: true })} →</button>` : ''}
                 ${wrongCnt ? `<button type="button" class="btn ${(nextPack || isDueDone || crossNextHtml) ? 'btn-accent-soft' : 'btn-primary'} btn-sm" id="btn-read-retry-wrong">🔁 仅回炉本组 ${wrongCnt} 个错词</button>` : ''}
                 <button type="button" class="btn btn-sm" id="btn-read-prev">← 回看本组词条</button>
                 ${!isDueDone ? `<button type="button" class="btn ${(!nextPack && !wrongCnt && !crossNextHtml) ? 'btn-primary ' : ''}btn-sm" id="btn-read-restart">↻ 再刷一遍本组</button>` : ''}
@@ -3807,16 +3955,16 @@
         <div class="mcq-grid">
           ${st.mcqOptions.map((opt, oi) => {
             let cls = '';
-            let keyLabel = String(oi + 1);
+            let keyHtml = `<span class="mcq-key-kbd">${oi + 1}</span><span class="mcq-key-touch">${String.fromCharCode(65 + oi)}</span>`;
             let statusBadge = '';
             if (isAnsweredMcq) {
               if (opt.correct) {
                 cls = 'is-correct';
-                keyLabel = '✓';
+                keyHtml = '✓';
                 statusBadge = '<span class="mcq-status-tag is-ok">正确</span>';
               } else if (oi === st.mcqPicked) {
                 cls = 'is-wrong';
-                keyLabel = '✗';
+                keyHtml = '✗';
                 statusBadge = '<span class="mcq-status-tag is-bad">已选</span>';
               } else {
                 cls = 'is-dimmed';
@@ -3825,7 +3973,7 @@
             const optHtml = typeof formatVocabMeaning === 'function' ? formatVocabMeaning(opt.text, 'mcq') : escapeHtml(opt.text);
             return `
               <button type="button" class="mcq-opt ${cls}" data-r-mcq="${oi}" ${isAnsweredMcq ? 'disabled' : ''}>
-                <span class="mcq-key">${keyLabel}</span>
+                <span class="mcq-key">${keyHtml}</span>
                 <span class="mcq-opt-body">${optHtml}</span>
                 ${statusBadge}
               </button>
@@ -3834,7 +3982,7 @@
         </div>
       ` : (!st.flipped ? `
         <div style="text-align:center;padding:18px 0;">
-          <button type="button" class="btn btn-primary" id="btn-read-flip">翻开释义（Space）</button>
+          <button type="button" class="btn btn-primary" id="btn-read-flip">翻开释义${_trKbdHint('Space', { prefix: '（', suffix: '）' })}</button>
         </div>
       ` : '');
 
@@ -3850,7 +3998,10 @@
           <div class="fa-meaning-block">
             <div class="fa-section-label" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
               <span>完整释义</span>
-              <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
+              <span class="vl-inline-tools">
+                ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w) : ''}
+                <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
+              </span>
             </div>
             <div class="fa-meaning-val">${fullMeaningHtml}</div>
           </div>
@@ -3862,7 +4013,7 @@
             ${srsBtnsHtml('data-r-srs', activeSrsChoice, '1 生疏', '2 模糊', '3 秒认')}
             <div class="trainer-nav-inline">
               ${st.idx > 0 ? `<button type="button" class="btn btn-sm" id="btn-read-prev-foot">← 上一词</button>` : ''}
-              <button type="button" class="btn btn-primary btn-sm" id="btn-read-next">${isLastWord ? '完成本组 (Enter) ✓' : '下一词 (Enter) →'}</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-read-next">${isLastWord ? `完成本组${_trKbdHint('Enter', { paren: true, space: true })} ✓` : `下一词${_trKbdHint('Enter', { paren: true, space: true })} →`}</button>
             </div>
           </div>
         </div>
@@ -3870,14 +4021,17 @@
         <div class="flashcard-answer is-ok">
           ${(st.lastTiming && st.lastTiming.active) || cur._wrongRetry ? `
             <div class="fa-result-head">
-              ${st.lastTiming && st.lastTiming.active ? renderDrillResultSpeedBadge(st.lastTiming, true, st.lastTiming.timedOut ? `用时 ${formatDrillSec(st.lastTiming.elapsedSec)} · 超时慢认，建议选「2 模糊」` : '') : ''}
-              <span class="fa-auto-srs">${cur._wrongRetry ? `🔁 错词巩固（${curWrongOk}/${curWrongTarget}）：选「3 秒认」推进进度，选「1 生疏」进度归零重练` : (st.lastTiming.timedOut ? '超时翻卡建议选 2 模糊，1 天后再练到秒认' : '按下方 1 / 2 / 3 评级并自动下一词')}</span>
+              ${st.lastTiming && st.lastTiming.active ? renderDrillResultSpeedBadge(st.lastTiming, true, st.lastTiming.timedOut ? `用时 ${formatDrillSec(st.lastTiming.elapsedSec)} · 超时慢认，建议选「${_trIsTouch() ? '模糊' : '2 模糊'}」` : '') : ''}
+              <span class="fa-auto-srs">${cur._wrongRetry ? `🔁 错词巩固（${curWrongOk}/${curWrongTarget}）：选「${_trIsTouch() ? '秒认' : '3 秒认'}」推进进度，选「${_trIsTouch() ? '生疏' : '1 生疏'}」进度归零重练` : (st.lastTiming.timedOut ? (_trIsTouch() ? '超时翻卡建议选「模糊」，1 天后再练到秒认' : '超时翻卡建议选 2 模糊，1 天后再练到秒认') : (_trIsTouch() ? '点击下方「生疏 / 模糊 / 秒认」评级并自动下一词' : '按下方 1 / 2 / 3 评级并自动下一词'))}</span>
             </div>
           ` : ''}
           <div class="fa-meaning-block">
             <div class="fa-section-label" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
               <span>完整释义</span>
-              <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
+              <span class="vl-inline-tools">
+                ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w) : ''}
+                <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
+              </span>
             </div>
             <div class="fa-meaning-val">${fullMeaningHtml}</div>
           </div>
@@ -3958,7 +4112,7 @@
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
                 ${crossNextHtml}
-                <button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-match-next-round">再来一组同义替换 (Enter) →</button>
+                <button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-match-next-round">再来一组同义替换${_trKbdHint('Enter', { paren: true, space: true })} →</button>
               </div>
             </div>
             <div class="match-review-list">
@@ -3970,16 +4124,16 @@
           ` : `
           <div class="match-board">
             <div class="match-col">
-              <div class="match-col-label">题干常见基础词（按 1–${st.matchRound.length} 选左）</div>
+              <div class="match-col-label">题干常见基础词<span class="kbd-hint">（按 1–${st.matchRound.length} 选左）</span></div>
               ${st.matchRound.map((pair, li) => {
                 const matched = st.matchedIds.has(pair.id);
                 const selected = st.selLeft === pair.id;
                 const bad = st.mismatchPair && st.mismatchPair.left === pair.id;
-                return `<button type="button" class="match-tile ${matched ? 'is-matched' : (bad ? 'is-mismatch' : (selected ? 'is-selected' : ''))}" data-match-left="${escapeHtml(pair.id)}" ${matched ? 'disabled' : ''}>${matched ? '✓ ' : `<span class="kbd-key" style="margin-right:6px;">${li + 1}</span>`}${escapeHtml(pair.left)}</button>`;
+                return `<button type="button" class="match-tile ${matched ? 'is-matched' : (bad ? 'is-mismatch' : (selected ? 'is-selected' : ''))}" data-match-left="${escapeHtml(pair.id)}" ${matched ? 'disabled' : ''}>${matched ? '✓ ' : `<span class="kbd-key match-kbd-key" style="margin-right:6px;">${li + 1}</span>`}${escapeHtml(pair.left)}</button>`;
               }).join('')}
             </div>
             <div class="match-col">
-              <div class="match-col-label">原文高阶同义替换（按 A–${String.fromCharCode(64 + Math.max(1, st.matchRightOrder.length))} 配对）</div>
+              <div class="match-col-label">原文高阶同义替换<span class="kbd-hint">（按 A–${String.fromCharCode(64 + Math.max(1, st.matchRightOrder.length))} 配对）</span></div>
               ${st.matchRightOrder.map((rid, ri) => {
                 const pair = rightMap.get(rid);
                 if (!pair) return '';
@@ -3987,7 +4141,7 @@
                 const selected = st.selRight === pair.id;
                 const bad = st.mismatchPair && st.mismatchPair.right === pair.id;
                 const keyCh = String.fromCharCode(65 + ri);
-                return `<button type="button" class="match-tile ${matched ? 'is-matched' : (bad ? 'is-mismatch' : (selected ? 'is-selected' : ''))}" data-match-right="${escapeHtml(pair.id)}" ${matched ? 'disabled' : ''}>${matched ? '✓ ' : `<span class="kbd-key" style="margin-right:6px;">${keyCh}</span>`}${escapeHtml(pair.right)}</button>`;
+                return `<button type="button" class="match-tile ${matched ? 'is-matched' : (bad ? 'is-mismatch' : (selected ? 'is-selected' : ''))}" data-match-right="${escapeHtml(pair.id)}" ${matched ? 'disabled' : ''}>${matched ? '✓ ' : `<span class="kbd-key match-kbd-key" style="margin-right:6px;">${keyCh}</span>`}${escapeHtml(pair.right)}</button>`;
               }).join('')}
             </div>
           </div>`}
@@ -4020,7 +4174,7 @@
             </div>
             <div style="display:flex;gap:8px;justify-content:${st.blindRevealed ? 'flex-start' : 'center'};flex-wrap:wrap;">
               ${!st.blindRevealed
-                ? `<button type="button" class="btn btn-primary" id="btn-blind-reveal">揭示彩色句法拆解（Space）</button>`
+                ? `<button type="button" class="btn btn-primary" id="btn-blind-reveal">揭示彩色句法拆解${_trKbdHint('Space', { prefix: '（', suffix: '）' })}</button>`
                 : `<button type="button" class="btn btn-sm" id="btn-blind-hide">重新盲读</button>`}
               <button type="button" class="btn ${st.blindRevealed ? 'btn-sm' : ''}" id="btn-blind-open-exam">📝 分屏考场做本题</button>
             </div>
@@ -4091,7 +4245,7 @@
     } else if (st.mode === 'match') {
       topBarHtml = `
         <div class="trainer-source-bar">
-          <span>左列题干基础词，右列原文同义替换；支持键盘 <strong>1–9</strong> + <strong>A–I</strong> 或方向键速配！</span>
+          <span>左列题干基础词，右列原文同义替换<span class="kbd-hint">；支持键盘 <strong>1–9</strong> + <strong>A–I</strong> 或方向键速配！</span><span class="touch-only-hint">；点左侧词条，再点右侧同义表达完成配对</span></span>
           <div style="margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             ${renderDrillTimerGearHtml('reading')}
             <button type="button" class="btn btn-sm" id="btn-match-new">换一组配对</button>
@@ -4748,7 +4902,7 @@
     renderAll();
     if (!st.previewOpen) {
       const inp = byId('write-cloze-input');
-      if (inp) focusNoScroll(inp);
+      if (inp) _trFocusIfKbd(inp);
     }
     if (norm === 0) {
       showToast(`已切换为整组模式（共 ${st.fullPool.length} 词，不切分）`);
@@ -4963,9 +5117,9 @@
           <div class="w-chunk-recap-actions">
             ${crossNextHtml}
             ${hasNextChunk
-              ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-write-next-chunk">▶ 下一小块：块 ${chunkNo + 1} (${escapeHtml(nextRange)}) (Enter) →</button>`
+              ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-write-next-chunk">▶ 下一小块：块 ${chunkNo + 1} (${escapeHtml(nextRange)})${_trKbdHint('Enter', { paren: true, space: true })} →</button>`
               : (nextPack
-                ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-write-next-pack">▶ 进入下一组 Part：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>`
+                ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-write-next-pack">▶ 进入下一组 Part：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)}${_trKbdHint('Enter', { paren: true, space: true })} →</button>`
                 : '')}
             <button type="button" class="btn btn-accent-soft btn-sm" id="btn-write-handoff-trans">✍️ 带本块 ${baseItemCount} 词进中译英造句</button>
             ${wrongCnt ? `<button type="button" class="btn ${(!hasNextChunk && !nextPack && !crossNextHtml) ? 'btn-primary' : 'btn-accent-soft'} btn-sm" id="btn-write-retry-wrong">🔁 仅巩固本小块 ${wrongCnt} 个错词</button>` : ''}
@@ -5040,7 +5194,7 @@
     }
     renderAll();
     const ta = byId('write-trans-input');
-    if (ta) setTimeout(() => focusNoScroll(ta), 20);
+    if (ta) setTimeout(() => _trFocusIfKbd(ta), 20);
     showToast(`✍️ 已带入本块 ${uniqueAmmo.length} 个写作搭配进中译英造句，点击插入或输入即自动点亮！`);
     return true;
   }
@@ -5174,7 +5328,7 @@
               ${scopeDoneHtml(completedScope, '写作')}
               <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
                 ${crossNextHtml}
-                ${nextPack ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-write-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>` : ''}
+                ${nextPack ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-write-next-pack">▶ 进入下一组：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)}${_trKbdHint('Enter', { paren: true, space: true })} →</button>` : ''}
                 <button type="button" class="btn btn-accent-soft btn-sm" id="btn-write-handoff-trans">✍️ 带本块 ${uniqCnt} 词进中译英造句</button>
                 ${wrongCnt ? `<button type="button" class="btn ${(nextPack || crossNextHtml) ? 'btn-accent-soft' : 'btn-primary'} btn-sm" id="btn-write-retry-wrong">🔁 仅回炉本组 ${wrongCnt} 个错词</button>` : ''}
                 <button type="button" class="btn btn-sm" id="btn-write-prev">← 回看本组搭配</button>
@@ -5239,7 +5393,7 @@
             <div class="trainer-nav-inline">
               ${clozePack.ex.tag ? `<span class="wu-ex-tag">${escapeHtml(clozePack.ex.tag)}</span>` : ''}
               ${clozePack.exCount > 1 && !st.checked ? `<button type="button" class="btn-xs-nav" id="btn-write-swap-ex" title="切换另一条不同句位的权威例句">🎲 换一句例句 (${clozePack.exIdx + 1}/${clozePack.exCount})</button>` : ''}
-              ${st.checked ? `<button type="button" class="tts-btn" id="btn-write-speak-ex" data-speak-sentence="${escapeHtml(clozePack.ex.en)}">🔊 整句 (Space)</button>` : ''}
+              ${st.checked ? `<button type="button" class="tts-btn" id="btn-write-speak-ex" data-speak-sentence="${escapeHtml(clozePack.ex.en)}">🔊 整句${_trKbdHint('Space', { paren: true, space: true })}</button>` : ''}
             </div>
           </div>
           <div class="wc-cloze-en">
@@ -5311,10 +5465,10 @@
 
               <div class="spell-input-row">
                 <input type="text" class="spell-input ${st.checked ? (st.lastOk ? 'is-ok' : 'is-bad') : (st.synonymHit ? 'is-syn' : '')}" id="write-cloze-input"
-                  value="${escapeHtml(st.lastInput)}" autocomplete="off" spellcheck="false"
+                  value="${escapeHtml(st.lastInput)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"
                   placeholder="${clozePack.hasExample ? '手敲空格中的英文搭配（原型或句中变位均可，免敲 sth/sb）...' : '手敲对应的英文高分词（支持英美拼写与同义词智能识别）...'}" ${st.checked ? 'readonly' : ''}>
                 ${!st.checked ? `
-                  <button type="button" class="btn btn-primary" id="btn-write-check">核对搭配 (Enter)</button>
+                  <button type="button" class="btn btn-primary" id="btn-write-check">核对搭配${_trKbdHint('Enter', { paren: true, space: true })}</button>
                   <button type="button" class="btn" id="btn-write-hint" ${effHintLevel >= 2 ? 'disabled' : ''}>${hintBtnLabel}</button>
                   <button type="button" class="btn" id="btn-write-giveup">看答案</button>
                 ` : `
@@ -5352,7 +5506,7 @@
                             : `重新入队 · 须连对 ${wWrongTarget} 次通关 🔁`))
                         : (willRequeueWriteWrong
                           ? '自动入队 · 须连对 2 次通关 🔁'
-                          : (willRequeueWriteFuzzy ? '已标「模糊」· 队尾再考 🔁' : (st.lastOk ? (st.lastTiming && st.lastTiming.timedOut ? '超时慢输出 →「模糊 (1天)」' : '已记「牢记」，按 Enter 下一题') : '已记「生疏」，结合用法卡强化')))}</span>
+                          : (willRequeueWriteFuzzy ? '已标「模糊」· 队尾再考 🔁' : (st.lastOk ? (st.lastTiming && st.lastTiming.timedOut ? '超时慢输出 →「模糊 (1天)」' : (_trIsTouch() ? '已记「牢记」，点击「下一题」继续' : '已记「牢记」，按 Enter 下一题')) : '已记「生疏」，结合用法卡强化')))}</span>
                     </div>
                     ${st.lastGrammarNote ? `<div style="font-size:12px;color:var(--accent-deep);font-weight:600;">💡 ${escapeHtml(st.lastGrammarNote)}</div>` : ''}
                     ${st.synonymAccepted ? `
@@ -5376,6 +5530,7 @@
                       <span class="kind-pill ${curKind === 'phrase' ? 'k-phrase' : ''}">${curKind === 'phrase' ? '词组' : '单词'}</span>
                       ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(cur.w)}">🔊 朗读</button>` : ''}
                       <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
+                      ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w) : ''}
                       <span class="listen-std-meaning">${feedbackMeaningHtml}</span>
                     </div>
                     ${usageStripHtml}
@@ -5387,7 +5542,7 @@
                     ${srsBtnsHtml('data-w-srs', wActiveSrs, '1 生疏', '2 模糊', '3 牢记')}
                     <div class="trainer-nav-inline">
                       ${st.idx > 0 ? `<button type="button" class="btn btn-sm" id="btn-write-prev-foot">← 上一词</button>` : ''}
-                      <button type="button" class="btn btn-primary btn-sm" id="btn-write-next">${isLastColloc ? (hasChunks ? '完成本小块 (Enter) ✓' : '完成本组 (Enter) ✓') : '下一题 (Enter) →'}</button>
+                      <button type="button" class="btn btn-primary btn-sm" id="btn-write-next">${isLastColloc ? (hasChunks ? `完成本小块${_trKbdHint('Enter', { paren: true, space: true })} ✓` : `完成本组${_trKbdHint('Enter', { paren: true, space: true })} ✓`) : `下一题${_trKbdHint('Enter', { paren: true, space: true })} →`}</button>
                     </div>
                   </div>
                 </div>
@@ -5440,11 +5595,15 @@
       </div>
     ` : '';
 
+    const wTransSubmitLbl = _trFmtKbd('Ctrl+Enter');
+    const wTransStepLbl = _trIsApple() ? '⌃⌥←/→' : 'Alt+←/→';
+    const wTransNextLbl = _trIsApple() ? '⌃⌥→' : 'Alt+→';
+
     return `
       <div class="trainer-stage">
         ${renderDrillTimerTrackHtml('writing', transBudget)}
         <div class="trainer-meta-row">
-          <span>中译英全句限时手敲 · <span class="kbd-key">Ctrl+Enter</span> 提交保存 · <span class="kbd-key">Alt+←/→</span> 切题</span>
+          <span>中译英全句限时手敲<span class="kbd-hint"> · <span class="kbd-key">${escapeHtml(wTransSubmitLbl)}</span> 提交保存 · <span class="kbd-key">${escapeHtml(wTransStepLbl)}</span> 切题</span></span>
           ${renderDrillTimerPillHtml('writing', transBudget, st.transRevealed || st.exitConfirmOpen)}
         </div>
         <div class="trainer-deck ${st.transRevealed ? 'is-split' : ''}">
@@ -5458,13 +5617,13 @@
             ${ammoBarHtml}
             <div>
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:12px;color:var(--ink-faint);">
-                <span>手敲完整英文句（草稿自动保存 · Ctrl+Enter 核对保存）</span>
+                <span>手敲完整英文句（草稿自动保存<span class="kbd-hint"> · ${escapeHtml(wTransSubmitLbl)} 核对保存</span>）</span>
                 <span id="write-word-count" style="font-variant-numeric:tabular-nums;">当前词数：${wc} words</span>
               </div>
-              <textarea class="trans-box" id="write-trans-input" spellcheck="false" placeholder="在这里写出你的英文翻译...">${escapeHtml(st.transDraft)}</textarea>
+              <textarea class="trans-box" id="write-trans-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="go" placeholder="在这里写出你的英文翻译...">${escapeHtml(st.transDraft)}</textarea>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <button type="button" class="btn btn-primary btn-sm" id="btn-trans-reveal">${st.transRevealed ? '更新并保存最新译文 (Ctrl+Enter)' : '完成作答 · 展开 Band 8.0+ 对照 (Ctrl+Enter)'}</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-trans-reveal">${st.transRevealed ? `更新并保存最新译文${_trKbdHint('Ctrl+Enter', { paren: true, space: true })}` : `完成作答 · 展开 Band 8.0+ 对照${_trKbdHint('Ctrl+Enter', { paren: true, space: true })}`}</button>
               <button type="button" class="btn btn-sm" id="btn-trans-copy-prompt">📋 复制批改 Prompt</button>
               ${hintChips.length ? `<button type="button" class="btn btn-sm" id="btn-trans-hint">${st.transShowHint ? '隐藏关键词' : '关键词提示'}</button>` : ''}
               <button type="button" class="btn btn-sm" id="btn-trans-clear">清空</button>
@@ -5488,7 +5647,7 @@
               ${transNotes.length ? `
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
                   <button type="button" class="mastery-btn ${isMastered ? 'checked' : ''}" data-master-id="${escapeHtml(curNote.id)}">${isMastered ? '✓ 已掌握本句' : '○ 标记掌握本句'}</button>
-                  <button type="button" class="btn btn-primary btn-sm" id="btn-trans-next-2">下一题 (Alt+→) →</button>
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-trans-next-2">下一题<span class="kbd-hint"> (${escapeHtml(wTransNextLbl)})</span> →</button>
                 </div>
               ` : ''}
             </div>
@@ -5566,7 +5725,7 @@
 
     const kbdTips = st.mode === 'collocation'
       ? `<span><span class="kbd-key">Enter</span>核对搭配 / 下一题</span><span><span class="kbd-key">Space</span>朗读整句例句</span><span><span class="kbd-key">←</span>回看上一词</span><span><span class="kbd-key">1</span><span class="kbd-key">2</span><span class="kbd-key">3</span>微调艾宾浩斯评级</span>`
-      : `<span><span class="kbd-key">Ctrl+Enter</span>提交核对并保存译文</span><span><span class="kbd-key">Alt+←</span>上一题</span><span><span class="kbd-key">Alt+→</span>下一题</span>`;
+      : `<span><span class="kbd-key">${escapeHtml(_trFmtKbd('Ctrl+Enter'))}</span>提交核对并保存译文</span><span><span class="kbd-key">${escapeHtml(_trIsApple() ? '⌃⌥←' : 'Alt+←')}</span>上一题</span><span><span class="kbd-key">${escapeHtml(_trIsApple() ? '⌃⌥→' : 'Alt+→')}</span>下一题</span>`;
 
     return `
       <div class="trainer-shell${hasChunks ? ' has-w-chunk-bar' : ''}">
@@ -5616,7 +5775,7 @@
     stopDrillTimer();
     renderTrainerStageOnly('writing');
     const inp = byId('write-cloze-input');
-    if (inp) focusNoScroll(inp);
+    if (inp) _trFocusIfKbd(inp);
   }
 
   function jumpWritingToLatest() {
@@ -5628,7 +5787,7 @@
     renderTrainerStageOnly('writing');
     if (!st.checked) {
       const inp = byId('write-cloze-input');
-      if (inp) focusNoScroll(inp);
+      if (inp) _trFocusIfKbd(inp);
     }
     scrollTrainerStageIntoView();
   }
@@ -5689,7 +5848,7 @@
       Object.assign(st, { lastInput: val, synonymHit: { input: val }, _checkedAt: Date.now() });
       renderTrainerStageOnly('writing');
       const inp2 = byId('write-cloze-input');
-      if (inp2) { focusNoScroll(inp2); inp2.select(); }
+      if (inp2 && _trFocusIfKbd(inp2)) inp2.select();
       scrollTrainerFeedbackIntoView('.wc-syn-box');
       return;
     }
@@ -5752,7 +5911,7 @@
     renderTrainerStageOnly('writing');
     if (!st.checked) {
       const inp = byId('write-cloze-input');
-      if (inp) focusNoScroll(inp);
+      if (inp) _trFocusIfKbd(inp);
     }
     scrollTrainerStageIntoView();
   }
@@ -5767,7 +5926,7 @@
     const rangeStr = formatWritingChunkRange(st.chunks, nextIdx);
     if (!st.previewOpen) {
       const inp = byId('write-cloze-input');
-      if (inp) focusNoScroll(inp);
+      if (inp) _trFocusIfKbd(inp);
     }
     showToast(st.previewOpen
       ? `已切入 小块 ${nextIdx + 1}/${st.chunks.length}（第 ${rangeStr} 词）· 可先速览再开练`
@@ -5860,7 +6019,7 @@
     stopDrillTimer();
     renderTrainerStageOnly('writing');
     const ta = byId('write-trans-input');
-    if (ta) focusNoScroll(ta);
+    if (ta) _trFocusIfKbd(ta);
   }
 
   function bindWritingStage(host, data) {
@@ -5884,7 +6043,7 @@
       syncDrillTimerForActiveView('writing', curTNote ? `W:trans:${curTNote.id}` : '', getDrillBudgetSec('writing', 'translation'), Boolean(curTNote && !st.transRevealed && !st.previewOpen && !st.exitConfirmOpen));
     }
 
-    onClickId('btn-write-swap-ex', () => { const cur = st.items[st.idx]; if (!cur) return; st.exampleIdx = pickRandomWritingExampleIdx(cur, st.exampleIdx); renderTrainerStageOnly('writing'); const el = byId('write-cloze-input'); if (el) focusNoScroll(el); });
+    onClickId('btn-write-swap-ex', () => { const cur = st.items[st.idx]; if (!cur) return; st.exampleIdx = pickRandomWritingExampleIdx(cur, st.exampleIdx); renderTrainerStageOnly('writing'); const el = byId('write-cloze-input'); if (el) _trFocusIfKbd(el); });
     onClickId('btn-write-prev', goPrevWritingColloc);
     onClickId('btn-write-prev-foot', goPrevWritingColloc);
     onClickId('btn-write-retry-cur', retryCurrentWritingColloc);
@@ -5897,7 +6056,7 @@
 
     const inp = byId('write-cloze-input');
     if (inp) {
-      if (!st.checked) setTimeout(() => focusNoScroll(inp), 20);
+      if (!st.checked) setTimeout(() => _trFocusIfKbd(inp), 20);
       inp.addEventListener('input', () => {
         if (drillTimer.pausedByReload) resumeDrillTimerFromReload();
       });
@@ -5913,7 +6072,7 @@
       });
     }
     onClickId('btn-write-check', () => submitWritingColloc(false, data));
-    onClickId('btn-write-hint', () => { if (drillTimer.pausedByReload) resumeDrillTimerFromReload(); const eff = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0); st.hintLevel = Math.min(2, eff + 1); st.showHint = true; renderTrainerStageOnly('writing'); const el = byId('write-cloze-input'); if (el) focusNoScroll(el); });
+    onClickId('btn-write-hint', () => { if (drillTimer.pausedByReload) resumeDrillTimerFromReload(); const eff = Math.max(Number(st.hintLevel) || 0, st.alwaysShowHint ? 1 : 0); st.hintLevel = Math.min(2, eff + 1); st.showHint = true; renderTrainerStageOnly('writing'); const el = byId('write-cloze-input'); if (el) _trFocusIfKbd(el); });
     onClickId('btn-write-giveup', () => submitWritingColloc(true, data));
     onClickId('btn-write-next', advanceWritingColloc);
     onClickId('btn-write-next-chunk', () => advanceWritingToNextChunk(data));
@@ -5930,7 +6089,7 @@
       renderTrainerStageOnly('writing');
       showToast(st.chunks.length > 1 ? `开始巩固本小块 ${wrongs.length} 个错词` : `开始回炉本组 ${wrongs.length} 个错词`);
     });
-    onClickId('btn-write-restart-chunk', () => { selectWritingChunk(getMergedData(), st.chunkIdx, { preservePreview: false }); renderTrainerStageOnly('writing'); focusNoScroll(byId('write-cloze-input')); showToast(`重新开始本小块（共 ${st.items.length} 词）`); });
+    onClickId('btn-write-restart-chunk', () => { selectWritingChunk(getMergedData(), st.chunkIdx, { preservePreview: false }); renderTrainerStageOnly('writing'); _trFocusIfKbd(byId('write-cloze-input')); showToast(`重新开始本小块（共 ${st.items.length} 词）`); });
     onClickId('btn-write-chunk-rest', () => { stopDrillTimer(); cancelTts(); st.exitConfirmOpen = false; st._isReadyLobby = false; st.previewOpen = false; if (typeof persistPartLastStudied === 'function') persistPartLastStudied('writing'); navigateTo('focus', 'notes'); showToast('已保存本小块进度，先歇一下！下次回来自动续练'); });
     onClickId('btn-write-restart', () => { initWritingCollocations(data); renderTrainerStageOnly('writing'); });
 
@@ -6057,7 +6216,7 @@
       resetWritingChunkSession(st, shuffleArray(st.items));
       stopDrillTimer();
       renderTrainerStageOnly('writing');
-      if (!st.previewOpen) focusNoScroll(byId('write-cloze-input'));
+      if (!st.previewOpen) _trFocusIfKbd(byId('write-cloze-input'));
       showToast(st.chunks.length > 1 ? '已洗牌当前小块搭配顺序' : '已重新洗牌本组搭配');
     });
     container.querySelectorAll('[data-w-chunk-size]').forEach(btn => {
@@ -6077,7 +6236,7 @@
         const rangeStr = formatWritingChunkRange(st.chunks, st.chunkIdx);
         if (!st.previewOpen) {
           const inpEl = byId('write-cloze-input');
-          if (inpEl) focusNoScroll(inpEl);
+          if (inpEl) _trFocusIfKbd(inpEl);
         }
         showToast(`已切至 小块 ${st.chunkIdx + 1}/${st.chunks.length}（第 ${rangeStr} 词）`);
       });
@@ -6594,6 +6753,7 @@
     st._flashPreviewScrollTop = 0;
     if (o.openPreview === true) st.flashPreviewOpen = true;
     else if (o.openPreview === false) st.flashPreviewOpen = false;
+    else if (st.flashSource === 'due') st.flashPreviewOpen = false;
     else if (!o.preservePreview) st.flashPreviewOpen = typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true;
     return true;
   }
@@ -6944,14 +7104,15 @@
           <div class="trainer-nav-inline">
             <button type="button" class="btn btn-sm" id="btn-sp-flash-toggle-en">${hideEn ? '👁 显英文' : '🙈 遮英文'}</button>
             <button type="button" class="btn btn-sm" id="btn-sp-flash-preview-exit">${midFlash ? '← 返回当前卡' : `← 返回${escapeHtml(rt.label || '今日学习')}`}</button>
-            <button type="button" class="btn btn-primary btn-sm" id="btn-sp-flash-start">▶ ${midFlash ? '继续快刷 (Enter)' : '开始本组快刷 (Enter)'}</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sp-flash-start">▶ ${midFlash ? `继续快刷${_trKbdHint('Enter', { paren: true, space: true })}` : `开始本组快刷${_trKbdHint('Enter', { paren: true, space: true })}`}</button>
           </div>
         </div>
         <div class="tp-grid">${rowsHtml}</div>
         <div class="tp-foot">
-          <span style="font-size:12px;color:var(--ink-muted);">预热快捷键：<span class="kbd-key">Enter</span> ${midFlash ? '继续快刷' : '开始本组快刷'} · <span class="kbd-key">Esc</span> ${midFlash ? '返回当前卡' : `返回${escapeHtml(rt.label || '今日学习')}`}（进入刷卡后可用 <span class="kbd-key">Space</span> 揭示 · <span class="kbd-key">1/2/3</span> 自评）</span>
+          <span class="kbd-hint" style="font-size:12px;color:var(--ink-muted);">预热快捷键：<span class="kbd-key">Enter</span> ${midFlash ? '继续快刷' : '开始本组快刷'} · <span class="kbd-key">${escapeHtml(_trFmtKbd('Esc'))}</span> ${midFlash ? '返回当前卡' : `返回${escapeHtml(rt.label || '今日学习')}`}（进入刷卡后可用 <span class="kbd-key">Space</span> 揭示 · <span class="kbd-key">1/2/3</span> 自评）</span>
+          <span class="touch-only-hint" style="font-size:12px;color:var(--ink-muted);">点卡片空白或 🔊 听音预热，准备就绪后点右侧按钮开始快刷</span>
           <div class="trainer-nav-inline">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-sp-flash-start-foot">▶ ${midFlash ? '继续快刷 (Enter)' : '开始本组快刷 (Enter)'} →</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-sp-flash-start-foot">▶ ${midFlash ? `继续快刷${_trKbdHint('Enter', { paren: true, space: true })}` : `开始本组快刷${_trKbdHint('Enter', { paren: true, space: true })}`} →</button>
           </div>
         </div>
       </div>
@@ -7013,6 +7174,7 @@
             <div class="wcr-right">
               <button type="button" class="tts-btn wcr-tts" data-sp-flash-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>
               <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>
+              ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(it.w) : ''}
               <span class="wcr-badge ${badgeCls}">${badgeTxt}</span>
             </div>
           </div>
@@ -7039,8 +7201,8 @@
           <div class="sp-flash-done-actions">
             ${crossNextHtml}
             ${isDue ? renderDueDoneActionsHtml(data, 'speaking') : ''}
-            ${hasNextChunk ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-sp-flash-next-chunk">▶ 下一小块：块 ${st.flashChunkIdx + 2}/${st.flashChunks.length} (Enter) →</button>` : ''}
-            ${!isDue && !hasNextChunk && nextPack ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-sp-flash-next-pack">▶ 下一组词包：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)} (Enter) →</button>` : ''}
+            ${hasNextChunk ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-sp-flash-next-chunk">▶ 下一小块：块 ${st.flashChunkIdx + 2}/${st.flashChunks.length}${_trKbdHint('Enter', { paren: true, space: true })} →</button>` : ''}
+            ${!isDue && !hasNextChunk && nextPack ? `<button type="button" class="btn ${crossNextHtml ? '' : 'btn-primary '}btn-sm" id="btn-sp-flash-next-pack">▶ 下一组词包：${escapeHtml(nextPack.tier)} · ${escapeHtml(nextPack.part)}${_trKbdHint('Enter', { paren: true, space: true })} →</button>` : ''}
             <button type="button" class="btn btn-accent-soft btn-sm" id="btn-sp-flash-to-studio">🎙️ 带本组词块进实战录音室开口练</button>
             <button type="button" class="btn btn-sm" id="btn-sp-flash-again">↻ 再刷一遍本块</button>
           </div>
@@ -7107,9 +7269,9 @@
           <div class="sp-flash-cn">${cnMeaningHtml}</div>
 
           ${!st.flashRevealed ? `
-            <div class="sp-flash-cue">🗣️ 先开口说出英文表达，再按 <span class="kbd-key">Space</span> 或点击卡片核对</div>
+            <div class="sp-flash-cue">🗣️ 先开口说出英文表达，再<span class="kbd-hint">按 <span class="kbd-key">Space</span> 或</span>点击卡片核对</div>
             <div class="sp-flash-reveal-wrap">
-              <button type="button" class="btn btn-primary sp-flash-reveal-btn" id="btn-sp-flash-reveal">👁 揭示并朗读 (Space)</button>
+              <button type="button" class="btn btn-primary sp-flash-reveal-btn" id="btn-sp-flash-reveal">👁 揭示并朗读${_trKbdHint('Space', { paren: true, space: true })}</button>
             </div>
           ` : `
             <div class="sp-flash-en-wrap">
@@ -7117,8 +7279,9 @@
               ${spFlashPhLineHtml}
               ${spFlashIpaHtml}
               <div class="sp-flash-en-tools">
-                <button type="button" class="btn btn-sm" id="btn-sp-flash-replay">🔊 再听 (R)</button>
+                <button type="button" class="btn btn-sm" id="btn-sp-flash-replay">🔊 再听${_trKbdHint('R', { paren: true, space: true })}</button>
                 <button type="button" class="dict-inline-btn sp-flash-dict-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖 查词</button>
+                ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w) : ''}
               </div>
             </div>
             ${(cur.tip || firstEx || usageStripHtml) ? `
@@ -7324,7 +7487,7 @@
     const cardBox = byId('sp-flash-card');
     if (cardBox && !st.flashRevealed) {
       cardBox.addEventListener('click', e => {
-        if (e.target && e.target.closest('button, a, [data-open-dict]')) return;
+        if (e.target && e.target.closest('button, a, [data-open-dict], [data-open-visual-lex]')) return;
         revealSpeakingFlashCard();
       });
     }
@@ -7360,11 +7523,22 @@
     if (srcSel) {
       srcSel.addEventListener('change', () => {
         const fresh = getMergedData();
-        st.flashSource = srcSel.value === 'due' ? 'due' : 'pack';
+        const prevSrc = st.flashSource;
+        const nextSrc = srcSel.value === 'due' ? 'due' : 'pack';
+        st.flashSource = nextSrc;
         const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(fresh, 'speaking') : null;
         const cpId = getCpPartId(cp);
         st.manualSourceLock = st.flashSource === 'due' || Boolean(cpId && st.flashPackId !== cpId);
-        initSpeakingFlashQueue(fresh, { chunkIdx: 0, preservePreview: true });
+        if (nextSrc === 'due') {
+          st.flashPreviewOpen = false;
+          st.previewOpen = false;
+          st._isReadyLobby = false;
+          st._pendingLobby = false;
+          initSpeakingFlashQueue(fresh, { chunkIdx: 0, openPreview: false });
+        } else {
+          const wantPreview = nextSrc !== prevSrc && (typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true);
+          initSpeakingFlashQueue(fresh, { chunkIdx: 0, openPreview: wantPreview ? true : undefined, preservePreview: !wantPreview });
+        }
         renderAll();
       });
     }
@@ -7372,12 +7546,15 @@
     if (pkSel) {
       pkSel.addEventListener('change', () => {
         const fresh = getMergedData();
-        st.flashPackId = pkSel.value;
-        st.packId = pkSel.value;
+        const prevPk = st.flashPackId;
+        const nextPk = pkSel.value;
+        st.flashPackId = nextPk;
+        st.packId = nextPk;
         const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(fresh, 'speaking') : null;
         const cpId = getCpPartId(cp);
         st.manualSourceLock = Boolean(cpId && st.flashPackId !== cpId);
-        initSpeakingFlashQueue(fresh, { preservePreview: true });
+        const wantPreview = nextPk !== prevPk && (typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true);
+        initSpeakingFlashQueue(fresh, { openPreview: wantPreview ? true : undefined, preservePreview: !wantPreview });
         renderAll();
       });
     }
@@ -7421,11 +7598,13 @@
     bindSpeakingFlashStage(byId('trainer-stage-host') || container, data);
   }
 
-  // Dedicated Keyboard Shortcuts for Speaking Fast-Track (Space / R / 1 / 2 / 3 / Enter / ArrowLeft)
+  // Dedicated Keyboard Shortcuts for Speaking Fast-Track (Space / R / 1 / 2 / 3 / Enter / ArrowLeft / Esc / Cmd+.)
   if (typeof document !== 'undefined' && !window.__folioSpFlashKeyBound) {
     window.__folioSpFlashKeyBound = true;
     document.addEventListener('keydown', e => {
-      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.isComposing) return;
+      const isEscLike = _trIsEscKey(e);
+      if (!isEscLike && (e.ctrlKey || e.metaKey || e.altKey)) return;
       if (typeof currentModule === 'undefined' || currentModule !== 'speaking' || currentView !== 'train') return;
       const st = typeof trainerState !== 'undefined' && trainerState && trainerState.speaking;
       if (!st || st.mode !== 'flash' || st.exitConfirmOpen) return;
@@ -7438,14 +7617,16 @@
       const ae = document.activeElement;
       const tag = (ae && ae.tagName) ? ae.tagName.toUpperCase() : '';
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(ae && ae.isContentEditable)) return;
+      const isInteractiveFocus = tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY';
 
       if (st.flashPreviewOpen) {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !isInteractiveFocus) {
           e.preventDefault();
           e.stopImmediatePropagation();
           st.flashPreviewOpen = false;
           renderTrainerStageOnly('speaking');
-        } else if (e.key === 'Escape') {
+        } else if (isEscLike && !e.__folioEscHandled) {
+          e.__folioEscHandled = true;
           e.preventDefault();
           e.stopImmediatePropagation();
           if (st.flashIdx > 0 || (st.flashRoundStats && st.flashRoundStats.total > 0)) {
@@ -7458,8 +7639,10 @@
         return;
       }
 
+      if (isEscLike) return;
+
       if (st.flashSessionDone) {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !isInteractiveFocus) {
           e.preventDefault();
           e.stopImmediatePropagation();
           advanceSpeakingFlashAfterDone(getMergedData());
@@ -7474,12 +7657,12 @@
       const cur = st.flashItems && st.flashItems[st.flashIdx];
       if (!cur) return;
 
-      if (e.code === 'Space' || e.key === ' ') {
+      if ((e.code === 'Space' || e.key === ' ') && !isInteractiveFocus) {
         e.preventDefault();
         e.stopImmediatePropagation();
         if (!st.flashRevealed) revealSpeakingFlashCard();
         else speakSpeakingFlashWord(cur.w);
-      } else if ((e.key === 'r' || e.key === 'R') && st.flashRevealed) {
+      } else if ((e.key === 'r' || e.key === 'R' || e.code === 'KeyR') && st.flashRevealed) {
         e.preventDefault();
         e.stopImmediatePropagation();
         speakSpeakingFlashWord(cur.w);
@@ -7487,7 +7670,7 @@
         e.preventDefault();
         e.stopImmediatePropagation();
         rateSpeakingFlashCard(Number(e.key));
-      } else if (st.flashRevealed && e.key === 'Enter') {
+      } else if (st.flashRevealed && e.key === 'Enter' && !isInteractiveFocus) {
         e.preventDefault();
         e.stopImmediatePropagation();
         rateSpeakingFlashCard(3);
@@ -7652,6 +7835,7 @@
                       <span class="phrase-chip-acts">
                         ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="phrase-chip-tts" data-speak="${escapeHtml(ph.w)}" title="朗读词块">🔊</button>` : ''}
                         <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(ph.w)}" title="查牛津离线词典">📖</button>
+                        ${(used && typeof renderVisualLexiconPillHtml === 'function') ? renderVisualLexiconPillHtml(ph.w) : ''}
                         <button type="button" class="phrase-chip-miss" data-miss-phrase="${escapeHtml(ph.w)}" data-miss-m="${escapeHtml(ph.m || '')}" data-miss-tip="${escapeHtml(ph.tip || '')}" title="标错/卡壳：自动入队，需连续成功用对 2 次通关">✗</button>
                       </span>
                     </div>
@@ -7724,7 +7908,7 @@
         ${renderTrainerCompactHead(data, 'speaking', cp, {
           title: '🗣️ 口语训练',
           modeTabsHtml: renderSpeakingTrackSwitcherHtml(st),
-          kbdTips: '<span>Part 1/3 默认全真盲听单题步进 · Part 2 真题题卡+1m速记 · 离线 16kHz WAV 导出供 Antigravity 听音精批</span>',
+          kbdTips: '<span><span class="kbd-key">Enter</span> / <span class="kbd-key">Space</span> 聚焦词块或跟读句时切换/朗读</span>',
           extraRightHtml: hasUserCards ? `
             <button type="button" class="mode-pill ${st.includeStarters ? 'active' : ''}" id="btn-speak-toggle-starters" style="padding:3px 9px;font-size:11.5px;">
               ${st.includeStarters ? '含9张内置卡' : '+ 9张起步卡'}
@@ -7745,6 +7929,7 @@
           ${hasShadow ? `<button type="button" class="mode-pill ${isShadowMode ? 'active' : ''}" id="btn-sp-mode-shadow" style="margin-left:auto;">${isShadowMode ? '🗣️ 跟读背诵中' : '🗣️ 切跟读背诵'}</button>` : ''}
           ${!isP2 && !isShadowMode ? `<button type="button" class="mode-pill ${st.blindListen ? 'active' : ''}" id="btn-sp-blind"${hasShadow ? '' : ' style="margin-left:auto;"'}>${st.blindListen ? '盲听模式：开' : '盲听模式：关'}</button>` : (!isShadowMode ? `<span class="pack-tier-tag t-T1" style="margin-left:auto;">Part 2 题卡模式</span>` : '')}
         </div>
+        <div class="sp-studio-mode-hint">🎙️ Part 1/3 默认全真盲听单题步进 · Part 2 真题题卡 + 1m 速记 · 离线 16kHz WAV 导出供 AI 考官听音精批</div>
 
         <div id="trainer-stage-host" data-trainer-mod="speaking" data-trainer-track="studio">${studioStageHtml}</div>
       </div>
@@ -8176,7 +8361,7 @@
       });
     });
     host.querySelectorAll('[data-use-phrase]').forEach(btn => {
-      btn.addEventListener('click', e => { if (!e.target || !e.target.closest('[data-speak], [data-speak-word], [data-miss-phrase], [data-open-dict], [data-wf-more], .wf-strip')) toggleSpeakingPhraseChip(btn); });
+      btn.addEventListener('click', e => { if (!e.target || !e.target.closest('[data-speak], [data-speak-word], [data-miss-phrase], [data-open-dict], [data-open-visual-lex], [data-wf-more], .wf-strip')) toggleSpeakingPhraseChip(btn); });
       btn.addEventListener('keydown', e => { if (e.target === btn && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleSpeakingPhraseChip(btn); } });
     });
 
@@ -8302,8 +8487,10 @@
       const ae = document.activeElement;
       const tag = (ae && ae.tagName) ? ae.tagName.toUpperCase() : '';
       const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(ae && ae.isContentEditable);
+      const isInteractiveFocus = tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY';
 
-      // 1. Writing Translation: Ctrl/Cmd+Enter (check/save) & Alt+ArrowLeft/Right (prev/next)
+      // 1. Writing Translation: Ctrl/Cmd+Enter (check/save), Ctrl+Alt+ArrowLeft/Right (all platforms),
+      //    Windows Alt+ArrowLeft/Right (!shiftKey), and blurred ArrowLeft/Right (never hijack Apple Option+Arrow word nav!)
       if (currentModule === 'writing' && trainerState && trainerState.writing && trainerState.writing.mode === 'translation') {
         const stW = trainerState.writing;
         if (stW.exitConfirmOpen || stW.previewOpen) return;
@@ -8315,23 +8502,28 @@
           submitWritingTranslation(getMergedData());
           return;
         }
-        if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-          e.preventDefault();
-          e.stopImmediatePropagation();
-          stepWritingTranslation(getMergedData(), e.key === 'ArrowLeft' ? -1 : 1);
-          return;
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          const isCtrlAltStep = e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey;
+          const isWinAltStep = !_trIsApple() && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+          const isBlurredArrowStep = !isTyping && !isInteractiveFocus && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
+          if (isCtrlAltStep || isWinAltStep || isBlurredArrowStep) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            stepWritingTranslation(getMergedData(), e.key === 'ArrowLeft' ? -1 : 1);
+            return;
+          }
         }
         return;
       }
 
-      // 2. Reading Paraphrase Match: 1-9 (left), A-I (right), Arrow keys + Enter/Space
+      // 2. Reading Paraphrase Match: 1-9 (left), A-I (right, with e.code KeyA..KeyI fallback), Arrow keys + Enter/Space
       if (currentModule === 'reading' && trainerState && trainerState.reading && trainerState.reading.mode === 'match') {
         if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
         const stR = trainerState.reading;
         if (stR.exitConfirmOpen || stR.previewOpen || !Array.isArray(stR.matchRound) || !stR.matchRound.length) return;
         const doneRound = stR.matchedIds && stR.matchedIds.size >= stR.matchRound.length;
         if (doneRound) {
-          if (e.key === 'Enter') {
+          if (e.key === 'Enter' && !isInteractiveFocus) {
             e.preventDefault();
             e.stopImmediatePropagation();
             initReadingMatchRound(getMergedData());
@@ -8361,10 +8553,15 @@
           return;
         }
 
-        // Letters A..I -> select right tile
+        // Letters A..I -> select right tile (with e.code KeyA..KeyI fallback)
+        let letterIdx = -1;
         if (/^[a-i]$/.test(keyLow)) {
-          const idx = keyLow.charCodeAt(0) - 97;
-          const rid = Array.isArray(stR.matchRightOrder) ? stR.matchRightOrder[idx] : null;
+          letterIdx = keyLow.charCodeAt(0) - 97;
+        } else if (typeof e.code === 'string' && /^Key([A-I])$/.test(e.code)) {
+          letterIdx = e.code.charCodeAt(3) - 65;
+        }
+        if (letterIdx >= 0) {
+          const rid = Array.isArray(stR.matchRightOrder) ? stR.matchRightOrder[letterIdx] : null;
           if (rid && !stR.matchedIds.has(rid)) {
             e.preventDefault();
             e.stopImmediatePropagation();
@@ -8409,11 +8606,39 @@
           return;
         }
 
-        if ((key === 'Enter' || e.code === 'Space' || key === ' ') && stR.selLeft && stR.selRight) {
+        if ((key === 'Enter' || e.code === 'Space' || key === ' ') && !isInteractiveFocus && stR.selLeft && stR.selRight) {
           e.preventDefault();
           e.stopImmediatePropagation();
           executeReadingMatchPair();
         }
+      }
+    });
+  }
+
+  // Auto-close any open <details class="tch-kbd-pop"> on outside click or Escape/Cmd+.
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !window.__folioTchKbdPopCloseBound) {
+    window.__folioTchKbdPopCloseBound = true;
+    document.addEventListener('click', e => {
+      if (typeof document.querySelectorAll !== 'function') return;
+      const openPops = document.querySelectorAll('details.tch-kbd-pop[open]');
+      if (!openPops || !openPops.length) return;
+      for (let i = 0; i < openPops.length; i++) {
+        const pop = openPops[i];
+        if (!e.target || (typeof pop.contains === 'function' && !pop.contains(e.target))) {
+          pop.removeAttribute('open');
+        }
+      }
+    });
+    document.addEventListener('keydown', e => {
+      if (!e || e.__folioEscHandled || !_trIsEscKey(e) || typeof document.querySelectorAll !== 'function') return;
+      const openPops = document.querySelectorAll('details.tch-kbd-pop[open]');
+      if (!openPops || !openPops.length) return;
+      e.__folioEscHandled = true;
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+      else if (typeof e.stopPropagation === 'function') e.stopPropagation();
+      for (let i = 0; i < openPops.length; i++) {
+        openPops[i].removeAttribute('open');
       }
     });
   }

@@ -168,7 +168,7 @@
     const iRelationsHtml = (item.relations && item.relations.length) ? `
       <div class="ra-rel-box">
         <div class="ra-rel-header">
-          <div class="mini-label" style="margin-bottom:0;">谁修饰谁 · 谁指代谁（悬停或点击任意一条，上方核心句同步高亮对应对象）</div>
+          <div class="mini-label" style="margin-bottom:0;">谁修饰谁 · 谁指代谁（${(typeof isTouchInputMode === 'function' && isTouchInputMode()) ? '点击任意一条' : '悬停或点击任意一条'}，上方核心句同步高亮对应对象）</div>
           <span class="ra-rel-hint">绿色框 = 被修饰/指代目标 · 赭色框 = 修饰语/指代词</span>
         </div>
         <ul class="ra-rel-list">
@@ -598,7 +598,7 @@
             if (pIdx >= parts.length - 1) return chunk;
             const ans = (item.blanks && item.blanks[blankCursor]) ? item.blanks[blankCursor] : '';
             blankCursor++;
-            return chunk + `<input type="text" class="dict-input" data-ans="${escapeHtml(ans)}" autocomplete="off" spellcheck="false" placeholder="填入词汇">`;
+            return chunk + `<input type="text" class="dict-input" data-ans="${escapeHtml(ans)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" placeholder="填入词汇">`;
           }).join('');
           const fullSentence = interpolateListeningSentence(item.sentence, item.blanks);
           return `
@@ -1258,7 +1258,7 @@
           </div>
         `;
         }).join('')
-      : `<div style="font-size:12.5px;color:var(--ink-faint);padding:4px 2px;">${allTips.length ? '当前筛选条件下无匹配便签（点击上方「全部标签」或关闭「仅看置顶」查看全部）。' : '支持 ==高亮表达==、~~避坑错例~~、`高分词块`、**加粗**；也可用顶栏「+ 录入 ▾ → 💡 随手记笔记」或 Alt+N 在任意页面随时记录。'}</div>`;
+      : `<div style="font-size:12.5px;color:var(--ink-faint);padding:4px 2px;">${allTips.length ? '当前筛选条件下无匹配便签（点击上方「全部标签」或关闭「仅看置顶」查看全部）。' : `支持 ==高亮表达==、~~避坑错例~~、\`高分词块\`、**加粗**；也可用顶栏「+ 录入 ▾ → 💡 随手记笔记」${typeof kbdHintHtml === 'function' ? kbdHintHtml('Alt+N', { prefix: '或 ', suffix: ' ' }) : '或 Alt+N '}在任意页面随时记录。`}</div>`;
 
     const tipsBarHtml = inMergeMode
       ? `
@@ -1274,7 +1274,7 @@
       `
       : `
         <div class="kb-tip-inline-add">
-          <input type="text" class="kb-inline-input" id="kb-inline-tip-input" placeholder="3 秒记一条本科小技巧或避坑点，按 Enter 秒存...">
+          <input type="text" class="kb-inline-input" id="kb-inline-tip-input" enterkeyhint="done" placeholder="${(typeof isTouchInputMode === 'function' && isTouchInputMode()) ? '3 秒记一条本科小技巧或避坑点...' : '3 秒记一条本科小技巧或避坑点，按 Enter 秒存...'}">
           <label class="qn-check-label" title="置顶到考前锦囊">
             <input type="checkbox" id="kb-inline-tip-pin">
             <span>📌 置顶</span>
@@ -1500,13 +1500,16 @@
       showToast(pinned ? '已存入并置顶到本科考前锦囊！' : '已秒存到本科随手技巧流！');
       setTimeout(() => {
         const nextInp = document.getElementById('kb-inline-tip-input');
-        if (nextInp) nextInp.focus();
+        if (nextInp) {
+          if (typeof focusIfKbdMode === 'function') focusIfKbdMode(nextInp);
+          else nextInp.focus();
+        }
       }, 20);
     };
     if (inlineSave) inlineSave.addEventListener('click', submitInlineTip);
     if (inlineInput) {
       inlineInput.addEventListener('keydown', e => {
-        if (e.key === 'Enter' && !e.shiftKey) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
           e.preventDefault();
           submitInlineTip();
         }
@@ -2480,7 +2483,7 @@
           });
         }
         box.querySelectorAll('.dict-input').forEach(inp => {
-          inp.addEventListener('keydown', e => { if (e.key === 'Enter') checkAll(); });
+          inp.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) checkAll(); });
         });
       });
     };

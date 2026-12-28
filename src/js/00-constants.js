@@ -267,7 +267,7 @@
               { key: 'C', text: 'Seasonal rainfall increased unexpectedly in the region', correct: false, why: '反向干扰：气候实际趋于干旱。' }
             ],
             answer: 'B',
-            tip: 'Part 4 选择题先划掉绝对或反向选项（右键点击选项即可加删除线）。'
+            tip: 'Part 4 选择题先排除绝对化或反向干扰选项。'
           }
         ]
       },

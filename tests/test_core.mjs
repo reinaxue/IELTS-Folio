@@ -13983,4 +13983,2813 @@ function loadV10Harness(opts = {}) {
   console.log('  [PASS] V25.8 (Group 40): iOS Home Screen PWA Auto-Reconnect (visibilitychange/pageshow/focus debounce + 15s foreground timer + pill click), 401 auth_required vs offline distinction + In-App POST /api/pair immediate dirty flush, file:// zero-probe guard & Copy Truthfulness');
 }
 
+// =========================================================================
+// Test Group 41 (V25.9): iPhone / iPad Touch Clean UI, Apple External Keyboard,
+// iOS Soft-Keyboard Focus Rhythm, CD-IELTS Unified Lookup & 50/50 Reset,
+// Speaking Phonetics Tap Popover, and "复习免速览 · 新组默认先速览" across 4 Modules
+// =========================================================================
+{
+  function makeV259AppEnv(opts = {}) {
+    const o = opts || {};
+    const ua = o.userAgent != null ? String(o.userAgent) : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+    const platform = o.platform != null ? String(o.platform) : 'Win32';
+    const maxTouchPoints = Number(o.maxTouchPoints || 0);
+    const coarsePointer = Boolean(o.coarsePointer);
+    const innerWidth = Number(o.innerWidth || 1280);
+    const innerHeight = Number(o.innerHeight || 720);
+    const storageMap = new Map(Object.entries(o.initialStorage || {}));
+    const sessionMap = new Map(Object.entries(o.initialSession || {}));
+    const cssVarMap = new Map();
+    const timeouts = [];
+    let nextTimerId = 1;
+    let activeElement = null;
+    const focusLog = [];
+    const toastLog = [];
+    let mockSelection = {
+      isCollapsed: true,
+      rangeCount: 0,
+      anchorNode: null,
+      focusNode: null,
+      toString: () => '',
+      getRangeAt: () => null,
+      removeAllRanges() { this.isCollapsed = true; this.rangeCount = 0; }
+    };
+
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const vvListeners = new Map();
+    const elemMap = new Map();
+
+    function addEvt(map, type, fn, opt) {
+      const cap = typeof opt === 'boolean' ? opt : Boolean(opt && opt.capture);
+      const arr = map.get(type) || [];
+      arr.push({ fn, capture: cap });
+      map.set(type, arr);
+    }
+    function remEvt(map, type, fn, opt) {
+      const cap = typeof opt === 'boolean' ? opt : Boolean(opt && opt.capture);
+      const arr = map.get(type);
+      if (!arr) return;
+      map.set(type, arr.filter(h => !(h.fn === fn && h.capture === cap)));
+    }
+    function makeEvt(type, props = {}) {
+      const ev = {
+        type,
+        key: '',
+        code: '',
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        isComposing: false,
+        target: activeElement || doc.body,
+        defaultPrevented: false,
+        _stopped: false,
+        _immediateStopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this._stopped = true; },
+        stopImmediatePropagation() { this._stopped = true; this._immediateStopped = true; },
+        ...props
+      };
+      return ev;
+    }
+    function runBucket(map, type, capture, ev) {
+      const arr = (map.get(type) || []).slice();
+      for (const h of arr) {
+        if (h.capture !== capture) continue;
+        if (ev._immediateStopped) break;
+        h.fn(ev);
+      }
+    }
+    function dispatchGlobal(type, props = {}, targetEl = null) {
+      const ev = makeEvt(type, { target: targetEl || activeElement || doc.body, ...props });
+      runBucket(winListeners, type, true, ev);
+      if (!ev._stopped) runBucket(docListeners, type, true, ev);
+      if (!ev._stopped && targetEl && targetEl._listeners) {
+        const tArr = (targetEl._listeners.get(type) || []).slice();
+        for (const h of tArr) {
+          if (ev._immediateStopped) break;
+          h.fn(ev);
+        }
+      }
+      if (!ev._stopped) runBucket(docListeners, type, false, ev);
+      if (!ev._stopped) runBucket(winListeners, type, false, ev);
+      return ev;
+    }
+
+    function mkEl(id = '', tagName = 'DIV') {
+      const classes = new Set();
+      const attrs = new Map();
+      const listeners = new Map();
+      const children = [];
+      const styleObj = {
+        display: '',
+        left: '',
+        top: '',
+        flex: '',
+        width: '',
+        setProperty(k, v) { cssVarMap.set(k, String(v)); this[k] = String(v); },
+        getPropertyValue(k) { return cssVarMap.get(k) || ''; }
+      };
+      let _innerHTML = '';
+      const el = {
+        id,
+        nodeType: 1,
+        tagName: String(tagName || 'DIV').toUpperCase(),
+        style: styleObj,
+        dataset: {},
+        value: '',
+        textContent: '',
+        checked: false,
+        disabled: false,
+        hidden: false,
+        isConnected: true,
+        offsetParent: {},
+        offsetWidth: 180,
+        offsetHeight: 40,
+        parentNode: null,
+        parentElement: null,
+        children,
+        _listeners: listeners,
+        get innerHTML() { return _innerHTML; },
+        set innerHTML(v) { _innerHTML = String(v == null ? '' : v); },
+        classList: {
+          add(...cs) { cs.filter(Boolean).forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, force) {
+            if (force === undefined) {
+              if (classes.has(c)) { classes.delete(c); return false; }
+              classes.add(c); return true;
+            }
+            if (force) classes.add(c); else classes.delete(c);
+            return Boolean(force);
+          },
+          contains: c => classes.has(c),
+          _set: classes
+        },
+        setAttribute(k, v) {
+          attrs.set(k, String(v));
+          if (k.startsWith('data-')) {
+            const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+            el.dataset[camel] = String(v);
+          }
+          if (k === 'open') el.open = true;
+        },
+        getAttribute(k) {
+          if (attrs.has(k)) return attrs.get(k);
+          if (k.startsWith('data-')) {
+            const camel = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+            if (camel in el.dataset) return String(el.dataset[camel]);
+          }
+          return '';
+        },
+        hasAttribute(k) { return attrs.has(k) || (k === 'open' && Boolean(el.open)); },
+        removeAttribute(k) { attrs.delete(k); if (k === 'open') el.open = false; },
+        toggleAttribute(k, force) {
+          const on = force === undefined ? !el.hasAttribute(k) : Boolean(force);
+          if (on) el.setAttribute(k, ''); else el.removeAttribute(k);
+          return on;
+        },
+        addEventListener(type, fn, opt) { addEvt(listeners, type, fn, opt); },
+        removeEventListener(type, fn, opt) { remEvt(listeners, type, fn, opt); },
+        dispatchEvent(ev) {
+          const arr = (listeners.get(ev.type) || []).slice();
+          for (const h of arr) {
+            if (ev._immediateStopped) break;
+            h.fn(ev);
+          }
+          return !ev.defaultPrevented;
+        },
+        appendChild(child) {
+          if (!child) return child;
+          child.parentNode = el;
+          child.parentElement = el;
+          children.push(child);
+          if (child.id) elemMap.set(child.id, child);
+          return child;
+        },
+        insertBefore(child, ref) {
+          if (!child) return child;
+          child.parentNode = el;
+          child.parentElement = el;
+          const idx = children.indexOf(ref);
+          if (idx >= 0) children.splice(idx, 0, child);
+          else children.push(child);
+          if (child.id) elemMap.set(child.id, child);
+          return child;
+        },
+        remove() {
+          if (el.id && elemMap.get(el.id) === el) elemMap.delete(el.id);
+          if (el.parentNode && Array.isArray(el.parentNode.children)) {
+            const i = el.parentNode.children.indexOf(el);
+            if (i >= 0) el.parentNode.children.splice(i, 1);
+          }
+          el.parentNode = null;
+          el.parentElement = null;
+        },
+        contains(node) {
+          let cur = node;
+          while (cur) {
+            if (cur === el) return true;
+            cur = cur.parentNode || cur.parentElement;
+          }
+          return false;
+        },
+        matches(sel) {
+          return String(sel || '').split(',').some(raw => {
+            const s = raw.trim();
+            if (!s) return false;
+            if (s.includes(' ')) {
+              const parts = s.split(/\s+/);
+              const leaf = parts[parts.length - 1];
+              if (!el.matches(leaf)) return false;
+              let p = el.parentElement;
+              const ancSel = parts.slice(0, -1).join(' ');
+              while (p) {
+                if (p.matches(ancSel)) return true;
+                p = p.parentElement;
+              }
+              return false;
+            }
+            if (s.startsWith('#')) return el.id === s.slice(1);
+            if (s.startsWith('.')) return classes.has(s.slice(1));
+            const attrM = s.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/);
+            if (attrM) {
+              const k = attrM[1], v = attrM[2];
+              if (!el.hasAttribute(k) && !(k.startsWith('data-') && el.getAttribute(k))) return false;
+              return v === undefined ? true : el.getAttribute(k) === v;
+            }
+            const tagAttrM = s.match(/^([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_-]+)\[open\]$/);
+            if (tagAttrM) {
+              return el.tagName === tagAttrM[1].toUpperCase() && classes.has(tagAttrM[2]) && el.hasAttribute('open');
+            }
+            return el.tagName === s.toUpperCase();
+          });
+        },
+        closest(sel) {
+          let cur = el;
+          while (cur) {
+            if (typeof cur.matches === 'function' && cur.matches(sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        querySelector(sel) {
+          const all = el.querySelectorAll(sel);
+          return all.length ? all[0] : null;
+        },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = node => {
+            for (const c of (node.children || [])) {
+              if (c && typeof c.matches === 'function' && c.matches(sel)) out.push(c);
+              if (c && c.children && c.children.length) walk(c);
+            }
+          };
+          walk(el);
+          return out;
+        },
+        focus() {
+          activeElement = el;
+          focusLog.push({ id: el.id || el.tagName, inTimeout: inTimerCallback });
+        },
+        blur() { if (activeElement === el) activeElement = doc.body; },
+        select() { el._selected = true; },
+        click() { dispatchGlobal('click', { target: el }, el); },
+        scrollIntoView() {},
+        getBoundingClientRect: () => ({ left: 120, top: 200, right: 260, bottom: 230, width: 140, height: 30 })
+      };
+      if (id) elemMap.set(id, el);
+      return el;
+    }
+
+    let inTimerCallback = false;
+    const htmlEl = mkEl('html', 'HTML');
+    const headEl = mkEl('head', 'HEAD');
+    const bodyEl = mkEl('body', 'BODY');
+    activeElement = bodyEl;
+
+    // Seed core shell DOM elements used by V25.9 features
+    const cmdpModal = mkEl('cmdp-modal', 'DIV');
+    cmdpModal.classList.add('modal-backdrop');
+    const cmdpInput = mkEl('cmdp-input', 'INPUT');
+    const cmdpClose = mkEl('btn-close-cmdp', 'BUTTON');
+    const cmdpHead = mkEl('cmdp-head', 'DIV');
+    cmdpHead.classList.add('cmdp-head');
+    cmdpHead.appendChild(cmdpInput);
+    cmdpHead.appendChild(cmdpClose);
+    const cmdpTabs = mkEl('cmdp-tabs', 'DIV');
+    const cmdpResults = mkEl('cmdp-results', 'DIV');
+    const cmdpStat = mkEl('cmdp-stat', 'SPAN');
+    cmdpModal.appendChild(cmdpHead);
+    cmdpModal.appendChild(cmdpTabs);
+    cmdpModal.appendChild(cmdpResults);
+    cmdpModal.appendChild(cmdpStat);
+    bodyEl.appendChild(cmdpModal);
+
+    const qwModal = mkEl('quick-word-modal', 'DIV');
+    qwModal.classList.add('modal-backdrop');
+    const qwWord = mkEl('qw-word', 'INPUT');
+    const qwMeaning = mkEl('qw-meaning', 'INPUT');
+    const qwTip = mkEl('qw-tip', 'INPUT');
+    qwModal.appendChild(qwWord);
+    qwModal.appendChild(qwMeaning);
+    qwModal.appendChild(qwTip);
+    bodyEl.appendChild(qwModal);
+
+    const qnModal = mkEl('quick-note-modal', 'DIV');
+    qnModal.classList.add('modal-backdrop');
+    const qnTipInput = mkEl('qn-tip-text', 'TEXTAREA');
+    const qnTitleInput = mkEl('qn-card-title', 'INPUT');
+    const qnBodyInput = mkEl('qn-card-body', 'TEXTAREA');
+    qnModal.appendChild(qnTipInput);
+    qnModal.appendChild(qnTitleInput);
+    qnModal.appendChild(qnBodyInput);
+    bodyEl.appendChild(qnModal);
+
+    const searchInput = mkEl('search-input', 'INPUT');
+    const contentArea = mkEl('content-area', 'DIV');
+    const toastEl = mkEl('toast', 'DIV');
+    bodyEl.appendChild(searchInput);
+    bodyEl.appendChild(contentArea);
+    bodyEl.appendChild(toastEl);
+
+    const pastIso = '2025-01-01';
+    const seedStore = {
+      meta: {
+        version: '3.0',
+        profile: 'demo',
+        notebookId: 'nb_v259_test',
+        lastUpdated: '2026-12-28',
+        srs: {
+          'w:listening:accommodate': { level: 1, nextReview: pastIso, count: 1, wrong: 1, m: 'v. 容纳' },
+          'w:listening:curriculum': { level: 1, nextReview: pastIso, count: 1, wrong: 1, m: 'n. 课程' },
+          'w:reading:ubiquitous': { level: 1, nextReview: pastIso, count: 1, wrong: 1, m: 'adj. 无处不在的' },
+          'w:reading:alleviate': { level: 1, nextReview: pastIso, count: 1, wrong: 1, m: 'v. 缓解' },
+          'w:writing:curb emissions': { level: 1, nextReview: pastIso, count: 1, wrong: 1, m: '遏制排放' },
+          'w:writing:foster innovation': { level: 1, nextReview: pastIso, count: 1, wrong: 1, m: '促进创新' },
+          'w:speaking:a morning person': { level: 1, nextReview: pastIso, count: 1, wrong: 1, m: '早起型人' },
+          'w:speaking:unwind after work': { level: 1, nextReview: pastIso, count: 1, wrong: 1, m: '下班放松' }
+        },
+        dailyLog: {},
+        studyPlan: { examDate: '2027-06-01', targetBand: 7.5, vocabScope: 'ALL' },
+        noteMemory: {},
+        kbMemory: {},
+        mockHistory: [],
+        uiMemory: { ...(o.uiMemory || {}) }
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [
+        {
+          id: 'W-001',
+          module: 'writing',
+          title: 'Urban Transport & Emissions',
+          date: '2026-12-28',
+          tags: ['T2'],
+          prompt: 'Governments should invest in public transit.',
+          writingVersions: [{ label: 'Band 8.0', text: 'Investing in public transit can curb emissions effectively.', note: '`curb emissions`' }],
+          extensions: [{ key: '中译英句子', val: '投资公共交通能够有效遏制排放。' }]
+        },
+        {
+          id: 'W-002',
+          module: 'writing',
+          title: 'Education & Technology',
+          date: '2026-12-28',
+          tags: ['T2'],
+          prompt: 'Technology transforms classrooms.',
+          writingVersions: [{ label: 'Band 8.0', text: 'Digital tools foster innovation among learners.', note: '`foster innovation`' }],
+          extensions: [{ key: '中译英句子', val: '数字工具能促进学习者创新。' }]
+        },
+        {
+          id: 'S-001',
+          module: 'speaking',
+          title: 'Morning Routine',
+          date: '2026-12-28',
+          tags: ['Part 1'],
+          speakingCard: { part: 'Part 1', questions: ['Are you a morning person?'], cues: ['wake up early'] }
+        }
+      ],
+      knowledge: [],
+      packs: [
+        {
+          id: 'PK-L-1', module: 'listening', tier: 'T1', part: 'Part 1', title: 'Listening Pack 1',
+          items: [
+            { w: 'accommodate', m: 'v. 容纳', k: 'word', t: 'T1' },
+            { w: 'questionnaire', m: 'n. 问卷', k: 'word', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-L-2', module: 'listening', tier: 'T1', part: 'Part 2', title: 'Listening Pack 2',
+          items: [
+            { w: 'auditorium', m: 'n. 礼堂', k: 'word', t: 'T1' },
+            { w: 'itinerary', m: 'n. 行程', k: 'word', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-R-1', module: 'reading', tier: 'T1', part: 'Part 1', title: 'Reading Pack 1',
+          items: [
+            { w: 'ubiquitous', m: 'adj. 无处不在的', k: 'word', t: 'T1' },
+            { w: 'mitigate', m: 'v. 缓解', k: 'word', t: 'T1' },
+            { w: 'catalyst', m: 'n. 催化剂', k: 'word', t: 'T1' },
+            { w: 'precedent', m: 'n. 先例', k: 'word', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-R-2', module: 'reading', tier: 'T1', part: 'Part 2', title: 'Reading Pack 2',
+          items: [
+            { w: 'alleviate', m: 'v. 缓解', k: 'word', t: 'T1' },
+            { w: 'pragmatic', m: 'adj. 务实的', k: 'word', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-W-1', module: 'writing', tier: 'T1', part: 'Part 1', title: 'Writing Pack 1',
+          items: [
+            { w: 'curb emissions', m: '遏制排放', k: 'phrase', t: 'T1', usage: { examples: [{ en: 'Policies help curb emissions quickly.', cn: '政策有助迅速遏制排放。' }] } },
+            { w: 'foster innovation', m: '促进创新', k: 'phrase', t: 'T1', usage: { examples: [{ en: 'Grants foster innovation in science.', cn: '资助促进科学创新。' }] } }
+          ]
+        },
+        {
+          id: 'PK-W-2', module: 'writing', tier: 'T1', part: 'Part 2', title: 'Writing Pack 2',
+          items: [
+            { w: 'bridge the gap', m: '缩小差距', k: 'phrase', t: 'T1', usage: { examples: [{ en: 'Training helps bridge the gap.', cn: '培训有助缩小差距。' }] } }
+          ]
+        },
+        {
+          id: 'PK-S-1', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'Speaking Pack 1',
+          items: [
+            { w: 'a morning person', m: '早起型人', k: 'phrase', t: 'T1' },
+            { w: 'unwind after work', m: '下班放松', k: 'phrase', t: 'T1' }
+          ]
+        },
+        {
+          id: 'PK-S-2', module: 'speaking', tier: 'T1', part: 'Part 2', title: 'Speaking Pack 2',
+          items: [
+            { w: 'strike a balance', m: '取得平衡', k: 'phrase', t: 'T1' }
+          ]
+        }
+      ]
+    };
+
+    const visualViewportObj = {
+      height: innerHeight,
+      offsetTop: 0,
+      addEventListener(type, fn, opt) { addEvt(vvListeners, type, fn, opt); },
+      removeEventListener(type, fn, opt) { remEvt(vvListeners, type, fn, opt); },
+      trigger(type) { runBucket(vvListeners, type, false, { type }); }
+    };
+
+    const doc = {
+      hidden: false,
+      readyState: 'complete',
+      documentElement: htmlEl,
+      head: headEl,
+      body: bodyEl,
+      get activeElement() { return activeElement; },
+      set activeElement(v) { activeElement = v; },
+      getElementById(id) {
+        if (id === 'ielts-data-store') return { textContent: JSON.stringify(seedStore) };
+        if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+        if (elemMap.has(id)) return elemMap.get(id);
+        if (['cd-exam-overlay', 'cd-hl-menu', 'cd-note-popover', 'sp-phon-tip-pop', 'dict-sel-pill', 'hl-popover', 'folio-confirm-modal', 'master-vol-popover', 'btn-cmdp-dict-trigger'].includes(id)) {
+          return null;
+        }
+        return mkEl(id, 'DIV');
+      },
+      querySelector(sel) {
+        if (sel.startsWith('#')) {
+          const rest = sel.split(/\s+/);
+          const rootEl = elemMap.get(rest[0].slice(1));
+          if (!rootEl) return null;
+          if (rest.length === 1) return rootEl;
+          return rootEl.querySelector(rest.slice(1).join(' '));
+        }
+        return bodyEl.querySelector(sel);
+      },
+      querySelectorAll(sel) {
+        return bodyEl.querySelectorAll(sel);
+      },
+      addEventListener(type, fn, opt) { addEvt(docListeners, type, fn, opt); },
+      removeEventListener(type, fn, opt) { remEvt(docListeners, type, fn, opt); },
+      createElement(tag) { return mkEl('', tag); }
+    };
+
+    const sandbox = {
+      console, Date, Math, JSON, Object, Array, String, Number, Boolean, Set, Map, RegExp, Promise, Error, URLSearchParams,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout(fn, ms) {
+        const id = nextTimerId++;
+        timeouts.push({ id, fn, ms: Number(ms) || 0, cancelled: false });
+        return id;
+      },
+      clearTimeout(id) {
+        const t = timeouts.find(x => x.id === id);
+        if (t) t.cancelled = true;
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      innerWidth,
+      innerHeight,
+      visualViewport: visualViewportObj,
+      URL: { createObjectURL: () => 'blob:v259/1', revokeObjectURL: () => {} },
+      SpeechSynthesisUtterance: class { constructor(t) { this.text = t; } },
+      speechSynthesis: { getVoices: () => [], speak: () => {}, cancel: () => {} },
+      location: { protocol: 'file:', search: '', href: 'file:///ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener(type, fn, opt) { addEvt(winListeners, type, fn, opt); },
+      removeEventListener(type, fn, opt) { remEvt(winListeners, type, fn, opt); },
+      matchMedia(q) {
+        const s = String(q || '');
+        if (s.includes('pointer: coarse')) return { matches: coarsePointer, addEventListener() {} };
+        if (s.includes('pointer: fine')) return { matches: !coarsePointer, addEventListener() {} };
+        return { matches: false, addEventListener() {} };
+      },
+      getSelection: () => mockSelection,
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => storageMap.set(k, String(v)),
+        removeItem: k => storageMap.delete(k)
+      },
+      sessionStorage: {
+        getItem: k => (sessionMap.has(k) ? sessionMap.get(k) : null),
+        setItem: (k, v) => sessionMap.set(k, String(v)),
+        removeItem: k => sessionMap.delete(k)
+      },
+      navigator: {
+        userAgent: ua,
+        platform,
+        maxTouchPoints,
+        onLine: true,
+        clipboard: { writeText: async () => {} }
+      },
+      document: doc
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const orderedJs = fs.readdirSync(JS_DIR).filter(f => f.endsWith('.js')).sort();
+    const ctx = vm.createContext(sandbox);
+    const exportSnippet = `
+      globalThis.__V259__ = {
+        getMergedData,
+        saveUiMemory,
+        mergeTwoLocalStates,
+        sanitizeUiMemoryPrefs: typeof sanitizeUiMemoryPrefs === 'function' ? sanitizeUiMemoryPrefs : null,
+        navigateTo,
+        toggleSidebarMode,
+        getSidebarMode: () => sidebarMode,
+        getCurrentNav: () => ({ mod: currentModule, view: currentView }),
+        setCurrentNav: (m, v) => { currentModule = m; currentView = v; },
+        trainerState,
+        drillTimer,
+        cmdpState,
+        openCommandPalette,
+        closeCommandPalette,
+        openDictLookup,
+        openQuickWordModal,
+        openQuickNoteModal,
+        isNodeInsideDisallowedDictLookupZone,
+        launchDueReviewForModule,
+        launchWeakReviewForModule,
+        openTrainerReadyLobby,
+        shouldOpenReadyLobby,
+        resumeTodayNewWordsFromDue,
+        reinitModuleDueQueue,
+        initListeningQueue,
+        initReadingVocab,
+        initWritingCollocations,
+        initSpeakingFlashQueue,
+        updateDrillTimerDom,
+        renderReadingStageHtml: typeof renderReadingStageHtml === 'function' ? renderReadingStageHtml : null,
+        renderListeningStageHtml: typeof renderListeningStageHtml === 'function' ? renderListeningStageHtml : null,
+        renderWritingStageHtml: typeof renderWritingStageHtml === 'function' ? renderWritingStageHtml : null,
+        renderSpeakingFlashStageHtml: typeof renderSpeakingFlashStageHtml === 'function' ? renderSpeakingFlashStageHtml : null,
+        bindListeningStage: typeof bindListeningStage === 'function' ? bindListeningStage : null,
+        bindTrainerSourceSelects: typeof bindTrainerSourceSelects === 'function' ? bindTrainerSourceSelects : null,
+        bindTrainerStageBadge: typeof bindTrainerStageBadge === 'function' ? bindTrainerStageBadge : null,
+        buildSpeakingAsrHintInfo: typeof buildSpeakingAsrHintInfo === 'function' ? buildSpeakingAsrHintInfo : null,
+        requestTrainerExit: typeof requestTrainerExit === 'function' ? requestTrainerExit : null,
+        syncModuleToCheckpoint: typeof syncModuleToCheckpoint === 'function' ? syncModuleToCheckpoint : null,
+        saveViewSnapshot: typeof saveViewSnapshot === 'function' ? saveViewSnapshot : null,
+        cdApi: window.__CD_IELTS_TEST_API__
+      };
+    `;
+    vm.runInContext(`(function(){ ${orderedJs.map(readJs).join('\n;\n')}\n${exportSnippet} })();`, ctx);
+
+    return {
+      ctx,
+      v: sandbox.__V259__,
+      storageMap,
+      doc,
+      htmlEl,
+      bodyEl,
+      elemMap,
+      cssVarMap,
+      focusLog,
+      toastLog,
+      timeouts,
+      winListeners,
+      docListeners,
+      visualViewportObj,
+      mkEl,
+      dispatchGlobal,
+      setSelection(s) { mockSelection = s; },
+      flushTimeouts() {
+        const pending = timeouts.splice(0, timeouts.length);
+        inTimerCallback = true;
+        try {
+          for (const t of pending) {
+            if (!t.cancelled && typeof t.fn === 'function') t.fn();
+          }
+        } finally {
+          inTimerCallback = false;
+        }
+      }
+    };
+  }
+
+  // -----------------------------------------------------------------------
+  // 41a. Unified Input Modality, Platform, 3-way shortcutHintMode,
+  //      Hardware Keyboard Auto-Flip (incl. window-capture before CD-IELTS) & visualViewport
+  // -----------------------------------------------------------------------
+  {
+    // iPhone touch -> touch + apple
+    const envPhone = makeV259AppEnv({
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+      coarsePointer: true,
+      innerWidth: 390,
+      innerHeight: 844
+    });
+    assert.equal(envPhone.ctx.isApplePlatform(), true);
+    assert.equal(envPhone.ctx.isIosTouchDevice(), true);
+    assert.equal(envPhone.ctx.isCoarseTouchPointer(), true);
+    assert.equal(envPhone.ctx.getInputModality(), 'touch');
+    assert.equal(envPhone.ctx.isTouchInputMode(), true);
+    assert.equal(envPhone.htmlEl.dataset.inputMode, 'touch');
+    assert.equal(envPhone.htmlEl.dataset.platform, 'apple');
+    assert.equal(envPhone.ctx.getShortcutHintMode(), 'auto');
+    assert.equal(envPhone.elemMap.get('btn-close-cmdp').textContent, '✕', 'iPhone touch Command Palette close button must show ✕');
+
+    // visualViewport updates --vvh and --vv-kb-offset
+    envPhone.visualViewportObj.height = 510;
+    envPhone.visualViewportObj.offsetTop = 0;
+    envPhone.visualViewportObj.trigger('resize');
+    assert.equal(envPhone.cssVarMap.get('--vvh'), '510px');
+    assert.equal(envPhone.cssVarMap.get('--vv-kb-offset'), '334px');
+
+    // 3-way shortcutHintMode setting + persistence + sanitization
+    envPhone.ctx.setShortcutHintMode('show');
+    assert.equal(envPhone.ctx.getInputModality(), 'kbd');
+    assert.equal(envPhone.htmlEl.dataset.inputMode, 'kbd');
+    assert.equal(envPhone.elemMap.get('btn-close-cmdp').textContent, 'Esc');
+    assert.equal(envPhone.v.getMergedData().uiMemory.shortcutHintMode, 'show');
+    envPhone.ctx.setShortcutHintMode('hide');
+    assert.equal(envPhone.ctx.getInputModality(), 'touch');
+    assert.equal(envPhone.htmlEl.dataset.inputMode, 'touch');
+    assert.equal(envPhone.elemMap.get('btn-close-cmdp').textContent, '✕');
+    envPhone.ctx.setShortcutHintMode('auto');
+    assert.equal(envPhone.ctx.getInputModality(), 'touch');
+    if (envPhone.v.sanitizeUiMemoryPrefs) {
+      const bad = envPhone.v.sanitizeUiMemoryPrefs({ shortcutHintMode: 'invalid_mode', other: 1 });
+      assert.equal('shortcutHintMode' in bad, false, 'Invalid shortcutHintMode must be stripped by sanitizer');
+      assert.equal(envPhone.v.sanitizeUiMemoryPrefs({ shortcutHintMode: ' SHOW ' }).shortcutHintMode, 'show');
+    }
+
+    // iPadOS desktop-class UA (MacIntel + maxTouchPoints > 1) starts in touch mode,
+    // ignores soft-keyboard typing inside inputs, and auto-flips to kbd even when Option+N fires inside CD-IELTS!
+    const envIpad = makeV259AppEnv({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 5,
+      coarsePointer: true,
+      innerWidth: 1024,
+      innerHeight: 768
+    });
+    assert.equal(envIpad.ctx.isApplePlatform(), true);
+    assert.equal(envIpad.ctx.isIosTouchDevice(), true);
+    assert.equal(envIpad.htmlEl.dataset.inputMode, 'touch');
+    assert.equal(envIpad.htmlEl.dataset.platform, 'apple');
+    assert.equal(envIpad.ctx.formatShortcutLabel('Ctrl+K / Alt+N / Ctrl+Alt+← / Esc'), '⌘K / ⌥N / ⌃⌥← / Esc/⌘.');
+
+    // Normal letter typing inside an input must NOT flip touch -> kbd
+    const dummyInp = envIpad.elemMap.get('search-input');
+    envIpad.doc.activeElement = dummyInp;
+    envIpad.dispatchGlobal('keydown', { key: 'a', code: 'KeyA' }, dummyInp);
+    assert.equal(envIpad.htmlEl.dataset.inputMode, 'touch', 'Soft-keyboard typing inside <input> must not auto-flip touch -> kbd');
+
+    // Open CD-IELTS Reading paper on iPad in touch mode, then press Option+N (e.code=KeyN, Apple dead key 'Dead'):
+    // window-capture auto-flip MUST run BEFORE onCdKeydown's stopPropagation() AND step the question!
+    envIpad.doc.activeElement = envIpad.bodyEl;
+    envIpad.v.cdApi.openCdExamSession(
+      {
+        id: 'C20-T1-IPAD',
+        title: 'iPad Reading Test',
+        reading: {
+          totalTimeSec: 3600,
+          answers: { 1: 'alpha', 2: 'beta' },
+          passages: [{
+            passageNum: 1, title: 'Passage 1', body: '<p>Sample passage paragraph.</p>',
+            groups: [{ type: 'gap', range: [1, 2], startQ: 1, endQ: 2, instruction: 'ONE WORD ONLY', items: [{ q: 1, text: 'Blank ____', answer: 'alpha' }, { q: 2, text: 'Blank ____', answer: 'beta' }] }]
+          }]
+        }
+      },
+      'reading', 'practice', null, { _skipReloadPause: true }
+    );
+    const getCdSession = env => env.v.cdApi.getAudioDebugState().session;
+    assert.equal(getCdSession(envIpad).activeQ, 1);
+    const optNEv = envIpad.dispatchGlobal('keydown', { altKey: true, key: 'Dead', code: 'KeyN' });
+    assert.equal(optNEv.defaultPrevented, true, 'CD-IELTS Option+N via e.code=KeyN must be handled even when e.key is Dead');
+    assert.equal(getCdSession(envIpad).activeQ, 2, 'Option+N must step question 1 -> 2');
+    assert.equal(envIpad.htmlEl.dataset.inputMode, 'kbd', 'Hardware Option+N inside CD-IELTS MUST auto-flip iPad from touch -> kbd (window capture before onCdKeydown)');
+    assert.equal(envIpad.ctx.isTouchInputMode(), false);
+
+    // Desktop Windows/Node default -> kbd + other
+    const envDesk = makeV259AppEnv({});
+    assert.equal(envDesk.ctx.isApplePlatform(), false);
+    assert.equal(envDesk.ctx.isIosTouchDevice(), false);
+    assert.equal(envDesk.htmlEl.dataset.inputMode, 'kbd');
+    assert.equal(envDesk.htmlEl.dataset.platform, 'other');
+    assert.equal(envDesk.ctx.formatShortcutLabel('Ctrl+K / Alt+N'), 'Ctrl+K / Alt+N');
+    assert.equal(envDesk.elemMap.get('btn-close-cmdp').textContent, 'Esc');
+
+    // macOS desktop (MacIntel + maxTouchPoints 0) -> kbd + apple
+    const envMac = makeV259AppEnv({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      coarsePointer: false
+    });
+    assert.equal(envMac.ctx.isApplePlatform(), true);
+    assert.equal(envMac.ctx.isIosTouchDevice(), false);
+    assert.equal(envMac.htmlEl.dataset.inputMode, 'kbd');
+    assert.equal(envMac.htmlEl.dataset.platform, 'apple');
+  }
+
+  // -----------------------------------------------------------------------
+  // 41b. Touch Clean UI, Reading MCQ A-D vs 1-4, ASR Fallback Copy,
+  //      updateDrillTimerDom .kbd-hint Preservation & CSS/Template Hygiene
+  // -----------------------------------------------------------------------
+  {
+    const v4Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v4-ergonomics.css'), 'utf8');
+    const v5Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v5-cdielts.css'), 'utf8');
+    const v6Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v6-phonetics.css'), 'utf8');
+    const tplHtml = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+    const c00 = readJs('00-constants.js');
+
+    for (const cls of ['.kbd-hint', '.kbd-strip', '.tch-kbd-pop', '.cmdp-foot', '.cmdp-enter-hint', '.cmdp-kbd', '.cmdp-dict-trigger-btn', '.cd-bot-shortcut', '.sfr-key', '.match-kbd-key', '.srs-kbd-num']) {
+      assert.ok(v4Css.includes(`html[data-input-mode="touch"] ${cls}`), `v4-ergonomics.css must hide ${cls} in touch mode`);
+    }
+    assert.ok(v4Css.includes('html[data-input-mode="touch"] .mobile-dict-btn'), 'iPad touch landscape must keep .mobile-dict-btn visible');
+    assert.ok(v4Css.includes('@media (pointer: coarse)') && v4Css.includes('min-height: 38px'), 'v4-ergonomics.css must enlarge coarse touch targets >= 38px');
+    assert.ok(v5Css.includes('html[data-input-mode="touch"] .cd-bot-shortcut') && v5Css.includes('var(--vvh, 100dvh)'), 'v5-cdielts.css must hide .cd-bot-shortcut in touch & use --vvh');
+    assert.ok(v5Css.includes('@media (pointer: coarse)') && v5Css.includes('.cd-bottombar-idp .cd-qbtn'), 'v5-cdielts.css must keep iPad coarse touch targets >= 38-40px');
+    assert.ok(v6Css.includes('.sp-phon-tip-pop') && v6Css.includes('html[data-input-mode="touch"] .mcq-key-touch'), 'v6-phonetics.css must style #sp-phon-tip-pop and MCQ touch spans');
+    assert.ok(!c00.includes('右键点击选项即可加删除线'), '00-constants.js dead right-click strikethrough hint must be removed');
+
+    // Input attributes across template & JS
+    assert.ok(tplHtml.includes('id="search-input"') && tplHtml.includes('autocorrect="off"') && tplHtml.includes('enterkeyhint="search"'));
+    assert.ok(tplHtml.includes('id="shortcut-hint-mode-group"') && tplHtml.includes('data-shortcut-hint-mode="auto"') && tplHtml.includes('data-shortcut-hint-mode="show"') && tplHtml.includes('data-shortcut-hint-mode="hide"'));
+    const js07 = readJs('07-trainers.js');
+    const js08 = readJs('08-notes-kb-history.js');
+    const js10 = readJs('10-cdielts-exam.js');
+    assert.ok(js07.includes('id="listen-spell-input"') && js07.includes('autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"'));
+    assert.ok(js07.includes('id="write-cloze-input"') && js07.includes('id="write-trans-input"') && js07.includes('enterkeyhint="go"'));
+    assert.ok(js08.includes('class="dict-input"') && js08.includes('autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done"'));
+    assert.ok(js10.includes('autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="next"'));
+
+    // Runtime check: iOS vs macOS vs Windows ASR hint (0 forbidden term!)
+    const envIos = makeV259AppEnv({ userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5, coarsePointer: true });
+    const envMac2 = makeV259AppEnv({ userAgent: 'Macintosh', platform: 'MacIntel', maxTouchPoints: 0, coarsePointer: false });
+    const envWin = makeV259AppEnv({});
+    const iosAsr = envIos.ctx.getAsrFallbackHint();
+    const macAsr = envMac2.ctx.getAsrFallbackHint();
+    const winAsr = envWin.ctx.getAsrFallbackHint();
+    assert.ok(iosAsr.includes('语音输入') && !iosAsr.includes('Win+H') && !iosAsr.includes('\u542c\u5199'), `iOS ASR hint wrong: ${iosAsr}`);
+    assert.ok(macAsr.includes('语音输入') && !macAsr.includes('Win+H') && !macAsr.includes('\u542c\u5199'), `macOS ASR hint wrong: ${macAsr}`);
+    assert.ok(winAsr.includes('Win+H') && winAsr.includes('语音输入') && !winAsr.includes('\u542c\u5199'), `Win ASR hint wrong: ${winAsr}`);
+    const spHintIos = envIos.v.buildSpeakingAsrHintInfo('network', '', false, false);
+    assert.ok(spHintIos.text.includes('点击键盘') && !spHintIos.text.includes('Win+H'));
+    const cdHintIos = envIos.v.cdApi.buildCdAsrHintInfo('network', '', false, false);
+    assert.ok(cdHintIos.text.includes('点击键盘') && !cdHintIos.text.includes('Win+H'));
+
+    // Runtime check: updateDrillTimerDom preserves <span class="kbd-hint"> inside #btn-listen-play during live tick!
+    const playBtn = envIos.mkEl('btn-listen-play', 'BUTTON');
+    envIos.bodyEl.appendChild(playBtn);
+    envIos.v.drillTimer.mod = 'listening';
+    envIos.v.drillTimer.audioBlocked = true;
+    envIos.v.updateDrillTimerDom();
+    assert.ok(playBtn.innerHTML.includes('<span class="kbd-hint">（Space）</span>'), `updateDrillTimerDom must preserve .kbd-hint span on audioBlocked, got: ${playBtn.innerHTML}`);
+    envIos.v.drillTimer.audioBlocked = false;
+    envIos.v.updateDrillTimerDom();
+    assert.ok(playBtn.innerHTML.includes('<span class="kbd-hint">（Space）</span>') && playBtn.innerHTML.includes('🔊 朗读单词'), `updateDrillTimerDom must preserve .kbd-hint span on normal tick, got: ${playBtn.innerHTML}`);
+
+    // Runtime check: Reading MCQ renders dual .mcq-key-kbd (1-4) & .mcq-key-touch (A-D)
+    const rData = envIos.v.getMergedData();
+    envIos.v.trainerState.reading.mode = 'vocab';
+    envIos.v.trainerState.reading.source = 'pack';
+    envIos.v.trainerState.reading.packId = 'PK-R-1';
+    envIos.v.trainerState.reading.vocabStyle = 'mcq';
+    envIos.v.initReadingVocab(rData, { preservePreview: false });
+    envIos.v.trainerState.reading.previewOpen = false;
+    const rHtml = envIos.v.renderReadingStageHtml(rData, rData.packs.filter(p => p.module === 'reading'));
+    assert.ok(rHtml.includes('<span class="mcq-key-kbd">1</span><span class="mcq-key-touch">A</span>'), 'Reading MCQ must render dual 1/A spans');
+    assert.ok(rHtml.includes('<span class="mcq-key-kbd">4</span><span class="mcq-key-touch">D</span>'), 'Reading MCQ must render dual 4/D spans');
+  }
+
+  // -----------------------------------------------------------------------
+  // 41c. Apple External Keyboard & IME Fixes
+  // -----------------------------------------------------------------------
+  {
+    const envApple = makeV259AppEnv({
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      coarsePointer: false,
+      innerWidth: 1280,
+      innerHeight: 800
+    });
+
+    // 1. Apple Control+K preserved inside input, while Cmd+K opens Command Palette
+    const sInp = envApple.elemMap.get('search-input');
+    envApple.doc.activeElement = sInp;
+    const evCtrlK = envApple.dispatchGlobal('keydown', { ctrlKey: true, key: 'k', code: 'KeyK' }, sInp);
+    assert.equal(evCtrlK.defaultPrevented, false, 'Apple Control+K inside input must preserve Emacs kill-to-EOL');
+    assert.equal(envApple.v.cmdpState.open, false);
+
+    const evCmdK = envApple.dispatchGlobal('keydown', { metaKey: true, key: 'k', code: 'KeyK' }, sInp);
+    assert.equal(evCmdK.defaultPrevented, true, 'Apple Cmd+K must open Command Palette even inside input');
+    assert.equal(envApple.v.cmdpState.open, true);
+
+    // 2. Alt+D inside #cmdp-input switches to dict scope; Alt+D inside normal input without selection is NOT hijacked; Alt+D during isComposing is ignored
+    const cmdpInp = envApple.elemMap.get('cmdp-input');
+    cmdpInp.value = 'mitigate';
+    envApple.doc.activeElement = cmdpInp;
+    const evAltDCmdp = envApple.dispatchGlobal('keydown', { altKey: true, key: '∂', code: 'KeyD' }, cmdpInp);
+    assert.equal(evAltDCmdp.defaultPrevented, true, 'Alt+D / Option+D inside #cmdp-input must switch Command Palette to dict scope');
+    assert.equal(envApple.v.cmdpState.scope, 'dict');
+
+    // Cmd+. closes Command Palette cleanly
+    const evCmdDot = envApple.dispatchGlobal('keydown', { metaKey: true, key: '.', code: 'Period' }, cmdpInp);
+    assert.equal(evCmdDot.defaultPrevented, true, 'Cmd+. must close Command Palette');
+    assert.equal(envApple.v.cmdpState.open, false);
+
+    envApple.doc.activeElement = sInp;
+    const evAltDTyping = envApple.dispatchGlobal('keydown', { altKey: true, key: '∂', code: 'KeyD' }, sInp);
+    assert.equal(evAltDTyping.defaultPrevented, false, 'Alt+D while typing in normal input without selection must NOT hijack typing');
+    assert.equal(envApple.v.cmdpState.open, false);
+
+    envApple.doc.activeElement = envApple.bodyEl;
+    const evAltDComp = envApple.dispatchGlobal('keydown', { altKey: true, key: 'd', code: 'KeyD', isComposing: true }, envApple.bodyEl);
+    assert.equal(evAltDComp.defaultPrevented, false, 'Alt+D during IME composition must be ignored');
+
+    // 3. CD-IELTS: Apple Emacs Control+F preserved in input, Cmd+F blocked in strict exam, Option+N/P/R via e.code, Cmd+. closes modals
+    envApple.v.cdApi.openCdExamSession(
+      {
+        id: 'C20-T1-STRICT',
+        title: 'Strict Reading',
+        reading: {
+          totalTimeSec: 3600,
+          answers: { 1: 'one', 2: 'two' },
+          passages: [{
+            passageNum: 1, title: 'Passage 1', body: '<p>Text</p>',
+            groups: [{ type: 'gap', range: [1, 2], startQ: 1, endQ: 2, instruction: 'ONE WORD', items: [{ q: 1, text: 'A ____', answer: 'one' }, { q: 2, text: 'B ____', answer: 'two' }] }]
+          }]
+        }
+      },
+      'reading', 'exam', null, { _skipReloadPause: true }
+    );
+    const fakeGap = envApple.mkEl('fake-gap', 'INPUT');
+    envApple.doc.activeElement = fakeGap;
+    const evCtrlFIn = envApple.dispatchGlobal('keydown', { ctrlKey: true, key: 'f', code: 'KeyF' }, fakeGap);
+    assert.equal(evCtrlFIn.defaultPrevented, false, 'Apple Control+F inside exam input must preserve native forward-char');
+    const evCmdFIn = envApple.dispatchGlobal('keydown', { metaKey: true, key: 'f', code: 'KeyF' }, fakeGap);
+    assert.equal(evCmdFIn.defaultPrevented, true, 'Apple Cmd+F in strict exam mode MUST be blocked');
+
+    envApple.doc.activeElement = envApple.bodyEl;
+    const getAppleCdSession = () => envApple.v.cdApi.getAudioDebugState().session;
+    envApple.dispatchGlobal('keydown', { altKey: true, key: 'Dead', code: 'KeyN' });
+    assert.equal(getAppleCdSession().activeQ, 2, 'Option+N (Dead/KeyN) advances to Q2');
+    envApple.dispatchGlobal('keydown', { altKey: true, key: '®', code: 'KeyR' });
+    assert.equal(getAppleCdSession().reviewed.has(2), true, 'Option+R (®/KeyR) toggles review flag on Q2');
+    envApple.dispatchGlobal('keydown', { altKey: true, key: 'π', code: 'KeyP' });
+    assert.equal(getAppleCdSession().activeQ, 1, 'Option+P (π/KeyP) steps back to Q1');
+    // Cmd+. closes CD-IELTS Hide screen
+    getAppleCdSession().hideScreenOpen = true;
+    const evCdCmdDot = envApple.dispatchGlobal('keydown', { metaKey: true, key: '.', code: 'Period' });
+    assert.equal(evCdCmdDot.defaultPrevented, true);
+    assert.equal(getAppleCdSession().hideScreenOpen, false, 'Cmd+. must dismiss CD-IELTS Hide screen');
+    envApple.v.cdApi.closeExamOverlay();
+
+    // 4. Writing Translation: Apple releases Option+←/→ & Option+Shift+←/→ inside textarea, steps on Ctrl+Alt+←/→
+    envApple.v.setCurrentNav('writing', 'train');
+    envApple.v.trainerState.writing.mode = 'translation';
+    envApple.v.trainerState.writing.transIdx = 0;
+    envApple.v.trainerState.writing.previewOpen = false;
+    envApple.v.trainerState.writing.exitConfirmOpen = false;
+    const wTa = envApple.mkEl('write-trans-input', 'TEXTAREA');
+    envApple.bodyEl.appendChild(wTa);
+    envApple.doc.activeElement = wTa;
+
+    const evOptRight = envApple.dispatchGlobal('keydown', { altKey: true, key: 'ArrowRight', code: 'ArrowRight' }, wTa);
+    assert.equal(evOptRight.defaultPrevented, false, 'Apple Option+ArrowRight in #write-trans-input must NOT be hijacked');
+    assert.equal(envApple.v.trainerState.writing.transIdx, 0);
+
+    const evOptShiftRight = envApple.dispatchGlobal('keydown', { altKey: true, shiftKey: true, key: 'ArrowRight', code: 'ArrowRight' }, wTa);
+    assert.equal(evOptShiftRight.defaultPrevented, false, 'Apple Option+Shift+ArrowRight in #write-trans-input must NOT be hijacked');
+    assert.equal(envApple.v.trainerState.writing.transIdx, 0);
+
+    const evCtrlAltRight = envApple.dispatchGlobal('keydown', { ctrlKey: true, altKey: true, key: 'ArrowRight', code: 'ArrowRight' }, wTa);
+    assert.equal(evCtrlAltRight.defaultPrevented, true, 'Ctrl+Alt+ArrowRight must step Writing Translation item on Apple');
+    assert.equal(envApple.v.trainerState.writing.transIdx, 1);
+
+    // 5. Trainer Space/Enter excludes focused BUTTON/A/SUMMARY
+    envApple.v.setCurrentNav('reading', 'train');
+    envApple.v.trainerState.reading.mode = 'vocab';
+    envApple.v.trainerState.reading.previewOpen = true;
+    const focusBtn = envApple.mkEl('any-btn', 'BUTTON');
+    envApple.bodyEl.appendChild(focusBtn);
+    envApple.doc.activeElement = focusBtn;
+    const evBtnEnter = envApple.dispatchGlobal('keydown', { key: 'Enter', code: 'Enter' }, focusBtn);
+    assert.equal(evBtnEnter.defaultPrevented, false, 'Trainer global Enter must NOT hijack focused <BUTTON>');
+    assert.equal(envApple.v.trainerState.reading.previewOpen, true);
+
+    // 6. Open <details class="tch-kbd-pop" open> Esc/Cmd+. closes ONLY popover without double-firing requestTrainerExit
+    envApple.v.setCurrentNav('listening', 'train');
+    envApple.v.trainerState.listening.previewOpen = false;
+    envApple.v.trainerState.listening.exitConfirmOpen = false;
+    const kbdPop = envApple.mkEl('pop-kbd', 'DETAILS');
+    kbdPop.classList.add('tch-kbd-pop');
+    kbdPop.setAttribute('open', '');
+    envApple.bodyEl.appendChild(kbdPop);
+    envApple.doc.activeElement = envApple.bodyEl;
+    const evPopEsc = envApple.dispatchGlobal('keydown', { metaKey: true, key: '.', code: 'Period' });
+    assert.equal(kbdPop.hasAttribute('open'), false, 'Cmd+. must close open details.tch-kbd-pop');
+    assert.equal(evPopEsc.__folioEscHandled, true, 'Closing details.tch-kbd-pop must set __folioEscHandled');
+    assert.equal(envApple.v.trainerState.listening.exitConfirmOpen, false, 'Closing tch-kbd-pop must NOT also trigger requestTrainerExit');
+
+    // 7. <= 860px '[' sidebar toggle guard
+    const envNarrow = makeV259AppEnv({ innerWidth: 768, innerHeight: 1024 });
+    const modeBefore = envNarrow.v.getSidebarMode();
+    const evBracket = envNarrow.dispatchGlobal('keydown', { key: '[', code: 'BracketLeft' });
+    assert.equal(evBracket.defaultPrevented, false, 'Narrow viewport <=860px must ignore [ sidebar toggle');
+    assert.equal(envNarrow.v.getSidebarMode(), modeBefore);
+
+    // 8. Static check for all 6 input isComposing guards
+    const js03 = readJs('03-utils-shell.js');
+    const js08 = readJs('08-notes-kb-history.js');
+    const js09i = readJs('09-importer-prompts-init.js');
+    const js10 = readJs('10-cdielts-exam.js');
+    assert.ok(js03.includes("e.key === 'Enter' && !e.isComposing"), '03-utils-shell #search-input must guard !e.isComposing');
+    assert.ok(js08.includes("e.key === 'Enter' && !e.shiftKey && !e.isComposing") && js08.includes("e.key === 'Enter' && !e.isComposing"), '08-notes-kb-history must guard #kb-inline-tip-input and .dict-input');
+    assert.ok(js09i.includes("e.key === 'Enter' && !e.isComposing") && js09i.includes("(e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing"), '09-importer-prompts-init must guard #qw-* and #quick-note-modal');
+    assert.ok(js10.includes('e.isComposing || e.keyCode === 229'), '10-cdielts-exam #cd-note-pop-ta must guard isComposing');
+  }
+
+  // -----------------------------------------------------------------------
+  // 41d. iOS Soft-Keyboard Focus Rhythm (Sync Explicit vs No Touch Hijack)
+  // -----------------------------------------------------------------------
+  {
+    const envTouch = makeV259AppEnv({ userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5, coarsePointer: true, innerWidth: 390, innerHeight: 844 });
+    const envKbd = makeV259AppEnv({ innerWidth: 1280, innerHeight: 720 });
+
+    // Sync focus on explicit open gestures (Command Palette, Quick Word, Quick Note click) -> focus happens IMMEDIATELY (inTimeout === false)
+    envTouch.focusLog.length = 0;
+    envTouch.v.openCommandPalette('', { scope: 'dict' });
+    assert.ok(envTouch.focusLog.some(x => x.id === 'cmdp-input' && x.inTimeout === false), 'openCommandPalette must synchronously focus #cmdp-input inside gesture');
+    envTouch.v.closeCommandPalette(false);
+
+    envTouch.focusLog.length = 0;
+    envTouch.v.openQuickWordModal();
+    assert.ok(envTouch.focusLog.some(x => x.id === 'qw-word' && x.inTimeout === false), 'openQuickWordModal must synchronously focus #qw-word');
+
+    envTouch.focusLog.length = 0;
+    envTouch.v.openQuickNoteModal({ mode: 'tip' });
+    assert.ok(envTouch.focusLog.some(x => (x.id === 'qn-tip-text' || x.id === 'qn-card-title') && x.inTimeout === false), 'openQuickNoteModal click must synchronously focus input');
+
+    // Passive focusIfKbdMode: NEVER focuses in touch mode, ALWAYS focuses in kbd mode!
+    const spellInpTouch = envTouch.mkEl('listen-spell-input', 'INPUT');
+    envTouch.bodyEl.appendChild(spellInpTouch);
+    envTouch.focusLog.length = 0;
+    assert.equal(envTouch.ctx.focusIfKbdMode(spellInpTouch), false, 'focusIfKbdMode must return false in touch mode');
+    assert.equal(envTouch.focusLog.length, 0, 'focusIfKbdMode must NOT call focus() in touch mode');
+
+    const spellInpKbd = envKbd.mkEl('listen-spell-input', 'INPUT');
+    envKbd.bodyEl.appendChild(spellInpKbd);
+    envKbd.focusLog.length = 0;
+    assert.equal(envKbd.ctx.focusIfKbdMode(spellInpKbd), true, 'focusIfKbdMode must return true in kbd mode');
+    assert.equal(envKbd.focusLog.length, 1, 'focusIfKbdMode must call focus() in kbd mode');
+  }
+
+  // -----------------------------------------------------------------------
+  // 41e. CD-IELTS Practice #cd-hl-menu 📖 查词, #dict-sel-pill Suppression,
+  //      Auto-Dismiss + Text-Node Resilience, 50/50 Split Reset & Speaking Phonetics Popover
+  // -----------------------------------------------------------------------
+  {
+    const envCd = makeV259AppEnv({ userAgent: 'iPhone', platform: 'iPhone', maxTouchPoints: 5, coarsePointer: true, innerWidth: 390, innerHeight: 844 });
+    envCd.v.cdApi.openCdExamSession(
+      {
+        id: 'C20-T1-PRAC',
+        title: 'Practice Reading',
+        reading: {
+          totalTimeSec: 3600,
+          answers: { 1: 'reform' },
+          passages: [{
+            passageNum: 1, title: 'Passage 1', body: '<p>Climate resilience requires pragmatic policy.</p>',
+            groups: [{ type: 'gap', range: [1, 1], startQ: 1, endQ: 1, instruction: 'ONE WORD', items: [{ q: 1, text: 'Policy ____', answer: 'reform' }] }]
+          }]
+        }
+      },
+      'reading', 'practice', null, { _skipReloadPause: true }
+    );
+
+    // #dict-sel-pill suppressed inside #cd-exam-overlay .cd-hl-zone & #cd-hl-menu
+    const ov = envCd.elemMap.get('cd-exam-overlay');
+    const hlZone = envCd.mkEl('z1', 'DIV');
+    hlZone.classList.add('cd-hl-zone');
+    const pNode = envCd.mkEl('p1', 'P');
+    hlZone.appendChild(pNode);
+    ov.appendChild(hlZone);
+    assert.equal(envCd.v.isNodeInsideDisallowedDictLookupZone(pNode), true, '#dict-sel-pill must be suppressed inside #cd-exam-overlay .cd-hl-zone');
+
+    // Practice mode #cd-hl-menu shows 📖 查词 for valid 1-4 word term
+    const hlMenu = envCd.elemMap.get('cd-hl-menu');
+    assert.ok(hlMenu, '#cd-hl-menu must be created');
+    const dictBtn = envCd.mkEl('hl-dict', 'BUTTON');
+    dictBtn.setAttribute('data-hl-act', 'dict');
+    hlMenu.appendChild(dictBtn);
+    const hlBtn = envCd.mkEl('hl-hl', 'BUTTON');
+    hlBtn.setAttribute('data-hl-act', 'hl');
+    hlMenu.appendChild(hlBtn);
+    const noteBtn = envCd.mkEl('hl-note', 'BUTTON');
+    noteBtn.setAttribute('data-hl-act', 'note');
+    hlMenu.appendChild(noteBtn);
+    const clearBtn = envCd.mkEl('hl-clear', 'BUTTON');
+    clearBtn.setAttribute('data-hl-act', 'clear');
+    hlMenu.appendChild(clearBtn);
+
+    envCd.v.cdApi.showHlMenuAt(40, 120, true, false, { top: 100, bottom: 120, left: 40, width: 80, height: 20 }, 'pragmatic policy');
+    assert.equal(hlMenu.style.display, 'flex');
+    assert.equal(dictBtn.style.display, 'inline-flex', 'Practice mode must show 📖 查词 in #cd-hl-menu');
+
+    // Safari Text-node touchstart inside 📖 查词 MUST NOT hide #cd-hl-menu before click!
+    const fakeTextNode = { nodeType: 3, parentElement: dictBtn, parentNode: dictBtn };
+    envCd.dispatchGlobal('touchstart', { target: fakeTextNode }, dictBtn);
+    assert.equal(hlMenu.style.display, 'flex', 'Text-node touchstart inside #cd-hl-menu must NOT dismiss menu prematurely');
+
+    // Outside pointerdown MUST dismiss #cd-hl-menu
+    envCd.dispatchGlobal('pointerdown', { target: ov }, ov);
+    assert.equal(hlMenu.style.display, 'none', 'Outside pointerdown must dismiss #cd-hl-menu');
+
+    // Collapsed selection via onCdSelectionChange MUST dismiss #cd-hl-menu
+    envCd.v.cdApi.showHlMenuAt(40, 120, true, false, null, 'resilience');
+    assert.equal(hlMenu.style.display, 'flex');
+    envCd.setSelection({ isCollapsed: true, rangeCount: 0, toString: () => '' });
+    envCd.v.cdApi.onCdSelectionChange();
+    envCd.flushTimeouts();
+    assert.equal(hlMenu.style.display, 'none', 'Collapsed selectionchange must dismiss #cd-hl-menu');
+
+    // Strict exam mode NEVER shows 📖 查词
+    envCd.v.cdApi.getAudioDebugState().session.mode = 'exam';
+    envCd.v.cdApi.showHlMenuAt(40, 120, true, false, null, 'resilience');
+    assert.equal(dictBtn.style.display, 'none', 'Strict exam mode must NEVER show 📖 查词');
+
+    // Active split-pane detection + hasActiveSplitPaneForSession + Help modal touch copy
+    assert.equal(envCd.v.cdApi.hasActiveSplitPaneForSession(envCd.v.cdApi.getAudioDebugState().session), true, 'Reading session must report active split pane for 50/50 reset');
+    const helpTouchHtml = envCd.v.cdApi.renderCdHelpModalInnerHtml();
+    assert.ok(helpTouchHtml.includes('触屏考场') && helpTouchHtml.includes('重置分栏 50/50') && helpTouchHtml.includes('class="kbd-hint"'), 'Touch Help modal must adapt copy & wrap (Esc) in .kbd-hint');
+    envCd.v.cdApi.closeExamOverlay();
+
+    // Speaking phonetics tap-to-explain popover (#sp-phon-tip-pop) + single-topmost Esc/Cmd+.
+    const phHtml = envCd.ctx.renderConnectedSpeechHtml('not at all, start the first day', { accent: 'en-US' });
+    assert.ok(phHtml.includes('data-phon-tip=') && phHtml.includes('role="button"') && phHtml.includes('tabindex="0"'), 'Speaking phonetics tokens must have tappable data-phon-tip + role=button');
+    const tokEl = envCd.mkEl('ph-tok-1', 'SPAN');
+    tokEl.setAttribute('data-phon-tip', '辅音+元音自然连读');
+    tokEl.setAttribute('data-phon-tag', '‿ 连读');
+    tokEl.setAttribute('data-phon-kind', 'link');
+    envCd.bodyEl.appendChild(tokEl);
+
+    envCd.v.setCurrentNav('speaking', 'train');
+    envCd.v.trainerState.speaking.mode = 'studio';
+    envCd.v.trainerState.speaking.exitConfirmOpen = false;
+    assert.equal(envCd.ctx.showSpeakingPhoneticTip(tokEl), true);
+    const tipPop = envCd.elemMap.get('sp-phon-tip-pop');
+    assert.ok(tipPop && tipPop.classList.contains('open') && tipPop.hidden === false, '#sp-phon-tip-pop must open on tap');
+
+    // Cmd+. dismisses #sp-phon-tip-pop WITHOUT firing requestTrainerExit('speaking')
+    const evTipEsc = envCd.dispatchGlobal('keydown', { metaKey: true, key: '.', code: 'Period' });
+    assert.equal(tipPop.classList.contains('open'), false, 'Cmd+. must dismiss #sp-phon-tip-pop');
+    assert.equal(evTipEsc.__folioEscHandled, true, 'Closing #sp-phon-tip-pop must set __folioEscHandled');
+    assert.equal(envCd.v.trainerState.speaking.exitConfirmOpen, false, 'Closing #sp-phon-tip-pop must NOT trigger trainer exit confirm');
+
+    // Reopen & dismiss on scroll
+    envCd.ctx.showSpeakingPhoneticTip(tokEl);
+    assert.equal(tipPop.classList.contains('open'), true);
+    envCd.dispatchGlobal('scroll', { target: envCd.bodyEl }, envCd.bodyEl);
+    assert.equal(tipPop.classList.contains('open'), false, 'Scroll must dismiss #sp-phon-tip-pop');
+  }
+
+  // -----------------------------------------------------------------------
+  // 41f. "复习免速览 · 新组默认先速览" across ALL 4 Modules + F5 Stay-in-Place
+  // -----------------------------------------------------------------------
+  {
+    const envFlow = makeV259AppEnv({});
+    const data = envFlow.v.getMergedData();
+
+    // 1. launchDueReviewForModule skips Ready Lobby on ALL 4 modules
+    for (const mod of ['listening', 'reading', 'writing', 'speaking']) {
+      envFlow.v.launchDueReviewForModule(mod);
+      const st = envFlow.v.trainerState[mod];
+      if (mod === 'speaking') {
+        assert.equal(st.flashSource, 'due');
+        assert.equal(st.flashPreviewOpen, false, 'Speaking due launch must skip flash preview');
+      } else {
+        assert.equal(st.source, 'due');
+        assert.equal(st.previewOpen, false, `${mod} due launch must skip Ready Lobby / preview`);
+      }
+      assert.equal(envFlow.v.openTrainerReadyLobby(mod), false, `openTrainerReadyLobby(${mod}) must return false on due source unless forced`);
+    }
+
+    // 2. Due chunk switching keeps preview closed across all 4 modules
+    for (const mod of ['listening', 'reading', 'writing', 'speaking']) {
+      envFlow.v.reinitModuleDueQueue(data, mod, { chunkIdx: 0, preservePreview: false, openPreview: false });
+      const st = envFlow.v.trainerState[mod];
+      assert.equal(mod === 'speaking' ? st.flashPreviewOpen : st.previewOpen, false, `${mod} due chunk switch must keep preview closed`);
+    }
+
+    // 3. resumeTodayNewWordsFromDue opens Ready Lobby / preview across ALL 4 modules!
+    for (const mod of ['listening', 'reading', 'writing', 'speaking']) {
+      envFlow.v.launchDueReviewForModule(mod);
+      assert.equal(envFlow.v.resumeTodayNewWordsFromDue(data, mod), true);
+      const st = envFlow.v.trainerState[mod];
+      if (mod === 'speaking') {
+        assert.equal(st.flashSource, 'pack');
+        assert.equal(st.flashPreviewOpen, true, 'Speaking resumeTodayNewWordsFromDue must open flash preview');
+      } else {
+        assert.equal(st.source, 'pack');
+        assert.equal(st.previewOpen, true, `${mod} resumeTodayNewWordsFromDue must open Ready Lobby / preview`);
+      }
+    }
+
+    // 4. Switching source select to due closes preview; switching to pack & changing pack dropdown opens preview
+    const srcSel = envFlow.mkEl('listen-source-sel', 'SELECT');
+    const pkSel = envFlow.mkEl('listen-pack-sel', 'SELECT');
+    envFlow.bodyEl.appendChild(srcSel);
+    envFlow.bodyEl.appendChild(pkSel);
+    envFlow.v.bindTrainerSourceSelects('listening', data, 'listen-source-sel', 'listen-pack-sel', envFlow.v.initListeningQueue);
+
+    srcSel.value = 'due';
+    srcSel.dispatchEvent({ type: 'change' });
+    assert.equal(envFlow.v.trainerState.listening.previewOpen, false, 'Switching source select to due must close preview');
+
+    srcSel.value = 'pack';
+    srcSel.dispatchEvent({ type: 'change' });
+    assert.equal(envFlow.v.trainerState.listening.previewOpen, true, 'Switching source select from due to pack must open preview');
+
+    envFlow.v.trainerState.listening.previewOpen = false;
+    pkSel.value = 'PK-L-2';
+    pkSel.dispatchEvent({ type: 'change' });
+    assert.equal(envFlow.v.trainerState.listening.packId, 'PK-L-2');
+    assert.equal(envFlow.v.trainerState.listening.previewOpen, true, 'Switching pack dropdown to a different pack must open preview');
+
+    // 5. Yellow "切回" stage badge ([data-trainer-snap-cp]) opens Ready Lobby / preview
+    envFlow.v.launchDueReviewForModule('reading');
+    assert.equal(envFlow.v.trainerState.reading.previewOpen, false);
+    const snapHost = envFlow.mkEl('snap-host', 'DIV');
+    const snapBtn = envFlow.mkEl('btn-snap-r', 'BUTTON');
+    snapBtn.setAttribute('data-trainer-snap-cp', 'reading');
+    snapHost.appendChild(snapBtn);
+    envFlow.bodyEl.appendChild(snapHost);
+    envFlow.v.bindTrainerStageBadge(snapHost, 'reading');
+    snapBtn.click();
+    assert.equal(envFlow.v.trainerState.reading.source, 'pack');
+    assert.equal(envFlow.v.trainerState.reading.previewOpen, true, 'Yellow 切回 checkpoint button must open Ready Lobby / preview');
+
+    // 6. F5 mid-drill reload stay-in-place preserved (viewSnap with previewOpen:false stays previewOpen:false & pausedByReload:true)
+    envFlow.v.setCurrentNav('listening', 'train');
+    envFlow.v.trainerState.listening.source = 'pack';
+    envFlow.v.trainerState.listening.packId = 'PK-L-1';
+    envFlow.v.initListeningQueue(data, { preservePreview: false });
+    envFlow.v.trainerState.listening.previewOpen = false;
+    envFlow.v.trainerState.listening._isReadyLobby = false;
+    envFlow.v.trainerState.listening.sessionTotal = 1;
+    envFlow.v.saveViewSnapshot();
+    const snapEntries = {};
+    for (const [k, val] of envFlow.storageMap.entries()) {
+      if (k.endsWith(':viewSnap')) snapEntries[k] = val;
+    }
+    assert.ok(Object.keys(snapEntries).length > 0, 'saveViewSnapshot must persist :viewSnap entry in localStorage');
+    const envF5 = makeV259AppEnv({ initialStorage: snapEntries });
+    assert.equal(envF5.v.getCurrentNav().mod, 'listening');
+    assert.equal(envF5.v.getCurrentNav().view, 'train');
+    assert.equal(envF5.v.trainerState.listening.previewOpen, false, 'F5 mid-drill reload must NOT force-open preview');
+    assert.equal(envF5.v.drillTimer.pausedByReload, true, 'F5 mid-drill reload must preserve pausedByReload');
+  }
+
+  console.log('  [PASS] V25.9 (Group 41): Unified Input Modality (iPhone/iPad/Desktop/Apple + 3-way Switch + Window-Capture Auto-Flip + visualViewport), Touch Clean UI (MCQ A-D, ✕, ASR, Timer .kbd-hint), Apple Kbd/IME Fixes, iOS Focus Rhythm, CD-IELTS Practice #cd-hl-menu Lookup/Dismiss/50-50 & Speaking Phonetics Popover, and 4-Module "复习免速览 · 新组默认先速览" + F5 Reload');
+}
+
+// =========================================================================
+// 42. V26.0 Visual Disambiguation Lexicon: 6 Archetypes, 83 Glyphs, Look-alike
+//     vis.hl Highlights, Inflection/Alias Lookup, Dictionary Visual Card +
+//     Sibling Jump + relatedGroups, Trainer Post-Reveal 🎨 辨析 Pill (Zero
+//     Pre-Reveal Leak), & #visual-lex-modal Esc/⌘. Single-Topmost Close
+// =========================================================================
+{
+  // Helper: assemble in-memory visual lexicon directly from data/visuals/*.json
+  // (works identically in clean git-clone CI before dist/ exists AND after build)
+  function loadVisualLexiconFromData() {
+    const vdir = path.join(ROOT, 'data', 'visuals');
+    const files = fs.readdirSync(vdir).filter(f => f.endsWith('.json')).sort();
+    const groups = {};
+    const index = {};
+    const canonical = new Set();
+    const norm = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    for (const f of files) {
+      const arr = JSON.parse(fs.readFileSync(path.join(vdir, f), 'utf8'));
+      const list = Array.isArray(arr) ? arr : (arr.groups || []);
+      for (const grp of list) {
+        groups[grp.id] = grp;
+        for (const it of (grp.items || [])) {
+          const wk = norm(it.w);
+          if (wk) {
+            canonical.add(wk);
+            if (!index[wk]) index[wk] = [];
+            if (!index[wk].includes(grp.id)) index[wk].push(grp.id);
+          }
+          for (const al of (it.aliases || [])) {
+            const ak = norm(al);
+            if (ak) {
+              if (!index[ak]) index[ak] = [];
+              if (!index[ak].includes(grp.id)) index[ak].push(grp.id);
+            }
+          }
+        }
+      }
+    }
+    return {
+      version: 1,
+      groupCount: Object.keys(groups).length,
+      wordCount: canonical.size,
+      indexCount: Object.keys(index).length,
+      groups,
+      index
+    };
+  }
+
+  // Lightweight full-app VM harness with visual lexicon preloaded & real DOM tree ops
+  function makeV260AppEnv(lexicon) {
+    const elemMap = new Map();
+    const storageMap = new Map();
+    const docListeners = { capture: new Map(), bubble: new Map() };
+    const winListeners = { capture: new Map(), bubble: new Map() };
+    let activeElement = null;
+    const addEvt = (bucket, type, fn, opt) => {
+      const cap = typeof opt === 'boolean' ? opt : Boolean(opt && opt.capture);
+      const map = cap ? bucket.capture : bucket.bubble;
+      if (!map.has(type)) map.set(type, []);
+      map.get(type).push(fn);
+    };
+    const remEvt = (bucket, type, fn, opt) => {
+      const cap = typeof opt === 'boolean' ? opt : Boolean(opt && opt.capture);
+      const map = cap ? bucket.capture : bucket.bubble;
+      if (map.has(type)) map.set(type, map.get(type).filter(f => f !== fn));
+    };
+    const runBucket = (bucket, type, cap, ev) => {
+      const list = ((cap ? bucket.capture : bucket.bubble).get(type) || []).slice();
+      for (const fn of list) {
+        if (ev._immediateStopped) break;
+        fn(ev);
+      }
+    };
+    const dispatchDoc = (type, init = {}, targetEl = null) => {
+      const ev = {
+        type,
+        target: targetEl || bodyEl,
+        defaultPrevented: false,
+        _stopped: false,
+        _immediateStopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this._stopped = true; },
+        stopImmediatePropagation() { this._stopped = true; this._immediateStopped = true; },
+        ...init
+      };
+      runBucket(winListeners, type, true, ev);
+      if (!ev._stopped) runBucket(docListeners, type, true, ev);
+      if (!ev._stopped) runBucket(docListeners, type, false, ev);
+      if (!ev._stopped) runBucket(winListeners, type, false, ev);
+      return ev;
+    };
+
+    function mkEl(id, tagName = 'DIV') {
+      const classes = new Set();
+      const attrs = new Map();
+      const children = [];
+      const listeners = new Map();
+      let _innerHTML = '';
+      let _textContent = '';
+      const dataset = new Proxy({}, {
+        get(_, prop) {
+          const k = 'data-' + String(prop).replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+          return attrs.has(k) ? attrs.get(k) : undefined;
+        },
+        set(_, prop, val) {
+          const k = 'data-' + String(prop).replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+          attrs.set(k, String(val));
+          return true;
+        }
+      });
+      const el = {
+        id: id || '',
+        tagName: String(tagName || 'DIV').toUpperCase(),
+        nodeType: 1,
+        parentElement: null,
+        get parentNode() { return el.parentElement; },
+        children,
+        get firstElementChild() { return children[0] || null; },
+        style: {},
+        dataset,
+        value: '',
+        hidden: false,
+        isConnected: true,
+        scrollTop: 0,
+        _skipAutoCardParse: false,
+        get innerHTML() { return _innerHTML; },
+        set innerHTML(v) {
+          _innerHTML = String(v == null ? '' : v);
+          if (!el._skipAutoCardParse && /^<div\b[^>]*class="vl-card"/.test(_innerHTML.trim())) {
+            children.length = 0;
+            const nc = mkEl('', 'DIV');
+            nc._skipAutoCardParse = true;
+            nc.classList.add('vl-card');
+            for (const am of _innerHTML.slice(0, 400).matchAll(/\b(data-[a-z0-9-]+)="([^"]*)"/g)) {
+              nc.setAttribute(am[1], am[2]);
+            }
+            nc.innerHTML = _innerHTML;
+            el.appendChild(nc);
+          }
+        },
+        get textContent() { return _textContent; },
+        set textContent(v) { _textContent = String(v == null ? '' : v); },
+        classList: {
+          add(...cs) { cs.forEach(c => c && classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) { classes.delete(c); return false; } classes.add(c); return true; } if (f) classes.add(c); else classes.delete(c); return Boolean(f); },
+          contains(c) { return classes.has(c); }
+        },
+        setAttribute(k, v) {
+          attrs.set(String(k), String(v));
+          if (k === 'id') { el.id = String(v); elemMap.set(el.id, el); }
+          if (k === 'class') { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); }
+        },
+        getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+        hasAttribute(k) { return attrs.has(String(k)); },
+        removeAttribute(k) { attrs.delete(String(k)); },
+        appendChild(c) { if (c) { c.parentElement = el; children.push(c); } return c; },
+        removeChild(c) { const idx = children.indexOf(c); if (idx >= 0) { children.splice(idx, 1); c.parentElement = null; } return c; },
+        replaceChild(n, o) { const idx = children.indexOf(o); if (idx >= 0) { n.parentElement = el; o.parentElement = null; children[idx] = n; } return o; },
+        contains(other) { let cur = other; while (cur) { if (cur === el) return true; cur = cur.parentElement || cur.parentNode; } return false; },
+        matches(sel) {
+          return String(sel || '').split(',').map(s => s.trim()).filter(Boolean).some(s => {
+            if (s.startsWith('#')) return el.id === s.slice(1);
+            if (s.startsWith('.')) return classes.has(s.slice(1));
+            const am = s.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+            if (am) return am[2] === undefined ? attrs.has(am[1]) : attrs.get(am[1]) === am[2];
+            return el.tagName === s.toUpperCase();
+          });
+        },
+        closest(sel) { let cur = el; while (cur) { if (typeof cur.matches === 'function' && cur.matches(sel)) return cur; cur = cur.parentElement; } return null; },
+        querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = n => { for (const c of (n.children || [])) { if (c && typeof c.matches === 'function' && c.matches(sel)) out.push(c); if (c && c.children && c.children.length) walk(c); } };
+          walk(el);
+          return out;
+        },
+        addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+        removeEventListener(type, fn) { if (listeners.has(type)) listeners.set(type, listeners.get(type).filter(f => f !== fn)); },
+        focus() { activeElement = el; },
+        blur() { if (activeElement === el) activeElement = bodyEl; },
+        select() {},
+        scrollIntoView() {}
+      };
+      if (id) elemMap.set(id, el);
+      return el;
+    }
+
+    const htmlEl = mkEl('html', 'HTML');
+    const headEl = mkEl('head', 'HEAD');
+    const bodyEl = mkEl('body', 'BODY');
+    activeElement = bodyEl;
+
+    const cmdpModal = mkEl('cmdp-modal', 'DIV'); cmdpModal.classList.add('modal-backdrop');
+    const cmdpInput = mkEl('cmdp-input', 'INPUT');
+    const cmdpResults = mkEl('cmdp-results', 'DIV');
+    const cmdpStat = mkEl('cmdp-stat', 'SPAN');
+    cmdpModal.appendChild(cmdpInput);
+    cmdpModal.appendChild(cmdpResults);
+    cmdpModal.appendChild(cmdpStat);
+    bodyEl.appendChild(cmdpModal);
+
+    const vlModal = mkEl('visual-lex-modal', 'DIV'); vlModal.classList.add('modal-backdrop');
+    const vlTitle = mkEl('vl-modal-title', 'STRONG');
+    const vlSub = mkEl('vl-modal-sub', 'SPAN');
+    const vlBody = mkEl('vl-modal-body', 'DIV');
+    const vlClose = mkEl('btn-close-visual-lex', 'BUTTON');
+    vlModal.appendChild(vlTitle);
+    vlModal.appendChild(vlSub);
+    vlModal.appendChild(vlBody);
+    vlModal.appendChild(vlClose);
+    bodyEl.appendChild(vlModal);
+
+    const confirmModal = mkEl('folio-confirm-modal', 'DIV'); confirmModal.classList.add('modal-backdrop');
+    bodyEl.appendChild(confirmModal);
+
+    const seedStore = {
+      meta: { version: '3.0', profile: 'demo', notebookId: 'nb_v260', lastUpdated: '2026-12-28', srs: {}, dailyLog: {}, studyPlan: { examDate: '2027-06-01', targetBand: 7.5, vocabScope: 'ALL' }, noteMemory: {}, kbMemory: {}, mockHistory: [], uiMemory: {} },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: [
+        { id: 'PK-L-V26', module: 'listening', tier: 'T1', part: 'Part 1', title: 'L Pack', items: [{ w: 'aisle', m: 'n. 过道', k: 'word', t: 'T1' }, { w: 'surge', m: 'v. 激增', k: 'word', t: 'T1' }] },
+        { id: 'PK-R-V26', module: 'reading', tier: 'T1', part: 'Part 1', title: 'R Pack', items: [{ w: 'mitigate', m: 'v. 缓解', k: 'word', t: 'T1' }, { w: 'alleviate', m: 'v. 减轻', k: 'word', t: 'T1' }, { w: 'adapt', m: 'v. 适应', k: 'word', t: 'T1' }, { w: 'dessert', m: 'n. 甜点', k: 'word', t: 'T1' }] },
+        { id: 'PK-W-V26', module: 'writing', tier: 'T1', part: 'Part 1', title: 'W Pack', items: [{ w: 'mitigate', m: 'v. 缓解风险', k: 'word', t: 'T1', usage: { examples: [{ en: 'Governments must mitigate climate risks.', cn: '政府必须缓解气候风险。' }] } }] },
+        { id: 'PK-S-V26', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'S Pack', items: [{ w: 'put off', m: 'v. 推迟', k: 'phrase', t: 'T1' }] }
+      ]
+    };
+
+    const doc = {
+      hidden: false, readyState: 'complete', documentElement: htmlEl, head: headEl, body: bodyEl,
+      get activeElement() { return activeElement; },
+      set activeElement(v) { activeElement = v; },
+      getElementById(id) {
+        if (id === 'ielts-data-store') return { textContent: JSON.stringify(seedStore) };
+        if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+        if (elemMap.has(id)) return elemMap.get(id);
+        if (['cd-exam-overlay', 'sp-phon-tip-pop', 'dict-sel-pill', 'hl-popover', 'master-vol-popover'].includes(id)) return null;
+        return mkEl(id, 'DIV');
+      },
+      querySelector(sel) { return sel.startsWith('#') ? (elemMap.get(sel.slice(1).split(/\s+/)[0]) || null) : bodyEl.querySelector(sel); },
+      querySelectorAll(sel) { return bodyEl.querySelectorAll(sel); },
+      addEventListener(t, fn, opt) { addEvt(docListeners, t, fn, opt); },
+      removeEventListener(t, fn, opt) { remEvt(docListeners, t, fn, opt); },
+      createElement(tag) { return mkEl('', tag); }
+    };
+
+    const sandbox = {
+      console, Date, Math, JSON, Object, Array, String, Number, Boolean, Set, Map, RegExp, Promise, Error, URLSearchParams,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: fn => { if (typeof fn === 'function') fn(); return 1; },
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      innerWidth: 1280, innerHeight: 720,
+      URL: { createObjectURL: () => 'blob:v260/1', revokeObjectURL: () => {} },
+      SpeechSynthesisUtterance: class { constructor(t) { this.text = t; } },
+      speechSynthesis: { getVoices: () => [], speak: () => {}, cancel: () => {} },
+      location: { protocol: 'http:', search: '', href: 'http://127.0.0.1/index.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener(t, fn, opt) { addEvt(winListeners, t, fn, opt); },
+      removeEventListener(t, fn, opt) { remEvt(winListeners, t, fn, opt); },
+      matchMedia: q => ({ matches: String(q || '').includes('pointer: fine'), addEventListener() {} }),
+      getSelection: () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' }),
+      localStorage: { getItem: k => (storageMap.has(k) ? storageMap.get(k) : null), setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
+      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', platform: 'Win32', maxTouchPoints: 0, onLine: true, clipboard: { writeText: async () => {} } },
+      document: doc,
+      __IELTS_VISUAL_LEXICON__: lexicon
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const orderedJs = fs.readdirSync(JS_DIR).filter(f => f.endsWith('.js')).sort();
+    const ctx = vm.createContext(sandbox);
+    const exportSnippet = `
+      globalThis.__V260__ = {
+        getMergedData,
+        setCurrentNav: (m, v) => { currentModule = m; currentView = v; },
+        trainerState,
+        drillTimer,
+        cmdpState,
+        searchOfflineDict,
+        renderDictDetailCardHtml,
+        openDictLookup,
+        initListeningQueue,
+        initReadingVocab,
+        initWritingCollocations,
+        initSpeakingFlashQueue,
+        renderListeningStageHtml,
+        renderReadingStageHtml,
+        renderWritingStageHtml,
+        renderSpeakingFlashStageHtml,
+        cdApi: window.__CD_IELTS_TEST_API__
+      };
+    `;
+    vm.runInContext(`(function(){ ${orderedJs.map(readJs).join('\n;\n')}\n${exportSnippet} })();`, ctx);
+    return { ctx, v: sandbox.__V260__, mkEl, elemMap, bodyEl, dispatchDoc };
+  }
+
+  const realLex = loadVisualLexiconFromData();
+  assert.ok(realLex.groupCount >= 420, `Expected >= 420 visual lexicon groups, got ${realLex.groupCount}`);
+  assert.ok(realLex.wordCount >= 1650, `Expected >= 1650 unique visual words, got ${realLex.wordCount}`);
+
+  const env = makeV260AppEnv(realLex);
+  const vlApi = env.ctx.__IELTS_VISUAL_LEXICON_API__;
+  assert.ok(vlApi, '__IELTS_VISUAL_LEXICON_API__ must be exposed');
+  assert.equal(vlApi.GLYPH_IDS.length, 83, 'Expected exact 83-glyph shared registry');
+
+  // -----------------------------------------------------------------------
+  // 42a. All 6 Archetypes, All Sub-Layouts, All 83 Glyphs & Exhaustive All-Groups SVG Audit
+  // -----------------------------------------------------------------------
+  {
+    const globalMarkerIds = new Set();
+    const auditSvg = (label, svg) => {
+      assert.ok(svg.startsWith('<svg ') && svg.endsWith('</svg>'), `${label}: malformed <svg> wrapper`);
+      assert.ok(/viewBox="0 0 \d+(\.\d+)? \d+(\.\d+)?"/.test(svg), `${label}: missing valid viewBox`);
+      assert.ok(!/https?:\/\//i.test(svg), `${label}: SVG must contain ZERO external URLs`);
+      assert.ok(!/<polygon\b/i.test(svg), `${label}: SVG must contain ZERO hardcoded <polygon> triangles`);
+      assert.ok(!/\b(?:NaN|undefined|Infinity)\b/.test(svg), `${label}: SVG contains NaN/undefined/Infinity`);
+
+      const localMarkers = new Set();
+      for (const mm of svg.matchAll(/<marker\b([^>]*)>/g)) {
+        const attrs = mm[1];
+        const idM = attrs.match(/\bid="([^"]+)"/);
+        const oriM = attrs.match(/\borient="([^"]+)"/);
+        assert.ok(idM && idM[1], `${label}: marker missing id`);
+        assert.equal(oriM && oriM[1], 'auto-start-reverse', `${label}: marker ${idM[1]} must use orient="auto-start-reverse"`);
+        assert.ok(!globalMarkerIds.has(idM[1]), `${label}: duplicate global marker id ${idM[1]}`);
+        globalMarkerIds.add(idM[1]);
+        localMarkers.add(idM[1]);
+      }
+      for (const rm of svg.matchAll(/marker-(?:start|end|mid)="url\(#([^)]+)\)"/g)) {
+        assert.ok(localMarkers.has(rm[1]), `${label}: dangling marker reference #${rm[1]}`);
+      }
+      for (const tm of svg.matchAll(/<text\b[^>]*font-size="([^"]+)"[^>]*>([\s\S]*?)<\/text>/g)) {
+        const fsVal = parseFloat(tm[1]);
+        assert.ok(fsVal >= 12, `${label}: <text> font-size ${fsVal} < 12px`);
+        const plain = tm[2].replace(/<[^>]+>/g, '');
+        assert.ok(!plain.endsWith('…'), `${label}: text truncated with trailing ellipsis: ${plain}`);
+      }
+    };
+
+    // Synthetic coverage of all 14 curve shapes, 3 scale layouts, scene 2-6 items, 6 space layouts, matrix 3-6, flow 5 arrow types, & all 83 glyphs
+    const curveShapes = ['gentle_up', 'step_up', 'surge_up', 'soar_up', 'gentle_down', 'step_down', 'drop_down', 'plummet_down', 'flat', 'fluctuate', 'peak', 'trough', 'rebound', 'cycle'];
+    for (let i = 0; i < curveShapes.length; i += 4) {
+      const slice = curveShapes.slice(i, i + 4);
+      const grp = {
+        id: `vg_syn_c_${i}`, title: 'Curve Batch', category: '趋势', archetype: 'curve',
+        items: slice.map((sh, k) => ({ w: `word${i + k}`, cn: '趋势', tag: '趋势标', reg: '正式', diff: 'd', colloc: 'c', vis: { shape: sh, level: 25 + k * 20, accent: ['primary', 'c1', 'warn', 'err'][k % 4] } }))
+      };
+      auditSvg(`curve_${i}`, vlApi.renderVisualLexiconSvg(grp, grp.items[0].w));
+    }
+    for (const lay of ['bars', 'circles', 'steps']) {
+      const grp = {
+        id: `vg_syn_sc_${lay}`, title: `Scale ${lay}`, category: '尺度', archetype: 'scale', layout: lay,
+        items: [
+          { w: 'tiny', cn: '微', tag: '极小', reg: '口语', diff: 'd', colloc: 'c', vis: { rank: 15, accent: 'c1', glyph: 'water-drop' } },
+          { w: 'modest', cn: '中', tag: '适中', reg: '中性', diff: 'd', colloc: 'c', vis: { rank: 45, accent: 'primary', glyph: 'water-wave' } },
+          { w: 'enormous', cn: '巨', tag: '极大', reg: '正式', diff: 'd', colloc: 'c', vis: { rank: 92, accent: 'err', glyph: 'mountain-peak' } }
+        ]
+      };
+      auditSvg(`scale_${lay}`, vlApi.renderVisualLexiconSvg(grp, 'modest'));
+    }
+    for (const cnt of [2, 3, 4, 5, 6]) {
+      const grp = {
+        id: `vg_syn_scene_${cnt}`, title: `Scene ${cnt}`, category: '场景', archetype: 'scene',
+        items: Array.from({ length: cnt }, (_, k) => ({
+          w: `term${k}`, cn: '释义', tag: '标签', reg: '中性', diff: 'd', colloc: 'c',
+          vis: { glyph: vlApi.GLYPH_IDS[k], accent: ['primary', 'c1', 'c2', 'ok', 'warn', 'err'][k % 6], hl: k === 0 ? `te*r*m${k}` : undefined }
+        }))
+      };
+      const svg = vlApi.renderVisualLexiconSvg(grp, 'term0');
+      auditSvg(`scene_${cnt}`, svg);
+      assert.ok(svg.includes('<tspan '), `scene_${cnt} must render <tspan> for vis.hl`);
+      if (cnt >= 5) assert.ok(svg.includes('viewBox="0 0 680 388"'), `scene_${cnt} must expand viewBox to 2 rows`);
+    }
+    for (const lay of ['floorplan', 'elevation', 'containment', 'distance', 'path', 'landscape']) {
+      const posList = lay === 'floorplan' ? ['wide', 'medium', 'narrow']
+        : lay === 'elevation' ? ['top', 'mid', 'edge', 'bottom']
+        : lay === 'containment' ? ['outer', 'edge', 'inner']
+        : lay === 'distance' ? ['beside', 'across', 'left', 'right', 'outer']
+        : lay === 'path' ? ['direct', 'curved', 'fork', 'center', 'across']
+        : ['top', 'mid', 'bottom', 'right', 'left', 'fork'];
+      const grp = {
+        id: `vg_syn_sp_${lay}`, title: `Space ${lay}`, category: '空间', archetype: 'space', layout: lay,
+        items: posList.map((pos, k) => ({ w: `sp${k}`, cn: '空间', tag: '方位', reg: '通用', diff: 'd', colloc: 'c', vis: { pos, accent: ['primary', 'c1', 'c2', 'ok', 'warn', 'err'][k % 6] } }))
+      };
+      auditSvg(`space_${lay}`, vlApi.renderVisualLexiconSvg(grp, 'sp0'));
+    }
+    for (const cnt of [3, 6]) {
+      const grp = {
+        id: `vg_syn_mat_${cnt}`, title: `Matrix ${cnt}`, category: '搭配', archetype: 'matrix',
+        items: Array.from({ length: cnt }, (_, k) => ({
+          w: `verb${k}`, cn: '动词', tag: '搭配', reg: '正式', diff: 'd', colloc: 'c',
+          vis: { glyph: vlApi.GLYPH_IDS[10 + k], accent: ['primary', 'c1', 'c2', 'ok', 'warn', 'err'][k % 6], target: `target obj ${k}`, cue: '语义' }
+        }))
+      };
+      auditSvg(`matrix_${cnt}`, vlApi.renderVisualLexiconSvg(grp, 'verb0'));
+    }
+    {
+      const arrows = ['forward', 'backward', 'both', 'dashed', 'block'];
+      const grp = {
+        id: 'vg_syn_flow', title: 'Flow All Arrows', category: '流程', archetype: 'flow',
+        items: arrows.map((ar, k) => ({
+          w: `step${k}`, cn: '步骤', tag: '阶段', reg: '正式', diff: 'd', colloc: 'c',
+          vis: { step: k + 1, arrow: ar, glyph: vlApi.GLYPH_IDS[20 + k], accent: ['primary', 'c1', 'c2', 'warn', 'err'][k] }
+        }))
+      };
+      auditSvg('flow_all_arrows', vlApi.renderVisualLexiconSvg(grp, 'step0'));
+    }
+    // Render ALL 83 glyphs
+    for (let i = 0; i < vlApi.GLYPH_IDS.length; i += 6) {
+      const sl = vlApi.GLYPH_IDS.slice(i, i + 6);
+      const grp = {
+        id: `vg_syn_g_${i}`, title: 'Glyph Batch', category: '图标', archetype: 'scene',
+        items: sl.map((gid, k) => ({ w: `g${i + k}`, cn: '图', tag: '标', reg: '通', diff: 'd', colloc: 'c', vis: { glyph: gid, accent: 'primary' } }))
+      };
+      auditSvg(`glyph_batch_${i}`, vlApi.renderVisualLexiconSvg(grp, grp.items[0].w));
+    }
+
+    // Exhaustive audit across ALL real corpus groups (521+)
+    let hlGroupCount = 0;
+    for (const [gid, grp] of Object.entries(realLex.groups)) {
+      const firstW = grp.items[0].w;
+      const svg = vlApi.renderVisualLexiconSvg(grp, firstW);
+      auditSvg(gid, svg);
+      const hlItems = grp.items.filter(it => it.vis && it.vis.hl);
+      if (hlItems.length) {
+        hlGroupCount++;
+        const card = vlApi.renderVisualLexiconCardHtml([grp], firstW, { context: 'dict', currentDictWord: firstW });
+        assert.ok(svg.includes('<tspan '), `${gid}: vis.hl group must emit <tspan> in SVG`);
+        assert.ok(card.includes('class="vl-hl-char"'), `${gid}: vis.hl group must emit .vl-hl-char in card HTML`);
+      }
+    }
+    assert.ok(hlGroupCount >= 100, `Expected >= 100 look-alike vis.hl groups, got ${hlGroupCount}`);
+    const underSvg = vlApi.renderVisualLexiconSvg(realLex.groups.vg_t2_cog_understand_fathom, 'understand');
+    assert.ok(underSvg.includes('>understand<') && underSvg.includes('>comprehend<'), 'scale circles must render full understand & comprehend without truncation');
+  }
+
+  // -----------------------------------------------------------------------
+  // 42b. Inflection, Alias, Multi-Group & Phrasal-Verb-Head Lookup
+  // -----------------------------------------------------------------------
+  {
+    const hitIds = w => vlApi.lookupVisualGroupsForWord(w).map(h => h.groupId);
+    assert.ok(hitIds('surge').includes('vg_t1_upward_verbs'));
+    assert.ok(hitIds('surging').includes('vg_t1_upward_verbs'), 'Inflection surging -> surge must hit');
+    assert.ok(hitIds('peer').includes('vg_t2_vis_look_manner'));
+    assert.ok(hitIds('aisles').includes('vg_t3_lobby_aisle'), 'Plural aisles -> aisle must hit');
+    assert.ok(hitIds('mitigated').includes('vg_t4_alleviate_mitigate'), 'Past mitigated -> mitigate must hit');
+    assert.ok(hitIds('putting off').includes('vg_t4_pv_put'), 'Phrasal inflection putting off -> put off must hit');
+    assert.ok(hitIds('took over').includes('vg_t4_pv_take'), 'Irregular phrasal head took over -> take over must hit');
+    const adaptHits = hitIds('adapted');
+    assert.ok(adaptHits.includes('vg_lk_adapt_adopt') && adaptHits.includes('vg_t4_adapt_transform'), 'adapted must match both look-alike & academic matrix groups');
+    assert.ok(hitIds('desserts').includes('vg_lk_dessert_desert'), 'Plural desserts -> dessert must hit look-alike group');
+    assert.equal(vlApi.lookupVisualGroupsForWord('zzzznotarealword').length, 0);
+  }
+
+  // -----------------------------------------------------------------------
+  // 42c. Dictionary Visual Card, Sibling Spotlight (incl. Safari Text-node),
+  //      📖 查「xxx」 Jump & relatedGroups Cross-Link
+  // -----------------------------------------------------------------------
+  {
+    const data = env.v.getMergedData();
+    const adaptCardHtml = vlApi.renderVisualLexiconCardHtml(vlApi.lookupVisualGroupsForWord('adapt'), 'adapt', { context: 'dict', currentDictWord: 'adapt' });
+    assert.ok(adaptCardHtml.includes('vl-group-tabs') && adaptCardHtml.includes('data-vl-switch-group='), 'Multi-group word adapt must render group switcher tabs');
+    assert.ok(adaptCardHtml.includes('data-vl-jump-group='), 'Card must render relatedGroups chips');
+
+    const dessertEntry = { kind: 'word', word: 'dessert', wordLow: 'dessert', cnDef: 'n. 甜点', pills: [], exchange: { forms: [] } };
+    const dictCardHtml = env.v.renderDictDetailCardHtml(dessertEntry, data);
+    assert.ok(dictCardHtml.includes('dict-visual-details') && dictCardHtml.includes('🎨 场景图解') && dictCardHtml.includes('<svg ') && dictCardHtml.includes('class="vl-hl-char"'), 'Dictionary detail card must embed visual block & look-alike highlight');
+
+    // Interactive DOM click delegation: sibling spotlight via Safari Text-node -> 📖 查「desert」 jump -> relatedGroups switch
+    const slotHost = env.mkEl('vl-test-host', 'DIV');
+    const cardEl = env.mkEl('vl-card-1', 'DIV');
+    cardEl.classList.add('vl-card');
+    cardEl.setAttribute('data-vl-group-id', 'vg_lk_dessert_desert');
+    cardEl.setAttribute('data-vl-group-ids', 'vg_lk_dessert_desert');
+    cardEl.setAttribute('data-vl-context', 'dict');
+    cardEl.setAttribute('data-vl-dict-word', 'dessert');
+
+    const sibBtn = env.mkEl('vl-sib-desert', 'BUTTON');
+    sibBtn.setAttribute('data-vl-select-word', 'desert');
+    cardEl.appendChild(sibBtn);
+    slotHost.appendChild(cardEl);
+    env.bodyEl.appendChild(slotHost);
+
+    // Safari Text-node click inside sibling button
+    const fakeTextNode = { nodeType: 3, parentElement: sibBtn, parentNode: sibBtn };
+    env.dispatchDoc('click', {}, fakeTextNode);
+    assert.ok(slotHost.children[0] && slotHost.children[0] !== cardEl, 'Clicking sibling (even on Safari Text-node) must replace .vl-card in-place');
+    assert.ok(slotHost.children[0].innerHTML.includes('data-vl-dict-jump="desert"'), 'Spotlighting sibling desert must reveal 📖 查「desert」 jump button');
+
+    // Clicking relatedGroups chip switches the visual card in-place to the related group
+    const activeCard = slotHost.children[0];
+    const relGid = (realLex.groups.vg_lk_dessert_desert.relatedGroups || [])[0];
+    assert.ok(relGid, 'vg_lk_dessert_desert must have a relatedGroup');
+    const relBtn = env.mkEl('vl-rel-chip-1', 'BUTTON');
+    relBtn.setAttribute('data-vl-jump-group', relGid);
+    activeCard.appendChild(relBtn);
+    env.dispatchDoc('click', {}, relBtn);
+    assert.equal(slotHost.children[0].getAttribute('data-vl-group-id'), relGid, 'Clicking relatedGroups chip must switch card in-place to related group');
+
+    // Clicking 📖 查「desert」 jumps Dictionary to 'desert'
+    const jumpBtn = env.mkEl('vl-jump-desert', 'BUTTON');
+    jumpBtn.setAttribute('data-vl-dict-jump', 'desert');
+    env.bodyEl.appendChild(jumpBtn);
+    env.dispatchDoc('click', {}, jumpBtn);
+    assert.equal(env.v.cmdpState.scope, 'dict');
+    assert.equal(env.v.cmdpState.query, 'desert', 'data-vl-dict-jump must open Dictionary on sibling word');
+  }
+
+  // -----------------------------------------------------------------------
+  // 42d. Trainer Post-Reveal 🎨 辨析 Pill (ZERO Pre-Reveal Leak!)
+  // -----------------------------------------------------------------------
+  {
+    const data = env.v.getMergedData();
+
+    // Listening: unchecked -> ZERO pill; checked -> pill present
+    const lSt = env.v.trainerState.listening;
+    lSt.source = 'pack';
+    lSt.packId = 'PK-L-V26';
+    env.v.initListeningQueue(data, { preservePreview: false });
+    lSt.previewOpen = false;
+    lSt.checked = false;
+    assert.ok(lSt.queue.length >= 1, 'Listening queue must be populated');
+    const lPreHtml = env.v.renderListeningStageHtml(data);
+    assert.ok(!lPreHtml.includes('data-open-visual-lex') && !lPreHtml.includes('🎨 辨析'), 'Listening pre-check MUST NOT leak 🎨 辨析 pill');
+    lSt.checked = true;
+    lSt.lastOk = true;
+    lSt.lastInput = (lSt.queue[lSt.idx || 0] || lSt.queue[0]).w;
+    const lPostHtml = env.v.renderListeningStageHtml(data);
+    assert.ok(lPostHtml.includes('data-open-visual-lex') && lPostHtml.includes('🎨 辨析'), 'Listening post-check MUST show 🎨 辨析 pill for matching word');
+
+    // Reading MCQ: unpicked -> ZERO pill; picked -> pill present
+    const rSt = env.v.trainerState.reading;
+    rSt.source = 'pack';
+    rSt.packId = 'PK-R-V26';
+    env.v.initReadingVocab(data, { preservePreview: false });
+    rSt.previewOpen = false;
+    rSt.subMode = 'mcq';
+    rSt.mcqPicked = null;
+    assert.ok(rSt.items.length >= 1, 'Reading items must be populated');
+    const rPreHtml = env.v.renderReadingStageHtml(data);
+    assert.ok(!rPreHtml.includes('data-open-visual-lex') && !rPreHtml.includes('🎨 辨析'), 'Reading MCQ pre-answer MUST NOT leak 🎨 辨析 pill');
+    rSt.mcqPicked = 0;
+    const rPostHtml = env.v.renderReadingStageHtml(data);
+    assert.ok(rPostHtml.includes('data-open-visual-lex') && rPostHtml.includes('🎨 辨析'), 'Reading MCQ post-answer MUST show 🎨 辨析 pill');
+
+    // Reading Flash: unflipped -> ZERO pill; flipped -> pill present
+    rSt.subMode = 'flash';
+    rSt.flipped = false;
+    const rfPreHtml = env.v.renderReadingStageHtml(data);
+    assert.ok(!rfPreHtml.includes('data-open-visual-lex') && !rfPreHtml.includes('🎨 辨析'), 'Reading Flash pre-flip MUST NOT leak 🎨 辨析 pill');
+    rSt.flipped = true;
+    const rfPostHtml = env.v.renderReadingStageHtml(data);
+    assert.ok(rfPostHtml.includes('data-open-visual-lex') && rfPostHtml.includes('🎨 辨析'), 'Reading Flash post-flip MUST show 🎨 辨析 pill');
+
+    // Writing Collocation: unchecked -> ZERO pill; checked -> pill present
+    const wSt = env.v.trainerState.writing;
+    wSt.source = 'pack';
+    wSt.packId = 'PK-W-V26';
+    env.v.initWritingCollocations(data, { preservePreview: false });
+    wSt.previewOpen = false;
+    wSt.checked = false;
+    assert.ok(wSt.items.length >= 1, 'Writing items must be populated');
+    const wPreHtml = env.v.renderWritingStageHtml(data);
+    assert.ok(!wPreHtml.includes('data-open-visual-lex') && !wPreHtml.includes('🎨 辨析'), 'Writing pre-check MUST NOT leak 🎨 辨析 pill');
+    wSt.checked = true;
+    wSt.lastOk = true;
+    wSt.lastInput = 'mitigate';
+    const wPostHtml = env.v.renderWritingStageHtml(data);
+    assert.ok(wPostHtml.includes('data-open-visual-lex') && wPostHtml.includes('🎨 辨析'), 'Writing post-check MUST show 🎨 辨析 pill');
+
+    // Speaking Flash: unrevealed -> ZERO pill; revealed -> pill present
+    const sSt = env.v.trainerState.speaking;
+    const spPacks = (data.packs || []).filter(p => p.module === 'speaking');
+    sSt.flashSource = 'pack';
+    sSt.flashPackId = 'PK-S-V26';
+    env.v.initSpeakingFlashQueue(data, { preservePreview: false });
+    sSt.flashPreviewOpen = false;
+    sSt.flashRevealed = false;
+    assert.ok(sSt.flashItems.length >= 1, 'Speaking flashItems must be populated');
+    const sPreHtml = env.v.renderSpeakingFlashStageHtml(data, spPacks);
+    assert.ok(!sPreHtml.includes('data-open-visual-lex') && !sPreHtml.includes('🎨 辨析'), 'Speaking Flash pre-reveal MUST NOT leak 🎨 辨析 pill');
+    sSt.flashRevealed = true;
+    const sPostHtml = env.v.renderSpeakingFlashStageHtml(data, spPacks);
+    assert.ok(sPostHtml.includes('data-open-visual-lex') && sPostHtml.includes('🎨 辨析'), 'Speaking Flash post-reveal MUST show 🎨 辨析 pill');
+  }
+
+  // -----------------------------------------------------------------------
+  // 42e. #visual-lex-modal Open, Strict-Exam Guard & Single-Topmost Esc/⌘. Close
+  // -----------------------------------------------------------------------
+  {
+    const vlModal = env.elemMap.get('visual-lex-modal');
+    const vlBody = env.elemMap.get('vl-modal-body');
+    env.v.setCurrentNav('reading', 'train');
+    env.v.trainerState.reading.exitConfirmOpen = false;
+
+    // Click 🎨 辨析 pill (via Text-node target) opens modal with crisp SVG
+    const pillBtn = env.mkEl('vl-pill-mitigate', 'BUTTON');
+    pillBtn.setAttribute('data-open-visual-lex', 'mitigate');
+    env.bodyEl.appendChild(pillBtn);
+    env.dispatchDoc('click', {}, { nodeType: 3, parentElement: pillBtn, parentNode: pillBtn });
+    assert.equal(vlModal.classList.contains('open'), true, 'Clicking 🎨 辨析 pill must open #visual-lex-modal');
+    assert.ok(vlBody.innerHTML.includes('<svg ') && vlBody.innerHTML.includes('mitigate'), 'Modal body must render SVG for mitigate');
+
+    // Esc closes ONLY #visual-lex-modal with __folioEscHandled + stopImmediatePropagation, never firing requestTrainerExit
+    const evEsc = env.dispatchDoc('keydown', { key: 'Escape', code: 'Escape' });
+    assert.equal(vlModal.classList.contains('open'), false, 'Esc must close #visual-lex-modal');
+    assert.equal(evEsc.__folioEscHandled, true, 'Esc on #visual-lex-modal must set __folioEscHandled');
+    assert.equal(evEsc._immediateStopped, true, 'Esc on #visual-lex-modal must call stopImmediatePropagation()');
+    assert.equal(env.v.trainerState.reading.exitConfirmOpen, false, 'Closing #visual-lex-modal via Esc must NOT fire requestTrainerExit');
+
+    // Cmd+. also single-topmost closes #visual-lex-modal
+    assert.equal(vlApi.openVisualLexiconModal('dessert'), true);
+    assert.equal(vlModal.classList.contains('open'), true);
+    assert.ok(vlBody.innerHTML.includes('<tspan ') && vlBody.innerHTML.includes('class="vl-hl-char"'));
+    const evCmdDot = env.dispatchDoc('keydown', { metaKey: true, key: '.', code: 'Period' });
+    assert.equal(vlModal.classList.contains('open'), false, '⌘. must close #visual-lex-modal');
+    assert.equal(evCmdDot.__folioEscHandled, true);
+    assert.equal(env.v.trainerState.reading.exitConfirmOpen, false);
+
+    // #folio-confirm-modal open above #visual-lex-modal yields cleanly
+    vlApi.openVisualLexiconModal('surge');
+    const confirmModal = env.elemMap.get('folio-confirm-modal');
+    confirmModal.classList.add('open');
+    env.dispatchDoc('keydown', { key: 'Escape', code: 'Escape' });
+    assert.equal(vlModal.classList.contains('open'), true, '#visual-lex-modal must stay open when #folio-confirm-modal is topmost');
+    confirmModal.classList.remove('open');
+    vlApi.closeVisualLexiconModal(false);
+
+    // Hygiene check on new V26.0 assets
+    const v7Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v7-visual-lexicon.css'), 'utf8');
+    const vlJs = readJs('08b-visual-lexicon.js');
+    for (const bad of ['\u542c\u5199', '--surface', '--paper-soft', '--accent-soft']) {
+      assert.ok(!v7Css.includes(bad) && !vlJs.includes(bad), `Forbidden token ${bad} found in V26.0 source`);
+    }
+    assert.ok(!/https?:\/\//i.test(vlJs) && !/https?:\/\//i.test(v7Css), 'V26.0 JS/CSS must contain ZERO external URLs');
+  }
+
+  console.log(`  [PASS] V26.0 (Group 42): Visual Disambiguation Lexicon (6 Archetypes, 83 Glyphs, All ${realLex.groupCount} Groups SVG/XML/Zero-Truncation Audit, Look-alike vis.hl, Inflection/Alias Lookup, Dictionary Visual Card + Sibling Jump + relatedGroups, Trainer Post-Reveal 🎨 辨析 Pill Zero-Leak, & #visual-lex-modal Esc/⌘. Single-Topmost Close)`);
+}
+
+// ============================================================================
+// GROUP 43: Study Plan / Pacing Engine & Modal UI 12-Bug Regression Suite (B1–B12)
+// ============================================================================
+{
+  const makeB43Packs = () => {
+    const counts = {
+      listening: { T1: 320, T2: 655, T3: 140, T4: 0 },
+      reading: { T1: 610, T2: 1060, T3: 705, T4: 525 },
+      writing: { T1: 395, T2: 905, T3: 470, T4: 0 },
+      speaking: { T1: 220, T2: 475, T3: 100, T4: 0 }
+    };
+    const packs = [];
+    for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+      for (const t of ['T1', 'T2', 'T3', 'T4']) {
+        const n = counts[m][t];
+        if (!n) continue;
+        const items = [];
+        for (let i = 1; i <= n; i++) {
+          items.push({ w: `${m}_${t}_w_${i}`, m: `释义 ${i}`, k: 'word', t });
+        }
+        packs.push({ id: `PK-B43-${m}-${t}`, module: m, tier: t, part: 'Part 01', title: `${m} ${t}`, items });
+      }
+    }
+    return packs;
+  };
+
+  const makeB43Env = (opts = {}) => {
+    const storageMap = opts.storageMap || new Map();
+    const elements = new Map();
+    const mkEl = (id, tag = 'DIV') => {
+      const classes = new Set();
+      const listeners = Object.create(null);
+      let _html = '';
+      const el = {
+        id: id || '',
+        tagName: tag.toUpperCase(),
+        value: '',
+        textContent: '',
+        style: {},
+        dataset: {},
+        children: [],
+        parentNode: null,
+        classList: {
+          add(...cs) { cs.forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        },
+        get innerHTML() { return _html; },
+        set innerHTML(v) {
+          _html = String(v || '');
+          // Register dynamic modal buttons inside scopeHintEl so getElementById finds them
+          const idMatches = _html.matchAll(/id="([^"]+)"/g);
+          for (const m of idMatches) {
+            if (m[1] && !elements.has(m[1])) mkEl(m[1], 'BUTTON');
+          }
+        },
+        setAttribute() {},
+        getAttribute() { return ''; },
+        addEventListener(ev, fn) { (listeners[ev] || (listeners[ev] = [])).push(fn); },
+        removeEventListener() {},
+        dispatchEvent(ev) {
+          const list = listeners[ev.type] || [];
+          list.forEach(fn => fn(ev));
+        },
+        click() {
+          const list = listeners.click || [];
+          list.forEach(fn => fn({ type: 'click', target: el, preventDefault() {}, stopPropagation() {} }));
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        appendChild(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
+        insertBefore(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
+        remove() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    // Pre-register Study Plan modal controls so 04-focus-pacing-ui.js binds cleanly
+    [
+      'study-plan-modal', 'sp-exam-date', 'sp-target-overall', 'sp-targets-label',
+      'sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking',
+      'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking',
+      'sp-vocab-scope', 'sp-weekday-min', 'sp-weekend-min', 'sp-days-week',
+      'sp-sprint-days', 'sp-daily-review-cap', 'sp-scope-rec-hint',
+      'sp-smooth-peaks-status', 'sp-adaptive-preview', 'btn-save-plan',
+      'btn-close-plan', 'btn-cancel-plan', 'btn-sp-reset-preset', 'btn-sp-smooth-peaks'
+    ].forEach(id => mkEl(id, id.startsWith('btn-') ? 'BUTTON' : (id === 'sp-vocab-scope' || id === 'sp-target-overall' ? 'SELECT' : 'INPUT')));
+
+    const basePayload = {
+      meta: {
+        notebookId: opts.notebookId || 'b43-pacing-nb',
+        lastUpdated: opts.bakedDate || '2026-12-20',
+        stateUpdatedAt: opts.bakedTs || '2026-12-20T08:00:00Z',
+        srs: opts.bakedSrs || {},
+        studyPlan: opts.bakedStudyPlan || undefined,
+        dailyLog: opts.bakedDailyLog || {},
+        mockHistory: opts.bakedMockHistory || [],
+        uiMemory: opts.bakedUiMemory || {}
+      },
+      modules: {
+        writing: { name: '写作', shortName: '写', desc: '' },
+        speaking: { name: '口语', shortName: '说', desc: '' },
+        listening: { name: '听力', shortName: '听', desc: '' },
+        reading: { name: '阅读', shortName: '读', desc: '' }
+      },
+      notes: [],
+      knowledge: [],
+      packs: opts.packs || makeB43Packs()
+    };
+
+    const RealDate = Date;
+    let fakeDateClass = RealDate;
+    if (opts.fakeIso) {
+      const fixedMs = RealDate.parse(`${opts.fakeIso}T10:00:00`);
+      fakeDateClass = class FakeDate extends RealDate {
+        constructor(...args) {
+          if (args.length === 0) super(fixedMs);
+          else super(...args);
+        }
+        static now() { return fixedMs; }
+      };
+    }
+
+    const bodyEl = mkEl('mock-body', 'BODY');
+    const docEl = mkEl('mock-html', 'HTML');
+    const sandbox = {
+      console, Math, JSON, Object, Array, Number, String, Boolean, RegExp, Set, Map, Promise, Error, TypeError,
+      URL, URLSearchParams, Uint8Array, TextEncoder, TextDecoder,
+      Date: fakeDateClass,
+      parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+      setTimeout: fn => { if (typeof fn === 'function') fn(); return 1; },
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 1; },
+      location: { protocol: 'file:', href: 'file:///ielts-notes.html', pathname: '/ielts-notes.html', search: '', hash: '' },
+      navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', maxTouchPoints: 0, platform: 'Win32' },
+      innerWidth: 1440,
+      innerHeight: 900,
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => { storageMap.set(k, String(v)); },
+        removeItem: k => { storageMap.delete(k); }
+      },
+      sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      renderAll: () => {},
+      showToast: () => {},
+      window: null,
+      document: {
+        hidden: false,
+        readyState: 'complete',
+        activeElement: bodyEl,
+        documentElement: docEl,
+        head: mkEl('mock-head', 'HEAD'),
+        body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (elements.has(id)) return elements.get(id);
+          return mkEl(id, 'DIV');
+        },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    const files = [
+      '00-constants.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js'
+    ];
+    vm.runInContext(`(function(){
+      ${files.map(readJs).join('\n;\n')}
+      globalThis.__B43 = {
+        getTodayIso, addDaysIso, daysBetweenIso, srsKey,
+        getMergedData, invalidateMergedCache, saveLocalState, mergeSrsMaps,
+        setSrsRating, inspectUpcomingReviewPeaks, smoothUpcomingSrsBacklog,
+        computeScheduleHealth, recommendVocabScope, captureBaselineTouched,
+        saveStudyPlan, getStudyPlan, computeSequentialRoadmap,
+        computeAdaptivePacingSnapshot, computeAllCapabilityStages,
+        computeMockScheduleSuggestion,
+        openStudyPlanModal, updateStudyPlanModalPreview,
+        getLocalState: () => localState,
+        getModalState: () => ({ spScopeManualOverride, spDraftScopeOverrides }),
+        setModalState: (ov, manual) => {
+          if (ov !== undefined) spDraftScopeOverrides = ov;
+          if (manual !== undefined) spScopeManualOverride = manual;
+        }
+      };
+    })();`, ctx, { filename: 'ielts-folio-b43.js' });
+
+    return { v: sandbox.__B43, elements, storageMap, basePayload };
+  };
+
+  // -----------------------------------------------------------------------
+  // 43a (B1): recommendVocabScope NEVER hardcodes "负荷健康" when healthLevel !== 'ok'
+  // -----------------------------------------------------------------------
+  {
+    const env = makeB43Env({ fakeIso: '2026-12-28' });
+    const { v } = env;
+    const today = v.getTodayIso();
+    const merged = v.getMergedData();
+
+    // Case 1: warn band (1.0 < loadRatio <= 1.15) on T1 (target 6.5 -> desired T1)
+    const draftWarn = {
+      examDate: v.addDaysIso(today, 34),
+      targetOverall: 6.5,
+      targets: { listening: 7.0, reading: 7.0, writing: 6.0, speaking: 6.0 },
+      currentScores: { listening: 5.5, reading: 5.5, writing: 5.0, speaking: 5.0 },
+      vocabScope: 'T1',
+      weekdayMinutes: 140,
+      weekendMinutes: 240,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 10
+    };
+    const hWarn = v.computeScheduleHealth(draftWarn, merged);
+    assert.equal(hWarn.healthLevel, 'warn', `Expected warn healthLevel (1.0 < lr <= 1.35), got ${hWarn.healthLevel} (lr=${hWarn.loadRatio})`);
+    const recWarn = v.recommendVocabScope(draftWarn, merged);
+    assert.ok(!recWarn.reason.includes('负荷健康'), `B1 FAIL: warn reason must NEVER claim 负荷健康: ${recWarn.reason}`);
+    assert.ok(recWarn.reason.includes('节奏偏紧，建议适度控量或加时'), `B1 FAIL: warn reason must align with warn tone: ${recWarn.reason}`);
+
+    // Case 2: over band (loadRatio > 1.35) with desired T1 while user drafted ALL
+    const draftOver = {
+      ...draftWarn,
+      vocabScope: 'ALL',
+      examDate: v.addDaysIso(today, 36)
+    };
+    const hOver = v.computeScheduleHealth(draftOver, merged);
+    assert.equal(hOver.healthLevel, 'over');
+    const recOver = v.recommendVocabScope(draftOver, merged);
+    assert.ok(!recOver.reason.includes('负荷健康'), `B1 FAIL: over reason must NEVER claim 负荷健康: ${recOver.reason}`);
+    assert.ok(recOver.reason.includes('偏超载，建议减负'), `B1 FAIL: over reason must include 偏超载，建议减负: ${recOver.reason}`);
+
+    // Case 3: over band even on T1 itself (very tight 20d plan)
+    const draftOverT1 = {
+      ...draftWarn,
+      vocabScope: 'T1',
+      examDate: v.addDaysIso(today, 22),
+      weekdayMinutes: 90,
+      weekendMinutes: 150,
+      sprintBufferDays: 7
+    };
+    const hOverT1 = v.computeScheduleHealth(draftOverT1, merged);
+    assert.equal(hOverT1.healthLevel, 'over');
+    const recOverT1 = v.recommendVocabScope(draftOverT1, merged);
+    assert.ok(!recOverT1.reason.includes('负荷健康'), `B1 FAIL: T1-over reason must NEVER claim 负荷健康: ${recOverT1.reason}`);
+    assert.ok(recOverT1.reason.includes('偏超载，建议减负'), `B1 FAIL: T1-over reason must align with over tone: ${recOverT1.reason}`);
+
+    // Case 4: healthy ok band -> SHOULD say 负荷健康
+    const draftOk = {
+      ...draftWarn,
+      examDate: v.addDaysIso(today, 60),
+      weekdayMinutes: 150,
+      weekendMinutes: 300
+    };
+    const recOk = v.recommendVocabScope(draftOk, merged);
+    assert.equal(recOk.healthLevel, 'ok');
+    assert.ok(recOk.reason.includes('负荷健康'), `B1: healthy ok plan should report 负荷健康: ${recOk.reason}`);
+  }
+
+  // -----------------------------------------------------------------------
+  // 43b (B2a): captureBaselineTouched keeps creditedReview + no-track guard + selfHealedBaseline bounds
+  // -----------------------------------------------------------------------
+  {
+    const env = makeB43Env({ fakeIso: '2026-12-28' });
+    const { v } = env;
+    const today = v.getTodayIso();
+    const yesterday = v.addDaysIso(today, -1);
+
+    // Seed 40 prior Listening T1 words studied yesterday
+    v.getLocalState().srs = {};
+    for (let i = 1; i <= 40; i++) {
+      const w = `listening_T1_w_${i}`;
+      v.getLocalState().srs[v.srsKey('listening', w)] = {
+        mod: 'listening', w, level: 3, due: today, streak: 2, wrong: 0,
+        updated: yesterday, updatedAt: `${yesterday}T09:00:00Z`
+      };
+    }
+    v.invalidateMergedCache();
+
+    // Today: review 12 of those 40 old words (including 2 lapsed to L1!) -> creditedReview
+    for (let i = 1; i <= 10; i++) {
+      v.setSrsRating('listening', `listening_T1_w_${i}`, '', 3, true);
+    }
+    v.setSrsRating('listening', 'listening_T1_w_11', '', 1, true); // lapsed L1!
+    v.setSrsRating('listening', 'listening_T1_w_12', '', 1, true); // lapsed L1!
+    // Today: learn 5 brand-new Listening T1 words -> creditedNew
+    for (let i = 41; i <= 45; i++) {
+      v.setSrsRating('listening', `listening_T1_w_${i}`, '', 3, true);
+    }
+    // Today: 2 untracked touches (trackProgress=false)
+    v.setSrsRating('listening', 'listening_T1_w_46', '', 1, false);
+    v.setSrsRating('listening', 'listening_T1_w_47', '', 1, false);
+
+    const btWithTrack = v.captureBaselineTouched(v.getMergedData());
+    assert.equal(btWithTrack.listening.T1, 42, `B2a FAIL: must keep all 40 prior words (incl. 12 reviewed old words & 2 lapsed L1) + 2 untracked = 42, excluding 5 creditedNew; got ${btWithTrack.listening.T1}`);
+
+    // Without srsTodayTrack for today: protect established reviewed words (level >= 4 or streak >= 2)
+    const noTrackData = {
+      ...v.getMergedData(),
+      uiMemory: {},
+      srs: {
+        ...Object.fromEntries(Array.from({ length: 10 }, (_, idx) => {
+          const w = `reading_T1_w_${idx + 1}`;
+          return [v.srsKey('reading', w), { mod: 'reading', w, level: 2, due: today, streak: 1, wrong: 0, updated: yesterday }];
+        })),
+        [v.srsKey('reading', 'reading_T1_w_11')]: { mod: 'reading', w: 'reading_T1_w_11', level: 4, due: v.addDaysIso(today, 7), streak: 1, wrong: 0, updated: today },
+        [v.srsKey('reading', 'reading_T1_w_12')]: { mod: 'reading', w: 'reading_T1_w_12', level: 3, due: v.addDaysIso(today, 4), streak: 2, wrong: 0, updated: today },
+        [v.srsKey('reading', 'reading_T1_w_13')]: { mod: 'reading', w: 'reading_T1_w_13', level: 3, due: v.addDaysIso(today, 2), streak: 1, wrong: 0, updated: today },
+        [v.srsKey('reading', 'reading_T1_w_14')]: { mod: 'reading', w: 'reading_T1_w_14', level: 1, due: today, streak: 0, wrong: 1, updated: today }
+      }
+    };
+    const btNoTrack = v.captureBaselineTouched(noTrackData);
+    assert.equal(btNoTrack.reading.T1, 12, `B2a FAIL: without track, must keep 10 yesterday + 2 established reviewed (lv>=4 or streak>=2) = 12, excluding 2 new; got ${btNoTrack.reading.T1}`);
+
+    // selfHealedBaseline handles BOTH corrupted lower bound AND corrupted higher bound on Day 1
+    const basePlanDay1 = {
+      examDate: v.addDaysIso(today, 36),
+      planStartDate: today,
+      vocabScope: 'T1',
+      weekdayMinutes: 150,
+      weekendMinutes: 300,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7
+    };
+    // actualTouched = 47, effectiveNewToday = 5 -> actualTouchedAtStartOfDay = 42
+    const snapLowCorrupt = v.computeAdaptivePacingSnapshot(v.getMergedData(), {
+      ...basePlanDay1,
+      baselineTouched: { listening: { T1: 20 } }
+    });
+    const snapHighCorrupt = v.computeAdaptivePacingSnapshot(v.getMergedData(), {
+      ...basePlanDay1,
+      baselineTouched: { listening: { T1: 60 } }
+    });
+    const snapExact = v.computeAdaptivePacingSnapshot(v.getMergedData(), {
+      ...basePlanDay1,
+      baselineTouched: { listening: { T1: 42 } }
+    });
+    assert.equal(snapLowCorrupt.checkpoints.listening.expectedItems, snapExact.checkpoints.listening.expectedItems, 'B2a FAIL: Day-1 corrupted lower baseline (20) must self-heal up to actualTouchedAtStartOfDay (42)');
+    assert.equal(snapLowCorrupt.checkpoints.listening.isAheadWaived, false, 'B2a FAIL: Day-1 corrupted lower baseline (20) must NOT falsely trigger ahead waiver');
+    assert.equal(snapLowCorrupt.checkpoints.listening.baseDaily, snapExact.checkpoints.listening.baseDaily, 'B2a FAIL: Day-1 corrupted lower baseline baseDaily must match exact baseline');
+    assert.equal(snapHighCorrupt.checkpoints.listening.expectedItems, snapExact.checkpoints.listening.expectedItems, 'B2a FAIL: Day-1 corrupted higher baseline (60) must self-heal down to actualTouchedAtStartOfDay (42)');
+    assert.equal(snapHighCorrupt.checkpoints.listening.baseDaily, snapExact.checkpoints.listening.baseDaily, 'B2a FAIL: Day-1 corrupted higher baseline baseDaily must match exact baseline');
+    assert.equal(snapHighCorrupt.checkpoints.listening.newTouchedToday, 5, 'B2a: today 5 new words must remain credited');
+  }
+
+  // -----------------------------------------------------------------------
+  // 43c (B2b): Pure time-budget adjustments MUST NOT reset planStartDate or wipe ahead progress
+  // -----------------------------------------------------------------------
+  {
+    const env = makeB43Env({ fakeIso: '2026-12-28' });
+    const { v, elements } = env;
+    const today = v.getTodayIso();
+    const start12Ago = v.addDaysIso(today, -12);
+    const exam30 = v.addDaysIso(today, 30);
+    const yesterday = v.addDaysIso(today, -1);
+
+    // Seed 220 Listening T1 words touched -> clearly ahead on a 42-day total span (12d elapsed -> expected ~90)
+    v.getLocalState().srs = {};
+    for (let i = 1; i <= 220; i++) {
+      const w = `listening_T1_w_${i}`;
+      v.getLocalState().srs[v.srsKey('listening', w)] = {
+        mod: 'listening', w, level: 3, due: v.addDaysIso(today, 5), streak: 2, wrong: 0,
+        updated: yesterday, updatedAt: `${yesterday}T10:00:00Z`
+      };
+    }
+    v.saveStudyPlan({
+      examDate: exam30,
+      planStartDate: start12Ago,
+      vocabScope: 'T1',
+      baselineTouched: {},
+      weekdayMinutes: 120,
+      weekendMinutes: 240,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7,
+      _keepStartDate: true
+    });
+    const beforeSnap = v.computeAdaptivePacingSnapshot(v.getMergedData());
+    assert.equal(beforeSnap.plan.planStartDate, start12Ago);
+    assert.equal(beforeSnap.checkpoints.listening.paceStatus, 'ahead', 'Setup: Listening must be ahead before budget tweak');
+
+    // Pure time-budget tweaks (weekdayMinutes, weekendMinutes, studyDaysPerWeek, sprintBufferDays)
+    v.saveStudyPlan({
+      ...v.getMergedData().studyPlan,
+      weekdayMinutes: 150,
+      weekendMinutes: 300,
+      studyDaysPerWeek: 7,
+      sprintBufferDays: 10
+    });
+    const afterBudget = v.getMergedData();
+    assert.equal(afterBudget.studyPlan.planStartDate, start12Ago, 'B2b FAIL: adjusting time budgets/days/sprint MUST NOT reset planStartDate');
+    assert.deepEqual(plain(afterBudget.studyPlan.baselineTouched), {}, 'B2b FAIL: adjusting time budgets MUST NOT overwrite baselineTouched');
+    const afterBudgetSnap = v.computeAdaptivePacingSnapshot(afterBudget);
+    assert.equal(afterBudgetSnap.checkpoints.listening.paceStatus, 'ahead', 'B2b FAIL: ahead-of-schedule progress must survive pure budget adjustment');
+
+    // Verify modal preview agrees with saveStudyPlan on pure budget edit
+    v.openStudyPlanModal();
+    elements.get('sp-weekday-min').value = '180';
+    elements.get('sp-weekend-min').value = '360';
+    v.updateStudyPlanModalPreview(false);
+    assert.ok(elements.get('sp-adaptive-preview').innerHTML.includes('超前免新词'), 'B2b FAIL: modal preview must preserve ahead status on pure budget edit');
+
+    // Changing vocabScope or examDate STILL re-anchors planStartDate = today & captures baselineTouched
+    v.saveStudyPlan({ ...afterBudget.studyPlan, vocabScope: 'T1+T2' });
+    assert.equal(v.getMergedData().studyPlan.planStartDate, today, 'B2b: changing vocabScope MUST reset planStartDate = today');
+    assert.equal(v.getMergedData().studyPlan.baselineTouched.listening.T1, 220, 'B2b: changing vocabScope MUST anchor baselineTouched');
+  }
+
+  // -----------------------------------------------------------------------
+  // 43d (B3 + B8 + B4 part 2): No weekend-to-weekday teleportation, achievable weekdayNewEst, scaled mockMin
+  // -----------------------------------------------------------------------
+  {
+    const env = makeB43Env({ fakeIso: '2026-12-28' });
+    const { v } = env;
+    const today = v.getTodayIso();
+    const merged = v.getMergedData();
+    const exam60 = v.addDaysIso(today, 60);
+    const consScores = { listening: 7.5, reading: 7.5, writing: 7.0, speaking: 7.0 };
+    const consTargets = { listening: 8.5, reading: 8.5, writing: 7.5, speaking: 7.5 };
+
+    // Extreme weekend teleportation check: 60m weekday + 480m weekend vs 60m weekday + 600m weekend
+    const h60_480 = v.computeScheduleHealth({
+      examDate: exam60, targets: consTargets, currentScores: consScores,
+      vocabScope: 'T1+T2', weekdayMinutes: 60, weekendMinutes: 480, studyDaysPerWeek: 6, sprintBufferDays: 7
+    }, merged);
+    const h60_600 = v.computeScheduleHealth({
+      examDate: exam60, targets: consTargets, currentScores: consScores,
+      vocabScope: 'T1+T2', weekdayMinutes: 60, weekendMinutes: 600, studyDaysPerWeek: 6, sprintBufferDays: 7
+    }, merged);
+    assert.ok(h60_480.weekdayNewEst * h60_480.avgFirstPassMin <= 60 * 0.75, `B3/B8 FAIL: 60m weekday advertised impossible ${h60_480.weekdayNewEst} words/day`);
+    assert.equal(h60_600.weekdayNewEst, h60_480.weekdayNewEst, 'B3 FAIL: raising weekend from 480m to 600m must NOT teleport extra weekday new words into a 60m weekday');
+
+    // 240m weekday + 480m weekend: never advertise ~170 words/day; strictly achievable inside 240m
+    const h240_480 = v.computeScheduleHealth({
+      examDate: v.addDaysIso(today, 36), targets: consTargets, currentScores: consScores,
+      vocabScope: 'ALL', weekdayMinutes: 240, weekendMinutes: 480, studyDaysPerWeek: 6, sprintBufferDays: 7
+    }, merged);
+    assert.ok(h240_480.weekdayNewEst <= 155, `B8 FAIL: 240m weekday must NOT advertise ~170 words/day, got ${h240_480.weekdayNewEst}`);
+    assert.ok(h240_480.weekdayNewEst * h240_480.avgFirstPassMin <= 240 * 0.72 + 2, 'B8 FAIL: weekdayNewEst first-pass time must fit inside weekday vocab budget');
+
+    // Scaled mockMin for large weekends >= 300m in consolidation AND sprint
+    const hCons240 = v.computeScheduleHealth({
+      examDate: exam60, targets: consTargets, currentScores: consScores,
+      vocabScope: 'T1+T2', weekdayMinutes: 150, weekendMinutes: 240, studyDaysPerWeek: 6, sprintBufferDays: 7,
+      moduleStages: { listening: 'consolidation', reading: 'consolidation', writing: 'consolidation', speaking: 'consolidation' }
+    }, merged);
+    const hCons360 = v.computeScheduleHealth({
+      examDate: exam60, targets: consTargets, currentScores: consScores,
+      vocabScope: 'T1+T2', weekdayMinutes: 150, weekendMinutes: 360, studyDaysPerWeek: 6, sprintBufferDays: 7,
+      moduleStages: { listening: 'consolidation', reading: 'consolidation', writing: 'consolidation', speaking: 'consolidation' }
+    }, merged);
+    const hCons480 = v.computeScheduleHealth({
+      examDate: exam60, targets: consTargets, currentScores: consScores,
+      vocabScope: 'T1+T2', weekdayMinutes: 150, weekendMinutes: 480, studyDaysPerWeek: 6, sprintBufferDays: 7,
+      moduleStages: { listening: 'consolidation', reading: 'consolidation', writing: 'consolidation', speaking: 'consolidation' }
+    }, merged);
+    assert.equal(hCons240.buckets.mockMin, 220);
+    assert.ok(hCons360.buckets.mockMin > hCons240.buckets.mockMin && hCons480.buckets.mockMin > hCons360.buckets.mockMin,
+      `B4p2 FAIL: consolidation mockMin must scale with large weekends (${hCons240.buckets.mockMin} < ${hCons360.buckets.mockMin} < ${hCons480.buckets.mockMin})`);
+
+    const hSpr240 = v.computeScheduleHealth({
+      examDate: exam60, targets: consTargets, currentScores: consScores,
+      vocabScope: 'T1+T2', weekdayMinutes: 150, weekendMinutes: 240, studyDaysPerWeek: 6, sprintBufferDays: 7,
+      moduleStages: { listening: 'sprint', reading: 'sprint', writing: 'sprint', speaking: 'sprint' }
+    }, merged);
+    const hSpr480 = v.computeScheduleHealth({
+      examDate: exam60, targets: consTargets, currentScores: consScores,
+      vocabScope: 'T1+T2', weekdayMinutes: 150, weekendMinutes: 480, studyDaysPerWeek: 6, sprintBufferDays: 7,
+      moduleStages: { listening: 'sprint', reading: 'sprint', writing: 'sprint', speaking: 'sprint' }
+    }, merged);
+    assert.ok(hSpr480.buckets.mockMin > hSpr240.buckets.mockMin, `B4p2 FAIL: sprint mockMin must scale on large weekends (${hSpr240.buckets.mockMin} -> ${hSpr480.buckets.mockMin})`);
+
+    // Conservation of 4-bucket weekly sum across edge configurations (incl. 1d/wk and 480m/20m)
+    for (const cfg of [
+      { weekdayMinutes: 60, weekendMinutes: 480, studyDaysPerWeek: 6 },
+      { weekdayMinutes: 480, weekendMinutes: 20, studyDaysPerWeek: 6 },
+      { weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 1 },
+      { weekdayMinutes: 240, weekendMinutes: 480, studyDaysPerWeek: 7 }
+    ]) {
+      const h = v.computeScheduleHealth({ examDate: exam60, vocabScope: 'T1+T2', ...cfg }, merged);
+      const b = h.buckets;
+      assert.equal(b.newMin + b.srsMin + b.mockMin + b.drillMin, h.weeklyTotalMin, `4-bucket sum mismatch for ${JSON.stringify(cfg)}`);
+    }
+    const hBigWdTinyWe = v.computeScheduleHealth({ examDate: exam60, vocabScope: 'T1+T2', weekdayMinutes: 480, weekendMinutes: 20, studyDaysPerWeek: 6 }, merged);
+    assert.ok(hBigWdTinyWe.weekdayNewEst > 100, `480m weekday with 20m weekend must retain strong weekday capacity, got ${hBigWdTinyWe.weekdayNewEst}`);
+  }
+
+  // -----------------------------------------------------------------------
+  // 43e (B4): dominantStage majority/balanced logic (3 foundation + 1 consolidation -> foundation)
+  // -----------------------------------------------------------------------
+  {
+    const env = makeB43Env({ fakeIso: '2026-12-28' });
+    const { v } = env;
+    const today = v.getTodayIso();
+    const exam60 = v.addDaysIso(today, 60);
+
+    const makeStagePlan = ms => ({
+      examDate: exam60,
+      vocabScope: 'T1',
+      weekdayMinutes: 150,
+      weekendMinutes: 240,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7,
+      moduleStages: ms
+    });
+
+    const p3f1c = makeStagePlan({ listening: 'foundation', reading: 'consolidation', writing: 'foundation', speaking: 'foundation' });
+    const h3f1c = v.computeScheduleHealth(p3f1c, v.getMergedData());
+    assert.equal(h3f1c.dominantStage, 'foundation', 'B4 FAIL: 3 foundation + 1 consolidation must be foundation in computeScheduleHealth');
+    v.saveStudyPlan(p3f1c);
+    const sug3f1c = v.computeMockScheduleSuggestion(v.computeAdaptivePacingSnapshot(v.getMergedData()), v.getMergedData());
+    assert.equal(sug3f1c.dominantStage, 'foundation', 'B4 FAIL: 3 foundation + 1 consolidation must be foundation in computeMockScheduleSuggestion');
+
+    const p2f2c = makeStagePlan({ listening: 'foundation', reading: 'consolidation', writing: 'foundation', speaking: 'consolidation' });
+    assert.equal(v.computeScheduleHealth(p2f2c, v.getMergedData()).dominantStage, 'foundation', 'B4: 2 foundation + 2 consolidation must be foundation');
+
+    const p1f3c = makeStagePlan({ listening: 'foundation', reading: 'consolidation', writing: 'consolidation', speaking: 'consolidation' });
+    assert.equal(v.computeScheduleHealth(p1f3c, v.getMergedData()).dominantStage, 'consolidation', 'B4: 1 foundation + 3 consolidation must be consolidation');
+
+    const p2s2f = makeStagePlan({ listening: 'sprint', reading: 'sprint', writing: 'foundation', speaking: 'foundation' });
+    assert.equal(v.computeScheduleHealth(p2s2f, v.getMergedData()).dominantStage, 'sprint', 'B4: 2 sprint + 2 foundation must be sprint');
+  }
+
+  // -----------------------------------------------------------------------
+  // 43f (B5 + B9): Hybrid T1 + scopeOverrides proportional T2 window, strict rec & modal anti-trap
+  // -----------------------------------------------------------------------
+  {
+    const env = makeB43Env({ fakeIso: '2026-12-28' });
+    const { v, elements } = env;
+    const today = v.getTodayIso();
+    const exam36 = v.addDaysIso(today, 36);
+    const hybridPlan = {
+      examDate: exam36,
+      planStartDate: today,
+      vocabScope: 'T1',
+      scopeOverrides: { listening: 'T1+T2' },
+      weekdayMinutes: 240,
+      weekendMinutes: 240,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7
+    };
+
+    const rm = v.computeSequentialRoadmap(v.getMergedData(), hybridPlan);
+    assert.equal(rm.stages.length, 2, 'B5 FAIL: hybrid T1 + L:T1+T2 roadmap must have 2 stages (T1 and extended T2)');
+    const stT1 = rm.stages[0];
+    const stT2 = rm.stages[1];
+    assert.equal(stT1.tier, 'T1');
+    assert.equal(stT2.tier, 'T2');
+    assert.equal(stT2.isExtendedTier, true);
+    assert.ok(stT1.days > 0 && stT1.days < rm.nonSprintDays, `B5 FAIL: T1 must NOT consume 100% of nonSprintDays (${stT1.days}/${rm.nonSprintDays})`);
+    assert.ok(stT2.days >= 5, `B5 FAIL: extended T2 must receive real proportional window, got ${stT2.days}d`);
+    assert.equal(stT2.startDate, stT1.endDate, 'B5 FAIL: extended T2 must start right when T1 ends');
+    assert.equal(stT2.endDate, rm.sprintStartDate, 'B5 FAIL: extended T2 must end at sprintStartDate');
+    assert.equal(stT1.days + stT2.days, rm.nonSprintDays);
+
+    // Multi-day reachability: on stT2.startDate after Listening conquers T1, Listening enters T2 with positive days left!
+    const dayT2Start = stT2.startDate;
+    const conqueredL1Srs = {};
+    for (let i = 1; i <= 320; i++) {
+      const w = `listening_T1_w_${i}`;
+      conqueredL1Srs[v.srsKey('listening', w)] = {
+        mod: 'listening', w, level: 3, due: v.addDaysIso(dayT2Start, 5), streak: 2, wrong: 0,
+        updated: v.addDaysIso(dayT2Start, -1), updatedAt: `${v.addDaysIso(dayT2Start, -1)}T09:00:00Z`
+      };
+    }
+    const envDay20 = makeB43Env({ fakeIso: dayT2Start, bakedSrs: conqueredL1Srs });
+    const snapDay20 = envDay20.v.computeAdaptivePacingSnapshot(envDay20.v.getMergedData(), { ...hybridPlan, _forceWeekend: false });
+    assert.equal(snapDay20.checkpoints.listening.activeTier, 'T2', 'B5: Listening must enter T2 after conquering T1');
+    assert.equal(snapDay20.checkpoints.listening.stageDaysLeft, stT2.days, 'B5: Listening T2 must have full allocated pre-sprint days left');
+    assert.ok(snapDay20.checkpoints.listening.mandatoryNew > 0, 'B5: Listening T2 must schedule real daily new words before sprint');
+
+    // Strict recommendVocabScope hybrid check: never emit an override whose hybrid health !== 'ok'
+    for (let wdMin = 140; wdMin <= 240; wdMin += 10) {
+      const draftProbe = {
+        examDate: exam36,
+        targetOverall: 8.0,
+        targets: { listening: 8.5, reading: 8.5, writing: 7.5, speaking: 7.5 },
+        currentScores: { listening: 6.0, reading: 6.0, writing: 6.0, speaking: 6.0 },
+        vocabScope: 'T1-T3',
+        weekdayMinutes: wdMin,
+        weekendMinutes: 240,
+        studyDaysPerWeek: 6,
+        sprintBufferDays: 7
+      };
+      const rec = v.recommendVocabScope(draftProbe, v.getMergedData());
+      if (rec.suggestedScopeOverrides && Object.keys(rec.suggestedScopeOverrides).length > 0) {
+        const hh = v.computeScheduleHealth({ ...draftProbe, vocabScope: rec.scope, scopeOverrides: rec.suggestedScopeOverrides }, v.getMergedData());
+        assert.equal(hh.healthLevel, 'ok', `B9 FAIL: emitted hybrid override at wd=${wdMin} must genuinely fit (healthLevel=ok), got ${hh.healthLevel} (lr=${hh.loadRatio})`);
+      }
+    }
+
+    // Modal anti-trap: opening saved hybrid plan + lowering weekdayMinutes clears unreachable override instead of trapping user
+    v.saveStudyPlan(hybridPlan);
+    v.openStudyPlanModal();
+    assert.ok(elements.get('sp-scope-rec-hint').innerHTML.includes(`T2（单科拓展 · ${stT2.dateRangeLabel}）`), 'B5: modal schedLine must show real date range for extended T2');
+    v.setModalState({ listening: 'T1+T2' }, true);
+    elements.get('sp-weekday-min').value = '60';
+    elements.get('sp-weekend-min').value = '120';
+    v.updateStudyPlanModalPreview(true);
+    const msAfterDrop = v.getModalState();
+    assert.deepEqual(plain(msAfterDrop.spDraftScopeOverrides), {}, 'B9 FAIL: lowering minutes with unreachable extended override must auto-clear instead of silently trapping user');
+
+    // Direct #btn-sp-clear-overrides button clears overrides in one click
+    v.setModalState({ listening: 'T1+T2' }, true);
+    elements.get('sp-weekday-min').value = '240';
+    elements.get('sp-weekend-min').value = '240';
+    v.updateStudyPlanModalPreview(false);
+    assert.ok(elements.get('sp-scope-rec-hint').innerHTML.includes('id="btn-sp-clear-overrides"'), 'B9: modal must render clear-overrides button when overrides are active');
+    elements.get('btn-sp-clear-overrides').click();
+    assert.deepEqual(plain(v.getModalState().spDraftScopeOverrides), {}, 'B9: clicking #btn-sp-clear-overrides must clear spDraftScopeOverrides');
+  }
+
+  // -----------------------------------------------------------------------
+  // 43g (B6 + B7 + B10): Modal adaptive card breakdown, maxModPeakDate & zero capSummary/rec.reason contradiction
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-28';
+    const d1 = '2026-12-29';
+    const d3 = '2026-12-31';
+    // Seed SRS so total peak (36) is on d1 (L:10, R:10, W:8, S:8) while single-mod peak (28, reading L3) is on d3!
+    const peakSrs = {};
+    for (let i = 1; i <= 10; i++) {
+      peakSrs[`w:listening:listening_t1_w_${i}`] = { mod: 'listening', w: `listening_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+      peakSrs[`w:reading:reading_t1_w_${i}`] = { mod: 'reading', w: `reading_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+    }
+    for (let i = 1; i <= 8; i++) {
+      peakSrs[`w:writing:writing_t1_w_${i}`] = { mod: 'writing', w: `writing_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+      peakSrs[`w:speaking:speaking_t1_w_${i}`] = { mod: 'speaking', w: `speaking_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+    }
+    for (let i = 11; i <= 38; i++) {
+      peakSrs[`w:reading:reading_t1_w_${i}`] = { mod: 'reading', w: `reading_T1_w_${i}`, level: 3, due: d3, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+    }
+    const env = makeB43Env({
+      fakeIso: today,
+      bakedSrs: peakSrs,
+      bakedStudyPlan: {
+        examDate: '2027-02-26',
+        planStartDate: today,
+        targetOverall: 8.0,
+        targets: { listening: 8.5, reading: 8.5, writing: 7.5, speaking: 7.5 },
+        currentScores: { listening: 6.0, reading: 6.0, writing: 6.5, speaking: 6.5 },
+        vocabScope: 'T1+T2',
+        weekdayMinutes: 150,
+        weekendMinutes: 300,
+        studyDaysPerWeek: 6,
+        sprintBufferDays: 7,
+        dailyReviewCap: 16
+      }
+    });
+    const { v, elements } = env;
+
+    // B7: inspectUpcomingReviewPeaks exposes distinct peakDate (d1) and maxModPeakDate (d3), and modal displays d3 beside 单科最高 28 词
+    const pk = v.inspectUpcomingReviewPeaks(v.getMergedData(), 7, { cap: 16 });
+    assert.equal(pk.peakTotal, 36);
+    assert.equal(pk.peakDate, d1);
+    assert.equal(pk.maxModPeak, 28);
+    assert.equal(pk.maxModPeakDate, d3, 'B7 FAIL: inspectUpcomingReviewPeaks must expose maxModPeakDate = d3');
+
+    v.openStudyPlanModal();
+    const smoothHtml = elements.get('sp-smooth-peaks-status').innerHTML;
+    assert.ok(smoothHtml.includes(`单科最高 28 词，${d3}`), `B7 FAIL: modal must display maxModPeakDate (${d3}) beside 单科最高 28 词, got: ${smoothHtml}`);
+
+    // B6: 4-module adaptive preview cards explicitly break down `词库 Xm + 实战 Ym`
+    const previewHtml = elements.get('sp-adaptive-preview').innerHTML;
+    const breakdownMatches = [...previewHtml.matchAll(/词库 (\d+)m \+ 实战 (\d+)m/g)];
+    assert.equal(breakdownMatches.length, 4, `B6 FAIL: all 4 adaptive preview cards must show 词库 Xm + 实战 Ym, got ${breakdownMatches.length}`);
+    const snap = v.computeAdaptivePacingSnapshot(v.getMergedData());
+    snap.priorityOrder.forEach((m, idx) => {
+      const mp = snap.modulePlans[m];
+      const vMin = Number(breakdownMatches[idx][1]);
+      const dMin = Number(breakdownMatches[idx][2]);
+      assert.equal(vMin + dMin, mp.dailyMinutes, `B6 FAIL: ${m} card breakdown ${vMin}+${dMin} must equal dailyMinutes ${mp.dailyMinutes}`);
+    });
+
+    // B10: switching scope dropdown across T1 / T1+T2 / T1-T3 / ALL NEVER shows contradictory 真实净承载 numbers
+    for (const sc of ['T1', 'T1+T2', 'T1-T3', 'ALL']) {
+      elements.get('sp-vocab-scope').value = sc;
+      v.setModalState({}, true);
+      v.updateStudyPlanModalPreview(false);
+      const hintHtml = elements.get('sp-scope-rec-hint').innerHTML;
+      const mCap = hintHtml.match(/非冲刺期真实净承载 ~(\d+) 词/);
+      const mRec = hintHtml.match(/真实净承载约 (\d+) 词/);
+      assert.ok(mCap && mRec, `B10: expected both capacity strings for scope=${sc}`);
+      assert.equal(mCap[1], mRec[1], `B10 FAIL: scope=${sc} showed contradictory capacities capSummary=${mCap[1]} vs rec.reason=${mRec[1]}`);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // 43h (B11): capDeltaRatio clamp (>=0) & exceedsSprintCapacity 4-module T1 blind spot
+  // -----------------------------------------------------------------------
+  {
+    const env = makeB43Env({ fakeIso: '2026-12-28' });
+    const { v } = env;
+    const today = v.getTodayIso();
+    const merged = v.getMergedData();
+
+    // Lowering dailyReviewCap below 16 MUST NOT inflate realisticCapacity
+    const baseDraft = {
+      examDate: v.addDaysIso(today, 50),
+      vocabScope: 'T1+T2',
+      weekdayMinutes: 150,
+      weekendMinutes: 300,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7
+    };
+    const hCap8 = v.computeScheduleHealth({ ...baseDraft, dailyReviewCap: 8 }, merged);
+    const hCap16 = v.computeScheduleHealth({ ...baseDraft, dailyReviewCap: 16 }, merged);
+    const hCap32 = v.computeScheduleHealth({ ...baseDraft, dailyReviewCap: 32 }, merged);
+    assert.equal(hCap8.realisticCapacity, hCap16.realisticCapacity, `B11 FAIL: lowering dailyReviewCap to 8 must NOT inflate realisticCapacity (${hCap8.realisticCapacity} vs ${hCap16.realisticCapacity})`);
+    assert.ok(hCap32.realisticCapacity < hCap16.realisticCapacity, `B11: raising dailyReviewCap to 32 must reserve more SRS time (${hCap32.realisticCapacity} < ${hCap16.realisticCapacity})`);
+
+    // T1 blind spot: all 4 modules currently in T1 on a 50-day T1+T2 plan (4,640 words vs ~2,600 capacity) on weekend!
+    const snapBlindSpot = v.computeAdaptivePacingSnapshot(merged, { ...baseDraft, dailyReviewCap: 16, _forceWeekend: true });
+    assert.equal(snapBlindSpot.checkpoints.listening.activeTier, 'T1');
+    assert.equal(snapBlindSpot.checkpoints.reading.activeTier, 'T1');
+    assert.equal(snapBlindSpot.checkpoints.writing.activeTier, 'T1');
+    assert.equal(snapBlindSpot.checkpoints.speaking.activeTier, 'T1');
+    assert.equal(snapBlindSpot.isOverloaded, true, 'B11 FAIL: T1 phase must NOT hide impending T2 structural cliff (isOverloaded must be true)');
+    assert.ok(Object.values(snapBlindSpot.checkpoints).some(c => c.exceedsSprintCapacity), 'B11 FAIL: exceedsSprintCapacity must detect 4-module combined T1+T2 lifecycle overload');
+  }
+
+  // -----------------------------------------------------------------------
+  // 43i (B12): smoothUpcomingSrsBacklog preserves updated/updatedAt across reload -> zero false sameDayL3ReRate
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-28';
+    const dMinus5 = '2026-12-23';
+    const dMinus5Ts = `${dMinus5}T08:00:00Z`;
+    const d1 = '2026-12-29';
+    const sharedStorage = new Map();
+
+    // Seed 35 L3 reading words studied 5 days ago, all due on d1 (causing a 35 > 16 peak)
+    const bakedPeakSrs = {};
+    for (let i = 1; i <= 35; i++) {
+      const w = `reading_T1_w_${i}`;
+      bakedPeakSrs[`w:reading:${w.toLowerCase()}`] = {
+        mod: 'reading', w, level: 3, due: d1, streak: 2, wrong: 0,
+        updated: dMinus5, updatedAt: dMinus5Ts
+      };
+    }
+    const env1 = makeB43Env({
+      fakeIso: today,
+      bakedDate: dMinus5,
+      bakedTs: dMinus5Ts,
+      bakedSrs: bakedPeakSrs,
+      storageMap: sharedStorage,
+      bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16, vocabScope: 'T1+T2', weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 6 }
+    });
+
+    const smoothRes = env1.v.smoothUpcomingSrsBacklog();
+    assert.ok(smoothRes.movedCount > 0, 'B12 setup: smoothing must move excess L3 words');
+
+    // Find a word that actually moved to a later due date
+    const srsAfterSmooth = env1.v.getMergedData().srs;
+    const movedKey = Object.keys(srsAfterSmooth).find(k => srsAfterSmooth[k].due > d1);
+    assert.ok(movedKey, 'B12 setup: at least one word must have due > d1 after smoothing');
+    const movedBeforeReload = srsAfterSmooth[movedKey];
+    assert.equal(movedBeforeReload.updated, dMinus5, `B12 FAIL: smoothing must NOT overwrite rec.updated (got ${movedBeforeReload.updated})`);
+    assert.equal(movedBeforeReload.updatedAt, dMinus5Ts, `B12 FAIL: smoothing must NOT overwrite rec.updatedAt (got ${movedBeforeReload.updatedAt})`);
+    assert.ok(String(env1.v.getLocalState().stateUpdatedAt || '').startsWith(today), 'B12: sync freshness must bump localState.stateUpdatedAt');
+
+    // Flush localStorage and simulate a FULL page reload in a brand-new VM sandbox
+    env1.v.saveLocalState({ immediate: true });
+    const env2 = makeB43Env({
+      fakeIso: today,
+      bakedDate: dMinus5,
+      bakedTs: dMinus5Ts,
+      bakedSrs: bakedPeakSrs,
+      storageMap: sharedStorage,
+      bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16, vocabScope: 'T1+T2', weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 6 }
+    });
+    const reloadedRec = env2.v.getMergedData().srs[movedKey];
+    assert.equal(reloadedRec.due, movedBeforeReload.due, 'B12 FAIL: smoothed due date must persist across reload');
+    assert.equal(reloadedRec.updated, dMinus5, `B12 FAIL: after reload, rec.updated must remain ${dMinus5}, NOT today (${reloadedRec.updated})`);
+
+    // Now legitimately study that moved L3 word today and rate Good (3) -> MUST promote L3 -> L4!
+    env2.v.setSrsRating('reading', reloadedRec.w, '', 3, true);
+    const promoted = env2.v.getMergedData().srs[movedKey];
+    assert.equal(promoted.level, 4, `B12 FAIL: smoothed L3 word studied after reload must promote L3->L4 without false sameDayL3ReRate (got L${promoted.level})`);
+    assert.equal(promoted.streak, 3, 'B12 FAIL: streak must increment on legitimate promotion');
+
+    // Genuine second rating on the SAME day must still be blocked by anti-cheese sameDayL3ReRate
+    env2.v.setSrsRating('reading', reloadedRec.w, '', 3, true);
+    const reRatedSameDay = env2.v.getMergedData().srs[movedKey];
+    assert.equal(reRatedSameDay.level, 4, 'B12: genuine same-day re-rate must still stay at L4');
+  }
+
+  // -----------------------------------------------------------------------
+  // 43j (Deep Edge-Case Audit): warn-draft vs ok-rec wording, Day-1 T1->T2 tier-scoped baseline,
+  //     redundant scopeOverrides normalization, smooth mockMin > 240m, multi-tier T1-T3 window,
+  //     non-peak maxModPeak > cap truth, untimestamped 4-tuple smoothing & .000Z vs Z merge tie-break
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-28';
+    const env = makeB43Env({ fakeIso: today });
+    const { v } = env;
+    const d = v.getMergedData();
+
+    // 1. B1: target 6.5 (desired T1, fits easily) while user picks T1+T2 (healthLevel=warn)
+    const draftWarnT1T2 = {
+      examDate: v.addDaysIso(today, 80),
+      targetOverall: 6.5,
+      targets: { listening: 7.0, reading: 7.0, writing: 6.0, speaking: 6.0 },
+      currentScores: { listening: 5.5, reading: 5.5, writing: 5.0, speaking: 5.0 },
+      vocabScope: 'T1+T2',
+      weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 6, sprintBufferDays: 7
+    };
+    const hWarnT1T2 = v.computeScheduleHealth(draftWarnT1T2, d);
+    assert.equal(hWarnT1T2.healthLevel, 'warn');
+    const recWarnT1T2 = v.recommendVocabScope(draftWarnT1T2, d, hWarnT1T2);
+    assert.equal(recWarnT1T2.scope, 'T1');
+    assert.ok(!recWarnT1T2.reason.includes('负荷健康'), 'B1: warn draft must never say 负荷健康');
+    assert.ok(!recWarnT1T2.reason.includes('所选剩 1545 词节奏偏紧'), `B1: must not falsely call T1 (1545 <= ${hWarnT1T2.realisticCapacity}) tight: ${recWarnT1T2.reason}`);
+    assert.ok(recWarnT1T2.reason.includes('当前方案节奏偏紧，建议适度控量或加时'), `B1: must attribute warn tone to current draft: ${recWarnT1T2.reason}`);
+
+    // 2. B2a: Day-1 T1->T2 flip must NOT subtract T1's new words from T2's baseline
+    const envFlip = makeB43Env({ fakeIso: today });
+    const vf = envFlip.v;
+    const yest = vf.addDaysIso(today, -1);
+    vf.getLocalState().srs = {};
+    for (let i = 1; i <= 315; i++) {
+      vf.getLocalState().srs[vf.srsKey('listening', `listening_T1_w_${i}`)] = {
+        mod: 'listening', w: `listening_T1_w_${i}`, level: 3, due: vf.addDaysIso(today, 5), streak: 2, wrong: 0,
+        updated: yest, updatedAt: `${yest}T09:00:00Z`
+      };
+    }
+    for (let i = 1; i <= 50; i++) {
+      vf.getLocalState().srs[vf.srsKey('listening', `listening_T2_w_${i}`)] = {
+        mod: 'listening', w: `listening_T2_w_${i}`, level: 3, due: vf.addDaysIso(today, 5), streak: 2, wrong: 0,
+        updated: yest, updatedAt: `${yest}T09:00:00Z`
+      };
+    }
+    vf.saveStudyPlan({
+      examDate: vf.addDaysIso(today, 60), vocabScope: 'T1+T2',
+      weekdayMinutes: 150, weekendMinutes: 300, studyDaysPerWeek: 6, sprintBufferDays: 7
+    });
+    for (let i = 316; i <= 320; i++) {
+      vf.setSrsRating('listening', `listening_T1_w_${i}`, '', 3, true);
+    }
+    const snapFlip = vf.computeAdaptivePacingSnapshot(vf.getMergedData());
+    assert.equal(snapFlip.checkpoints.listening.activeTier, 'T2');
+    assert.equal(snapFlip.checkpoints.listening.actualTouched, 50);
+    assert.ok(snapFlip.checkpoints.listening.expectedItems >= 50, `B2a: Day-1 T1->T2 flip must not under-anchor T2 baseline below 50 (got expectedItems=${snapFlip.checkpoints.listening.expectedItems})`);
+
+    // 3. B2b + B9: Redundant scopeOverrides equal to vocabScope stripped -> no false reset, no fake badge
+    const oldStart = v.addDaysIso(today, -10);
+    const envRed = makeB43Env({
+      fakeIso: today,
+      bakedStudyPlan: {
+        examDate: v.addDaysIso(today, 40), planStartDate: oldStart,
+        vocabScope: 'T1', scopeOverrides: { listening: 'T1' },
+        weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 6, sprintBufferDays: 7
+      }
+    });
+    assert.deepEqual(plain(envRed.v.getStudyPlan(envRed.v.getMergedData()).scopeOverrides), {}, 'B9: redundant scopeOverride matching vocabScope must normalize away in getStudyPlan');
+    envRed.v.openStudyPlanModal();
+    assert.ok(!envRed.elements.get('sp-scope-rec-hint').innerHTML.includes('听力→T1'), 'B9: modal must not render redundant override badge');
+    envRed.v.saveStudyPlan({
+      ...envRed.v.getMergedData().studyPlan,
+      scopeOverrides: {},
+      weekdayMinutes: 150
+    });
+    assert.deepEqual(plain(envRed.v.getMergedData().studyPlan.scopeOverrides), {}, 'B9: saved scopeOverrides must strip redundant entries');
+    assert.equal(envRed.v.getMergedData().studyPlan.planStartDate, oldStart, 'B2b: redundant override normalization must not reset planStartDate');
+
+    // 4. B3/B4p2: Smooth mockMin scaling above 240m without a discontinuous cliff at 299->300
+    const consStages = { listening: 'consolidation', reading: 'consolidation', writing: 'consolidation', speaking: 'consolidation' };
+    const m240 = v.computeScheduleHealth({ examDate: v.addDaysIso(today, 60), vocabScope: 'T1+T2', weekdayMinutes: 150, weekendMinutes: 240, studyDaysPerWeek: 6, moduleStages: consStages }, d).buckets.mockMin;
+    const m299 = v.computeScheduleHealth({ examDate: v.addDaysIso(today, 60), vocabScope: 'T1+T2', weekdayMinutes: 150, weekendMinutes: 299, studyDaysPerWeek: 6, moduleStages: consStages }, d).buckets.mockMin;
+    const m300 = v.computeScheduleHealth({ examDate: v.addDaysIso(today, 60), vocabScope: 'T1+T2', weekdayMinutes: 150, weekendMinutes: 300, studyDaysPerWeek: 6, moduleStages: consStages }, d).buckets.mockMin;
+    assert.equal(m240, 220);
+    assert.ok(m299 > m240 && m300 >= m299 && (m300 - m299) <= 2, `B4p2: mockMin must scale smoothly across 240..300m (${m240}, ${m299}, ${m300})`);
+
+    // 5. B5: Multi-tier extended override (T1 + reading:T1-T3) honors T2's own window without starving T3
+    const planT1T3 = {
+      examDate: v.addDaysIso(today, 60), planStartDate: today,
+      vocabScope: 'T1', scopeOverrides: { reading: 'T1-T3' },
+      weekdayMinutes: 180, weekendMinutes: 300, studyDaysPerWeek: 6, sprintBufferDays: 7
+    };
+    const rmT1T3 = v.computeSequentialRoadmap(d, planT1T3);
+    assert.equal(rmT1T3.stages.length, 3);
+    const t2Start = rmT1T3.stages[1].startDate;
+    const t2Days = rmT1T3.stages[1].days;
+    const conqueredRT1 = {};
+    for (let i = 1; i <= 610; i++) {
+      conqueredRT1[`w:reading:reading_t1_w_${i}`] = {
+        mod: 'reading', w: `reading_T1_w_${i}`, level: 3, due: v.addDaysIso(t2Start, 5), streak: 2, wrong: 0,
+        updated: v.addDaysIso(t2Start, -1), updatedAt: `${v.addDaysIso(t2Start, -1)}T09:00:00Z`
+      };
+    }
+    const envT2 = makeB43Env({ fakeIso: t2Start, bakedSrs: conqueredRT1 });
+    const snapT2 = envT2.v.computeAdaptivePacingSnapshot(envT2.v.getMergedData(), { ...planT1T3, _forceWeekend: false });
+    const effT2Days = Math.max(1, t2Days * (6 / 7));
+    const expectedMinBaseDaily = Math.ceil(1060 / effT2Days);
+    assert.equal(snapT2.checkpoints.reading.activeTier, 'T2');
+    assert.equal(snapT2.checkpoints.reading.baseDaily, expectedMinBaseDaily, `B5: T2 baseDaily must pace over T2's ${t2Days}d window (${expectedMinBaseDaily}/d), not starve T3 (got ${snapT2.checkpoints.reading.baseDaily})`);
+
+    // 6. B7: Non-peak maxModPeak > cap (20 L2 words > cap 16) must NOT print false "20 词 ≤ 上限 16"
+    const srs20L2 = {};
+    for (let i = 1; i <= 20; i++) {
+      srs20L2[`w:reading:reading_t1_w_${i}`] = {
+        mod: 'reading', w: `reading_T1_w_${i}`, level: 2, due: '2026-12-29', streak: 1, wrong: 0, updated: '2026-12-27'
+      };
+    }
+    const envB7 = makeB43Env({ fakeIso: today, bakedSrs: srs20L2, bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16 } });
+    envB7.v.openStudyPlanModal();
+    const smoothTxt = envB7.elements.get('sp-smooth-peaks-status').textContent;
+    assert.ok(!smoothTxt.includes('20 词 ≤ 上限 16'), `B7: must never print false inequality 20 <= 16: ${smoothTxt}`);
+    assert.ok(smoothTxt.includes('单科最高 20 词') && smoothTxt.includes('2026-12-29'), `B7: must truthfully show maxModPeak and date: ${smoothTxt}`);
+
+    // 7. B12: Legacy untimestamped 4-tuple SRS survives smoothUpcomingSrsBacklog + reload without false sameDayL3ReRate
+    const shared4 = new Map();
+    const legacy4Srs = {};
+    for (let i = 1; i <= 35; i++) {
+      legacy4Srs[`w:reading:reading_t1_w_${i}`] = [3, 20816, 2, 0];
+    }
+    const envL1 = makeB43Env({ fakeIso: today, bakedDate: '', bakedTs: '', bakedSrs: legacy4Srs, storageMap: shared4, bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16 } });
+    const smL = envL1.v.smoothUpcomingSrsBacklog();
+    assert.ok(smL.movedCount > 0);
+    const srsAfterL = envL1.v.getMergedData().srs;
+    const movedKeyL = Object.keys(srsAfterL).find(k => srsAfterL[k].due > '2026-12-29');
+    envL1.v.saveLocalState({ immediate: true });
+    const envL2 = makeB43Env({ fakeIso: today, bakedDate: '', bakedTs: '', bakedSrs: legacy4Srs, storageMap: shared4, bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16 } });
+    const recL = envL2.v.getMergedData().srs[movedKeyL];
+    assert.notEqual(recL.updated, today, 'B12: untimestamped 4-tuple after smooth + reload must not inherit today as updated');
+    envL2.v.setSrsRating('reading', recL.w, '', 3, true);
+    assert.equal(envL2.v.getMergedData().srs[movedKeyL].level, 4, 'B12: untimestamped 4-tuple must promote L3->L4 after smooth + reload');
+
+    // 8. B12: mergeSrsMaps .000Z vs Z timestamp tie-break uses numeric epoch comparison
+    const mergedTie = v.mergeSrsMaps(
+      { 'w:reading:word1': { level: 3, due: '2026-12-29', streak: 2, wrong: 0, updatedAt: '2026-12-23T08:00:00Z' } },
+      { 'w:reading:word1': { level: 3, due: '2026-12-31', streak: 2, wrong: 0, updatedAt: '2026-12-23T08:00:00.000Z' } },
+      '2026-12-23T08:00:00Z',
+      '2026-12-28T10:00:00Z'
+    );
+    assert.equal(mergedTie['w:reading:word1'].due, '2026-12-31', 'B12: .000Z vs Z equal-instant tie must break in favor of newer localTs');
+  }
+
+  console.log('  [PASS] V26.1 (Group 43): Study Plan / Pacing Engine & Modal UI 12-Bug Regression Suite (B1–B12 + Deep Edge-Case Audit)');
+}
+
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

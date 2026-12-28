@@ -313,7 +313,7 @@ div.phrase-chip:focus-visible {
 .cmdp-modal {
   align-items: flex-start;
   justify-content: center;
-  padding: max(min(9vh, 72px), calc(12px + env(safe-area-inset-top))) max(16px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+  padding: max(min(9vh, 72px), calc(12px + env(safe-area-inset-top))) max(16px, env(safe-area-inset-right)) calc(max(24px, env(safe-area-inset-bottom)) + var(--vv-kb-offset, 0px)) max(16px, env(safe-area-inset-left));
   z-index: 9900;
 }
 [data-theme="dark"] .cmdp-modal {
@@ -323,7 +323,7 @@ div.phrase-chip:focus-visible {
 .cmdp-box {
   width: min(700px, calc(100vw - 24px));
   max-height: min(78vh, 630px);
-  max-height: min(78dvh, 630px);
+  max-height: min(78dvh, calc(var(--vvh, 100dvh) - 28px), 630px);
   background: var(--paper);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
@@ -397,9 +397,11 @@ div.phrase-chip:focus-visible {
   white-space: nowrap;
   transition: all 0.14s ease;
 }
-.cmdp-tab:hover {
-  border-color: var(--accent-border);
-  color: var(--ink);
+@media (hover: hover) {
+  .cmdp-tab:hover {
+    border-color: var(--accent-border);
+    color: var(--ink);
+  }
 }
 .cmdp-tab.active {
   background: var(--accent-bg);
@@ -814,10 +816,12 @@ div.phrase-chip:focus-visible {
   padding: 0;
   font-size: 12px;
 }
-.trainer-mini-tool:hover {
-  border-color: var(--accent-border);
-  background: var(--accent-bg);
-  color: var(--accent-deep);
+@media (hover: hover) {
+  .trainer-mini-tool:hover {
+    border-color: var(--accent-border);
+    background: var(--accent-bg);
+    color: var(--accent-deep);
+  }
 }
 .tch-kbd-divider {
   height: 1px;
@@ -950,11 +954,11 @@ body.is-trainer-focus .tp-prestart-strip {
     flex: 1 1 100%;
   }
   .cmdp-modal {
-    padding: 12px 10px;
+    padding: max(12px, env(safe-area-inset-top)) 10px calc(max(12px, env(safe-area-inset-bottom)) + var(--vv-kb-offset, 0px)) 10px;
   }
   .cmdp-box {
     width: 100%;
-    max-height: 86vh;
+    max-height: min(86vh, calc(var(--vvh, 100dvh) - 24px));
   }
   .cmdp-item {
     flex-direction: column;
@@ -1140,10 +1144,12 @@ body.is-trainer-focus .tp-prestart-strip {
   flex-shrink: 0;
   transition: all 0.14s ease;
 }
-.trainer-exit-btn:hover {
-  border-color: var(--clay);
-  color: var(--clay);
-  background: var(--clay-bg);
+@media (hover: hover) {
+  .trainer-exit-btn:hover {
+    border-color: var(--clay);
+    color: var(--clay);
+    background: var(--clay-bg);
+  }
 }
 .trainer-exit-bar {
   display: flex;
@@ -1310,10 +1316,12 @@ body.is-trainer-focus .tp-panel .tp-grid {
   cursor: pointer;
   transition: .14s ease;
 }
-.w-chunk-size-btn:hover {
-  border-color: var(--accent-border);
-  background: var(--accent-wash);
-  color: var(--ink);
+@media (hover: hover) {
+  .w-chunk-size-btn:hover {
+    border-color: var(--accent-border);
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
 }
 .w-chunk-size-btn.active {
   background: var(--accent-bg);
@@ -1354,10 +1362,12 @@ body.is-trainer-focus .tp-panel .tp-grid {
   font-variant-numeric: tabular-nums;
   transition: .14s ease;
 }
-.w-chunk-pill:hover {
-  border-color: var(--accent-border);
-  background: var(--accent-wash);
-  color: var(--ink);
+@media (hover: hover) {
+  .w-chunk-pill:hover {
+    border-color: var(--accent-border);
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
 }
 .w-chunk-pill.is-done {
   background: var(--accent-bg);
@@ -2176,7 +2186,7 @@ body.is-trainer-focus .tp-panel .tp-grid {
    ========================================================================== */
 .cmdp-box.is-dict-mode {
   width: min(760px, calc(100vw - 24px));
-  max-height: min(82vh, 660px);
+  max-height: min(82vh, calc(var(--vvh, 100dvh) - 28px), 660px);
 }
 .cmdp-dict-trigger-btn {
   font-size: 11.2px;
@@ -2188,11 +2198,17 @@ body.is-trainer-focus .tp-panel .tp-grid {
   background: var(--subtle);
   color: var(--ink-muted);
 }
-.cmdp-dict-trigger-btn:hover,
 .cmdp-dict-trigger-btn.active {
   border-color: var(--accent-border);
   background: var(--accent-bg);
   color: var(--accent-deep);
+}
+@media (hover: hover) {
+  .cmdp-dict-trigger-btn:hover {
+    border-color: var(--accent-border);
+    background: var(--accent-bg);
+    color: var(--accent-deep);
+  }
 }
 
 .dict-fallback-tip {
@@ -2572,11 +2588,13 @@ body.is-trainer-focus .tp-panel .tp-grid {
   user-select: none;
   transition: transform .12s ease, background-color .14s ease, border-color .14s ease;
 }
-.dict-sel-pill:hover {
-  background: var(--accent-solid);
-  border-color: var(--accent-solid);
-  color: var(--ink-on-solid);
-  transform: translateY(-1px);
+@media (hover: hover) {
+  .dict-sel-pill:hover {
+    background: var(--accent-solid);
+    border-color: var(--accent-solid);
+    color: var(--ink-on-solid);
+    transform: translateY(-1px);
+  }
 }
 [data-theme="dark"] .dict-sel-pill {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
@@ -2612,10 +2630,12 @@ body.is-trainer-focus .tp-panel .tp-grid {
   vertical-align: middle;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
 }
-.dict-inline-btn:hover {
-  background: var(--accent-bg);
-  border-color: var(--accent-border);
-  color: var(--accent-deep);
+@media (hover: hover) {
+  .dict-inline-btn:hover {
+    background: var(--accent-bg);
+    border-color: var(--accent-border);
+    color: var(--accent-deep);
+  }
 }
 .dict-inline-btn:active {
   transform: scale(0.95);
@@ -2640,10 +2660,12 @@ body.is-trainer-focus .tp-panel .tp-grid {
   white-space: nowrap;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
-.mobile-dict-btn:hover {
-  background: var(--accent-solid);
-  border-color: var(--accent-solid);
-  color: var(--ink-on-solid);
+@media (hover: hover) {
+  .mobile-dict-btn:hover {
+    background: var(--accent-solid);
+    border-color: var(--accent-solid);
+    color: var(--ink-on-solid);
+  }
 }
 
 /* Real-Time LAN / Local Sync Status Pill */
@@ -3656,10 +3678,102 @@ body.is-trainer-focus .trainer-compact-head:has(.sp-track-switch, .trainer-mode-
    100% Semantic Tokens from themes.css :root (Zero Undefined Variables).
    ========================================================================== */
 
-/* Desktop hides mobile-only dictionary shortcut (Ctrl+K / Alt+D / sidebar cmdp on desktop) */
-@media (min-width: 861px) {
-  .mobile-dict-btn {
+/* Desktop fine-pointer hides mobile-only dictionary shortcut (Ctrl+K / Alt+D / sidebar cmdp on desktop),
+   while touch iPads & coarse-pointer devices always keep .mobile-dict-btn visible even in landscape */
+@media (min-width: 861px) and (pointer: fine) {
+  html:not([data-input-mode="touch"]) .mobile-dict-btn {
     display: none;
+  }
+}
+html[data-input-mode="touch"] .mobile-dict-btn {
+  display: inline-flex;
+}
+@media (pointer: coarse) {
+  .mobile-dict-btn {
+    display: inline-flex;
+  }
+}
+
+/* ==========================================================================
+   V25.9 Unified Input-Modality Layer: Touch Clean UI & Coarse-Pointer Targets
+   ========================================================================== */
+html[data-input-mode="touch"] .kbd-hint,
+html[data-input-mode="touch"] .kbd-strip,
+html[data-input-mode="touch"] .tch-kbd-pop,
+html[data-input-mode="touch"] .cmdp-foot,
+html[data-input-mode="touch"] .cmdp-enter-hint,
+html[data-input-mode="touch"] .cmdp-kbd,
+html[data-input-mode="touch"] .cmdp-dict-trigger-btn,
+html[data-input-mode="touch"] .quick-entry-item kbd,
+html[data-input-mode="touch"] .cd-bot-shortcut,
+html[data-input-mode="touch"] .sfr-key,
+html[data-input-mode="touch"] .match-kbd-key,
+html[data-input-mode="touch"] .srs-kbd-num,
+html[data-input-mode="touch"] .kbd-only-hint {
+  display: none !important;
+}
+.mcq-key-touch,
+.touch-only-hint {
+  display: none;
+}
+html[data-input-mode="touch"] .mcq-key-kbd {
+  display: none;
+}
+html[data-input-mode="touch"] .mcq-key-touch,
+html[data-input-mode="touch"] .touch-only-hint {
+  display: inline;
+}
+
+/* Enlarge <36px compact buttons to comfortable >=36-40px touch targets on coarse-pointer devices */
+@media (pointer: coarse) {
+  .trainer-mini-tool,
+  .trainer-vol-btn,
+  .btn-master-vol.trainer-vol-btn,
+  .trainer-exit-btn,
+  .btn-xs-nav,
+  .sidebar-toggle-btn,
+  .cmdp-tab,
+  .cmdp-close-btn,
+  .w-chunk-pill,
+  .w-chunk-size-btn,
+  .speed-btn,
+  .dict-sel-pill,
+  .shortcut-hint-btn {
+    height: auto;
+    min-height: 38px;
+  }
+  .trainer-mini-tool,
+  .trainer-vol-btn,
+  .btn-master-vol.trainer-vol-btn,
+  .trainer-exit-btn {
+    padding: 6px 11px;
+  }
+  .trainer-mini-tool.is-icon,
+  .sidebar-toggle-btn,
+  .cmdp-close-btn {
+    width: auto;
+    min-width: 38px;
+    padding: 6px 10px;
+  }
+  .btn-xs-nav {
+    padding: 6px 11px;
+  }
+  .cmdp-tab {
+    padding: 6px 13px;
+  }
+  .w-chunk-pill,
+  .w-chunk-size-btn {
+    padding: 6px 11px;
+  }
+  .speed-btn {
+    padding: 8px 11px;
+  }
+  .dict-sel-pill {
+    padding: 7px 14px;
+    font-size: 13px;
+  }
+  .shortcut-hint-btn {
+    padding: 8px 10px;
   }
 }
 
@@ -3679,11 +3793,17 @@ body.is-trainer-focus .trainer-compact-head:has(.sp-track-switch, .trainer-mode-
   color: var(--accent-deep);
   font-weight: 600;
 }
-.quick-entry-trigger:hover,
 .quick-entry-trigger[aria-expanded="true"] {
   background: var(--accent-solid);
   border-color: var(--accent-solid);
   color: var(--ink-on-solid);
+}
+@media (hover: hover) {
+  .quick-entry-trigger:hover {
+    background: var(--accent-solid);
+    border-color: var(--accent-solid);
+    color: var(--ink-on-solid);
+  }
 }
 .quick-entry-menu {
   position: absolute;
@@ -3724,12 +3844,19 @@ body.is-trainer-focus .trainer-compact-head:has(.sp-track-switch, .trainer-mode-
   white-space: nowrap;
   transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
-.quick-entry-item:hover,
 .quick-entry-item:focus-visible {
   background: var(--accent-bg);
   border-color: var(--accent-border);
   color: var(--accent-deep);
   outline: none;
+}
+@media (hover: hover) {
+  .quick-entry-item:hover {
+    background: var(--accent-bg);
+    border-color: var(--accent-border);
+    color: var(--accent-deep);
+    outline: none;
+  }
 }
 .quick-entry-item kbd {
   font-family: var(--font-mono);

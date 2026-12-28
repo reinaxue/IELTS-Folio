@@ -901,7 +901,9 @@
         mockHistory: Array.isArray(parsed.mockHistory)
           ? parsed.mockHistory.map(normalizeMockAttemptRecord).filter(Boolean).slice(-MOCK_HISTORY_MAX)
           : [],
-        uiMemory: (parsed.uiMemory && typeof parsed.uiMemory === 'object') ? parsed.uiMemory : {},
+        uiMemory: (parsed.uiMemory && typeof parsed.uiMemory === 'object')
+          ? sanitizeUiMemoryPrefs(parsed.uiMemory)
+          : {},
         stateUpdatedAt: savedTs,
         lastMeaningfulEditAt: normalizeIsoTimestamp(parsed.lastMeaningfulEditAt),
         dirty: Boolean(parsed.dirty)
@@ -909,6 +911,22 @@
     } catch (e) {
       return null;
     }
+  }
+
+  const VALID_UI_SHORTCUT_HINT_MODES = ['auto', 'show', 'hide'];
+  function sanitizeUiMemoryPrefs(uiObj) {
+    if (!uiObj || typeof uiObj !== 'object') return {};
+    if (Object.prototype.hasOwnProperty.call(uiObj, 'shortcutHintMode')) {
+      const norm = String(uiObj.shortcutHintMode || '').trim().toLowerCase();
+      if (VALID_UI_SHORTCUT_HINT_MODES.includes(norm)) {
+        if (uiObj.shortcutHintMode !== norm) return { ...uiObj, shortcutHintMode: norm };
+      } else {
+        const copy = { ...uiObj };
+        delete copy.shortcutHintMode;
+        return copy;
+      }
+    }
+    return uiObj;
   }
 
   function mergeTipsItemsSimple(baseItems, newerItems) {
@@ -1209,12 +1227,12 @@
       ? { ...(baseUi.trainerTimerMode || {}), ...(newerUi.trainerTimerMode || {}) }
       : undefined;
     const mergedDictHistory = mergeDictHistoryArrays(baseUi.dictHistory, newerUi.dictHistory, 30);
-    const mergedUi = {
+    const mergedUi = sanitizeUiMemoryPrefs({
       ...baseUi,
       ...newerUi,
       partLastStudied: { ...(baseUi.partLastStudied || {}), ...(newerUi.partLastStudied || {}) },
       activeDrafts: mergeActiveDraftsMap(baseUi.activeDrafts, newerUi.activeDrafts, olderTs, newerTs)
-    };
+    });
     if (mergedSrsTrack) mergedUi.srsTodayTrack = mergedSrsTrack;
     if (mergedTimerMode) mergedUi.trainerTimerMode = mergedTimerMode;
     if (mergedDictHistory) mergedUi.dictHistory = mergedDictHistory;
@@ -1650,6 +1668,21 @@
     return String(obj.updatedAt || obj.ts || obj.lastReviewed || obj.updated || fallbackTs || '');
   }
 
+  function compareIsoTimestamps(a, b) {
+    const sa = String(a || '').trim();
+    const sb = String(b || '').trim();
+    if (sa === sb) return 0;
+    if (!sa) return -1;
+    if (!sb) return 1;
+    const ma = Date.parse(sa);
+    const mb = Date.parse(sb);
+    if (isFinite(ma) && isFinite(mb)) {
+      if (ma !== mb) return ma > mb ? 1 : -1;
+      return 0;
+    }
+    return sa > sb ? 1 : -1;
+  }
+
   function mergeSrsMaps(bakedRaw, localRaw, bakedTs, localTs) {
     const out = {};
     const b = getExpandedBakedSrs(bakedRaw, bakedTs);
@@ -1664,7 +1697,12 @@
         out[k] = { ...bv };
         continue;
       }
-      const useLocal = entryTs(lv, localTs) >= entryTs(bv, bakedTs);
+      const lEntryTs = entryTs(lv, localTs);
+      const bEntryTs = entryTs(bv, bakedTs);
+      const entryCmp = compareIsoTimestamps(lEntryTs, bEntryTs);
+      const useLocal = entryCmp !== 0
+        ? (entryCmp > 0)
+        : (!bakedTs || !localTs ? true : compareIsoTimestamps(localTs, bakedTs) >= 0);
       const winner = useLocal ? { ...lv } : { ...bv };
       const loser = useLocal ? bv : lv;
       const typos = [];
@@ -2091,7 +2129,7 @@
     const mergedDictHistory = localWinsScalar
       ? mergeDictHistoryArrays(bmUi.dictHistory, locUi.dictHistory, 30)
       : mergeDictHistoryArrays(locUi.dictHistory, bmUi.dictHistory, 30);
-    const uiMemory = localWinsScalar
+    const uiMemory = sanitizeUiMemoryPrefs(localWinsScalar
       ? {
           ...bmUi,
           ...locUi,
@@ -2103,7 +2141,7 @@
           ...bmUi,
           partLastStudied: { ...(locUi.partLastStudied || {}), ...(bmUi.partLastStudied || {}) },
           activeDrafts: mergedDrafts
-        };
+        });
     if (mergedSrsTrack) uiMemory.srsTodayTrack = mergedSrsTrack;
     if (mergedTimerMode) uiMemory.trainerTimerMode = mergedTimerMode;
     if (mergedDictHistory) uiMemory.dictHistory = mergedDictHistory;
@@ -3566,23 +3604,19 @@
       const srsTrack = getTodaySrsTrackObj(merged.uiMemory, today);
       const creditedAll = new Set([...srsTrack.creditedNew, ...srsTrack.creditedReview]);
       const untrackedSet = new Set(srsTrack.untracked);
-      const nowIso = getNowIso();
 
+      const fallbackPriorDate = addDaysIso(today, -1);
+      const fallbackPriorIso = `${fallbackPriorDate}T12:00:00Z`;
       for (let i = 0; i < moves.length; i++) {
         const mv = moves[i];
-        const prevUpd = String(mv.entry.updatedAt || '');
-        let nextUpd = nowIso;
-        if (prevUpd && nextUpd <= prevUpd) {
-          const prevMs = Date.parse(prevUpd);
-          if (isFinite(prevMs) && prevMs > 0) {
-            nextUpd = new Date(prevMs + 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
-          }
-        }
-        localState.srs[mv.key] = {
-          ...mv.entry,
-          due: mv.to,
-          updatedAt: nextUpd
-        };
+        // Preserve the word's real last-studied updated/updatedAt timestamp so peak-smoothing
+        // never falsely triggers sameDayL3ReRate after reload; sync freshness uses localState.stateUpdatedAt.
+        // If a legacy untimestamped 4-tuple lacks both updated and updatedAt, anchor it to yesterday so
+        // reloading from localStorage never falls back to today's stateUpdatedAt.
+        const hasPrevTs = Boolean(String(mv.entry.updatedAt || '').trim() || String(mv.entry.updated || '').trim());
+        localState.srs[mv.key] = hasPrevTs
+          ? { ...mv.entry, due: mv.to }
+          : { ...mv.entry, due: mv.to, updated: fallbackPriorDate, updatedAt: fallbackPriorIso };
         _dirtySrsKeys.add(mv.key);
         if (!creditedAll.has(mv.key)) untrackedSet.add(mv.key);
       }
@@ -5359,6 +5393,8 @@
   }
 
   function isMobileSharePreferred() {
+    if (typeof isIosTouchDevice === 'function' && isIosTouchDevice()) return true;
+    if (typeof isCoarseTouchPointer === 'function' && isCoarseTouchPointer()) return true;
     if (typeof navigator === 'undefined') return false;
     const ua = navigator.userAgent || '';
     const isIos = /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
@@ -6780,6 +6816,9 @@
       const compactUi = {};
       if (merged.uiMemory.srsTodayTrack) compactUi.srsTodayTrack = merged.uiMemory.srsTodayTrack;
       if (merged.uiMemory.partLastStudied) compactUi.partLastStudied = merged.uiMemory.partLastStudied;
+      if (VALID_UI_SHORTCUT_HINT_MODES.includes(merged.uiMemory.shortcutHintMode)) {
+        compactUi.shortcutHintMode = merged.uiMemory.shortcutHintMode;
+      }
       if (Array.isArray(merged.uiMemory.dictHistory) && merged.uiMemory.dictHistory.length) {
         compactUi.dictHistory = merged.uiMemory.dictHistory.slice(0, 30);
       }

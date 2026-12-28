@@ -21,10 +21,19 @@ import sys
 from typing import Any
 import xml.etree.ElementTree as ET
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+SCRIPT_DIR = Path(__file__).resolve().parent
+ROOT_DIR = SCRIPT_DIR.parent
 DATA_DIR = ROOT_DIR / "data"
+VISUALS_DIR = DATA_DIR / "visuals"
 DIST_DIR = ROOT_DIR / "dist"
 SCHEMA_PATH = ROOT_DIR / "schema" / "ielts-folio.schema.json"
+
+if __package__:
+    from . import build_visual_lexicon as build_visual_lexicon_mod
+else:
+    if str(SCRIPT_DIR) not in sys.path:
+        sys.path.insert(0, str(SCRIPT_DIR))
+    import build_visual_lexicon as build_visual_lexicon_mod
 
 PROFILES = ("demo", "personal")
 MODULES = ("writing", "speaking", "listening", "reading")
@@ -1659,6 +1668,17 @@ def validate_papers_dir(
     return len(errors) == 0, errors, warnings, stats
 
 
+def validate_visuals_dir(
+    visuals_dir: Path | None = None,
+) -> tuple[bool, list[str], list[str], dict[str, int]]:
+    """Validate visual disambiguation lexicon JSON specs under data/visuals/."""
+    vdir = Path(visuals_dir) if visuals_dir is not None else VISUALS_DIR
+    ok, _groups, errors, warnings, stats = build_visual_lexicon_mod.load_and_validate_visuals(
+        visuals_dir=vdir, allow_empty=True
+    )
+    return ok, errors, warnings, stats
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Validate IELTS Folio data profiles against schema/ielts-folio.schema.json."
@@ -1752,6 +1772,26 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     for err in perrs:
                         print(f"  - {err}", file=sys.stderr)
+
+    if VISUALS_DIR.is_dir() and any(p.is_file() for p in VISUALS_DIR.glob("*.json")):
+        vok, verrs, vwarns, vstats = validate_visuals_dir(VISUALS_DIR)
+        for w in vwarns:
+            print(f"[WARN] visuals: {w}", file=sys.stderr)
+        if vok:
+            print(
+                f"[OK] visuals: {vstats['files']} files, {vstats['groups']} groups, "
+                f"{vstats['words']} unique words ({vstats['index_keys']} indexed keys) valid."
+            )
+        else:
+            had_error = True
+            print(
+                f"[FAIL] visuals: found {len(verrs)} validation error(s):",
+                file=sys.stderr,
+            )
+            for err in verrs[:50]:
+                print(f"  - {err}", file=sys.stderr)
+            if len(verrs) > 50:
+                print(f"  ... (+{len(verrs) - 50} more error(s))", file=sys.stderr)
 
     return 1 if had_error else 0
 

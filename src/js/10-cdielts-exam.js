@@ -193,6 +193,137 @@
     if (typeof escapeHtml === 'function') return escapeHtml(s);
     return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
+  function cdIsApplePlatform() {
+    if (typeof isApplePlatform === 'function') return Boolean(isApplePlatform());
+    if (typeof navigator === 'undefined') return false;
+    const ua = String(navigator.userAgent || '');
+    const plat = String(navigator.platform || '');
+    return /iPad|iPhone|iPod|Macintosh|Mac OS X/i.test(ua) || /Mac|iPhone|iPad|iPod/i.test(plat) || (plat === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  }
+  function cdIsIosTouchDevice() {
+    if (typeof isIosTouchDevice === 'function') return Boolean(isIosTouchDevice());
+    if (typeof navigator === 'undefined') return false;
+    const ua = String(navigator.userAgent || '');
+    const plat = String(navigator.platform || '');
+    return /iPad|iPhone|iPod/i.test(ua) || (plat === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+  }
+  function cdIsTouchInputMode() {
+    if (typeof isTouchInputMode === 'function') return Boolean(isTouchInputMode());
+    if (typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset) {
+      const m = document.documentElement.dataset.inputMode;
+      if (m === 'touch') return true;
+      if (m === 'kbd') return false;
+    }
+    return false;
+  }
+  function cdIsEscapeLikeKey(e) {
+    if (typeof isEscapeLikeKey === 'function') return Boolean(isEscapeLikeKey(e));
+    return Boolean(e && (e.key === 'Escape' || (e.metaKey && !e.ctrlKey && !e.altKey && (e.key === '.' || e.code === 'Period'))));
+  }
+  function cdFormatShortcutLabel(winLabel) {
+    if (typeof formatShortcutLabel === 'function') return formatShortcutLabel(winLabel);
+    const s = String(winLabel || '');
+    if (!cdIsApplePlatform()) return s;
+    return s
+      .replace(/Ctrl\+Alt\+/g, '⌃⌥')
+      .replace(/Ctrl\+/g, '⌘')
+      .replace(/Alt\+/g, '⌥')
+      .replace(/\bEsc\b/g, 'Esc/⌘.');
+  }
+  function cdKbdHintHtml(label, opts) {
+    if (typeof kbdHintHtml === 'function') return kbdHintHtml(label, opts);
+    const o = opts || {};
+    const formatted = cdFormatShortcutLabel(label);
+    const prefix = o.prefix != null ? String(o.prefix) : (o.space ? ' ' : '');
+    const inner = o.paren ? `(${formatted})` : formatted;
+    const suffix = o.suffix != null ? String(o.suffix) : '';
+    return `<span class="kbd-hint">${cdEsc(prefix + inner + suffix)}</span>`;
+  }
+  function cdGetAsrFallbackHint() {
+    if (typeof getAsrFallbackHint === 'function') return getAsrFallbackHint();
+    if (cdIsIosTouchDevice()) return '点击键盘 🎙️ 语音输入键';
+    if (cdIsApplePlatform()) return '按系统语音输入快捷键（连按 Fn / 🌐）';
+    return '按 Win+H 调用系统语音输入';
+  }
+  function cdFocusForExplicitTyping(el) {
+    if (!el) return;
+    if (typeof focusForExplicitTyping === 'function') {
+      focusForExplicitTyping(el);
+      return;
+    }
+    if (typeof el.focus === 'function') {
+      try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} }
+    }
+  }
+  function sanitizeCdDictLookupTerm(rawText) {
+    const cleaned = (typeof sanitizeSelectionTextForDict === 'function'
+      ? sanitizeSelectionTextForDict(rawText)
+      : String(rawText || '')
+          .replace(/[\r\n\t]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, ''));
+    if (!cleaned || cleaned.length > 48) return '';
+    if (!/[A-Za-z]/.test(cleaned)) return '';
+    if (!/^[A-Za-z0-9\s'’./-]+$/.test(cleaned)) return '';
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    return (words.length >= 1 && words.length <= 4) ? cleaned : '';
+  }
+  function hasActiveSplitPaneForSession(s) {
+    if (!s) return false;
+    if (s.submitted && !s.reportContextReview) return false;
+    if (s.module === 'reading') {
+      const passages = (s.sectionData && s.sectionData.passages) || [];
+      return passages.length > 0;
+    }
+    if (s.module === 'writing') {
+      return !s.submitted;
+    }
+    if (s.module === 'listening') {
+      const parts = (s.sectionData && s.sectionData.parts) || [];
+      const curPart = parts[s.partIdx] || parts[0];
+      return Boolean(curPart && Array.isArray(curPart.groups) && curPart.groups.some(g => Boolean(getGroupVisualHtml(g))));
+    }
+    return false;
+  }
+  function renderCdHelpModalInnerHtml() {
+    const isTouch = cdIsTouchInputMode();
+    const escCloseSuffix = cdKbdHintHtml('Esc', { paren: true, space: true });
+    if (isTouch) {
+      return `
+          <h3 style="margin:0 0 10px;">❓ CD-IELTS (Inspera) 触屏考场操作与规则</h3>
+          <ul style="margin:0 0 12px;padding-left:18px;line-height:1.7;">
+            <li><strong>切题与复查</strong>：点击底部导航条题号或 ◀ / ▶ 跨 Part 切题；点击 🏳 标记 / 🚩 已标记 标旗复查</li>
+            <li><strong>拖拽或点击填槽</strong>：选词填空、标题匹配与流程图均支持拖拽词卡或先点槽再点词两步填选</li>
+            <li><strong>长按划词工具条</strong>：在阅读文章与题区长按选中文字，在选区下方使用 <code>Highlight</code> 荧光高亮与 <code>Note</code> 内联批注（精练模式内含 <code>📖 查词</code>，轻点空白或滚动即可收起）</li>
+            <li><strong>Hide / 遮屏</strong>：官方暂离遮屏（倒计时继续），点击 Resume test 恢复</li>
+            <li><strong>⚙ Settings / 设置</strong>：零重绘切换三种对比度、Regular/Large/Extra Large 字号、电子草稿纸，以及一键 <code>⚖️ 重置分栏 50/50</code>（也可拖拽分栏条调宽）</li>
+            <li><strong>全真规则</strong>：全真考场模式禁用页面查找并隐藏脚手架；精练复盘模式开放划词查词与辅助脚手架</li>
+            <li><strong>听力规则</strong>：全真模式 Part 1→4 严格一遍过，结束后自动启动官方 <strong>02:00 检查倒计时</strong></li>
+          </ul>
+          <button type="button" class="btn btn-primary btn-sm" id="cd-help-close">我知道了${escCloseSuffix}</button>`;
+    }
+    const navNP = cdFormatShortcutLabel('Alt+N / Alt+P');
+    const revR = cdFormatShortcutLabel('Alt+R');
+    const editKeys = cdIsApplePlatform() ? '⌘C / V / X / Z' : 'Ctrl+C / V / X / Z';
+    const findKey = cdFormatShortcutLabel('Ctrl+F');
+    const escKey = cdFormatShortcutLabel('Esc');
+    return `
+          <h3 style="margin:0 0 10px;">❓ CD-IELTS (Inspera) 官方机考快捷键与规则</h3>
+          <ul style="margin:0 0 12px;padding-left:18px;line-height:1.7;">
+            <li><strong>Tab / Shift+Tab</strong>：在填空框与题项间按题号递增切换</li>
+            <li><strong>${cdEsc(navNP)}</strong>：下一题 / 上一题（自动跨 Part / Passage）</li>
+            <li><strong>${cdEsc(revR)}</strong>：标记 / 取消当前题 Review 复查圆圈</li>
+            <li><strong>拖拽或点击填槽</strong>：选词填空、标题匹配与流程图均支持拖拽词卡或点槽+点词填选</li>
+            <li><strong>${cdEsc(editKeys)}</strong>：支持常规复制/粘贴/撤销</li>
+            <li><strong>${cdEsc(findKey)}</strong>：全真考场模式官方禁用，精练复盘模式开放</li>
+            <li><strong>Hide / 遮屏</strong>：官方暂离遮屏（倒计时继续），点击 Resume test 或按 ${cdEsc(escKey)} 恢复</li>
+            <li><strong>⚙ Settings / 设置</strong>：零重绘切换三种对比度、Regular/Large/Extra Large 字号、电子草稿纸与一键重置分栏 50/50；也可拖拽分栏条调宽（双击还原 50/50）</li>
+            <li><strong>划词或右键</strong>：在阅读文章与听力/阅读题区呼出 <code>Highlight</code> 荧光高亮与 <code>Note</code> 内联批注（精练模式内含 <code>📖 查词</code>）</li>
+            <li><strong>听力规则</strong>：全真模式 Part 1→4 严格一遍过，结束后自动启动官方 <strong>02:00 检查倒计时</strong></li>
+          </ul>
+          <button type="button" class="btn btn-primary btn-sm" id="cd-help-close">我知道了${escCloseSuffix}</button>`;
+  }
   function cdToast(msg) {
     if (typeof showToast === 'function') showToast(msg);
   }
@@ -1042,7 +1173,7 @@
           : `<span class="cd-instant-fb bad">✗ ${cdEsc(g.expected)}</span>`;
       }
       const wlTipHtml = `<span class="cd-wl-tip" data-cd-wl-tip="${q}" style="display:${showWarn ? 'inline-flex' : 'none'}">${showWarn ? cdEsc(wlRes.reason) : ''}</span>`;
-      return `<span class="cd-blank-wrap" data-q-anchor="${q}"><input type="text" class="${cls.join(' ')}" data-cd-q="${q}" data-word-limit="${cdEsc(wlStr)}" data-max-words="${maxW}" tabindex="${q}" placeholder="${q}" title="Question ${q}" value="${cdEsc(val)}" autocomplete="off" spellcheck="false" aria-label="Question ${q}">${wlTipHtml}${fbHtml}</span>`;
+      return `<span class="cd-blank-wrap" data-q-anchor="${q}"><input type="text" class="${cls.join(' ')}" data-cd-q="${q}" data-word-limit="${cdEsc(wlStr)}" data-max-words="${maxW}" tabindex="${q}" placeholder="${q}" title="Question ${q}" value="${cdEsc(val)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="next" aria-label="Question ${q}">${wlTipHtml}${fbHtml}</span>`;
     }).join('');
   }
 
@@ -3196,7 +3327,7 @@
       menu = document.createElement('div');
       menu.id = 'cd-hl-menu';
       menu.className = 'cd-hl-menu';
-      menu.innerHTML = `<button type="button" data-hl-act="hl">🖍️ Highlight</button><button type="button" data-hl-act="note">📝 Note</button><button type="button" data-hl-act="clear">🧹 Clear</button><button type="button" data-hl-act="clearall">🗑️ Clear all</button>`;
+      menu.innerHTML = `<button type="button" data-hl-act="hl">🖍️ Highlight</button><button type="button" data-hl-act="note">📝 Note</button><button type="button" data-hl-act="dict" class="cd-hl-dict-btn" style="display:none;">📖 查词</button><button type="button" data-hl-act="clear">🧹 Clear</button><button type="button" data-hl-act="clearall">🗑️ Clear all</button>`;
       document.body.appendChild(menu);
     }
     let notePop = document.getElementById('cd-note-popover');
@@ -3228,12 +3359,15 @@
   let cdPendingRange = null;
   let cdPendingMarkEl = null;
   let cdPendingZoneEl = null;
+  let cdPendingDictText = '';
   let cdSelChangeTimer = null;
   let cdNotePopCtx = null; // { mode: 'new' | 'edit', range, markEl, zoneEl }
+  const CD_PASSIVE_CAPTURE = { capture: true, passive: true };
 
   function hideHlMenu() {
     const menu = document.getElementById('cd-hl-menu');
     if (menu) menu.style.display = 'none';
+    cdPendingDictText = '';
   }
 
   function hideNotePopover() {
@@ -3260,7 +3394,9 @@
     if (delBtn) delBtn.style.display = ctx.mode === 'edit' ? 'inline-flex' : 'none';
     pop.style.display = 'flex';
     const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+    const vh = (typeof window !== 'undefined' && window.visualViewport && window.visualViewport.height)
+      ? window.visualViewport.height
+      : (typeof window !== 'undefined' ? window.innerHeight : 768);
     const popW = Math.min(300, vw - 24);
     const popH = pop.offsetHeight || 165;
     const baseLeft = anchorRect ? anchorRect.left : (vw / 2 - popW / 2);
@@ -3272,7 +3408,7 @@
     pop.style.left = left + 'px';
     pop.style.top = top + 'px';
     hideHlMenu();
-    if (ta && typeof ta.focus === 'function') setTimeout(() => ta.focus(), 10);
+    if (ta) cdFocusForExplicitTyping(ta);
   }
 
   function serializeHlZoneForCache(z) {
@@ -3352,27 +3488,48 @@
   }
 
   function isCoarseTouchDevice() {
+    if (typeof isCoarseTouchPointer === 'function') return Boolean(isCoarseTouchPointer());
     return typeof window !== 'undefined' && Boolean(
       (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
-      ('ontouchstart' in window && navigator.maxTouchPoints > 0)
+      ('ontouchstart' in window && navigator.maxTouchPoints > 0) ||
+      (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1)
     );
   }
 
-  function showHlMenuAt(x, y, hasSel, hasMark, rectOpt) {
+  function showHlMenuAt(x, y, hasSel, hasMark, rectOpt, selTextOpt) {
     const menu = document.getElementById('cd-hl-menu');
     if (!menu) return;
-    menu.querySelector('[data-hl-act="hl"]').style.display = hasSel ? 'inline-block' : 'none';
-    menu.querySelector('[data-hl-act="note"]').style.display = hasSel ? 'inline-block' : 'none';
-    menu.querySelector('[data-hl-act="clear"]').style.display = hasMark ? 'inline-block' : 'none';
+    const s = cdState.session;
+    const ov = document.getElementById('cd-exam-overlay');
+    if (ov && typeof menu.setAttribute === 'function') {
+      menu.setAttribute('data-cd-contrast', ov.getAttribute('data-cd-contrast') || 'white');
+    }
+    const rawSelText = selTextOpt != null
+      ? String(selTextOpt)
+      : (cdPendingRange && typeof cdPendingRange.toString === 'function' ? cdPendingRange.toString() : '');
+    const dictTerm = (hasSel && s && s.mode !== 'exam') ? sanitizeCdDictLookupTerm(rawSelText) : '';
+    cdPendingDictText = dictTerm;
+    const hlBtn = menu.querySelector('[data-hl-act="hl"]');
+    const noteBtn = menu.querySelector('[data-hl-act="note"]');
+    const dictBtn = menu.querySelector('[data-hl-act="dict"]');
+    const clearBtn = menu.querySelector('[data-hl-act="clear"]');
+    if (hlBtn) hlBtn.style.display = hasSel ? 'inline-flex' : 'none';
+    if (noteBtn) noteBtn.style.display = hasSel ? 'inline-flex' : 'none';
+    if (dictBtn) dictBtn.style.display = dictTerm ? 'inline-flex' : 'none';
+    if (clearBtn) clearBtn.style.display = hasMark ? 'inline-flex' : 'none';
     menu.style.display = 'flex';
-    const menuW = Math.min(310, menu.offsetWidth || 280);
-    const menuH = menu.offsetHeight || 38;
-    const left = Math.min(Math.max(8, window.innerWidth - menuW - 8), Math.max(8, x));
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+    const vh = (typeof window !== 'undefined' && window.visualViewport && window.visualViewport.height)
+      ? window.visualViewport.height
+      : (typeof window !== 'undefined' ? window.innerHeight : 768);
+    const menuW = Math.min(vw - 16, menu.offsetWidth || (dictTerm ? 350 : 280));
+    const menuH = menu.offsetHeight || 40;
+    const left = Math.min(Math.max(8, vw - menuW - 8), Math.max(8, x));
     let top;
     if (isCoarseTouchDevice() && rectOpt) {
       // Position below selection on iOS/iPadOS so it avoids native Copy/Look Up top bar
       const belowTop = rectOpt.bottom + 12;
-      top = (belowTop + menuH < window.innerHeight - 12)
+      top = (belowTop + menuH < vh - 12)
         ? belowTop
         : Math.max(12, rectOpt.top - menuH - 12);
     } else {
@@ -3385,36 +3542,83 @@
   function tryShowHlMenuFromSelection() {
     const s = cdState.session;
     const ov = document.getElementById('cd-exam-overlay');
-    if (!s || s.submitted || !ov) return;
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+    if (!s || s.submitted || !ov) {
+      hideHlMenu();
+      return false;
+    }
+    const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) {
+      hideHlMenu();
+      return false;
+    }
     const txt = sel.toString().trim();
-    if (!txt) return;
+    if (!txt) {
+      hideHlMenu();
+      return false;
+    }
     const r = sel.getRangeAt(0);
     const anc = r.commonAncestorContainer;
     const ancEl = anc && anc.nodeType === 1 ? anc : (anc && anc.parentElement);
-    if (!ancEl || ancEl.closest('input,select,textarea,button,.cd-map-visual,.cd-chart-wrap,svg')) return;
+    if (!ancEl || ancEl.closest('input,select,textarea,button,.cd-map-visual,.cd-chart-wrap,svg')) {
+      hideHlMenu();
+      return false;
+    }
     const zone = ancEl.closest('#cd-exam-overlay .cd-hl-zone');
-    if (!zone) return;
+    if (!zone) {
+      hideHlMenu();
+      return false;
+    }
     cdPendingRange = r.cloneRange();
     cdPendingZoneEl = zone;
     cdPendingMarkEl = ancEl.closest('mark.cd-hl');
     const rect = r.getBoundingClientRect();
-    if (!rect || (!rect.width && !rect.height)) return;
-    showHlMenuAt(rect.left, rect.top, true, Boolean(cdPendingMarkEl), rect);
+    if (!rect || (!rect.width && !rect.height)) {
+      hideHlMenu();
+      return false;
+    }
+    showHlMenuAt(rect.left, rect.top, true, Boolean(cdPendingMarkEl), rect, txt);
+    return true;
   }
 
   function onCdSelectionChange() {
-    if (!cdState.session || cdState.session.submitted) return;
+    if (!cdState.session || cdState.session.submitted) {
+      hideHlMenu();
+      return;
+    }
     if (cdSelChangeTimer) clearTimeout(cdSelChangeTimer);
     cdSelChangeTimer = setTimeout(() => {
       cdSelChangeTimer = null;
-      const sel = window.getSelection();
+      const sel = typeof window !== 'undefined' && typeof window.getSelection === 'function' ? window.getSelection() : null;
       if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        hideHlMenu();
         return;
       }
       tryShowHlMenuFromSelection();
     }, 220);
+  }
+
+  function resolveCdEventElement(t) {
+    if (!t) return null;
+    if (t.nodeType === 1 || (t.nodeType == null && typeof t.closest === 'function')) return t;
+    return t.parentElement || (t.parentNode && t.parentNode.nodeType === 1 ? t.parentNode : null);
+  }
+
+  function onCdOutsidePointerDown(e) {
+    const menu = document.getElementById('cd-hl-menu');
+    if (!menu || menu.style.display === 'none') return;
+    const el = resolveCdEventElement(e && e.target);
+    if (el && ((typeof el.closest === 'function' && el.closest('#cd-hl-menu')) || (typeof menu.contains === 'function' && menu.contains(el)))) return;
+    hideHlMenu();
+  }
+
+  function onCdOverlayScroll(e) {
+    const menu = document.getElementById('cd-hl-menu');
+    if (!menu || menu.style.display === 'none') return;
+    const ov = document.getElementById('cd-exam-overlay');
+    const t = e && e.target;
+    if (!ov || !t || t === ov || t === document || t === window || (typeof ov.contains === 'function' && ov.contains(t))) {
+      hideHlMenu();
+    }
   }
 
   function unwrapMarkEl(markEl) {
@@ -3478,12 +3682,27 @@
     const menu = document.getElementById('cd-hl-menu');
     if (menu && !menu.dataset.cdBound) {
       menu.dataset.cdBound = '1';
+      menu.addEventListener('mousedown', e => {
+        const el = resolveCdEventElement(e && e.target);
+        if (el && typeof el.closest === 'function' && el.closest('[data-hl-act]')) {
+          e.preventDefault();
+        }
+      });
       menu.addEventListener('click', e => {
-        const btn = e.target.closest('[data-hl-act]');
+        const el = resolveCdEventElement(e && e.target);
+        const btn = el && typeof el.closest === 'function' ? el.closest('[data-hl-act]') : null;
         if (!btn) return;
         const act = btn.dataset.hlAct;
         if (act === 'hl') applyHighlightRange(false);
         else if (act === 'note') applyHighlightRange(true);
+        else if (act === 'dict') {
+          const sCur = cdState.session;
+          const term = cdPendingDictText || (cdPendingRange && typeof cdPendingRange.toString === 'function' ? sanitizeCdDictLookupTerm(cdPendingRange.toString()) : '');
+          hideHlMenu();
+          if (sCur && sCur.mode !== 'exam' && term && typeof openDictLookup === 'function') {
+            openDictLookup(term);
+          }
+        }
         else if (act === 'clear' && cdPendingMarkEl) { unwrapMarkEl(cdPendingMarkEl); hideHlMenu(); }
         else if (act === 'clearall' && cdPendingZoneEl) {
           cdPendingZoneEl.querySelectorAll('mark.cd-hl').forEach(m => unwrapMarkEl(m));
@@ -3534,8 +3753,9 @@
         hideNotePopover();
       });
       if (ta) ta.addEventListener('keydown', e => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); saveFn(); }
-        else if (e.key === 'Escape') { e.preventDefault(); hideNotePopover(); }
+        else if (cdIsEscapeLikeKey(e)) { e.preventDefault(); hideNotePopover(); }
       });
     }
     ov.querySelectorAll('.cd-hl-zone').forEach(zone => {
@@ -3544,12 +3764,13 @@
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed && sel.rangeCount) {
           const r = sel.getRangeAt(0);
-          if (zone.contains(r.commonAncestorContainer) && sel.toString().trim().length > 0) {
+          const selTxt = sel.toString().trim();
+          if (zone.contains(r.commonAncestorContainer) && selTxt.length > 0) {
             cdPendingRange = r.cloneRange();
             cdPendingZoneEl = zone;
             cdPendingMarkEl = e.target.closest('mark.cd-hl');
             const rect = r.getBoundingClientRect();
-            showHlMenuAt(rect.left, rect.top, true, Boolean(cdPendingMarkEl), rect);
+            showHlMenuAt(rect.left, rect.top, true, Boolean(cdPendingMarkEl), rect, selTxt);
             return;
           }
         }
@@ -3563,13 +3784,14 @@
         if (e.target.closest('input,select,textarea,.cd-map-visual,.cd-chart-wrap,svg')) return;
         e.preventDefault();
         const sel = window.getSelection();
-        const hasSel = Boolean(sel && !sel.isCollapsed && sel.rangeCount && zone.contains(sel.getRangeAt(0).commonAncestorContainer) && sel.toString().trim().length > 0);
+        const selTxt = sel ? sel.toString().trim() : '';
+        const hasSel = Boolean(sel && !sel.isCollapsed && sel.rangeCount && zone.contains(sel.getRangeAt(0).commonAncestorContainer) && selTxt.length > 0);
         cdPendingRange = hasSel ? sel.getRangeAt(0).cloneRange() : null;
         cdPendingZoneEl = zone;
         cdPendingMarkEl = e.target.closest('mark.cd-hl');
         if (hasSel || cdPendingMarkEl || zone.querySelector('mark.cd-hl')) {
           const rect = hasSel ? sel.getRangeAt(0).getBoundingClientRect() : null;
-          showHlMenuAt(e.clientX, e.clientY, hasSel, Boolean(cdPendingMarkEl), rect);
+          showHlMenuAt(e.clientX, e.clientY, hasSel, Boolean(cdPendingMarkEl), rect, hasSel ? selTxt : '');
         }
       });
       zone.addEventListener('click', e => {
@@ -3596,16 +3818,27 @@
 
   function onCdKeydown(e) {
     const s = cdState.session;
-    if (!s) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+    if (!s || !e) return;
+    const keyLow = String(e.key || '').toLowerCase();
+    const tgt = e.target;
+    const tag = (tgt && tgt.tagName || '').toUpperCase();
+    const inEditable = Boolean(tag === 'INPUT' || tag === 'TEXTAREA' || (tgt && tgt.isContentEditable));
+    if ((e.ctrlKey || e.metaKey) && (keyLow === 'f' || e.code === 'KeyF') && !e.altKey && !e.shiftKey) {
+      if (cdIsApplePlatform() && inEditable && e.ctrlKey && !e.metaKey) {
+        return;
+      }
       if (s.mode === 'exam') {
         e.preventDefault();
         e.stopPropagation();
-        cdToast('🚫 全真考场模式已禁用 Ctrl+F 页面查找（官网规则），请使用段落定位与高亮工具');
+        cdToast(`🚫 全真考场模式已禁用 ${cdFormatShortcutLabel('Ctrl+F')} 页面查找（官网规则），请使用段落定位与高亮工具`);
       }
       return;
     }
-    if (e.key === 'Escape') {
+    const cmdpEl = typeof document !== 'undefined' ? document.getElementById('cmdp-modal') : null;
+    if (cmdpEl && cmdpEl.classList && cmdpEl.classList.contains('open')) {
+      return;
+    }
+    if (cdIsEscapeLikeKey(e)) {
       if (typeof isMasterVolumePopoverOpen === 'function' && isMasterVolumePopoverOpen()) {
         e.preventDefault();
         e.stopPropagation();
@@ -3656,20 +3889,29 @@
         setCdModalVisible('cd-help-backdrop', false);
         return;
       }
+      const hlMenu = document.getElementById('cd-hl-menu');
+      if (hlMenu && hlMenu.style.display !== 'none') {
+        e.preventDefault();
+        e.stopPropagation();
+        hideHlMenu();
+        return;
+      }
     }
     if (s.submitted) return;
-    if (e.altKey && e.key.toLowerCase() === 'n') {
-      e.preventDefault();
-      e.stopPropagation();
-      stepQuestion(1);
-    } else if (e.altKey && e.key.toLowerCase() === 'p') {
-      e.preventDefault();
-      e.stopPropagation();
-      stepQuestion(-1);
-    } else if (e.altKey && e.key.toLowerCase() === 'r') {
-      e.preventDefault();
-      e.stopPropagation();
-      toggleReviewQ(s.activeQ);
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
+      if (keyLow === 'n' || e.code === 'KeyN') {
+        e.preventDefault();
+        e.stopPropagation();
+        stepQuestion(1);
+      } else if (keyLow === 'p' || e.code === 'KeyP') {
+        e.preventDefault();
+        e.stopPropagation();
+        stepQuestion(-1);
+      } else if (keyLow === 'r' || e.code === 'KeyR') {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleReviewQ(s.activeQ);
+      }
     }
   }
 
@@ -3677,11 +3919,17 @@
     window.removeEventListener('keydown', onCdKeydown, true);
     document.removeEventListener('selectionchange', onCdSelectionChange);
     document.removeEventListener('visibilitychange', onCdVisibilityChange);
+    document.removeEventListener('pointerdown', onCdOutsidePointerDown, CD_PASSIVE_CAPTURE);
+    document.removeEventListener('touchstart', onCdOutsidePointerDown, CD_PASSIVE_CAPTURE);
+    document.removeEventListener('scroll', onCdOverlayScroll, CD_PASSIVE_CAPTURE);
     if (cdSelChangeTimer) { clearTimeout(cdSelChangeTimer); cdSelChangeTimer = null; }
     if (attach) {
       window.addEventListener('keydown', onCdKeydown, true);
       document.addEventListener('selectionchange', onCdSelectionChange);
       document.addEventListener('visibilitychange', onCdVisibilityChange);
+      document.addEventListener('pointerdown', onCdOutsidePointerDown, CD_PASSIVE_CAPTURE);
+      document.addEventListener('touchstart', onCdOutsidePointerDown, CD_PASSIVE_CAPTURE);
+      document.addEventListener('scroll', onCdOverlayScroll, CD_PASSIVE_CAPTURE);
     }
   }
 
@@ -4337,6 +4585,7 @@
 
   function buildCdAsrHintInfo(status, errorCode, isRec, hasText) {
     if (hasText && !isRec) return null;
+    const asrFallback = cdGetAsrFallbackHint();
     switch (status) {
       case 'network':
         return {
@@ -4344,7 +4593,7 @@
           badge: '离线/网络受限',
           text: isRec
             ? '浏览器实时转写未连上语音服务，.wav 原声正常录制中。'
-            : '浏览器实时转写未连上语音服务（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地核对，可聚焦下方输入框按 Win+H（系统语音输入）或粘贴英文文本。'
+            : `浏览器实时转写未连上语音服务（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地核对，可聚焦下方输入框，${asrFallback}或粘贴英文文本。`
         };
       case 'denied':
         return {
@@ -4352,7 +4601,7 @@
           badge: '转写权限受限',
           text: isRec
             ? '浏览器未开放实时转写权限，.wav 原声正常录制中。'
-            : '浏览器未开放实时转写权限（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地核对，可按 Win+H（系统语音输入）或粘贴英文文本。'
+            : `浏览器未开放实时转写权限（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地核对，可${asrFallback}或粘贴英文文本。`
         };
       case 'unsupported':
         return {
@@ -4360,14 +4609,14 @@
           badge: '无实时转写',
           text: isRec
             ? '当前浏览器不支持实时转写，.wav 原声正常录制中。'
-            : '当前浏览器不支持实时转写（.wav 原声录制与 AI 考官盲听不受影响）。如需本地核对，可按 Win+H（系统语音输入）或粘贴英文文本。'
+            : `当前浏览器不支持实时转写（.wav 原声录制与 AI 考官盲听不受影响）。如需本地核对，可${asrFallback}或粘贴英文文本。`
         };
       case 'no-speech':
         if (isRec) return null;
         return {
           tone: 'info',
           badge: '未捕获到文本',
-          text: '本次未捕获到实时转写（.wav 原声已保存，可试听后交卷供 AI 考官盲听）。如需本地核对，可按 Win+H（系统语音输入）或粘贴英文文本。'
+          text: `本次未捕获到实时转写（.wav 原声已保存，可试听后交卷供 AI 考官盲听）。如需本地核对，可${asrFallback}或粘贴英文文本。`
         };
       case 'error':
         return {
@@ -4375,7 +4624,7 @@
           badge: '实时转写中断',
           text: isRec
             ? `浏览器实时转写中断${errorCode ? `（${errorCode}）` : ''}，.wav 原声正常录制中。`
-            : `浏览器实时转写中断${errorCode ? `（${errorCode}）` : ''}（.wav 原声已保存，AI 考官会直接盲听）。如需本地核对，可按 Win+H（系统语音输入）或粘贴英文文本。`
+            : `浏览器实时转写中断${errorCode ? `（${errorCode}）` : ''}（.wav 原声已保存，AI 考官会直接盲听）。如需本地核对，可${asrFallback}或粘贴英文文本。`
         };
       case 'listening':
         if (!isRec) return null;
@@ -5519,6 +5768,7 @@
     ov.setAttribute('data-cd-font', s.fontSize);
 
     const isExam = s.mode === 'exam';
+    const hasSplitPane = hasActiveSplitPaneForSession(s);
     const showVolume = s.module === 'listening' || s.module === 'speaking';
     const masterVolBtnHtml = showVolume
       ? (typeof renderMasterVolumeBtnHtml === 'function'
@@ -5565,6 +5815,7 @@
               </div>
               <div class="cd-set-group cd-set-footer">
                 <button type="button" class="cd-set-opt ${s.scratchOpen ? 'active' : ''}" id="cd-btn-scratch">📝 ${isExam ? 'Scratchpad / Notes' : '电子草稿纸'}</button>
+                ${hasSplitPane ? `<button type="button" class="cd-set-opt cd-set-reset-split" id="cd-btn-reset-split">⚖️ 重置分栏 50/50</button>` : ''}
               </div>
             </div>
           </div>
@@ -5638,22 +5889,7 @@
 
     const helpHtml = `
       <div class="cd-modal-backdrop" id="cd-help-backdrop" style="display:${s.helpOpen ? 'flex' : 'none'};">
-        <div class="cd-modal">
-          <h3 style="margin:0 0 10px;">❓ CD-IELTS (Inspera) 官方机考快捷键与规则</h3>
-          <ul style="margin:0 0 12px;padding-left:18px;line-height:1.7;">
-            <li><strong>Tab / Shift+Tab</strong>：在填空框与题项间按题号递增切换</li>
-            <li><strong>Alt+N / Alt+P</strong>：下一题 / 上一题（自动跨 Part / Passage）</li>
-            <li><strong>Alt+R</strong>：标记 / 取消当前题 Review 复查圆圈</li>
-            <li><strong>拖拽或点击填槽</strong>：选词填空、标题匹配与流程图均支持拖拽词卡或点槽+点词填选</li>
-            <li><strong>Ctrl+C / V / X / Z</strong>：支持常规复制/粘贴/撤销</li>
-            <li><strong>Ctrl+F</strong>：全真考场模式官方禁用，精练复盘模式开放</li>
-            <li><strong>Hide / 遮屏</strong>：官方暂离遮屏（倒计时继续），点击 Resume test 或按 Esc 恢复</li>
-            <li><strong>⚙ Settings / 设置</strong>：零重绘切换三种对比度、Regular/Large/Extra Large 字号与电子草稿纸；支持拖拽分栏条调宽（双击还原 50/50）</li>
-            <li><strong>划词或右键</strong>：在阅读文章与听力/阅读题区呼出 <code>Highlight</code> 荧光高亮与 <code>Note</code> 内联批注</li>
-            <li><strong>听力规则</strong>：全真模式 Part 1→4 严格一遍过，结束后自动启动官方 <strong>02:00 检查倒计时</strong></li>
-          </ul>
-          <button type="button" class="btn btn-primary btn-sm" id="cd-help-close">我知道了 (Esc)</button>
-        </div>
+        <div class="cd-modal" id="cd-help-dialog">${renderCdHelpModalInnerHtml()}</div>
       </div>`;
 
     const confirmModalHtml = `
@@ -6170,7 +6406,7 @@
            <div class="cd-w-toolbar">
              <span class="cd-w-pace-hint" id="cd-writing-pace-hint">${cdEsc(getWritingPaceHintText(s))}</span>
              <div class="cd-w-tools">
-               <button type="button" class="cd-w-tool-btn" id="cd-w-undo" title="撤销上一步输入 (Ctrl+Z)">↶ 撤销</button>
+               <button type="button" class="cd-w-tool-btn" id="cd-w-undo" title="撤销上一步输入${cdIsTouchInputMode() ? '' : ` (${cdFormatShortcutLabel('Ctrl+Z')})`}">↶ 撤销</button>
                <button type="button" class="cd-w-tool-btn" id="cd-w-copy" title="复制当前作答">📋 复制</button>
              </div>
            </div>
@@ -6266,7 +6502,7 @@
             <summary class="sp-local-selfcheck-summary"><span class="sp-selfcheck-title">${micSupported ? '本地转写自查' : '文字作答区（无录音降级）'}</span><span class="sp-selfcheck-right">${summaryMeta ? `<span class="sp-selfcheck-meta">${cdEsc(summaryMeta)}</span>` : ''}<span class="sp-selfcheck-toggle${trWords > 0 ? ' is-compact' : ''}" aria-hidden="true"></span></span></summary>
             <div class="sp-local-selfcheck-body">
               ${asrHintHtml}
-              <textarea id="cd-sp-transcript" rows="4" style="width:100%;padding:8px;border:1px solid var(--cd-border);border-radius:6px;background:var(--cd-input-bg);color:var(--cd-fg);box-sizing:border-box;" placeholder="${micSupported ? '可留空直接导出 .wav 给 AI 考官盲听；若需本地核对，可按 Win+H（系统语音输入）或粘贴英文回答...' : '当前设备无麦克风，请在此输入英文作答...'}">${cdEsc(tr)}</textarea>
+              <textarea id="cd-sp-transcript" rows="4" style="width:100%;padding:8px;border:1px solid var(--cd-border);border-radius:6px;background:var(--cd-input-bg);color:var(--cd-fg);box-sizing:border-box;" placeholder="${micSupported ? cdEsc(`可留空直接导出 .wav 给 AI 考官盲听；若需本地核对，可${cdGetAsrFallbackHint()}或粘贴英文回答...`) : '当前设备无麦克风，请在此输入英文作答...'}">${cdEsc(tr)}</textarea>
               <div class="cd-selfcheck-note">${micSupported ? '🔒 仅本地自查，有 .wav 录音时不发给 AI 考官' : '无麦克风环境 · 完卷后将以纯文字降级模式打包给 AI 考官'}</div>
             </div>
           </details>
@@ -6304,7 +6540,8 @@
           : (isExam ? `Part ${idx + 1}` : (idx === 0 ? 'Task 1' : 'Task 2'));
         return `<button type="button" class="cd-part-tab ${s.writingTask === t.key ? 'active' : ''}" data-cd-wtask="${cdEsc(t.key)}">${cdEsc(shortLbl)} (${cdWords(s.writingDrafts[t.key])}w)</button>`;
       }).join('');
-      return `<footer class="cd-bottombar cd-bottombar-idp" id="cd-bottombar"><div class="cd-bot-row"><div class="cd-part-tabs">${tabs}</div><div class="cd-bot-controls"><span class="cd-bot-shortcut">${isExam ? 'Alt+N / Alt+P' : '快捷键：Alt+N / Alt+P 切换 Task'}</span></div></div></footer>`;
+      const navHint = cdFormatShortcutLabel('Alt+N / Alt+P');
+      return `<footer class="cd-bottombar cd-bottombar-idp" id="cd-bottombar"><div class="cd-bot-row"><div class="cd-part-tabs">${tabs}</div><div class="cd-bot-controls"><span class="cd-bot-shortcut">${isExam ? cdEsc(navHint) : `快捷键：${cdEsc(navHint)} 切换 Task`}</span></div></div></footer>`;
     }
     if (s.module === 'speaking') {
       return `<footer class="cd-bottombar cd-bottombar-idp" id="cd-bottombar"><div class="cd-bot-row"><div class="cd-part-tabs">${[1, 2, 3].map(p => `<button type="button" class="cd-part-tab ${s.speakingPart === p ? 'active' : ''}" data-cd-spart="${p}">Part ${p}</button>`).join('')}</div><div class="cd-bot-controls"><button type="button" class="cd-part-tab" id="cd-bot-prev">◀</button><button type="button" class="cd-part-tab" id="cd-bot-next">▶</button></div></div></footer>`;
@@ -6338,9 +6575,9 @@
         <div class="cd-bot-row cd-bot-single-row">
           <div class="cd-bot-nav-groups">${partGroupsHtml}</div>
           <div class="cd-bot-controls">
-            <button type="button" class="cd-part-tab cd-bot-review-btn ${s.reviewed.has(s.activeQ) ? 'is-marked' : ''}" id="cd-bot-review" title="标记当前题 Review 复查 (Alt+R)">${revLbl}</button>
-            <button type="button" class="cd-part-tab cd-bot-step-btn" id="cd-bot-prev" title="上一题 (Alt+P)">◀</button>
-            <button type="button" class="cd-part-tab cd-bot-step-btn" id="cd-bot-next" title="下一题 (Alt+N)">▶</button>
+            <button type="button" class="cd-part-tab cd-bot-review-btn ${s.reviewed.has(s.activeQ) ? 'is-marked' : ''}" id="cd-bot-review" title="标记当前题 Review 复查${cdIsTouchInputMode() ? '' : ` (${cdFormatShortcutLabel('Alt+R')})`}">${revLbl}</button>
+            <button type="button" class="cd-part-tab cd-bot-step-btn" id="cd-bot-prev" title="上一题${cdIsTouchInputMode() ? '' : ` (${cdFormatShortcutLabel('Alt+P')})`}">◀</button>
+            <button type="button" class="cd-part-tab cd-bot-step-btn" id="cd-bot-next" title="下一题${cdIsTouchInputMode() ? '' : ` (${cdFormatShortcutLabel('Alt+N')})`}">▶</button>
           </div>
         </div>
       </footer>`;
@@ -6899,6 +7136,7 @@
     };
     b('cd-btn-hide', () => setHideScreenInPlace(true));
     b('cd-btn-resume-hide', () => setHideScreenInPlace(false));
+    addTrackedListener(ov, 'scroll', hideHlMenu, CD_PASSIVE_CAPTURE);
     addTrackedListener(ov, 'click', ev => {
       if (!s.settingsOpen) return;
       const t = ev.target;
@@ -6910,6 +7148,10 @@
     ov.querySelectorAll('[data-cd-contrast]').forEach(btn => btn.addEventListener('click', () => {
       s.contrast = btn.dataset.cdContrast;
       ov.setAttribute('data-cd-contrast', s.contrast);
+      const hlM = document.getElementById('cd-hl-menu');
+      if (hlM && typeof hlM.setAttribute === 'function') hlM.setAttribute('data-cd-contrast', s.contrast);
+      const npEl = document.getElementById('cd-note-popover');
+      if (npEl && typeof npEl.setAttribute === 'function') npEl.setAttribute('data-cd-contrast', s.contrast);
       ov.querySelectorAll('[data-cd-contrast]').forEach(x => x.classList.toggle('active', x.dataset.cdContrast === s.contrast));
       if (typeof syncMasterVolumePopoverContrast === 'function') syncMasterVolumePopoverContrast(s.contrast);
       triggerCdSnapSave();
@@ -6921,6 +7163,27 @@
       ov.querySelectorAll('[data-cd-font]').forEach(x => x.classList.toggle('active', x.dataset.cdFont === s.fontSize));
       triggerCdSnapSave();
     }));
+    // One-tap 50/50 split-pane reset in Settings (IN-PLACE, ZERO redraw!)
+    b('cd-btn-reset-split', () => {
+      let resetAny = false;
+      const mainSplit = ov.querySelector('#cd-split .cd-pane-left');
+      if (mainSplit || s.module === 'reading' || s.module === 'writing') {
+        s.splitPct = 50;
+        if (mainSplit) mainSplit.style.flex = '0 0 50.0%';
+        resetAny = true;
+      }
+      const mapLefts = ov.querySelectorAll('.cd-map-split .cd-map-left');
+      if ((mapLefts && mapLefts.length) || (s.module === 'listening' && hasActiveSplitPaneForSession(s))) {
+        s.mapSplitPct = 50;
+        if (mapLefts) mapLefts.forEach(el => { el.style.flex = '0 0 50.0%'; });
+        resetAny = true;
+      }
+      if (resetAny) {
+        triggerCdSnapSave();
+        cdToast('⚖️ 已重置分栏比例为 50/50');
+      }
+      setSettingsOpenInPlace(false);
+    });
     // Scratchpad toggle: IN-PLACE display toggle (preserves writing Ctrl+Z stack & highlights!)
     const setScratchOpenInPlace = open => {
       s.scratchOpen = Boolean(open);
@@ -6931,7 +7194,7 @@
       if (s.scratchOpen) {
         setSettingsOpenInPlace(false);
         const ta = ov.querySelector('#cd-scratch-ta');
-        if (ta && typeof ta.focus === 'function') setTimeout(() => ta.focus(), 10);
+        if (ta) cdFocusForExplicitTyping(ta);
       }
       triggerCdSnapSave();
     };
@@ -6944,6 +7207,14 @@
     const setHelpOpenInPlace = open => {
       s.helpOpen = Boolean(open);
       const hbdEl = ov.querySelector('#cd-help-backdrop');
+      if (s.helpOpen) {
+        const dlg = ov.querySelector('#cd-help-dialog');
+        if (dlg) {
+          dlg.innerHTML = renderCdHelpModalInnerHtml();
+          const closeBtn = dlg.querySelector('#cd-help-close');
+          if (closeBtn) closeBtn.addEventListener('click', () => setHelpOpenInPlace(false));
+        }
+      }
       if (hbdEl) hbdEl.style.display = s.helpOpen ? 'flex' : 'none';
     };
     b('cd-btn-help', () => setHelpOpenInPlace(true));
@@ -8288,7 +8559,15 @@
     parseExaminerAiJson,
     buildAiGradingBundle,
     buildBoundedPaneHtmlCache,
-    ensurePaperIndex
+    ensurePaperIndex,
+    sanitizeCdDictLookupTerm,
+    hasActiveSplitPaneForSession,
+    buildCdAsrHintInfo,
+    renderCdHelpModalInnerHtml,
+    showHlMenuAt,
+    hideHlMenu,
+    onCdSelectionChange,
+    onCdKeydown
   };
   window.__CD_IELTS_TEST_API__ = window.__CD_IELTS_ENGINE__;
 

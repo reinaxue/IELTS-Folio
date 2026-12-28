@@ -1087,7 +1087,8 @@
       const mid = _spEscHtml(raw.slice(v.start, v.end));
       const after = _spEscHtml(raw.slice(v.end, bodyEnd));
       const isFlap = v.kind === 'flap-t';
-      const vHtml = `<span class="sp-ph-voice${isFlap ? ' is-flap' : ''}" title="${_spEscHtml(v.title)}">${mid}<sub class="sp-ph-sub${isFlap ? ' is-flap' : ''}">→${_spEscHtml(v.to)}</sub></span>`;
+      const vTag = v.label || (isFlap ? 't→ɾ' : '浊化');
+      const vHtml = `<span class="sp-ph-voice${isFlap ? ' is-flap' : ''}" role="button" tabindex="0" data-phon-tip="${_spEscHtml(v.title)}" data-phon-tag="${_spEscHtml(vTag)}" data-phon-kind="${isFlap ? 'flap' : 'voice'}" title="${_spEscHtml(v.title)}">${mid}<sub class="sp-ph-sub${isFlap ? ' is-flap' : ''}">→${_spEscHtml(v.to)}</sub></span>`;
       innerHtml = before + vHtml + after;
     } else {
       innerHtml = _spEscHtml(raw.slice(0, bodyEnd));
@@ -1095,10 +1096,11 @@
 
     if (hasElide) {
       const el = tok.elidedFinal;
-      innerHtml += `<span class="sp-ph-elide${el.sameConsonant ? ' is-same' : ''}" title="${_spEscHtml(el.title)}">(${_spEscHtml(el.letter)})</span>`;
+      innerHtml += `<span class="sp-ph-elide${el.sameConsonant ? ' is-same' : ''}" role="button" tabindex="0" data-phon-tip="${_spEscHtml(el.title)}" data-phon-tag="失爆 (${_spEscHtml(el.letter)})" data-phon-kind="elide" title="${_spEscHtml(el.title)}">(${_spEscHtml(el.letter)})</span>`;
     } else if (hasCrossFlap) {
       const ch = _spEscHtml(raw.slice(-1));
-      innerHtml += `<span class="sp-ph-voice is-flap" title="美音跨词闪音：元音间 t 连读轻弹近似 d (${_spEscHtml(raw)}→ɾ)">${ch}<sub class="sp-ph-sub is-flap">→ɾ</sub></span>`;
+      const flapTitle = `美音跨词闪音：元音间 t 连读轻弹近似 d (${raw}→ɾ)`;
+      innerHtml += `<span class="sp-ph-voice is-flap" role="button" tabindex="0" data-phon-tip="${_spEscHtml(flapTitle)}" data-phon-tag="t→ɾ" data-phon-kind="flap" title="${_spEscHtml(flapTitle)}">${ch}<sub class="sp-ph-sub is-flap">→ɾ</sub></span>`;
     }
 
     if (tok.assimRole === 'end' && !hasElide && !hasCrossFlap) {
@@ -1108,7 +1110,7 @@
     if (tok.weakIpa) {
       const tip = `弱读 ${tok.weakIpa}（轻快带过，不重读）`;
       const subIpa = showWeakIpa ? `<sub class="sp-ph-weak-ipa">${_spEscHtml(tok.weakIpa)}</sub>` : '';
-      innerHtml = `<span class="sp-ph-weak" title="${_spEscHtml(tip)}">${innerHtml}${subIpa}</span>`;
+      innerHtml = `<span class="sp-ph-weak" role="button" tabindex="0" data-phon-tip="${_spEscHtml(tip)}" data-phon-tag="弱读 ${_spEscHtml(tok.weakIpa)}" data-phon-kind="weak" title="${_spEscHtml(tip)}">${innerHtml}${subIpa}</span>`;
     }
 
     if (tok.stressed && opts && opts.preserveShadowMarkup) {
@@ -1129,13 +1131,13 @@
       } else if (tok.junction) {
         const j = tok.junction;
         if (j.kind === 'assim-ty' || j.kind === 'assim-dy') {
-          parts.push(`<span class="sp-ph-assim" title="${_spEscHtml(j.title)}">‿<sub class="sp-ph-sub is-assim">${_spEscHtml(j.label)}</sub></span><wbr>`);
+          parts.push(`<span class="sp-ph-assim" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="同化 ${_spEscHtml(j.label)}" data-phon-kind="assim" title="${_spEscHtml(j.title)}">‿<sub class="sp-ph-sub is-assim">${_spEscHtml(j.label)}</sub></span><wbr>`);
         } else if (j.kind === 'glide-w' || j.kind === 'glide-j') {
-          parts.push(`<span class="sp-ph-link is-glide" title="${_spEscHtml(j.title)}">${_spEscHtml(j.symbol)}</span><wbr>`);
+          parts.push(`<span class="sp-ph-link is-glide" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="${_spEscHtml(j.label)}" data-phon-kind="glide" title="${_spEscHtml(j.title)}">${_spEscHtml(j.symbol)}</span><wbr>`);
         } else if (j.kind === 'rlink') {
-          parts.push(`<span class="sp-ph-link is-rlink" title="${_spEscHtml(j.title)}">‿</span><wbr>`);
+          parts.push(`<span class="sp-ph-link is-rlink" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="${_spEscHtml(j.label)}" data-phon-kind="link" title="${_spEscHtml(j.title)}">‿</span><wbr>`);
         } else {
-          parts.push(`<span class="sp-ph-link" title="${_spEscHtml(j.title)}">‿</span><wbr>`);
+          parts.push(`<span class="sp-ph-link" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="${_spEscHtml(j.label)}" data-phon-kind="link" title="${_spEscHtml(j.title)}">‿</span><wbr>`);
         }
       } else if (o.preserveShadowMarkup && tok.isSlash) {
         parts.push(_spEscHtml(tok.raw).replace(/\s*\/\s*/g, ' <span class="sp-slash">/</span> '));
@@ -1153,17 +1155,19 @@
     const accent = getActivePhoneticAccent(o);
     const us = isUsAccent(accent);
     const compactCls = o.compact ? ' is-compact' : '';
+    const mkLeg = (tip, tag, kind, symCls, symTxt, labelTxt) =>
+      `<span class="sp-leg-item" role="button" tabindex="0" data-phon-tip="${_spEscHtml(tip)}" data-phon-tag="${_spEscHtml(tag)}" data-phon-kind="${_spEscHtml(kind)}" title="${_spEscHtml(tip)}"><span class="sp-leg-sym ${symCls}">${symTxt}</span>${labelTxt}</span>`;
     const items = [
-      `<span class="sp-leg-item" title="主重音符号"><span class="sp-leg-sym is-ipa">ˈ</span>重音</span>`,
-      `<span class="sp-leg-item" title="国际音标（牛津离线词典优先）"><span class="sp-leg-sym is-ipa">/IPA/</span>音标</span>`,
-      `<span class="sp-leg-item" title="辅音+元音 / r-连读 / 滑音连读"><span class="sp-leg-sym is-link">‿</span>连读</span>`,
-      `<span class="sp-leg-item" title="功能词轻快带过不重读"><span class="sp-leg-sym is-weak">灰字</span>弱读/ə/</span>`,
-      `<span class="sp-leg-item" title="${us ? 's后清辅音不送气浊化 + 美音元音间闪音 t→ɾ' : 's后重读清辅音不送气浊化（如 st→sd, sp→sb, sk→sg）'}"><span class="sp-leg-sym is-voice">${us ? 't→d/ɾ' : 't→d'}</span>${us ? '浊化/闪音' : '浊化'}</span>`,
-      `<span class="sp-leg-item" title="爆破音遇辅音只做口型不送气"><span class="sp-leg-sym is-elide">(t)</span>失爆</span>`,
-      `<span class="sp-leg-item" title="t+y→tʃ / d+y→dʒ 自然同化"><span class="sp-leg-sym is-assim">t+y→tʃ</span>同化</span>`
+      mkLeg('主重音符号', 'ˈ 重音', 'ipa', 'is-ipa', 'ˈ', '重音'),
+      mkLeg('国际音标（牛津离线词典优先）', '/IPA/ 音标', 'ipa', 'is-ipa', '/IPA/', '音标'),
+      mkLeg('辅音+元音 / r-连读 / 滑音连读', '‿ 连读', 'link', 'is-link', '‿', '连读'),
+      mkLeg('功能词轻快带过不重读', '弱读 /ə/', 'weak', 'is-weak', '灰字', '弱读/ə/'),
+      mkLeg(us ? 's后清辅音不送气浊化 + 美音元音间闪音 t→ɾ' : 's后重读清辅音不送气浊化（如 st→sd, sp→sb, sk→sg）', us ? 't→d/ɾ 浊化/闪音' : 't→d 浊化', 'voice', 'is-voice', us ? 't→d/ɾ' : 't→d', us ? '浊化/闪音' : '浊化'),
+      mkLeg('爆破音遇辅音只做口型不送气', '(t) 失爆', 'elide', 'is-elide', '(t)', '失爆'),
+      mkLeg('t+y→tʃ / d+y→dʒ 自然同化', 't+y→tʃ 同化', 'assim', 'is-assim', 't+y→tʃ', '同化')
     ];
     if (o.includePause !== false) {
-      items.push(`<span class="sp-leg-item" title="意群自然换气停顿"><span class="sp-leg-sym is-slash">/</span>停顿</span>`);
+      items.push(mkLeg('意群自然换气停顿', '/ 停顿', 'link', 'is-slash', '/', '停顿'));
     }
     return `<div class="sp-ph-legend${compactCls}" role="note" aria-label="通识语音标注图例">${items.join('<span class="sp-leg-dot">·</span>')}</div>`;
   }
@@ -1526,12 +1530,116 @@
     ].filter(Boolean).join('');
   }
 
-  // ---- Delegated Click-to-Pronounce for [data-speak-word] ----
+  // ---- Touch-Friendly Anchored Phonetic Explanation Popover ([data-phon-tip]) ----
+
+  let _spPhonTipEl = null;
+  let _spPhonTipAnchor = null;
+
+  function hideSpeakingPhoneticTip() {
+    if (_spPhonTipAnchor) {
+      if (_spPhonTipAnchor.classList) _spPhonTipAnchor.classList.remove('is-tip-active');
+      if (typeof _spPhonTipAnchor.removeAttribute === 'function') _spPhonTipAnchor.removeAttribute('aria-expanded');
+      _spPhonTipAnchor = null;
+    }
+    if (_spPhonTipEl) {
+      _spPhonTipEl.classList.remove('open');
+      _spPhonTipEl.hidden = true;
+    }
+  }
+
+  function showSpeakingPhoneticTip(anchorEl) {
+    if (typeof document === 'undefined' || !anchorEl) return false;
+    const tip = (anchorEl.dataset && anchorEl.dataset.phonTip)
+      || (typeof anchorEl.getAttribute === 'function' ? anchorEl.getAttribute('data-phon-tip') : '')
+      || '';
+    if (!tip) return false;
+
+    if (_spPhonTipAnchor === anchorEl && _spPhonTipEl && _spPhonTipEl.classList.contains('open')) {
+      hideSpeakingPhoneticTip();
+      return false;
+    }
+
+    hideSpeakingPhoneticTip();
+    if (!_spPhonTipEl && document.body && typeof document.createElement === 'function') {
+      _spPhonTipEl = document.getElementById('sp-phon-tip-pop');
+      if (!_spPhonTipEl) {
+        _spPhonTipEl = document.createElement('div');
+        _spPhonTipEl.id = 'sp-phon-tip-pop';
+        _spPhonTipEl.className = 'sp-phon-tip-pop';
+        _spPhonTipEl.setAttribute('role', 'tooltip');
+        _spPhonTipEl.setAttribute('aria-live', 'polite');
+        _spPhonTipEl.hidden = true;
+        document.body.appendChild(_spPhonTipEl);
+      }
+    }
+    if (!_spPhonTipEl) return false;
+
+    const tag = (anchorEl.dataset && anchorEl.dataset.phonTag)
+      || (typeof anchorEl.getAttribute === 'function' ? anchorEl.getAttribute('data-phon-tag') : '')
+      || '语音标注';
+    const kind = (anchorEl.dataset && anchorEl.dataset.phonKind)
+      || (typeof anchorEl.getAttribute === 'function' ? anchorEl.getAttribute('data-phon-kind') : '')
+      || 'link';
+
+    _spPhonTipEl.innerHTML = `<div class="sp-phon-tip-head"><span class="sp-phon-tip-tag is-${_spEscHtml(kind)}">${_spEscHtml(tag)}</span><button type="button" class="sp-phon-tip-close" aria-label="关闭语音解释">✕</button></div><div class="sp-phon-tip-body">${_spEscHtml(tip)}</div>`;
+    _spPhonTipEl.hidden = false;
+    _spPhonTipEl.classList.add('open');
+
+    _spPhonTipAnchor = anchorEl;
+    if (anchorEl.classList) anchorEl.classList.add('is-tip-active');
+    if (typeof anchorEl.setAttribute === 'function') anchorEl.setAttribute('aria-expanded', 'true');
+
+    if (typeof anchorEl.getBoundingClientRect === 'function' && typeof _spPhonTipEl.getBoundingClientRect === 'function') {
+      const rect = anchorEl.getBoundingClientRect();
+      const vw = (typeof window !== 'undefined' && window.innerWidth) || (document.documentElement && document.documentElement.clientWidth) || 390;
+      const vh = (typeof window !== 'undefined' && window.innerHeight) || (document.documentElement && document.documentElement.clientHeight) || 844;
+      const popRect = _spPhonTipEl.getBoundingClientRect();
+      const popW = popRect.width || 240;
+      const popH = popRect.height || 72;
+      const margin = 10;
+      const left = Math.max(margin, Math.min(vw - popW - margin, rect.left + rect.width / 2 - popW / 2));
+      const placeAbove = rect.top >= popH + 14;
+      const top = placeAbove
+        ? Math.max(margin, rect.top - popH - 8)
+        : Math.min(vh - popH - margin, rect.bottom + 8);
+      _spPhonTipEl.style.left = `${Math.round(left)}px`;
+      _spPhonTipEl.style.top = `${Math.round(top)}px`;
+      _spPhonTipEl.classList.toggle('is-below', !placeAbove);
+    }
+    return true;
+  }
+
+  // ---- Delegated Click-to-Pronounce & Tap-to-Explain Listeners ----
 
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !document.__spPhoneticsWordSpeakBound) {
     document.__spPhoneticsWordSpeakBound = true;
     document.addEventListener('click', e => {
-      const btn = e.target && e.target.closest ? e.target.closest('[data-speak-word]') : null;
+      const target = e.target;
+      const targetEl = target && target.nodeType === 1 ? target : (target && target.parentElement);
+      if (_spPhonTipEl && _spPhonTipEl.classList.contains('open')) {
+        const closeBtn = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.sp-phon-tip-close') : null;
+        if (closeBtn) {
+          e.stopPropagation();
+          hideSpeakingPhoneticTip();
+          return;
+        }
+        if (target && _spPhonTipEl.contains && _spPhonTipEl.contains(target)) {
+          return;
+        }
+      }
+
+      const phonEl = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('[data-phon-tip]') : null;
+      if (phonEl) {
+        e.stopPropagation();
+        showSpeakingPhoneticTip(phonEl);
+        return;
+      }
+
+      if (_spPhonTipEl && _spPhonTipEl.classList.contains('open')) {
+        hideSpeakingPhoneticTip();
+      }
+
+      const btn = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('[data-speak-word]') : null;
       if (!btn) return;
       const w = (btn.dataset && btn.dataset.speakWord) || (btn.getAttribute && btn.getAttribute('data-speak-word')) || '';
       if (!w) return;
@@ -1539,6 +1647,40 @@
       if (typeof speakWord === 'function') speakWord(w, { rate: 0.95 });
       else if (typeof speakText === 'function') speakText(w, { rate: 0.95 });
     });
+
+    document.addEventListener('keydown', e => {
+      if (!e || e.__folioEscHandled) return;
+      const isEsc = typeof isEscapeLikeKey === 'function'
+        ? isEscapeLikeKey(e)
+        : Boolean(e.key === 'Escape' || (e.metaKey && !e.ctrlKey && !e.altKey && (e.key === '.' || e.code === 'Period')));
+      if (isEsc && _spPhonTipEl && _spPhonTipEl.classList.contains('open')) {
+        e.__folioEscHandled = true;
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        else if (typeof e.stopPropagation === 'function') e.stopPropagation();
+        hideSpeakingPhoneticTip();
+        return;
+      }
+      const targetEl = e.target && e.target.nodeType === 1 ? e.target : (e.target && e.target.parentElement);
+      if ((e.key === 'Enter' || e.key === ' ' || e.code === 'Space') && targetEl && typeof targetEl.closest === 'function') {
+        const phonEl = targetEl.closest('[data-phon-tip]');
+        if (phonEl && phonEl === targetEl) {
+          e.preventDefault();
+          e.stopPropagation();
+          showSpeakingPhoneticTip(phonEl);
+        }
+      }
+    });
+
+    document.addEventListener('scroll', () => {
+      if (_spPhonTipEl && _spPhonTipEl.classList.contains('open')) hideSpeakingPhoneticTip();
+    }, true);
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', () => {
+        if (_spPhonTipEl && _spPhonTipEl.classList.contains('open')) hideSpeakingPhoneticTip();
+      });
+    }
   }
 
   if (typeof window !== 'undefined') {
@@ -1549,4 +1691,6 @@
     window.renderSpeakingIpaChipsHtml = renderSpeakingIpaChipsHtml;
     window.hydrateSpeakingIpaDom = hydrateSpeakingIpaDom;
     window.lookupSpeakingIpa = lookupSpeakingIpa;
+    window.showSpeakingPhoneticTip = showSpeakingPhoneticTip;
+    window.hideSpeakingPhoneticTip = hideSpeakingPhoneticTip;
   }

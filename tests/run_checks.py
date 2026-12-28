@@ -1916,6 +1916,155 @@ vm.runInContext(swCode, ctx);
     print("  [PASS] V25.8 PWA SW ?token=/401/3xx bypass, persisted auth_secret across restarts, --rotate-auth-secret, /api/pair {code}, /api/health & X.509 SAN check")
 
 
+def test_v26_visual_lexicon_build_validate_and_sw() -> None:
+    import build_visual_lexicon as bvl_mod
+
+    # 1. Real data/visuals/*.json validation & coverage baseline
+    visuals_dir = ROOT / "data" / "visuals"
+    ok, groups, errs, _warns, stats = bvl_mod.load_and_validate_visuals(
+        visuals_dir=visuals_dir, allow_empty=False
+    )
+    assert ok and not errs, f"Real data/visuals validation failed: {errs[:5]}"
+    assert stats["files"] >= 5, f"Expected >=5 visual corpus files, got {stats['files']}"
+    assert stats["groups"] >= 420, f"Expected >=420 visual groups, got {stats['groups']}"
+    assert stats["words"] >= 1650, f"Expected >=1650 unique words, got {stats['words']}"
+
+    # 2. Exact glyph registry parity between Python validator & 08b-visual-lexicon.js + strict hygiene
+    vl_js = (ROOT / "src" / "js" / "08b-visual-lexicon.js").read_text(encoding="utf-8")
+    vl_css = (ROOT / "src" / "styles" / "v7-visual-lexicon.css").read_text(encoding="utf-8")
+    m_reg = re.search(r"const VL_GLYPH_BUILDERS\s*=\s*\{([\s\S]*?)\n  \};", vl_js)
+    assert m_reg, "Could not locate VL_GLYPH_BUILDERS in 08b-visual-lexicon.js"
+    js_glyphs = set(re.findall(r"^\s*'([a-z0-9-]+)'\s*:", m_reg.group(1), re.M))
+    assert js_glyphs == set(bvl_mod.VALID_GLYPHS), (
+        f"Glyph registry mismatch: js-py={js_glyphs - set(bvl_mod.VALID_GLYPHS)}, "
+        f"py-js={set(bvl_mod.VALID_GLYPHS) - js_glyphs}"
+    )
+    for label, txt in (("08b-visual-lexicon.js", vl_js), ("v7-visual-lexicon.css", vl_css)):
+        assert "\u542c\u5199" not in txt, f"Forbidden dictation term found in {label}"
+        urls = re.findall(r"https?://[^\s\"'<>`]+", txt, re.IGNORECASE)
+        assert not urls, f"External URL found in {label}: {urls[:3]}"
+
+    # 3. Negative schema validation (dangling/self relatedGroups, unknown glyph, vis.hl mismatch, lengths, bounds)
+    def _mk_item(w="adapt", **overrides):
+        it = {
+            "w": w,
+            "cn": "适应",
+            "tag": "调整适应",
+            "reg": "中性",
+            "diff": "适应新环境",
+            "colloc": "adapt to changes",
+            "vis": {"glyph": "gear-work", "accent": "primary", "hl": "ad*a*pt"},
+        }
+        it.update(overrides)
+        return it
+
+    good_grp = {
+        "id": "vg_test_ok",
+        "title": "Test Look-alikes",
+        "category": "形近易混词",
+        "archetype": "scene",
+        "items": [
+            _mk_item("adapt", vis={"glyph": "gear-work", "accent": "primary", "hl": "ad*a*pt"}),
+            _mk_item("adopt", cn="采纳", vis={"glyph": "heart-care", "accent": "ok", "hl": "ad*o*pt"}),
+        ],
+    }
+    ok_g, _ng, e_g, _w_g, _st_g = bvl_mod.validate_visual_groups([("test.json", good_grp)])
+    assert ok_g and not e_g, f"Valid vis.hl group rejected: {e_g}"
+
+    bad_cases = [
+        ("dangling relatedGroups", {**good_grp, "relatedGroups": ["vg_missing_999"]}),
+        ("self relatedGroups", {**good_grp, "relatedGroups": ["vg_test_ok"]}),
+        ("unknown glyph", {**good_grp, "items": [_mk_item("adapt", vis={"glyph": "not-a-glyph", "accent": "primary"}), _mk_item("adopt", vis={"glyph": "heart-care", "accent": "ok"})]}),
+        ("vis.hl mismatch", {**good_grp, "items": [_mk_item("adapt", vis={"glyph": "gear-work", "accent": "primary", "hl": "ad*o*pt"}), _mk_item("adopt", vis={"glyph": "heart-care", "accent": "ok"})]}),
+        ("vis.hl unbalanced", {**good_grp, "items": [_mk_item("adapt", vis={"glyph": "gear-work", "accent": "primary", "hl": "ad*apt"}), _mk_item("adopt", vis={"glyph": "heart-care", "accent": "ok"})]}),
+        ("tag > 14", {**good_grp, "items": [_mk_item("adapt", tag="x" * 15, vis={"glyph": "gear-work", "accent": "primary"}), _mk_item("adopt", vis={"glyph": "heart-care", "accent": "ok"})]}),
+        ("curve level out of range", {**good_grp, "archetype": "curve", "items": [_mk_item("rise", vis={"shape": "gentle_up", "level": 5, "accent": "primary"}), _mk_item("soar", vis={"shape": "soar_up", "level": 95, "accent": "ok"})]}),
+        ("matrix target > 36", {**good_grp, "archetype": "matrix", "items": [_mk_item("ease", vis={"glyph": "wave-ease", "accent": "primary", "target": "a" * 37, "cue": "缓解"}), _mk_item("curb", vis={"glyph": "shield-guard", "accent": "ok", "target": "curb growth", "cue": "遏制"})]}),
+    ]
+    for cname, bgrp in bad_cases:
+        ok_b, _nb, e_b, _w_b, _st_b = bvl_mod.validate_visual_groups([("bad.json", bgrp)])
+        assert not ok_b and e_b, f"Negative case {cname!r} should have failed validation"
+
+    # 4. Shard emission, validate.py hook & build.py unminified zero-URLs + auto visuals.js sync
+    v_ok, v_errs, _v_warns, v_stats = validate_mod.validate_visuals_dir(visuals_dir)
+    assert v_ok and not v_errs and v_stats["groups"] == stats["groups"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        bad_dir = tmp_root / "bad_visuals"
+        bad_dir.mkdir()
+        (bad_dir / "01_bad.json").write_text(
+            json.dumps([{**good_grp, "relatedGroups": ["vg_nonexistent"]}], ensure_ascii=False),
+            encoding="utf-8",
+        )
+        bok, berrs, _bw, _bs = validate_mod.validate_visuals_dir(bad_dir)
+        assert not bok and any("dangling" in e for e in berrs), f"validate_visuals_dir missed dangling ref: {berrs}"
+
+        out_shard = tmp_root / "dict" / "visuals.js"
+        s_ok, s_path, s_errs, s_stats = bvl_mod.build_visual_shard(out_shard, visuals_dir=visuals_dir)
+        assert s_ok and s_path == out_shard and not s_errs, f"Shard build failed: {s_errs}"
+        shard_txt = out_shard.read_text(encoding="utf-8")
+        assert shard_txt.startswith("window.__IELTS_VISUAL_LEXICON__=")
+        assert "\u542c\u5199" not in shard_txt
+        assert not re.findall(r"https?://[^\s\"'<>`]+", shard_txt, re.IGNORECASE)
+        payload = json.loads(shard_txt[len("window.__IELTS_VISUAL_LEXICON__="):].rstrip(";\n"))
+        assert payload["groupCount"] == stats["groups"] and payload["wordCount"] == stats["words"]
+        for probe in ("surge", "peer", "aisle", "mitigate", "put off", "adapt", "dessert"):
+            assert probe in payload["index"], f"Expected spotlight key {probe!r} in visual lexicon index"
+
+        # Build unminified demo into temp dir -> verifies 0 external URLs & auto-synced dict/visuals.js
+        demo_out = tmp_root / "demo_out" / "index.html"
+        b_ok, b_path, b_errs = build_mod.build_profile("demo", out_path=demo_out, minify=False)
+        assert b_ok and b_path == demo_out and not b_errs, f"Unminified demo build failed: {b_errs}"
+        demo_txt = demo_out.read_text(encoding="utf-8")
+        assert "renderVisualLexiconSvg" in demo_txt and "visual-lex-modal" in demo_txt and ".vl-hl-char" in demo_txt
+        assert not re.findall(r"https?://[^\s\"'<>`]+", demo_txt, re.IGNORECASE), "Unminified demo HTML leaked external URL"
+        assert (demo_out.parent / "dict" / "visuals.js").is_file(), "build_profile must auto-emit dict/visuals.js"
+
+        # 5. Service Worker /sw.js DICT_CACHE caches /dict/visuals.js (static + live HTTP check)
+        assert "/dict/visuals.js" in srv_mod._DICT_SW_FILES, "_DICT_SW_FILES must include /dict/visuals.js"
+        sw_cfg = srv_mod.FolioServerConfig(
+            serve_dir=demo_out.parent,
+            entry_file="index.html",
+            profile="demo",
+            data_dir=ROOT / "data",
+            host="127.0.0.1",
+            port=srv_mod.find_free_port("127.0.0.1", 19150),
+            lan_enabled=False,
+            pair_code="112233",
+            https_enabled=False,
+        )
+        sw_js = sw_cfg.get_pwa_sw_bytes().decode("utf-8")
+        assert "/dict/visuals.js" in sw_js, "/sw.js must list /dict/visuals.js in DICT_FILES & install precache"
+        assert "DICT_CACHE" in sw_js and "CACHE_ALL_DICT" in sw_js
+
+        def h_factory(*a, **kw):
+            return srv_mod.RangeExamRequestHandler(*a, directory=str(demo_out.parent), **kw)
+
+        httpd = srv_mod.FolioHTTPServer(("127.0.0.1", sw_cfg.port), h_factory, config=sw_cfg)
+        thr = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thr.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", sw_cfg.port, timeout=5)
+            conn.request("GET", "/sw.js")
+            r1 = conn.getresponse()
+            b1 = r1.read().decode("utf-8")
+            assert r1.status == 200 and "/dict/visuals.js" in b1 and "DICT_CACHE" in b1
+            conn.request("GET", "/dict/visuals.js")
+            r2 = conn.getresponse()
+            b2 = r2.read().decode("utf-8")
+            assert r2.status == 200 and b2.startswith("window.__IELTS_VISUAL_LEXICON__=")
+            conn.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    print(
+        f"  [PASS] V26.0 visual lexicon build/validate/SW ({stats['groups']} groups, "
+        f"{stats['words']} words, {len(js_glyphs)} glyphs, --no-minify 0 URLs, /sw.js DICT_CACHE /dict/visuals.js)"
+    )
+
+
 def main() -> int:
     print("Running IELTS Folio Python regression checks...")
     test_py_compile()
@@ -1933,6 +2082,7 @@ def main() -> int:
     test_v2551_speaking_qidx_validation()
     test_v26_papers_validator()
     test_v258_pwa_sw_auth_persistence_and_san()
+    test_v26_visual_lexicon_build_validate_and_sw()
     print("ALL PYTHON REGRESSION CHECKS PASSED.")
     return 0
 

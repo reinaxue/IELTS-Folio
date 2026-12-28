@@ -3113,7 +3113,11 @@
     }
     if (quickWordModal) quickWordModal.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
-    setTimeout(() => { try { const el = document.getElementById('qw-word'); if (el) el.focus(); } catch (e) {} }, 25);
+    const qwInp = document.getElementById('qw-word');
+    if (qwInp) {
+      if (typeof focusForExplicitTyping === 'function') focusForExplicitTyping(qwInp);
+      else { try { qwInp.focus(); } catch (e) {} }
+    }
   }
   function closeQuickWordModal() {
     if (quickWordModal) quickWordModal.classList.remove('open');
@@ -3255,7 +3259,7 @@
     ['qw-word', 'qw-meaning', 'qw-tip'].forEach(fid => {
       const el = document.getElementById(fid);
       if (el) el.addEventListener('keydown', e => {
-        if (e.key === 'Enter') { e.preventDefault(); saveQuickWord(); }
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); saveQuickWord(); }
       });
     });
   })();
@@ -3576,12 +3580,17 @@
     renderQnPresetTags((modSel && modSel.value) || defaultMod);
     quickNoteModal.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
-    setTimeout(() => {
-      try {
-        const el = document.getElementById(focusTargetId);
-        if (el) el.focus();
-      } catch (e) {}
-    }, 25);
+    const focusQnField = () => {
+      const el = document.getElementById(focusTargetId);
+      if (!el) return;
+      if (typeof focusForExplicitTyping === 'function') focusForExplicitTyping(el);
+      else { try { el.focus(); } catch (e) {} }
+    };
+    if (o.deferFocus && typeof setTimeout === 'function') {
+      setTimeout(focusQnField, 0);
+    } else {
+      focusQnField();
+    }
   }
 
   function closeQuickNoteModal() {
@@ -3773,7 +3782,7 @@
         btn.addEventListener('click', () => applyQnRichInsert(btn.dataset.qnInsert));
       });
       quickNoteModal.addEventListener('keydown', e => {
-        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !e.isComposing) {
           e.preventDefault();
           saveQuickNoteFromModal();
         }
@@ -3837,7 +3846,7 @@
     const tag = (el.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable) return true;
     if (typeof el.closest === 'function') {
-      if (el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], .modal-backdrop, #cmdp-modal, #dict-sel-pill, #hl-popover, #cd-hl-menu')) {
+      if (el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""], .modal-backdrop, #cmdp-modal, #dict-sel-pill, #hl-popover, #cd-hl-menu, #cd-exam-overlay .cd-hl-zone')) {
         return true;
       }
     }
@@ -3888,7 +3897,8 @@
     return pill;
   }
 
-  function isCoarseTouchPointer() {
+  function _isDictCoarseTouchPointer() {
+    if (typeof isCoarseTouchPointer === 'function') return isCoarseTouchPointer();
     try {
       if (typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) {
         return true;
@@ -3947,7 +3957,7 @@
     const pillW = pill.offsetWidth || 78;
     const pillH = pill.offsetHeight || 30;
     let top;
-    if (isCoarseTouchPointer()) {
+    if (_isDictCoarseTouchPointer()) {
       // Touch/iOS: place BELOW selection to avoid iOS native Copy / Look Up top callout bar
       top = rect.bottom + 10;
       if (top + pillH > vh - 12) {
@@ -4030,11 +4040,28 @@
     document.addEventListener('scroll', () => hideDictSelectionPill(), { capture: true, passive: true });
   }
 
+  (function bindShortcutHintModeSettingsOnce() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+    const btns = document.querySelectorAll('#shortcut-hint-mode-group [data-shortcut-hint-mode]');
+    btns.forEach(btn => {
+      if (btn.__folioShortcutHintBound) return;
+      btn.__folioShortcutHintBound = true;
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset && btn.dataset.shortcutHintMode ? btn.dataset.shortcutHintMode : 'auto';
+        if (typeof setShortcutHintMode === 'function') {
+          setShortcutHintMode(mode);
+        }
+      });
+    });
+    if (typeof syncShortcutHintModeButtons === 'function') syncShortcutHintModeButtons();
+  })();
+
   document.addEventListener('keydown', e => {
     const tag = (document.activeElement && document.activeElement.tagName) ? document.activeElement.tagName.toUpperCase() : '';
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
+    const isApple = typeof isApplePlatform === 'function' && isApplePlatform();
 
-    if (e.key === 'Escape') {
+    if (typeof isEscapeLikeKey === 'function' ? isEscapeLikeKey(e) : e.key === 'Escape') {
       hideDictSelectionPill();
       if (e.__folioEscHandled) return;
       // Fallback single-topmost close only if 03-utils-shell.js handler didn't already pop a modal/popover
@@ -4077,21 +4104,33 @@
     }
 
     // Alt+D opens Offline Bilingual Dictionary Lookup anywhere outside strict exam mode
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === 'd' || e.code === 'KeyD')) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (String(e.key || '').toLowerCase() === 'd' || e.code === 'KeyD')) {
+      if (e.isComposing) return;
       if (isDictLookupBlockedByExam()) return;
       const otherModalOpen = typeof isAnyModalOpen === 'function' && isAnyModalOpen() && !(typeof cmdpState !== 'undefined' && cmdpState && cmdpState.open);
       if (otherModalOpen) return;
-      e.preventDefault();
+      const inCmdpInput = Boolean(
+        typeof cmdpState !== 'undefined' &&
+        cmdpState &&
+        cmdpState.open &&
+        document.activeElement &&
+        document.activeElement.id === 'cmdp-input'
+      );
       const selQ = getSelectedTextForDictLookup();
+      if (isTyping && !selQ && !inCmdpInput) return;
+      e.preventDefault();
       hideDictSelectionPill();
       if (typeof openDictLookup === 'function') {
-        openDictLookup(selQ);
+        const q = selQ || (inCmdpInput && document.activeElement && typeof document.activeElement.value === 'string' ? document.activeElement.value.trim() : '');
+        openDictLookup(q);
       }
       return;
     }
 
     // Ctrl+K / Cmd+K opens Global Command Palette (with fallback to search focus)
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    // On Apple platforms inside inputs, preserve native Emacs Control+K (kill-to-EOL) while keeping Cmd+K!
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (String(e.key || '').toLowerCase() === 'k' || e.code === 'KeyK')) {
+      if (isApple && isTyping && e.ctrlKey && !e.metaKey) return;
       e.preventDefault();
       if (isDictLookupBlockedByExam()) return;
       hideDictSelectionPill();
@@ -4140,9 +4179,10 @@
     }
 
     // Alt+N opens Quick Note / Tips modal anywhere (outside inputs & exam)
-    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.key.toLowerCase() === 'n' || e.code === 'KeyN')) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (String(e.key || '').toLowerCase() === 'n' || e.code === 'KeyN')) {
       e.preventDefault();
-      openQuickNoteModal();
+      if (typeof e.stopPropagation === 'function') e.stopPropagation();
+      openQuickNoteModal({ deferFocus: true });
       return;
     }
 
@@ -4170,7 +4210,7 @@
     }
 
     // '/' focuses search when not typing
-    if (e.key === '/') {
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === '/' || e.code === 'Slash')) {
       e.preventDefault();
       const target = (currentModule !== 'focus' && currentView === 'packs')
         ? document.getElementById('pack-search-input')
@@ -4185,6 +4225,9 @@
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const isTrainerHotkey = e.key === 'Enter' || e.code === 'Space' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4';
     if (!isTrainerHotkey) return;
+    if ((e.code === 'Space' || e.key === ' ' || e.key === 'Enter') && (tag === 'BUTTON' || tag === 'A' || tag === 'SUMMARY')) {
+      return;
+    }
     if (trainerState && trainerState[currentModule] && trainerState[currentModule].exitConfirmOpen) return;
 
     if (
@@ -4725,10 +4768,16 @@
         drillTimer.pausedByReload = true;
         drillTimer.running = false;
       }
-    } else if (typeof openTrainerReadyLobby === 'function') {
+    } else if (
+      typeof openTrainerReadyLobby === 'function' &&
+      (typeof isReviewSourceForModule !== 'function' || !isReviewSourceForModule(currentModule, trainerState && trainerState[currentModule]))
+    ) {
       openTrainerReadyLobby(currentModule, { force: true });
     }
   }
+
+  // Ensure unified input-modality attributes, labels & visualViewport vars are synced before initial paint
+  if (typeof initInputModalityController === 'function') initInputModalityController();
 
   // Capture last-millisecond scrollY & UI state on beforeunload / pagehide
   if (typeof window !== 'undefined' && !window.__folioViewSnapUnloadBound) {

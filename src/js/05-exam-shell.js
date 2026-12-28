@@ -1734,6 +1734,9 @@
     const o = opts || {};
     const isRec = Boolean(o.isRecording);
     if (o.hasText && !isRec) return null;
+    const asrFallback = typeof getAsrFallbackHint === 'function'
+      ? getAsrFallbackHint()
+      : '按 Win+H 调用系统语音输入';
     switch (status) {
       case 'network':
         return {
@@ -1741,7 +1744,7 @@
           badge: '离线/网络受限',
           text: isRec
             ? '浏览器实时转写未连上语音服务，.wav 原声正常录制中。'
-            : '浏览器实时转写未连上语音服务（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地语速/词块自查，聚焦下方输入框按 Win+H（系统语音输入）或粘贴英文文本。'
+            : `浏览器实时转写未连上语音服务（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地语速/词块自查，聚焦下方输入框${asrFallback}或粘贴英文文本。`
         };
       case 'denied':
         return {
@@ -1749,7 +1752,7 @@
           badge: '转写权限受限',
           text: isRec
             ? '浏览器未开放实时转写权限，.wav 原声正常录制中。'
-            : '浏览器未开放实时转写权限（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地自查，可聚焦下方输入框按 Win+H（系统语音输入）或粘贴英文文本。'
+            : `浏览器未开放实时转写权限（.wav 原声已完整录制，AI 考官会直接盲听原声）。如需本地自查，可聚焦下方输入框${asrFallback}或粘贴英文文本。`
         };
       case 'unsupported':
         return {
@@ -1757,14 +1760,14 @@
           badge: '无实时转写',
           text: isRec
             ? '当前浏览器不支持实时转写，.wav 原声正常录制中。'
-            : '当前浏览器不支持实时转写（.wav 原声录制与 AI 考官盲听不受影响）。如需本地语速/词块自查，可按 Win+H（系统语音输入）或粘贴英文文本。'
+            : `当前浏览器不支持实时转写（.wav 原声录制与 AI 考官盲听不受影响）。如需本地语速/词块自查，可${asrFallback}或粘贴英文文本。`
         };
       case 'no-speech':
         if (isRec) return null;
         return {
           tone: 'info',
           badge: '未捕获到文本',
-          text: '本次未捕获到实时转写（.wav 原声已保存，可试听后发给 AI 考官盲听）。如需本地语速/词块自查，可聚焦下方输入框按 Win+H（系统语音输入）或粘贴英文文本。'
+          text: `本次未捕获到实时转写（.wav 原声已保存，可试听后发给 AI 考官盲听）。如需本地语速/词块自查，可聚焦下方输入框${asrFallback}或粘贴英文文本。`
         };
       case 'error':
         return {
@@ -1772,7 +1775,7 @@
           badge: '实时转写中断',
           text: isRec
             ? `浏览器实时转写中断${errorCode ? `（${errorCode}）` : ''}，.wav 原声正常录制中。`
-            : `浏览器实时转写中断${errorCode ? `（${errorCode}）` : ''}（.wav 原声已保存，AI 考官会直接盲听）。如需本地自查，可按 Win+H（系统语音输入）或粘贴英文文本。`
+            : `浏览器实时转写中断${errorCode ? `（${errorCode}）` : ''}（.wav 原声已保存，AI 考官会直接盲听）。如需本地自查，可${asrFallback}或粘贴英文文本。`
         };
       case 'listening':
         if (!isRec) return null;
@@ -2369,9 +2372,12 @@
       const recDur = (sp.recordedSlots && sp.recordedSlots[slotKey] && sp.recordedSlots[slotKey].durationSec) || 0;
       summaryMeta = recDur > 0 ? `时长 ${recDur}s` : '已有录音';
     }
+    const asrFallback = typeof getAsrFallbackHint === 'function'
+      ? getAsrFallbackHint()
+      : '按 Win+H 调用系统语音输入';
     const trPlaceholder = hasSR
-      ? '可留空直接导出 .wav 给 AI 考官盲听；若需本地语速/词块自查，可按 Win+H（系统语音输入）或粘贴英文回答...'
-      : '若需本地语速/词块自查，可按 Win+H（系统语音输入）或粘贴英文回答...';
+      ? `可留空直接导出 .wav 给 AI 考官盲听；若需本地语速/词块自查，可${asrFallback}或粘贴英文回答...`
+      : `若需本地语速/词块自查，可${asrFallback}或粘贴英文回答...`;
     const trHtml = o.showTranscript !== false
       ? `<details class="sp-local-selfcheck" id="${o.selfCheckId || 'sp-local-selfcheck-details'}"${selfCheckOpen ? ' open' : ''}><summary class="sp-local-selfcheck-summary"><span class="sp-selfcheck-title">本地转写与体检</span><span class="sp-selfcheck-right">${summaryMeta ? `<span class="sp-selfcheck-meta">${escapeHtml(summaryMeta)}</span>` : ''}<span class="sp-selfcheck-toggle${isCompactToggle ? ' is-compact' : ''}" aria-hidden="true"></span></span></summary><div class="sp-local-selfcheck-body">${asrHintHtml}<div class="sp-transcript-wrap"><textarea class="prep-scratchpad sp-transcript-ta" id="${o.transcriptId || 'sp-transcript-input'}" placeholder="${escapeHtml(trPlaceholder)}">${escapeHtml(tr)}</textarea><div class="sp-between sp-selfcheck-foot"><span class="sp-faint">🔒 仅本地自查，不发给 AI 考官</span><div class="sp-row">${fillAiBtnHtml}<button type="button" class="btn btn-sm" id="${o.checkId || 'btn-sp-run-check'}">🩺 本地体检</button></div></div></div>${diagHtml}</div></details>`
       : '';

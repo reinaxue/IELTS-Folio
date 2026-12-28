@@ -286,6 +286,7 @@
   function resetFailedShards(opts) {
     dictState.failed = Object.create(null);
     dictState.manifestFailed = false;
+    if (typeof resetVisualLexiconFailed === 'function') resetVisualLexiconFailed();
     if (opts && opts.refreshOpen && cmdpState.open && cmdpState.scope === 'dict') {
       try { renderCommandPaletteResults(); } catch (e) {}
     }
@@ -977,6 +978,36 @@
         }
       }
 
+      const vlHitsP = (typeof ensureVisualLexiconLoaded === 'function' && typeof lookupVisualGroupsForWord === 'function')
+        ? (await ensureVisualLexiconLoaded(), lookupVisualGroupsForWord(qTrim))
+        : [];
+      vlHitsP.forEach((vh, idx) => {
+        const it = vh && vh.matchedItem;
+        if (!it || !it.w) return;
+        const wLow = String(it.w).trim().toLowerCase();
+        if (!outMap.has(wLow)) {
+          const pills = [{ label: '🎨 场景图解', cls: 'is-phrase' }];
+          if (it.reg) pills.push({ label: it.reg, cls: 'is-tag' });
+          pushHit({
+            kind: it.w.includes(' ') ? 'phrase' : 'word',
+            word: it.w,
+            wordLow: wLow,
+            ipa: '',
+            enDef: '',
+            cnDef: it.cn || '',
+            tagsCsv: it.reg || '',
+            pills,
+            exchangeStr: '',
+            exchange: { lemma: '', formCode: '', forms: [] },
+            example: it.colloc || '',
+            source: `场景图解 · ${(vh.group && vh.group.title) || ''}`,
+            matchedFrom: wLow !== qLow ? qTrim : '',
+            score: (wLow === qLow ? 116 : 96) - idx,
+            fromDict: false
+          });
+        }
+      });
+
       const list = Array.from(outMap.values()).sort((a, b) => (b.score - a.score) || a.wordLow.length - b.wordLow.length).slice(0, limit);
       return { results: enrichDictResultsWithFolio(list, data), mounted: dictState.mounted, queryType: 'phrase' };
     }
@@ -1089,6 +1120,36 @@
           source: `${(CMDP_MOD_META[fv.mod] && CMDP_MOD_META[fv.mod].short) || fv.mod} · ${fv.part}`,
           matchedFrom: fv.matchedMorph || '',
           score: fv.wLow === qLow ? 115 : (72 - idx * 2),
+          fromDict: false
+        });
+      }
+    });
+
+    const vlHitsW = (typeof ensureVisualLexiconLoaded === 'function' && typeof lookupVisualGroupsForWord === 'function')
+      ? (await ensureVisualLexiconLoaded(), lookupVisualGroupsForWord(qTrim))
+      : [];
+    vlHitsW.forEach((vh, idx) => {
+      const it = vh && vh.matchedItem;
+      if (!it || !it.w) return;
+      const wLow = String(it.w).trim().toLowerCase();
+      if (!outMap.has(wLow)) {
+        const pills = [{ label: '🎨 场景图解', cls: 'is-phrase' }];
+        if (it.reg) pills.push({ label: it.reg, cls: 'is-tag' });
+        pushHit({
+          kind: it.w.includes(' ') ? 'phrase' : 'word',
+          word: it.w,
+          wordLow: wLow,
+          ipa: '',
+          enDef: '',
+          cnDef: it.cn || '',
+          tagsCsv: it.reg || '',
+          pills,
+          exchangeStr: '',
+          exchange: { lemma: '', formCode: '', forms: [] },
+          example: it.colloc || '',
+          source: `场景图解 · ${(vh.group && vh.group.title) || ''}`,
+          matchedFrom: wLow !== qLow ? qTrim : '',
+          score: (wLow === qLow ? 112 : 94) - idx,
           fromDict: false
         });
       }
@@ -1263,6 +1324,34 @@
       } catch (e) {}
     }
 
+    let visualSectionHtml = '';
+    if (typeof lookupVisualGroupsForWord === 'function' && typeof renderVisualLexiconCardHtml === 'function') {
+      let vlHits = lookupVisualGroupsForWord(entry.word);
+      if (!vlHits.length && entry.matchedFrom) {
+        vlHits = lookupVisualGroupsForWord(entry.matchedFrom);
+      }
+      if (vlHits.length) {
+        const vlCardHtml = renderVisualLexiconCardHtml(vlHits, vlHits[0].matchedWord, {
+          context: 'dict',
+          currentDictWord: entry.word
+        });
+        const metaTxt = vlHits.length > 1 ? `命中 ${vlHits.length} 组 · 点词切换/跳转` : '点图形或词条切换/跳转';
+        visualSectionHtml = `
+          <div class="dict-section dict-visual-wrap">
+            <details class="dict-visual-details" open>
+              <summary class="dict-visual-summary">
+                <span>🎨 场景图解 &amp; 易混辨析</span>
+                <span class="dict-visual-summary-meta">${escapeHtml(metaTxt)}</span>
+              </summary>
+              <div class="dict-visual-body">${vlCardHtml}</div>
+            </details>
+          </div>
+        `;
+      } else if (typeof getVisualLexiconSync === 'function' && !getVisualLexiconSync()) {
+        visualSectionHtml = `<div class="dict-section dict-visual-wrap" data-dict-vl-slot="${escapeHtml(entry.word)}" data-dict-vl-alt="${escapeHtml(entry.matchedFrom || '')}" style="display:none"></div>`;
+      }
+    }
+
     const exampleHtml = entry.example
       ? `<div class="dict-section"><div class="dict-sec-label">例句</div><div class="dict-example-box">${escapeHtml(entry.example)}${entry.source ? `<span class="dict-source-tag">来源：${escapeHtml(entry.source)}</span>` : ''}</div></div>`
       : (entry.source ? `<div class="dict-source-row">来源：${escapeHtml(entry.source)}</div>` : '');
@@ -1312,6 +1401,7 @@
           ${exampleHtml}
           ${exPillsHtml ? `<div class="dict-section"><div class="dict-sec-label">词形变形</div><div class="wf-pills">${exPillsHtml}</div></div>` : ''}
           ${morphDerivHtml ? `<div class="dict-section dict-morph-wrap">${morphDerivHtml}</div>` : ''}
+          ${visualSectionHtml}
         </div>
         <div class="dict-card-foot">
           <div class="dict-mod-group" role="group" aria-label="选择收录模块">${modBtns}</div>
@@ -2300,11 +2390,33 @@
     cmdpState.items = flatItems;
     cmdpState.activeIdx = activeIdx;
     resultsEl.innerHTML = `${unmountedTip}${detailHtml}${candHtml}`;
+    if (typeof ensureVisualLexiconLoaded === 'function' && typeof lookupVisualGroupsForWord === 'function' && typeof renderVisualLexiconCardHtml === 'function') {
+      const vlSlot = typeof resultsEl.querySelector === 'function' ? resultsEl.querySelector('[data-dict-vl-slot]') : null;
+      if (vlSlot) {
+        const slotWord = vlSlot.getAttribute('data-dict-vl-slot') || '';
+        const slotAlt = vlSlot.getAttribute('data-dict-vl-alt') || '';
+        ensureVisualLexiconLoaded().then(lex => {
+          if (!lex || !vlSlot.isConnected) return;
+          let hits = lookupVisualGroupsForWord(slotWord);
+          if (!hits.length && slotAlt) hits = lookupVisualGroupsForWord(slotAlt);
+          if (!hits.length) return;
+          const cardHtml = renderVisualLexiconCardHtml(hits, hits[0].matchedWord, {
+            context: 'dict',
+            currentDictWord: slotWord
+          });
+          const metaTxt = hits.length > 1 ? `命中 ${hits.length} 组 · 点词切换/跳转` : '点图形或词条切换/跳转';
+          vlSlot.style.display = '';
+          vlSlot.removeAttribute('data-dict-vl-slot');
+          vlSlot.innerHTML = `<details class="dict-visual-details" open><summary class="dict-visual-summary"><span>🎨 场景图解 &amp; 易混辨析</span><span class="dict-visual-summary-meta">${escapeHtml(metaTxt)}</span></summary><div class="dict-visual-body">${cardHtml}</div></details>`;
+        }).catch(() => {});
+      }
+    }
     if (!(opts && opts.preserveScroll)) {
       resultsEl.scrollTop = 0;
     }
     if (statEl) {
-      statEl.textContent = `📖 词典命中 ${list.length} 条 · ${dtMs}ms · Alt+D 随时查词`;
+      const altDLbl = typeof formatShortcutLabel === 'function' ? formatShortcutLabel('Alt+D') : 'Alt+D';
+      statEl.textContent = `📖 词典命中 ${list.length} 条 · ${dtMs}ms · ${altDLbl} 随时查词`;
     }
   }
 
@@ -2331,7 +2443,10 @@
         cmdpState.items = [];
         cmdpState.activeIdx = -1;
         resultsEl.innerHTML = renderDictScopeEmptyHtml();
-        if (statEl) statEl.textContent = 'Alt+D 随时呼出离线大词典 · 不中断当前训练';
+        if (statEl) {
+          const altDLbl = typeof formatShortcutLabel === 'function' ? formatShortcutLabel('Alt+D') : 'Alt+D';
+          statEl.textContent = `${altDLbl} 随时呼出离线大词典 · 不中断当前训练`;
+        }
         ensureDictManifest().then(() => {
           if (cmdpState.open && cmdpState.scope === 'dict' && !(cmdpState.query || '').trim() && seq === cmdpState.dictSearchSeq) {
             resultsEl.innerHTML = renderDictScopeEmptyHtml();
@@ -2456,9 +2571,11 @@
 
     const dt = Math.max(0, Math.round((typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now()) - t0));
     if (statEl) {
+      const ctrlKLbl = typeof formatShortcutLabel === 'function' ? formatShortcutLabel('Ctrl+K') : 'Ctrl+K';
+      const altDLbl = typeof formatShortcutLabel === 'function' ? formatShortcutLabel('Alt+D') : 'Alt+D';
       statEl.textContent = q
         ? `共 ${flatItems.length} 条结果 · ${dt}ms`
-        : 'Ctrl+K 随时呼出 · Alt+D 离线词典';
+        : `${ctrlKLbl} 随时呼出 · ${altDLbl} 离线词典`;
     }
 
     // In `all` scope with non-empty query, asynchronously append top offline dictionary hits!
@@ -2577,6 +2694,40 @@
     }
   }
 
+  function syncCmdpModalityUi() {
+    if (typeof document === 'undefined') return;
+    const touch = typeof isTouchInputMode === 'function' && isTouchInputMode();
+    const fmt = typeof formatShortcutLabel === 'function' ? formatShortcutLabel : (s => s);
+    const closeBtn = document.getElementById('btn-close-cmdp');
+    if (closeBtn) {
+      closeBtn.textContent = touch ? '✕' : 'Esc';
+      closeBtn.title = touch ? '关闭' : `关闭（${fmt('Esc')}）`;
+      if (typeof closeBtn.setAttribute === 'function') closeBtn.setAttribute('aria-label', '关闭');
+    }
+    const dictBtn = document.getElementById('btn-cmdp-dict-trigger');
+    if (dictBtn) {
+      const altDLbl = fmt('Alt+D');
+      dictBtn.title = touch ? '切换至离线双语大词典' : `切换至离线双语大词典（${altDLbl}）`;
+      dictBtn.textContent = `📖 词典 (${altDLbl})`;
+    }
+    const footEl = document.querySelector && document.querySelector('#cmdp-modal .cmdp-foot > span:first-child');
+    if (footEl) {
+      footEl.innerHTML = `<kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>${escapeHtml(fmt('Alt+D'))}</kbd> 词典 · <kbd>${escapeHtml(fmt('Esc'))}</kbd> 关闭`;
+    }
+    const inputEl = document.getElementById('cmdp-input');
+    if (inputEl) {
+      let curScope = 'all';
+      try {
+        if (cmdpState && cmdpState.scope) curScope = cmdpState.scope;
+      } catch (e) {}
+      inputEl.placeholder = curScope === 'dict'
+        ? (touch
+          ? '查英文单词 / 词形变形 / 牛津习语短语 / 中文反查...'
+          : `查英文单词 / 词形变形 / 牛津习语短语 / 中文反查（${fmt('Alt+D')}）...`)
+        : '查全站词库 / 派生词 / 笔记 / 技巧，或输入快捷命令...';
+    }
+  }
+
   function ensureDictPaletteUi() {
     if (typeof document === 'undefined') return;
     const tabsEl = document.getElementById('cmdp-tabs');
@@ -2596,8 +2747,9 @@
       dictBtn.type = 'button';
       dictBtn.id = 'btn-cmdp-dict-trigger';
       dictBtn.className = 'btn btn-sm cmdp-dict-trigger-btn';
-      dictBtn.title = '切换至离线双语大词典（Alt+D）';
-      dictBtn.textContent = '📖 词典 (Alt+D)';
+      const altDLbl = typeof formatShortcutLabel === 'function' ? formatShortcutLabel('Alt+D') : 'Alt+D';
+      dictBtn.title = `切换至离线双语大词典（${altDLbl}）`;
+      dictBtn.textContent = `📖 词典 (${altDLbl})`;
       const closeBtn = document.getElementById('btn-close-cmdp');
       if (closeBtn && closeBtn.parentNode === headEl && typeof headEl.insertBefore === 'function') {
         headEl.insertBefore(dictBtn, closeBtn);
@@ -2605,10 +2757,7 @@
         headEl.appendChild(dictBtn);
       }
     }
-    const footEl = document.querySelector('#cmdp-modal .cmdp-foot > span:first-child');
-    if (footEl && footEl.innerHTML && !footEl.innerHTML.includes('Alt+D')) {
-      footEl.innerHTML = '<kbd>↑</kbd><kbd>↓</kbd> 选择 · <kbd>Enter</kbd> 打开 · <kbd>Alt+D</kbd> 词典 · <kbd>Esc</kbd> 关闭';
-    }
+    syncCmdpModalityUi();
   }
 
   function syncCmdpScopeTabs() {
@@ -2621,16 +2770,11 @@
         btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
       });
     }
-    const inputEl = document.getElementById('cmdp-input');
-    if (inputEl) {
-      inputEl.placeholder = cmdpState.scope === 'dict'
-        ? '查英文单词 / 词形变形 / 牛津习语短语 / 中文反查（Alt+D）...'
-        : '查全站词库 / 派生词 / 笔记 / 技巧，或输入快捷命令...';
-    }
     const headDictBtn = document.getElementById('btn-cmdp-dict-trigger');
     if (headDictBtn && headDictBtn.classList) {
       headDictBtn.classList.toggle('active', cmdpState.scope === 'dict');
     }
+    syncCmdpModalityUi();
   }
 
   function openCommandPalette(initialQuery, opts) {
@@ -2656,13 +2800,15 @@
     modalEl.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
 
-    setTimeout(() => {
-      if (inputEl) {
+    if (inputEl) {
+      if (typeof focusForExplicitTyping === 'function') {
+        focusForExplicitTyping(inputEl, { select: Boolean(cmdpState.query) });
+      } else {
         try { inputEl.focus({ preventScroll: true }); }
         catch (e) { try { inputEl.focus(); } catch (__) {} }
-        if (cmdpState.query) inputEl.select();
+        if (cmdpState.query && typeof inputEl.select === 'function') inputEl.select();
       }
-    }, 16);
+    }
     setTimeout(() => {
       if (cmdpState.open) {
         try { getCmdpVocabIndex(getMergedData()); } catch (e) {}
@@ -2745,8 +2891,12 @@
     }
     if (wasOpen && restoreFocus !== false && prev && prev.isConnected && typeof prev.focus === 'function') {
       setTimeout(() => {
-        try { prev.focus({ preventScroll: true }); }
-        catch (e) { try { prev.focus(); } catch (__) {} }
+        if (typeof focusIfKbdMode === 'function') {
+          focusIfKbdMode(prev);
+        } else {
+          try { prev.focus({ preventScroll: true }); }
+          catch (e) { try { prev.focus(); } catch (__) {} }
+        }
       }, 10);
     }
   }
@@ -2790,7 +2940,9 @@
         syncCmdpScopeTabs();
         renderCommandPaletteResults();
         if (inputEl) {
-          try { inputEl.focus({ preventScroll: true }); } catch (_) {}
+          if (!cmdpState.query && typeof focusForExplicitTyping === 'function') focusForExplicitTyping(inputEl);
+          else if (typeof focusIfKbdMode === 'function') focusIfKbdMode(inputEl);
+          else { try { inputEl.focus({ preventScroll: true }); } catch (_) {} }
         }
       }
     });
@@ -2809,7 +2961,13 @@
           syncCmdpScopeTabs();
           renderCommandPaletteResults();
           if (inputEl) {
-            try { inputEl.focus({ preventScroll: true }); } catch (_) {}
+            if (!cmdpState.query && nextScope === 'dict' && typeof focusForExplicitTyping === 'function') {
+              focusForExplicitTyping(inputEl);
+            } else if (typeof focusIfKbdMode === 'function') {
+              focusIfKbdMode(inputEl);
+            } else {
+              try { inputEl.focus({ preventScroll: true }); } catch (_) {}
+            }
           }
         }
       });
@@ -2844,7 +3002,7 @@
           return;
         }
         if (cmdpState.activeIdx >= 0) executeCmdpItem(cmdpState.activeIdx);
-      } else if (e.key === 'Escape') {
+      } else if (typeof isEscapeLikeKey === 'function' ? isEscapeLikeKey(e) : e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         closeCommandPalette(true);

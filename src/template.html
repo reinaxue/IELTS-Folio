@@ -170,7 +170,7 @@
     </div>
 
     <div class="toolbar" id="notes-toolbar">
-      <input type="text" class="search-input" id="search-input" placeholder="搜索原题、高分表达、搭配、词汇或标签...（Ctrl+K 或 /）">
+      <input type="text" class="search-input" id="search-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="搜索原题、高分表达、搭配、词汇或标签...（Ctrl+K 或 /）">
       <select class="filter-select" id="status-filter">
         <option value="all">状态：全部</option>
         <option value="todo">仅看：待复习</option>
@@ -472,7 +472,7 @@
       <div class="form-row">
         <div class="form-group">
           <label>英文单词 / 高分搭配 *</label>
-          <input type="text" class="form-control" id="qw-word" autocomplete="off" spellcheck="false" placeholder="如：curb carbon emissions / accommodation">
+          <input type="text" class="form-control" id="qw-word" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done" placeholder="如：curb carbon emissions / accommodation">
         </div>
         <div class="form-group">
           <label>词条类型</label>
@@ -506,7 +506,7 @@
     </div>
     <div class="modal-foot">
       <button type="button" class="btn" id="btn-cancel-quick-word">取消</button>
-      <button type="button" class="btn btn-primary" id="btn-save-quick-word">立即存入词袋（Enter）</button>
+      <button type="button" class="btn btn-primary" id="btn-save-quick-word">立即存入词袋<span class="kbd-hint">（Enter）</span></button>
     </div>
   </div>
 </div>
@@ -681,6 +681,15 @@
             </div>
           </div>
         </div>
+        <div class="form-group">
+          <label>快捷键提示</label>
+          <div class="shortcut-hint-group" id="shortcut-hint-mode-group" role="group" aria-label="快捷键提示显示模式">
+            <button type="button" class="shortcut-hint-btn active" data-shortcut-hint-mode="auto" aria-pressed="true">自动（推荐）</button>
+            <button type="button" class="shortcut-hint-btn" data-shortcut-hint-mode="show" aria-pressed="false">始终显示</button>
+            <button type="button" class="shortcut-hint-btn" data-shortcut-hint-mode="hide" aria-pressed="false">始终隐藏</button>
+          </div>
+          <div class="settings-pref-hint" id="shortcut-hint-mode-desc">触屏默认洁净界面，检测到外接键盘时自动显示快捷键提示</div>
+        </div>
       </div>
 
       <div class="settings-section">
@@ -803,7 +812,7 @@
     </div>
     <div class="modal-foot">
       <button type="button" class="btn" id="btn-cancel-quick-note">取消</button>
-      <button type="button" class="btn btn-primary" id="btn-save-quick-note">保存（Ctrl+Enter）</button>
+      <button type="button" class="btn btn-primary" id="btn-save-quick-note">保存<span class="kbd-hint">（Ctrl+Enter）</span></button>
     </div>
   </div>
 </div>
@@ -813,7 +822,7 @@
   <div class="cmdp-box">
     <div class="cmdp-head">
       <span class="cmdp-search-icon" aria-hidden="true">🔍</span>
-      <input type="text" class="cmdp-input" id="cmdp-input" autocomplete="off" spellcheck="false" placeholder="查全站词库 / 派生词 / 笔记 / 技巧，或输入快捷命令...">
+      <input type="text" class="cmdp-input" id="cmdp-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="查全站词库 / 派生词 / 笔记 / 技巧，或输入快捷命令...">
       <button type="button" class="btn btn-sm cmdp-close-btn" id="btn-close-cmdp" title="关闭（Esc）">Esc</button>
     </div>
     <div class="cmdp-tabs" id="cmdp-tabs" role="tablist" aria-label="快查作用域">
@@ -1017,6 +1026,20 @@
     <div class="modal-foot">
       <button type="button" class="btn btn-sm" id="btn-cancel-import-mode">取消</button>
     </div>
+  </div>
+</div>
+
+<!-- Visual Disambiguation Lexicon Modal (V26.0 Trainer Post-Reveal Linkage) -->
+<div class="modal-backdrop" id="visual-lex-modal" role="dialog" aria-modal="true" aria-labelledby="vl-modal-title">
+  <div class="modal vl-modal-box">
+    <div class="modal-head vl-modal-head">
+      <div class="vl-modal-head-left">
+        <strong id="vl-modal-title">🎨 场景图解 &amp; 易混词辨析</strong>
+        <span class="vl-modal-sub" id="vl-modal-sub">点击图中任意词汇切换焦点</span>
+      </div>
+      <button type="button" class="btn btn-sm vl-modal-close-btn" id="btn-close-visual-lex" aria-label="关闭">关闭</button>
+    </div>
+    <div class="modal-body vl-modal-body" id="vl-modal-body"></div>
   </div>
 </div>
 

@@ -1073,7 +1073,7 @@
     const freshData = getMergedData();
     const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' }[targetMod] || targetMod;
     const returnTo = o.returnTo || { mod: 'focus', view: 'notes', label: '今日学习' };
-    const openLobby = Boolean(o.openLobby);
+    const openLobby = o.openLobby === true;
     const part = typeof getDailyReviewPartition === 'function' ? getDailyReviewPartition(freshData, targetMod) : null;
     const reqCnt = part ? part.requiredCount : (typeof getDueSrsList === 'function' ? getDueSrsList(freshData, targetMod).length : 0);
 
@@ -1087,7 +1087,13 @@
       trainerState.listening.source = 'due';
       trainerState.listening.manualSourceLock = true;
       if (typeof initListeningQueue === 'function') initListeningQueue(freshData);
-      if (openLobby && typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('listening');
+      if (openLobby && typeof openTrainerReadyLobby === 'function') {
+        openTrainerReadyLobby('listening', { force: true });
+      } else {
+        trainerState.listening.previewOpen = false;
+        trainerState.listening._isReadyLobby = false;
+        trainerState.listening._pendingLobby = false;
+      }
       navigateTo('listening', 'train', { skipLobby: !openLobby });
       showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('listening')} 词），完成后可一键续刷今日新词`);
       return true;
@@ -1097,7 +1103,13 @@
       trainerState.reading.source = 'due';
       trainerState.reading.manualSourceLock = true;
       if (typeof initReadingVocab === 'function') initReadingVocab(freshData);
-      if (openLobby && typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('reading');
+      if (openLobby && typeof openTrainerReadyLobby === 'function') {
+        openTrainerReadyLobby('reading', { force: true });
+      } else {
+        trainerState.reading.previewOpen = false;
+        trainerState.reading._isReadyLobby = false;
+        trainerState.reading._pendingLobby = false;
+      }
       navigateTo('reading', 'train', { skipLobby: !openLobby });
       showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('reading')} 词），完成后可一键续刷今日新词`);
       return true;
@@ -1107,7 +1119,13 @@
       trainerState.writing.source = 'due';
       trainerState.writing.manualSourceLock = true;
       if (typeof initWritingCollocations === 'function') initWritingCollocations(freshData);
-      if (openLobby && typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('writing');
+      if (openLobby && typeof openTrainerReadyLobby === 'function') {
+        openTrainerReadyLobby('writing', { force: true });
+      } else {
+        trainerState.writing.previewOpen = false;
+        trainerState.writing._isReadyLobby = false;
+        trainerState.writing._pendingLobby = false;
+      }
       navigateTo('writing', 'train', { skipLobby: !openLobby });
       showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('writing')} 词），完成后可一键续刷今日新词`);
       return true;
@@ -1116,8 +1134,15 @@
       trainerState.speaking.mode = 'flash';
       trainerState.speaking.flashSource = 'due';
       trainerState.speaking.manualSourceLock = true;
-      if (typeof initSpeakingFlashQueue === 'function') initSpeakingFlashQueue(freshData);
-      if (openLobby && typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('speaking');
+      if (typeof initSpeakingFlashQueue === 'function') initSpeakingFlashQueue(freshData, { openPreview: openLobby });
+      if (openLobby && typeof openTrainerReadyLobby === 'function') {
+        openTrainerReadyLobby('speaking', { force: true });
+      } else {
+        trainerState.speaking.flashPreviewOpen = false;
+        trainerState.speaking.previewOpen = false;
+        trainerState.speaking._isReadyLobby = false;
+        trainerState.speaking._pendingLobby = false;
+      }
       navigateTo('speaking', 'train', { skipLobby: !openLobby });
       showToast(o.toastMsg || `已进入${modCn}极速词块待复习队列（${reqCnt} 词 · 每块 ${getDueSz('speaking')} 词），完成后可一键续刷今日新词`);
       return true;
@@ -1130,11 +1155,11 @@
     const targetMod = MODULE_ORDER.includes(mod) ? mod : 'listening';
     const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' }[targetMod] || targetMod;
     return launchDueReviewForModule(targetMod, {
-      openLobby: true,
+      openLobby: false,
       returnTo: { mod: 'focus', view: 'notes', label: '今日学习' },
       toastMsg: targetMod === 'speaking'
-        ? `已载入${modCn} L1 生疏/待复习词块队列（可先速览再开口）`
-        : `已载入${modCn} L1 生疏/待复习错词队列（可先速览再开练）`
+        ? `已载入${modCn} L1 生疏/待复习词块队列，直接开练`
+        : `已载入${modCn} L1 生疏/待复习错词队列，直接开练`
     });
   }
 
@@ -1234,13 +1259,14 @@
       </section>
     `;
 
+    const fmtKbd = lbl => (typeof formatShortcutLabel === 'function' ? formatShortcutLabel(lbl) : lbl);
     const kbdTips = `
-      <span><span class="kbd-key">Ctrl+K</span>全局快查</span>
-      <span><span class="kbd-key">Alt+D</span>离线词典</span>
-      <span><span class="kbd-key">Alt+N</span>随手记笔记</span>
-      <span><span class="kbd-key">Alt+0~5</span>切科/考场</span>
+      <span><span class="kbd-key">${escapeHtml(fmtKbd('Ctrl+K'))}</span>全局快查</span>
+      <span><span class="kbd-key">${escapeHtml(fmtKbd('Alt+D'))}</span>离线词典</span>
+      <span><span class="kbd-key">${escapeHtml(fmtKbd('Alt+N'))}</span>随手记笔记</span>
+      <span><span class="kbd-key">${escapeHtml(fmtKbd('Alt+0~5'))}</span>切科/考场</span>
       <span><span class="kbd-key">[</span>收起/展开侧栏</span>
-      <span><span class="kbd-key">Esc</span>训练中暂停/退出</span>
+      <span><span class="kbd-key">${escapeHtml(fmtKbd('Esc'))}</span>训练中暂停/退出</span>
     `;
 
     const stToday = data.todayStats || { done: 0, goal: 25 };
@@ -1675,9 +1701,10 @@
     parentRow.remove();
   }
 
-  function sameScopeOverridesMap(a, b) {
-    const ka = Object.keys(a || {}).filter(k => a[k]).sort();
-    const kb = Object.keys(b || {}).filter(k => b[k]).sort();
+  function sameScopeOverridesMap(a, b, baseScope) {
+    const clean = m => Object.keys(m || {}).filter(k => m[k] && (!baseScope || m[k] !== baseScope)).sort();
+    const ka = clean(a);
+    const kb = clean(b);
     if (ka.length !== kb.length) return false;
     return ka.every((k, i) => k === kb[i] && a[k] === b[k]);
   }
@@ -1751,35 +1778,70 @@
     const scopeSel = document.getElementById('sp-vocab-scope');
     const scopeHintEl = document.getElementById('sp-scope-rec-hint');
     const mergedSnap = getMergedData();
-    const rec = recommendVocabScope(draft, mergedSnap);
-    if (scopeSel && allowAutoScope && !spScopeManualOverride) {
-      scopeSel.value = rec.scope;
-      spDraftScopeOverrides = { ...(rec.suggestedScopeOverrides || {}) };
-    }
     const savedPlanForPrev = getStudyPlan(mergedSnap);
+    const scopeRank = sc => ({ T1: 0, 'T1+T2': 1, 'T1-T3': 2, ALL: 3 }[sc] ?? 1);
+    const curScopeInit = (scopeSel && scopeSel.value) || savedPlanForPrev.vocabScope;
+    const ovInit = (spDraftScopeOverrides && typeof spDraftScopeOverrides === 'object')
+      ? { ...spDraftScopeOverrides }
+      : {};
+
+    if (scopeSel && allowAutoScope) {
+      const autoProbePlan = {
+        ...savedPlanForPrev,
+        ...draft,
+        vocabScope: curScopeInit,
+        scopeOverrides: ovInit
+      };
+      const recAuto = recommendVocabScope(autoProbePlan, mergedSnap);
+      if (!spScopeManualOverride) {
+        scopeSel.value = recAuto.scope;
+        spDraftScopeOverrides = { ...(recAuto.suggestedScopeOverrides || {}) };
+      } else {
+        // Never leave the user silently trapped in an unreachable extended override when adjusting days/minutes/examDate
+        const hasExtendedOv = Object.keys(ovInit).some(k => ovInit[k] && scopeRank(ovInit[k]) > scopeRank(curScopeInit));
+        if (hasExtendedOv) {
+          const probeHealth = typeof computeScheduleHealth === 'function'
+            ? computeScheduleHealth(autoProbePlan, mergedSnap)
+            : null;
+          if (probeHealth && probeHealth.healthLevel !== 'ok') {
+            if (curScopeInit === recAuto.scope) {
+              spDraftScopeOverrides = { ...(recAuto.suggestedScopeOverrides || {}) };
+            } else {
+              const pruned = {};
+              Object.keys(ovInit).forEach(k => {
+                if (ovInit[k] && scopeRank(ovInit[k]) < scopeRank(curScopeInit)) pruned[k] = ovInit[k];
+              });
+              spDraftScopeOverrides = pruned;
+            }
+          }
+        }
+      }
+    }
+
     const curScopeForPrev = (scopeSel && scopeSel.value) || savedPlanForPrev.vocabScope;
     const activeOverrides = (spDraftScopeOverrides && typeof spDraftScopeOverrides === 'object')
       ? { ...spDraftScopeOverrides }
       : {};
-    const scheduleOrScopeChanged = Boolean(
+    // Match saveStudyPlan exactly: pure time-budget tweaks MUST NOT reset planStartDate or wipe accumulated progress
+    const planWindowWillReset = Boolean(
+      !savedPlanForPrev.planStartDate ||
+      (draft.examDate && savedPlanForPrev.planStartDate > draft.examDate) ||
       draft.examDate !== savedPlanForPrev.examDate ||
       curScopeForPrev !== savedPlanForPrev.vocabScope ||
-      !sameScopeOverridesMap(activeOverrides, savedPlanForPrev.scopeOverrides) ||
-      weekdayMinutes !== savedPlanForPrev.weekdayMinutes ||
-      weekendMinutes !== savedPlanForPrev.weekendMinutes ||
-      draft.sprintBufferDays !== savedPlanForPrev.sprintBufferDays ||
-      draft.studyDaysPerWeek !== savedPlanForPrev.studyDaysPerWeek
+      !sameScopeOverridesMap(activeOverrides, savedPlanForPrev.scopeOverrides, curScopeForPrev)
     );
     const fullPreviewPlan = {
       ...savedPlanForPrev,
       ...draft,
-      planStartDate: scheduleOrScopeChanged ? '' : savedPlanForPrev.planStartDate,
-      baselineTouched: scheduleOrScopeChanged ? captureBaselineTouched(mergedSnap) : savedPlanForPrev.baselineTouched,
+      planStartDate: planWindowWillReset ? (draft.examDate ? getTodayIso() : '') : savedPlanForPrev.planStartDate,
+      baselineTouched: planWindowWillReset ? captureBaselineTouched(mergedSnap) : savedPlanForPrev.baselineTouched,
       scopeOverrides: activeOverrides,
       vocabScope: curScopeForPrev
     };
     const snapPreview = computeAdaptivePacingSnapshot(mergedSnap, fullPreviewPlan);
     const sh = snapPreview.scheduleHealth || (typeof computeScheduleHealth === 'function' ? computeScheduleHealth(fullPreviewPlan, mergedSnap) : null);
+    // Pass the exact same `sh` so capSummary and rec.reason NEVER show contradictory 真实净承载 numbers
+    const rec = recommendVocabScope(fullPreviewPlan, mergedSnap, sh);
 
     if (scopeHintEl && scopeSel && sh) {
       const rmPreview = snapPreview.roadmap;
@@ -1802,18 +1864,19 @@
         : '';
 
       const modShortCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
-      const ovKeys = Object.keys(activeOverrides).filter(k => activeOverrides[k]);
+      const ovKeys = Object.keys(activeOverrides).filter(k => activeOverrides[k] && activeOverrides[k] !== curScopeForPrev);
+      const matchesRec = curScopeForPrev === rec.scope && sameScopeOverridesMap(activeOverrides, rec.suggestedScopeOverrides || {}, curScopeForPrev);
+      const ovLabelPrefix = matchesRec ? '单科拓展' : '当前单科拓展';
       const ovBadgesHtml = ovKeys.length
-        ? `<span class="sp-rec-ov-tag">单科拓展：${ovKeys.map(k => `${modShortCn[k] || k}→${escapeHtml(activeOverrides[k])}`).join(' · ')}</span>`
+        ? `<span class="sp-rec-ov-tag">${ovLabelPrefix}：${ovKeys.map(k => `${modShortCn[k] || k}→${escapeHtml(activeOverrides[k])}`).join(' · ')}</span><button type="button" class="btn btn-sm" id="btn-sp-clear-overrides" style="padding:0 6px;font-size:10.5px;margin-left:4px;line-height:1.45;" title="清除单科拓展范围">× 清除</button>`
         : '';
 
-      const matchesRec = curScopeForPrev === rec.scope && sameScopeOverridesMap(activeOverrides, rec.suggestedScopeOverrides || {});
       const adviceHtml = matchesRec
         ? `<div class="sp-rec-advice-row"><div><span class="sp-rec-em-ok">✨ 已采用智能推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} ${ovBadgesHtml}</div></div>`
         : `<div class="sp-rec-advice-row"><div class="sp-advice-text"><span class="sp-rec-em-tip">💡 智能推荐「${escapeHtml(rec.label)}」：</span>${escapeHtml(rec.reason)} ${ovBadgesHtml}</div><button type="button" class="btn btn-primary btn-sm sp-apply-btn" id="btn-sp-apply-rec-scope">采用推荐方案</button></div>`;
 
       const schedLine = rmPreview && rmPreview.hasSchedule
-        ? `<div class="sp-rec-sched">🗺️ <strong>序贯排期预览：</strong>${rmPreview.nodes.map(nd => nd.isExtendedTier ? `${nd.tier}（单科拓展）` : `${nd.isSprint ? '冲刺' : nd.tier}（${nd.dateRangeLabel}）`).join(' → ')}</div>`
+        ? `<div class="sp-rec-sched">🗺️ <strong>序贯排期预览：</strong>${rmPreview.nodes.map(nd => nd.isExtendedTier ? `${nd.tier}（单科拓展 · ${nd.dateRangeLabel}）` : `${nd.isSprint ? '冲刺' : nd.tier}（${nd.dateRangeLabel}）`).join(' → ')}</div>`
         : '';
 
       scopeHintEl.innerHTML = `
@@ -1852,15 +1915,32 @@
           updateStudyPlanModalPreview(false);
         });
       }
+      const clearOvBtn = document.getElementById('btn-sp-clear-overrides');
+      if (clearOvBtn) {
+        clearOvBtn.addEventListener('click', () => {
+          spScopeManualOverride = true;
+          spDraftScopeOverrides = {};
+          updateStudyPlanModalPreview(false);
+        });
+      }
     }
 
     const smoothStatusEl = document.getElementById('sp-smooth-peaks-status');
     if (smoothStatusEl && typeof inspectUpcomingReviewPeaks === 'function') {
       const pk = inspectUpcomingReviewPeaks(mergedSnap, 7, { cap: draft.dailyReviewCap });
       if (pk.hasPeak) {
-        smoothStatusEl.innerHTML = `<span class="sp-smooth-warn">⚠️ 未来 7 天峰值 ${pk.peakTotal} 词/天（单科最高 ${pk.maxModPeak} 词，${escapeHtml(pk.peakDate || '')}）</span>，可一键平摊 ${pk.movableExcessCount} 个超额 L3+ 词`;
+        const modPeakDateStr = pk.maxModPeakDate || pk.peakDate || '';
+        const peakDateTag = (pk.peakDate && pk.maxModPeakDate && pk.peakDate !== pk.maxModPeakDate)
+          ? `（${escapeHtml(pk.peakDate)}）`
+          : '';
+        smoothStatusEl.innerHTML = `<span class="sp-smooth-warn">⚠️ 未来 7 天峰值 ${pk.peakTotal} 词/天${peakDateTag}（单科最高 ${pk.maxModPeak} 词，${escapeHtml(modPeakDateStr)}）</span>，可一键平摊 ${pk.movableExcessCount} 个超额 L3+ 词`;
       } else if (pk.peakTotal > 0) {
-        smoothStatusEl.textContent = `✓ 未来 7 天分布平稳（峰值 ${pk.peakTotal} 词/天 · 单科最高 ${pk.maxModPeak} 词 ≤ 上限 ${draft.dailyReviewCap}）`;
+        if (pk.maxModPeak <= draft.dailyReviewCap) {
+          smoothStatusEl.textContent = `✓ 未来 7 天分布平稳（峰值 ${pk.peakTotal} 词/天 · 单科最高 ${pk.maxModPeak} 词 ≤ 上限 ${draft.dailyReviewCap}）`;
+        } else {
+          const modDateTail = pk.maxModPeakDate ? `，${pk.maxModPeakDate}` : '';
+          smoothStatusEl.textContent = `✓ 未来 7 天分布平稳（峰值 ${pk.peakTotal} 词/天 · 单科最高 ${pk.maxModPeak} 词${modDateTail}，无需平摊）`;
+        }
       } else {
         smoothStatusEl.textContent = '✓ 未来 7 天暂无待复习波峰';
       }
@@ -1890,6 +1970,8 @@
           const mp = snapPreview.modulePlans[m];
           const gapStr = mp.gap === null ? '未填' : (mp.gap <= 0 ? '已达标' : `差 +${mp.gap.toFixed(1)}`);
           const newTag = mp.isAheadWaived ? '超前免新词' : (mp.mandatoryNew > 0 ? `新词 ${mp.mandatoryNew}` : '0 新词');
+          const vocabMin = (Number(mp.layer1Minutes) || 0) + (Number(mp.layer2Minutes) || 0);
+          const drillMin = Number(mp.layer3Minutes) || 0;
           return `
             <div class="sp-adaptive-item">
               <div class="sp-preview-row">
@@ -1897,6 +1979,7 @@
                 <span class="intensity-pill is-${mp.tierId}">${mp.tierBadge}</span>
               </div>
               <div class="sp-preview-sub">${gapStr} · <strong>${mp.dailyMinutes}m/天</strong>（${mp.sharePct}%）· ${newTag}</div>
+              <div class="sp-preview-sub">词库 ${vocabMin}m + 实战 ${drillMin}m</div>
             </div>
           `;
         }).join('')}
@@ -1930,7 +2013,7 @@
     const initialRec = recommendVocabScope(plan, mergedSnap);
     spScopeManualOverride = Boolean(
       hasSavedPlan && plan.vocabScope && initialRec &&
-      (plan.vocabScope !== initialRec.scope || !sameScopeOverridesMap(spDraftScopeOverrides, initialRec.suggestedScopeOverrides || {}))
+      (plan.vocabScope !== initialRec.scope || !sameScopeOverridesMap(spDraftScopeOverrides, initialRec.suggestedScopeOverrides || {}, plan.vocabScope))
     );
     updateStudyPlanModalPreview(false);
     if (studyPlanModal) studyPlanModal.classList.add('open');

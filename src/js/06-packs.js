@@ -464,6 +464,11 @@
     if (hasT4) tierTabs.push({ id: 'T4', label: '⚪ T4 阅读混眼熟', cnt: countTier('T4') });
 
     const showReturnStageChip = Boolean(cp && cp.activeTier && (ui.manualTierLock || ui.tier !== cp.activeTier) && countTier(cp.activeTier) > 0);
+    const isTouchPack = typeof isTouchInputMode === 'function' && isTouchInputMode();
+    const packCmdpLabel = typeof formatShortcutLabel === 'function' ? formatShortcutLabel('Ctrl+K') : 'Ctrl+K';
+    const packSearchPlaceholder = isTouchPack
+      ? '在本模块词库中搜索单词、词组或中文释义...'
+      : `在本模块词库中搜索单词、词组或中文释义...（${packCmdpLabel}）`;
 
     return `
       <div class="pack-controls">
@@ -481,7 +486,7 @@
           ` : ''}
         </div>
         <div class="pack-search-row">
-          <input type="text" class="search-input" id="pack-search-input" value="${escapeHtml(ui.query)}" placeholder="在本模块词库中搜索单词、词组或中文释义...（Ctrl+K）">
+          <input type="text" class="search-input" id="pack-search-input" value="${escapeHtml(ui.query)}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="${escapeHtml(packSearchPlaceholder)}">
           <button type="button" class="mode-pill ${ui.hideMeaning ? 'active' : ''}" id="btn-toggle-mask">
             ${ui.hideMeaning ? '👁 显释义' : '🙈 隐释义'}
           </button>
@@ -878,6 +883,8 @@
       trainerState[mod].manualSourceLock = isDiverged;
       if (cp) trainerState[mod]._cpPlanSig = buildPackPlanSignature(data, mod, cp);
     }
+    const wantLobby = o.openLobby !== false;
+    const allowLobby = wantLobby && (typeof shouldOpenReadyLobby !== 'function' || shouldOpenReadyLobby());
     if (mod === 'listening') {
       trainerState.listening.source = 'pack';
       trainerState.listening.packId = packId;
@@ -894,13 +901,18 @@
       initWritingCollocations(data);
     } else if (mod === 'speaking') {
       trainerState.speaking.packId = packId;
+      trainerState.speaking.flashSource = 'pack';
+      trainerState.speaking.flashPackId = packId;
+      trainerState.speaking._flashNeedsInit = true;
       drawSpeakingPhrases(data);
+      if (trainerState.speaking.mode === 'flash' && typeof initSpeakingFlashQueue === 'function') {
+        initSpeakingFlashQueue(data, { openPreview: allowLobby });
+      }
     }
-    const wantLobby = o.openLobby !== false;
-    if (wantLobby && typeof openTrainerReadyLobby === 'function') {
+    if (allowLobby && typeof openTrainerReadyLobby === 'function') {
       openTrainerReadyLobby(mod);
     }
-    navigateTo(mod, 'train');
+    navigateTo(mod, 'train', { skipLobby: !wantLobby });
     if (typeof shouldOpenReadyLobby === 'function' && wantLobby && shouldOpenReadyLobby()) {
       showToast('已载入本组词表（倒计时暂未开始，可先速览再开练）');
     } else {

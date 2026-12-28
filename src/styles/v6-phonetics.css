@@ -826,3 +826,173 @@
     align-items: flex-start;
   }
 }
+
+/* ==========================================================================
+   V25.9 Touch-Friendly Phonetics Tap Popover & Input-Modality Helpers
+   100% Semantic Theme Tokens (Light & Dark)
+   ========================================================================== */
+
+[data-phon-tip] {
+  cursor: pointer;
+  touch-action: manipulation;
+  border-radius: 4px;
+  transition: background-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+[data-phon-tip]:focus-visible,
+[data-phon-tip].is-tip-active {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-border);
+  background: var(--accent-wash);
+}
+
+.sp-leg-item[data-phon-tip] {
+  padding: 2px 4px;
+}
+
+@media (pointer: coarse) {
+  .sp-ph-link[data-phon-tip],
+  .sp-ph-elide[data-phon-tip],
+  .sp-ph-voice[data-phon-tip],
+  .sp-ph-assim[data-phon-tip],
+  .sp-ph-weak[data-phon-tip] {
+    padding: 2px 3px;
+    margin: -2px -1px;
+  }
+  .sp-leg-item[data-phon-tip] {
+    padding: 4px 6px;
+    min-height: 28px;
+  }
+}
+
+.sp-phon-tip-pop {
+  position: fixed;
+  z-index: 1200;
+  max-width: min(300px, calc(100vw - 20px));
+  min-width: 170px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-lg);
+  font-family: var(--font-cn);
+  font-size: 12.5px;
+  line-height: 1.5;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.14s ease, transform 0.14s ease;
+}
+
+.sp-phon-tip-pop.open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.sp-phon-tip-pop.is-below {
+  transform: translateY(-4px);
+}
+
+.sp-phon-tip-pop.is-below.open {
+  transform: translateY(0);
+}
+
+.sp-phon-tip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.sp-phon-tip-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  border: 1px solid var(--accent-border);
+}
+
+.sp-phon-tip-tag.is-voice {
+  background: var(--ochre-bg);
+  color: var(--ochre);
+  border-color: var(--ochre-border);
+}
+
+.sp-phon-tip-tag.is-flap,
+.sp-phon-tip-tag.is-glide,
+.sp-phon-tip-tag.is-ipa {
+  background: var(--slate-bg);
+  color: var(--slate);
+  border-color: var(--slate-border);
+}
+
+.sp-phon-tip-tag.is-assim {
+  background: var(--plum-bg);
+  color: var(--plum);
+  border-color: var(--plum-border);
+}
+
+.sp-phon-tip-tag.is-elide,
+.sp-phon-tip-tag.is-weak {
+  background: var(--subtle);
+  color: var(--ink-muted);
+  border-color: var(--line-strong);
+}
+
+.sp-phon-tip-close {
+  border: none;
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 13px;
+  line-height: 1;
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 6px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sp-phon-tip-close:hover {
+  background: var(--subtle);
+  color: var(--ink);
+}
+
+.sp-phon-tip-body {
+  color: var(--ink);
+  word-break: break-word;
+}
+
+/* ---- Speaking Studio Mode Context Strip (kept visible in touch mode) ---- */
+.sp-studio-mode-hint {
+  font-size: 12px;
+  color: var(--ink-muted);
+  background: var(--subtle);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  line-height: 1.45;
+}
+
+/* ---- Instant Modality Swap Helpers (Reading MCQ A-D vs 1-4 & Touch Tips) ---- */
+.mcq-key-touch,
+.touch-only-hint {
+  display: none;
+}
+
+html[data-input-mode="touch"] .mcq-key-kbd {
+  display: none;
+}
+
+html[data-input-mode="touch"] .mcq-key-touch,
+html[data-input-mode="touch"] .touch-only-hint {
+  display: inline;
+}

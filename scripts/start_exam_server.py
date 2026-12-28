@@ -136,6 +136,7 @@ _DICT_SW_FILES = (
     *[f"/dict/{chr(c)}.js" for c in range(ord("a"), ord("z") + 1)],
     "/dict/cn.js",
     "/dict/phrases.js",
+    "/dict/visuals.js",
 )
 
 
@@ -1688,6 +1689,11 @@ self.addEventListener('install', (event) => {{
       const dictCache = await caches.open(DICT_CACHE);
       const res = await fetch('/dict/manifest.js', {{ cache: 'no-cache' }});
       if (res && res.status === 200) await dictCache.put('/dict/manifest.js', res.clone());
+    }} catch (_e) {{}}
+    try {{
+      const dictCache = await caches.open(DICT_CACHE);
+      const vres = await fetch('/dict/visuals.js', {{ cache: 'no-cache' }});
+      if (vres && vres.status === 200) await dictCache.put('/dict/visuals.js', vres.clone());
     }} catch (_e) {{}}
     try {{
       const audioCache = await caches.open(AUDIO_PACK_CACHE);
