@@ -36,7 +36,7 @@ rem Direct CLI pass-through when arguments are supplied (e.g. start_ielts_exam.b
 if not "%~1"=="" goto :direct_run
 
 echo ============================================================================
-echo   IELTS Folio V23 - Local, LAN ^& HTTPS/PWA Exam / Sync Server
+echo   IELTS Folio V25.8 - Local, LAN ^& HTTPS/PWA Exam / Sync Server
 echo ============================================================================
 echo   [1] 本机安全模式 (127.0.0.1，默认)
 echo   [2] 局域网联机模式 (同 Wi-Fi/热点 HTTP 快速扫码)
@@ -87,7 +87,7 @@ echo                 启动后终端将醒目显示主地址 (.local)、IP 备�
 goto :after_run
 
 :direct_run
-echo Launching IELTS Folio V23 Exam ^& Sync Server...
+echo Launching IELTS Folio V25.8 Exam ^& Sync Server...
 "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" %*
 
 :after_run

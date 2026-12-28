@@ -254,7 +254,7 @@
           </div>
           <div class="srs-group">
             <button type="button" class="srs-btn srs-1 ${lv === 1 ? 'active' : ''}" data-pack-srs="1" data-w="${escapeHtml(it.w)}" data-m="${escapeHtml(it.m)}" title="L1 生疏：今天回炉">生疏</button>
-            <button type="button" class="srs-btn srs-2 ${lv === 2 ? 'active' : ''}" data-pack-srs="2" data-w="${escapeHtml(it.w)}" data-m="${escapeHtml(it.m)}" title="L2 模糊：2 天后复盘">模糊</button>
+            <button type="button" class="srs-btn srs-2 ${lv === 2 ? 'active' : ''}" data-pack-srs="2" data-w="${escapeHtml(it.w)}" data-m="${escapeHtml(it.m)}" title="L2 模糊：1 天后复盘">模糊</button>
             <button type="button" class="srs-btn srs-3 ${lv >= 3 ? 'active' : ''}" data-pack-srs="3" data-w="${escapeHtml(it.w)}" data-m="${escapeHtml(it.m)}" title="自适应巩固：4→7→15→30 天">牢记</button>
           </div>
         </div>
@@ -273,7 +273,7 @@
       return `
         <div class="empty-state">
           <h3>当前筛选下暂无词包</h3>
-          <p>可以切换到「全部」分段，或点击右上角顶栏「⚡ 极速录词」3 秒录入个人词汇，也可使用 <code>python scripts/import_vocab.py</code> 批量导入词表。</p>
+          <p>可以切换到「全部」分段，或点击下方「⚡ 极速录词」（也可在顶栏「+ 录入 ▾」菜单呼出）3 秒录入个人词汇，也可使用 <code>python scripts/import_vocab.py</code> 批量导入词表。</p>
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary btn-sm" id="btn-pack-empty-quick">⚡ 极速录词</button>
             <button type="button" class="btn btn-sm" id="btn-pack-empty-train">🎯 直接进入专项训练</button>
@@ -663,74 +663,84 @@
         const rawW = btn.dataset.delCustomW;
         const cleanW = String(rawW || '').trim();
         if (!cleanW) return;
-        if (!window.confirm(`确认从自定义词袋删除「${cleanW}」吗？`)) return;
-        const low = cleanW.toLowerCase();
-        const curData = getMergedData();
-        const existsInBuiltIn = (curData.packs || []).some(pk =>
-          pk && pk.module === mod && !String(pk.id || '').endsWith('-CUSTOM') &&
-          Array.isArray(pk.items) && pk.items.some(it => it && String(it.w || '').trim().toLowerCase() === low)
-        );
-        localState.customWords = (localState.customWords || []).filter(cw => !(cw && cw.mod === mod && String(cw.w || '').trim().toLowerCase() === low));
-        if (!Array.isArray(localState.deletedCustomWords)) localState.deletedCustomWords = [];
-        const alreadyTombstoned = localState.deletedCustomWords.some(d => {
-          if (!d) return false;
-          if (typeof d === 'string') {
-            const dl = d.trim().toLowerCase();
-            return dl === `${mod}::${low}` || dl === `${mod}|${low}`;
+        const executeDelete = () => {
+          const low = cleanW.toLowerCase();
+          const curData = getMergedData();
+          const existsInBuiltIn = (curData.packs || []).some(pk =>
+            pk && pk.module === mod && !String(pk.id || '').endsWith('-CUSTOM') &&
+            Array.isArray(pk.items) && pk.items.some(it => it && String(it.w || '').trim().toLowerCase() === low)
+          );
+          localState.customWords = (localState.customWords || []).filter(cw => !(cw && cw.mod === mod && String(cw.w || '').trim().toLowerCase() === low));
+          if (!Array.isArray(localState.deletedCustomWords)) localState.deletedCustomWords = [];
+          const alreadyTombstoned = localState.deletedCustomWords.some(d => {
+            if (!d) return false;
+            if (typeof d === 'string') {
+              const dl = d.trim().toLowerCase();
+              return dl === `${mod}::${low}` || dl === `${mod}|${low}`;
+            }
+            return d.mod === mod && String(d.w || '').trim().toLowerCase() === low;
+          });
+          if (!alreadyTombstoned) {
+            localState.deletedCustomWords.push({ mod, w: cleanW });
           }
-          return d.mod === mod && String(d.w || '').trim().toLowerCase() === low;
-        });
-        if (!alreadyTombstoned) {
-          localState.deletedCustomWords.push({ mod, w: cleanW });
-        }
-        let cleanedSrs = false;
-        if (!existsInBuiltIn) {
-          const sKey = srsKey(mod, cleanW);
-          const legacyKey = `${mod}::${low}`;
-          if (localState.srs && typeof localState.srs === 'object') {
-            if (Object.prototype.hasOwnProperty.call(localState.srs, sKey)) {
-              delete localState.srs[sKey];
-              cleanedSrs = true;
-            }
-            if (Object.prototype.hasOwnProperty.call(localState.srs, legacyKey)) {
-              delete localState.srs[legacyKey];
-              cleanedSrs = true;
-            }
-          }
-          if (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.srs && typeof baseData.meta.srs === 'object') {
-            let bakedChanged = false;
-            if (Object.prototype.hasOwnProperty.call(baseData.meta.srs, sKey)) {
-              delete baseData.meta.srs[sKey];
-              cleanedSrs = true;
-              bakedChanged = true;
-            }
-            if (Object.prototype.hasOwnProperty.call(baseData.meta.srs, legacyKey)) {
-              delete baseData.meta.srs[legacyKey];
-              cleanedSrs = true;
-              bakedChanged = true;
-            }
-            if (bakedChanged && typeof invalidateBakedSrsCache === 'function') invalidateBakedSrsCache();
-          }
-          if (localState.uiMemory && localState.uiMemory.srsTodayTrack && typeof localState.uiMemory.srsTodayTrack === 'object') {
-            const tr = localState.uiMemory.srsTodayTrack;
-            ['creditedNew', 'creditedReview', 'untracked'].forEach(arrKey => {
-              if (Array.isArray(tr[arrKey])) {
-                tr[arrKey] = tr[arrKey].filter(k => k !== sKey && k !== legacyKey);
+          let cleanedSrs = false;
+          if (!existsInBuiltIn) {
+            const sKey = srsKey(mod, cleanW);
+            const legacyKey = `${mod}::${low}`;
+            if (localState.srs && typeof localState.srs === 'object') {
+              if (Object.prototype.hasOwnProperty.call(localState.srs, sKey)) {
+                delete localState.srs[sKey];
+                cleanedSrs = true;
               }
-            });
+              if (Object.prototype.hasOwnProperty.call(localState.srs, legacyKey)) {
+                delete localState.srs[legacyKey];
+                cleanedSrs = true;
+              }
+            }
+            if (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.srs && typeof baseData.meta.srs === 'object') {
+              let bakedChanged = false;
+              if (Object.prototype.hasOwnProperty.call(baseData.meta.srs, sKey)) {
+                delete baseData.meta.srs[sKey];
+                cleanedSrs = true;
+                bakedChanged = true;
+              }
+              if (Object.prototype.hasOwnProperty.call(baseData.meta.srs, legacyKey)) {
+                delete baseData.meta.srs[legacyKey];
+                cleanedSrs = true;
+                bakedChanged = true;
+              }
+              if (bakedChanged && typeof invalidateBakedSrsCache === 'function') invalidateBakedSrsCache();
+            }
+            if (localState.uiMemory && localState.uiMemory.srsTodayTrack && typeof localState.uiMemory.srsTodayTrack === 'object') {
+              const tr = localState.uiMemory.srsTodayTrack;
+              ['creditedNew', 'creditedReview', 'untracked'].forEach(arrKey => {
+                if (Array.isArray(tr[arrKey])) {
+                  tr[arrKey] = tr[arrKey].filter(k => k !== sKey && k !== legacyKey);
+                }
+              });
+            }
+            if (typeof packMeaningIndex !== 'undefined' && packMeaningIndex && typeof packMeaningIndex.delete === 'function') {
+              packMeaningIndex.delete(sKey);
+            }
+            if (typeof packWordCaseIndex !== 'undefined' && packWordCaseIndex && typeof packWordCaseIndex.delete === 'function') {
+              packWordCaseIndex.delete(sKey);
+            }
+            if (typeof resetCompactedSrsCache === 'function') resetCompactedSrsCache();
           }
-          if (typeof packMeaningIndex !== 'undefined' && packMeaningIndex && typeof packMeaningIndex.delete === 'function') {
-            packMeaningIndex.delete(sKey);
-          }
-          if (typeof packWordCaseIndex !== 'undefined' && packWordCaseIndex && typeof packWordCaseIndex.delete === 'function') {
-            packWordCaseIndex.delete(sKey);
-          }
-          if (typeof resetCompactedSrsCache === 'function') resetCompactedSrsCache();
+          if (typeof bumpPacksRev === 'function') bumpPacksRev();
+          else if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+          markDirty();
+          renderAll();
+          showToast(cleanedSrs ? `已移除自定义词条「${cleanW}」并同步清理孤立 SRS 记录` : `已移除自定义词条「${cleanW}」`);
+        };
+        const msg = `确认从自定义词袋删除「${cleanW}」吗？`;
+        if (typeof confirmActionSafe === 'function') {
+          confirmActionSafe(msg, { title: '删除自定义词条', confirmText: '删除', danger: true }, executeDelete);
+        } else if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+          if (window.confirm(msg)) executeDelete();
+        } else {
+          executeDelete();
         }
-        if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
-        markDirty();
-        renderAll();
-        showToast(cleanedSrs ? `已移除自定义词条「${cleanW}」并同步清理孤立 SRS 记录` : `已移除自定义词条「${cleanW}」`);
       });
     });
 

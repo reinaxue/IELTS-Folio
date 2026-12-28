@@ -6,8 +6,10 @@
 /* ---- Inline Connected-Speech Annotations ---- */
 .sp-ph-inline {
   display: inline;
-  line-height: 1.5;
-  word-break: break-word;
+  line-height: 1.48;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hyphens: none;
 }
 
 .sp-chip-mark {
@@ -18,7 +20,32 @@
 
 .phrase-chip-en.has-phonetics {
   align-items: flex-start;
-  line-height: 1.5;
+  line-height: 1.48;
+}
+
+/* Balanced 2x2 desktop grid for Speaking Studio phrase chips (prevents 3+1 orphan & mid-word breaks) */
+#sp-phrases-box #sp-phrase-chip-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+#sp-phrases-box #sp-phrase-chip-grid .phrase-chip {
+  padding: 8px 10px;
+  gap: 3px;
+}
+
+#sp-phrases-box #sp-phrase-chip-grid .phrase-chip-en {
+  font-size: calc(15px * var(--exam-font-scale, 1));
+  line-height: 1.42;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hyphens: none;
+}
+
+@media (max-width: 720px) {
+  #sp-phrases-box #sp-phrase-chip-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .sp-ph-link {
@@ -67,6 +94,7 @@
   border-radius: 3px;
   padding: 0 2px;
   font-weight: 700;
+  white-space: nowrap;
   cursor: help;
 }
 
@@ -99,6 +127,7 @@
   color: var(--ink-faint);
   font-weight: 400;
   opacity: 0.82;
+  white-space: nowrap;
   cursor: help;
 }
 
@@ -109,6 +138,7 @@
   padding: 0 2px;
   font-weight: 700;
   vertical-align: -0.06em;
+  white-space: nowrap;
   cursor: help;
 }
 
@@ -650,6 +680,51 @@
 
 .sp-fb-sib-chip:hover {
   border-color: var(--accent);
+}
+
+.sp-study-other-details {
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--line);
+  background: var(--canvas);
+}
+
+.sp-study-other-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+.sp-study-other-summary::-webkit-details-marker {
+  display: none;
+}
+
+.sp-idiom-qtag,
+.sp-idiom-row .sp-idiom-qtag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  margin-right: 5px;
+  border-radius: 4px;
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  border: 1px solid var(--accent-border);
+  vertical-align: 1px;
+}
+
+.sp-study-q-hint {
+  font-size: 11.8px;
+  color: var(--ink-muted);
+  margin-bottom: 6px;
+  line-height: 1.5;
 }
 
 /* ---- Import Feedback Modal Scope Selector ---- */

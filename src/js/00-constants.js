@@ -407,98 +407,215 @@
       'S-STARTER-P1', 1, 'Part 1 · Daily Routine', 30, 'Work, Study & Daily Routine',
       ['Do you prefer studying or working in the morning or at night?', 'What part of your daily routine do you enjoy most?', 'Would you like to change anything about your daily schedule?'],
       ['直接亮明倾向（morning person / night owl）', '补 1 个具体生活细节', '自然口语词块收尾，控制在 25–40s'],
-      ['Band 8.0 (Q1)', "I'm definitely more of a morning person. My head feels clearer after coffee, so I knock out demanding tasks before noon. By evening my energy dips and I'd rather unwind.", '`knock out`、`energy dips`、`unwind` 地道自然。'],
-      'a morning person:早起高效型的人|knock out demanding tasks:搞定烧脑任务|energy dips:精力下滑|unwind after a long day:忙碌后放松',
-      ['自然缩略 `I\'m / I\'d rather`，在 `so / by evening` 处略停顿。'],
+      [
+        ['Band 8.0 (Q1)', "Honestly, I'm definitely more of a morning person. Once I've had my coffee, my head feels way sharper, so I try to knock out demanding tasks before lunch. By evening my energy dips, and I'd much rather unwind after a long day than push through.", '`knock out demanding tasks`、`energy dips`、`unwind after a long day` 地道自然。'],
+        ['Band 8.0 (Q2)', "Without a doubt, it's that quiet half-hour right after dinner. I usually head out for a brisk stroll with a podcast on, which really helps me switch off from work and clear my head before bed.", '`head out for a brisk stroll`、`switch off from work`、`clear my head` 画面感十足。'],
+        ['Band 8.0 (Q3)', "Definitely—I'd love to get an earlier night instead of doom-scrolling in bed. If I cut back on screen time after ten and actually squeeze in a workout before breakfast, I'd strike a better balance and feel way more energised.", '`get an earlier night`、`cut back on screen time`、`squeeze in a workout`、`strike a better balance` 冲刺 8.0。']
+      ],
+      '0@a morning person:早起高效型的人|0@knock out demanding tasks:搞定烧脑任务|0@energy dips:精力下滑|0@unwind after a long day:忙碌一天后放松|1@wind down after work:下班后放松平静下来|1@switch off from work:从工作状态抽离|1@clear my head:放空大脑、清醒思绪|1@a calm start to the day:平静开启一天|2@get an earlier night:早点上床睡觉|2@cut back on screen time:减少刷屏时间|2@squeeze in a workout:挤出时间锻炼|2@strike a better balance:找到更好的作息平衡',
+      [
+        '自然缩略 `I\'m / It\'s / I\'d rather`，不要逐字重读成 `I am` 或 `I would`。',
+        '**Q1**：在 `so / by evening` 处略停顿，重读实词 `morning / sharper / focus / demanding`。',
+        '**Q2**：`half-hour` 中 `h` 不发音，`head out` 连读 `hea-dout`，`switch off` 与 `wind down` 顺滑连读。',
+        '**Q3**：`earlier` 重音在首音节 `/ˈɜːliə/`，`staying up late` 顺滑连读，`cut back on` 弱读 `on`。'
+      ],
       [[0, [
-        ['早起派 (A)', "I'm more of a *morning* person. / My mind feels *fresh* after breakfast, / so I can *focus* much better on hard tasks. / By night I usually feel *tired* / and just want to *relax*.", '我更偏早起型。早饭后脑子很清醒，处理难题更能集中精力；到了晚上通常比较累，只想放松一下。', 'morning|fresh|focus|tired|relax'],
-        ['熬夜派 (B)', "I'm more of a *night* person. / It's really *quiet* late at night, / so I can *get* a lot done / without getting *distracted*. / In the morning, I'm still *sleepy*.", '我更偏夜猫子。深夜很安静，不容易分心，效率很高；早上我还很困。', 'night|quiet|get|distracted|sleepy']
+        ['早起派 (A)', "Honestly, I'm *definitely* a morning person. / Once I grab a *coffee*, my brain actually *switches* on, / so I can *focus* on the tough stuff before *lunch*. / By evening I'm pretty *drained* and just want to *unwind*.", '说实话，我绝对是早起型。喝杯咖啡脑子才真正开机，午饭前能专心攻克难题；到了傍晚电量就耗光了，只想彻底放松。', 'definitely|coffee|focus|drained|unwind'],
+        ['熬夜派 (B)', "I'm way more of a *night* owl, to be *honest*. / Once everyone's *asleep*, the whole place goes *quiet*, / so I can *get* loads done without getting *distracted*. / First thing in the *morning*, I'm still half *asleep*.", '老实讲，我更偏夜猫子。等大家都睡了、周围彻底安静下来，我才能不分心地搞定一堆事；大清早我基本还是半梦半醒。', 'night|quiet|distracted|morning|asleep']
+      ]], [1, [
+        ['晚间放松 (A)', "Honestly, it's that *quiet* stretch right after *dinner*. / I'll usually go for a quick *walk* / with a *podcast* in my ears to *wind* down after work. / It's the easiest way to *clear* my head.", '说实话，是晚饭后那段安静时光。我通常会戴着播客出去溜达一圈、下班后缓一缓，这是放空大脑最轻松的办法。', 'quiet|dinner|walk|podcast|clear'],
+        ['晨间时光 (B)', "To be *fair*, I love my first *fifteen* minutes with a cup of *coffee*. / Just sitting by the *window* before checking my *phone* / gives me a *calm* start to the day / before the *chaos* kicks in.", '讲真，我很享受早上端着咖啡的头十五分钟。先不看手机、在窗边静坐一会儿，能在忙碌拉开帷幕前平静开启一天。', 'coffee|window|phone|calm|chaos']
+      ]], [2, [
+        ['想早睡早起 (A)', "Yeah, *definitely*—I really need to get an *earlier* night. / Right now I keep *staying* up late scrolling on my *phone*, / which leaves me *groggy* the next morning. / Cutting back on *screen* time would give me way more *energy*.", '那肯定想——我真的该早点睡了。现在总忍不住熬夜刷手机，搞得第二天早上昏昏沉沉的；少刷会儿屏，白天精力会好得多。', 'definitely|earlier|scrolling|groggy|energy'],
+        ['目前挺满意 (B)', "Actually, I'm pretty *happy* with how my days *run* right now. / I've finally managed to *strike* a better balance / between *study* hours and proper *downtime*. / If anything, I'd just *squeeze* in a quick *workout* twice a week.", '其实我对现在的作息还挺满意的，终于在学习时段和真正休息之间找到了更好的平衡；硬要改的话，也就是每周多挤出两次短锻炼。', 'happy|balance|downtime|squeeze|workout']
       ]]]
     ],
     [
       'S-STARTER-P2', 1, 'Part 2 · Cue Card', 120, 'Describe a skill you learned that took a lot of patience',
       'Describe a practical skill you learned that took a lot of patience.',
       ['What the skill is and why you decided to learn it', 'How you learned it and what difficulties you faced', 'How long it took before you felt confident', 'And explain how learning this skill has benefited you'],
-      ['Band 8.0 叙事范答', "If I had to pick one skill, it would be cooking proper meals from scratch. I picked it up two years ago when I first lived alone and got fed up with pricey takeaways. At first it was a steep learning curve—I kept misjudging the heat. Still, sticking with it taught me to slow down, and cooking now helps me recharge my batteries.", '`from scratch`、`steep learning curve`、`recharge my batteries` 兼顾流利与地道。'],
-      'from scratch:从零开始|a steep learning curve:陡峭的学习曲线|stick with it:坚持下去|recharge my batteries:给自己充电',
-      ['过去经历注意 `-ed` 尾音清晰（learned / picked / misjudged），重读 `steep / actually`。'],
+      ['Band 8.0 叙事范答', "If I had to pick one skill, it'd definitely be learning to cook proper meals from scratch. I picked it up about two years ago when I first moved into my own place and got totally fed up with pricey, greasy takeaways. At first it was a steep learning curve—I kept misjudging the heat, burning the garlic, or ending up with bland sauces, and honestly there were nights when I nearly gave up. Instead of rushing, I started following one simple recipe at a time and tasting as I went. It took a good three months of trial and error before I felt genuinely confident in the kitchen. Still, sticking with it taught me to slow down, and now cooking actually helps me recharge my batteries after a hectic day.", '`from scratch`、`fed up with`、`steep learning curve`、`trial and error`、`sticking with it`、`recharge my batteries` 自然连贯。'],
+      '0@from scratch:从零开始|0@fed up with:受够了、吃腻了|0@a steep learning curve:陡峭的学习曲线|0@trial and error:反复试错|0@stick with it:坚持下去|0@recharge my batteries:给自己充电',
+      ['过去经历注意 `-ed` 尾音清晰（`picked / misjudged / learned`），重读 `steep / trial / batteries` 增强叙事画面感。'],
       [[0, [
-        ['做饭案例 (A)', "I'd like to talk about *cooking* real meals at home. / I started learning two years ago / when I began living *alone* and got tired of takeaways. / At first it was really *tricky* / because I often burned the food. / After a few months of *practice*, I became confident, / and now cooking helps me *relax* after work.", '我想说在家做饭。两年前独居吃腻外卖开始学，起初常炒糊挺难的；练了几个月变熟练，现在下班做饭能帮我放松。', 'cooking|alone|tricky|practice|relax'],
-        ['乐器/运动案例 (B)', "A skill that took me real *patience* was learning to *swim*. / I signed up for lessons last summer / because I wanted a healthy way to *exercise*. / In the beginning I felt *nervous* about breathing in the water. / It took about two months to feel *comfortable*, / and now it's my favourite way to stay *fit*.", '最考验耐心的是学游泳。去年夏天想健康锻炼报了班，起初在水里换气很紧张；练了两个月才自如，现在是我最爱的健身方式。', 'patience|swim|exercise|nervous|comfortable|fit']
+        ['做饭案例 (A)', "Honestly, the skill that *tested* my patience most / was learning to cook proper *meals* from scratch. / I started about two *years* ago when I moved out on my *own* / and got completely *fed* up with pricey takeaways. / In the beginning it was *honestly* a disaster— / I kept *burning* the pan or making everything taste *bland*, / and it took a lot of *trial* and error. / Instead of *quitting*, I watched short clips / and took it one simple *dish* at a time. / After roughly three *months*, things finally *clicked*. / Looking back, I'm really glad I chose to *stick* with it, / because now cooking saves me *money* and helps me *unwind* after work.", '说实话，最磨我耐心的技能就是从零开始在家做正经饭菜。两年前刚独居，彻底吃腻了又贵又油的外卖才开始学。起初简直是灾难，不是糊锅就是没味儿，一路反复试错。我没半途放弃，而是跟着短视频一道道练；大概三个月后终于开了窍。回头看很庆幸坚持了下来，现在做饭既省钱又帮我下班减压。', 'patience|scratch|burning|clicked|unwind'],
+        ['游泳案例 (B)', "If I had to *pick* one thing, / it'd be teaching myself to *swim* properly last summer. / I'd been sitting at a *desk* all week / and wanted a *low-impact* way to stay *fit*. / The toughest part was *definitely* my breathing— / every time I put my *face* in the water, I'd *panic* and swallow half the *pool*. / My coach kept *reminding* me to slow *down* / and nail one *movement* before rushing ahead. / It took nearly two *months* of showing up twice a *week* / before I could finally *glide* across the whole *lane* without stopping. / Choosing to *stick* with it paid *off* big time— / now swimming is my *go-to* way to clear my *head*.", '要挑一项的话，肯定是去年夏天学游泳。平时整周坐工位，就想找个不伤膝盖的运动方式。最难的绝对是换气，一低头入水就慌、猛呛池水。教练总提醒我放慢节奏、练稳一个动作再往下走。每周坚持游两次、磨了快两个月，才终于能一口气顺畅游完全程。坚持下来太值了，现在游泳是我放空大脑的首选。', 'swim|breathing|panic|glide|head']
       ]]]
     ],
     [
       'S-STARTER-P3', 1, 'Part 3 · Patience & Tech', 55, 'Technology, Patience & Skill Mastery',
       ['Do you think modern technology has made people less patient than in the past?', 'What kinds of skills still require long-term practice today?', 'Should schools spend more time teaching practical life skills?'],
       ['先给分寸判断（By and large...）', '拆解因果：即时满足如何改变预期', '用 `That said` 补另一面体现辩证'],
-      ['Band 8.0 (Q1)', "By and large, yes. We've grown so used to instant gratification—same-day delivery, short clips, immediate replies—that waiting feels frustrating. That said, tech is a double-edged sword: it erodes patience for minor delays yet gives self-motivated learners instant access to tutorials.", '`By and large` + 三连举例 + `That said / double-edged sword`。'],
-      'instant gratification:即时满足|a double-edged sword:双刃剑|by and large:总体而言|strike a healthy balance:找到良性平衡',
-      ['三项列举（same-day delivery ↗, short clips ↗, immediate replies ↘）用升升落语调。'],
+      [
+        ['Band 8.0 (Q1)', "By and large, yes—I'd say we've all grown way too used to instant gratification. Between same-day delivery, short clips, and instant replies, waiting even five minutes starts feeling oddly frustrating. That said, tech is a bit of a double-edged sword: it chips away at everyday patience, yet gives motivated learners instant access to tutorials.", '`By and large` + 三连举例 + `That said / double-edged sword / chips away at`。'],
+        ['Band 8.0 (Q2)', "Honestly, anything that relies on building muscle memory or nuanced judgement still takes real time and effort to master—think speaking another language naturally or playing an instrument. Apps can definitely speed up the basics, sure, yet there's still no real shortcut for steady, hands-on practice.", '`muscle memory`、`time and effort`、`no real shortcut`、`hands-on practice` 支撑抽象思辨。'],
+        ['Band 8.0 (Q3)', "I'd definitely say yes, provided it doesn't crowd out core subjects like maths and science. Too many graduates ace exams yet have no clue how to budget money, cook a proper meal, or handle stress in the real world. Weaving basic life skills into weekly classes would strike a healthier balance.", '`provided it doesn\'t`、`crowd out core subjects`、`budget money`、`strike a healthier balance`。']
+      ],
+      '0@by and large:总体而言|0@instant gratification:即时满足|0@a double-edged sword:双刃剑|0@chips away at:逐渐消磨掉|1@muscle memory:肌肉记忆|1@time and effort:时间与精力|1@no real shortcut:没有真正的捷径|1@hands-on practice:亲身实操练习|2@crowd out core subjects:挤占核心学科|2@budget money:合理规划预算|2@in the real world:在现实社会中|2@strike a healthier balance:找到更健康的平衡',
+      [
+        '`That said` / `However` / `Still` 开头稍停半拍，引出辩证转折更有说服力。',
+        '**Q1**：三项列举（`same-day delivery ↗, short clips ↗, instant replies ↘`）用升升落语调。',
+        '**Q2**：`nuanced` 读 `/ˈnjuːɑːnst/`，`sure` 读微降升调自然引出 `yet` 转折。',
+        '**Q3**：`provided` 重音在第二音节 `pro-VI-ded`，`core subjects` 与 `real world` 按意群连贯吐字。'
+      ],
       [[0, [
-        ['赞同变急躁 (A)', "Overall, *yes*. / We're so used to *fast* delivery, short videos, and quick replies / that waiting even a few minutes feels *annoying*. / However, I still think technology is *helpful* / when people use it to learn new *skills*.", '总体来说是的。习惯了极速配送、短视频和秒回，等几分钟都觉得烦；但用它学新技能时依然很有帮助。', 'yes|fast|annoying|helpful|skills'],
-        ['辩证不认同 (B)', "Not *necessarily*. / Technology does make daily life *faster*, / so people expect quick results for *simple* things. / Still, when it comes to *important* goals like learning a language, / most people know it still takes *time*.", '未必如此。科技确实让日常小事变快、让人期待即时结果，但面对学语言这类重要目标，大家仍明白需要时间积累。', 'necessarily|faster|simple|important|time']
+        ['赞同变急躁 (A)', "Honestly, I'd say *yes*, at least for *small* things. / We've gotten so *used* to same-day delivery, short *videos*, and instant *replies* / that waiting even a few *minutes* feels weirdly *annoying*. / Still, it's not all *bad*—when people want to *learn* a serious skill, / having tutorials on *tap* is genuinely *helpful*.", '说实话我觉得是的，至少在日常小事上如此。习惯了当日达、短视频和秒回，现在多等几分钟都莫名烦躁；不过也不全是坏事，想认真学技能时随手就能找到教程确实很帮大忙。', 'delivery|replies|annoying|tutorials|helpful'],
+        ['辩证分情况 (B)', "Not *necessarily*—I think it really *depends* on what we're talking *about*. / Sure, phones make *everyday* errands way faster, / so people get *impatient* over slow Wi-Fi or a *late* parcel. / When it comes to *bigger* goals like picking up a *language*, though, / most folks still know you can't *rush* it.", '未必如此，我觉得得看具体是什么事。手机确实把日常琐事变快了，大家对网慢或快递晚点容易急躁；但面对学语言这类长期目标，多数人依然明白急不来。', 'necessarily|errands|impatient|language|rush']
+      ]], [1, [
+        ['体能与艺术技能 (A)', "I'd say anything that *depends* on muscle *memory*, / like playing the *piano*, painting, or speaking a *foreign* language. / You can watch a hundred *tips* online, / but your hands and *ears* still need real *time* and effort to catch up. / There's simply no real *shortcut* for showing up and *practising*.", '我觉得凡是靠肌肉记忆的技能都绕不开，比如弹琴、画画或说外语。网上技巧看一百条，手和耳朵还是得花实打实的时间和精力去磨，坚持练习没有捷径。', 'memory|foreign|effort|shortcut|practising'],
+        ['人际与判断力 (B)', "To be *fair*, soft skills take just as *long*— / things like *negotiating*, leading a *team*, or handling *tricky* clients. / No app can hand you *nuanced* judgement *overnight*. / You only really *build* that through years of *hands-on* practice / and learning from *awkward* mistakes in real *life*.", '讲真，软技能一样急不得，像谈判、带团队或应对难缠客户。没有哪个软件能一夜之间给你细腻的判断力，只能靠多年实操和踩坑慢慢攒出来。', 'negotiating|judgement|overnight|practice|mistakes']
+      ]], [2, [
+        ['赞成融入课表 (A)', "Yeah, *definitely*—as long as it doesn't *crowd* out core subjects. / Plenty of *students* ace exams / yet leave *school* with no idea how to *budget* money or cook a decent *meal*. / Adding even one *practical* class a week / would help kids *handle* life in the real *world*.", '那肯定该加，只要别挤占核心学科就行。太多学生考试拿高分，出了校门却连做预算、做顿像样饭都不会；哪怕每周加一节实用课，都能帮孩子更好适应现实生活。', 'students|exams|budget|practical|world'],
+        ['家校分工配合 (B)', "Up to a *point*, yes, though *schools* can't do *everything*. / Teachers are already *stretched* thin covering *academic* subjects, / so *parents* still need to step *in* at home. / If schools cover *basics* like money management / and families handle daily *chores*, that'd strike a *healthier* balance.", '一定程度上同意，但学校不可能大包大揽。老师教主科就已经忙不过来，家长在家里也得配合；学校教理财基础、家里练日常家务，这样平衡感会健康得多。', 'stretched|academic|parents|chores|balance']
       ]]]
     ],
     [
       'S-STARTER-P1B', 2, 'Part 1 · Hometown', 30, 'Hometown & Local Neighbourhood',
       ['What do you like most about the area where you live?', 'Has your hometown changed much over the past few years?', 'Is it easy to get around your city by public transport?'],
       ['用具体感官词（walkable / riverside path）替代 nice/good', '对比过去现在用 `used to` + 现在完成时', '轻松聊天语调，25–40s'],
-      ['Band 8.0 (Q1)', "Honestly, the biggest draw is how walkable it is. A decent grocery store, a quiet riverside path, and a couple of cosy cafés are right on my doorstep, so I rarely sit in rush-hour traffic.", '`the biggest draw`、`walkable`、`right on my doorstep` 极有画面感。'],
-      'right on my doorstep:就在家门口|the biggest draw:最大吸引力|get around easily:出行方便|change beyond recognition:变化翻天覆地',
-      ['`walkable` 重音在首音节，`right on my doorstep` 连读 `right_on`。']
+      [
+        ['Band 8.0 (Q1)', "Honestly, the biggest draw for me is how walkable it is. A decent supermarket, a leafy riverside path, and a couple of cosy cafés are right on my doorstep—pretty much everything I need is within walking distance, so I rarely sit in rush-hour traffic.", '`the biggest draw`、`right on my doorstep`、`within walking distance`、`rush-hour traffic` 画面感强。'],
+        ['Band 8.0 (Q2)', "Oh, massively—parts of it have changed beyond recognition. A few sleepy old streets have been transformed into lively pedestrian zones packed with indie cafés and new metro links. It's way more convenient now, though I do miss the slower pace of life we used to have.", '`changed beyond recognition`、`transformed into`、`lively pedestrian zones`、`slower pace of life`。'],
+        ['Band 8.0 (Q3)', "For the most part, yes—you can get around easily without owning a car. The metro is spotless, pretty affordable, and runs every few minutes, though I'll admit the trains get tightly packed during rush hour.", '`for the most part`、`get around easily`、`tightly packed`、`during rush hour`。']
+      ],
+      '0@the biggest draw:最大吸引力|0@right on my doorstep:就在家门口|0@within walking distance:步行可达范围内|0@rush-hour traffic:早晚高峰堵车|1@changed beyond recognition:变化翻天覆地|1@transformed into:改造/蜕变为……|1@lively pedestrian zones:热闹的步行街区|1@slower pace of life:更慢的生活节奏|2@for the most part:大多数情况下|2@get around easily:出行非常方便|2@tightly packed:挤得水泄不通|2@during rush hour:在早晚高峰期',
+      [
+        '**Q1**：`walkable` 重音在首音节，`right on my doorstep` 连读 `right_on`，`within walking distance` 连贯意群。',
+        '**Q2**：`massively` 重音在首音节，`recognition` 重音在 `NI`，`used to` 弱读连成 `/ˈjuːstə/`。',
+        '**Q3**：`rush hour` 连读 `ru-shour`（`h` 不发音），`get around` 连读为 `ge-taround`。'
+      ],
+      [[0, [
+        ['步行便利派 (A)', "Honestly, the *biggest* draw is how *walkable* it is. / There's a quiet *riverside* path, a decent *grocery* store, / and a couple of cosy *cafés* right on my *doorstep*. / Having everything within *walking* distance / saves me so much *hassle*.", '说实话，最吸引我的是这里特别适合步行。安静的河滨步道、不错的超市和几家温馨咖啡馆都在家门口，啥都在步行范围内，省心太多了。', 'walkable|riverside|doorstep|distance|hassle'],
+        ['烟火气社区派 (B)', "I'd say the *friendly* vibe—it feels *lively* without being *chaotic*. / You see *neighbours* chatting at the corner *bakery*, / and there's a small *park* just two minutes *away*. / After a busy *day*, coming back here feels really *grounding*.", '我最喜欢这里的社区氛围，热闹又不吵闹。街角面包店总能看到邻居闲聊，走两分钟还有个小公园，忙完一天回来特别踏实。', 'lively|chaotic|neighbours|bakery|grounding']
+      ]], [1, [
+        ['焕然一新派 (A)', "Yeah, *massively*—some streets have changed beyond *recognition*. / Old rundown *blocks* have been transformed into *lively* cafés / and new *metro* stops popped up *everywhere*. / Life's definitely more *convenient* now, / even if I occasionally *miss* that slower pace of *life*.", '变化超大，好几条街简直翻天覆地。以前破旧的街区改造成了热闹咖啡街，地铁站也遍地开花；生活确实方便多了，只是偶尔会想念以前慢悠悠的节奏。', 'massively|recognition|transformed|convenient|slower'],
+        ['保留韵味派 (B)', "To be *fair*, the skyline looks way more *modern*, / with shiny *malls* and wider *roads*. / Still, if you wander into the *older* alleys, / the morning *markets* and tea stalls haven't *changed* much at all, / so it hasn't lost its *local* charm.", '平心而论，天际线确实摩登多了，大商场和宽马路建了不少；不过钻进老巷子里，早市和茶摊几乎没怎么变，本土韵味都还在。', 'skyline|modern|alleys|markets|charm']
+      ]], [2, [
+        ['地铁便利派 (A)', "For the most *part*, yeah—you can get *around* easily just using the *metro*. / Trains are *spotless*, affordable, and show up every *few* minutes. / The only *catch* is during rush *hour*, / when the carriages get *tightly* packed.", '总体来说很方便，光坐地铁就能到处跑。车厢干净、票价实惠，几分钟就来一趟；唯一槽点就是早晚高峰挤得水泄不通。', 'metro|spotless|affordable|catch|packed'],
+        ['末段接驳派 (B)', "Downtown it's *brilliant*, because *subways* and shared bikes cover *almost* every corner. / Once you head out to the *suburbs*, though, / *buses* don't run nearly as *often*, / so getting around without a *car* takes a bit more *planning*.", '市中心体验一流，地铁加共享单车几乎哪儿都能到；但一到郊区公交班次就少多了，没车的话出门得提前盘算好时间。', 'brilliant|suburbs|buses|without|planning']
+      ]]]
     ],
     [
       'S-STARTER-P2B', 2, 'Part 2 · Cue Card', 120, 'Describe a quiet or memorable place where you unwind',
       'Describe a quiet or memorable place in your city where you like to unwind.',
       ['Where this place is and how you first discovered it', 'What it looks like and what atmosphere it has', 'What you usually do when you go there', 'And explain why this place means so much to you'],
-      ['Band 8.0 场景范答', "A spot that comes to mind is a tiny botanical garden tucked away off the beaten track near the old university district. I stumbled across it one rainy Sunday while escaping the hustle and bustle downtown. Whenever work gets hectic, I grab a book, wander its shaded paths, and lose track of time—it's a breath of fresh air.", '`tucked away`、`off the beaten track`、`hustle and bustle`、`breath of fresh air`。'],
-      'off the beaten track:小众清静的|the hustle and bustle:城市喧嚣忙碌|lose track of time:沉浸忘时|a breath of fresh air:耳目一新',
-      ['`tucked away` 连读 `tuck-taway`，重读对比词 `hectic` 与 `shaded`。']
+      ['Band 8.0 场景范答', "If I had to pick one spot, it'd be a tiny botanical garden tucked away off the beaten track near the old university district. I stumbled across it one rainy Sunday a couple of years ago while trying to escape the hustle and bustle downtown. Unlike the big tourist parks, it barely gets any crowds—just winding shaded paths, a little glasshouse full of ferns, and the sound of rain tapping on the roof. Whenever work gets hectic, I'll pop over with a paperback and a flask of coffee, grab a wooden bench, and completely lose track of time. Honestly, stepping into that leafy corner feels like a real breath of fresh air, and by the time I head home, my head feels totally clear again.", '`tucked away`、`off the beaten track`、`stumbled across`、`the hustle and bustle`、`lose track of time`、`a breath of fresh air`。'],
+      '0@tucked away:隐匿在角落里|0@off the beaten track:小众清静的|0@stumbled across:偶然发现|0@the hustle and bustle:城市喧嚣忙碌|0@lose track of time:沉浸忘时|0@a breath of fresh air:令人耳目一新',
+      ['`tucked away` 连读 `tuck-taway`，`stumbled across` 连读 `stumbled_across`，重读对比词 `hectic` 与 `shaded`。'],
+      [[0, [
+        ['植物园玻璃房 (A)', "A spot that *immediately* comes to mind / is a tiny *botanical* garden tucked away near the old *campus*. / I stumbled *across* it one rainy *afternoon* / while escaping the *hustle* and bustle of *downtown*. / Because it's slightly off the *beaten* track, / you rarely run into big *crowds*— / just shaded *paths*, tall trees, and a little *pond*. / Whenever my week gets *hectic*, / I'll grab a *novel* and a cup of *coffee*, / sit by the *water*, and completely lose *track* of time. / Honestly, spending an *hour* there feels like a breath of *fresh* air. / Even when I'm *stressed*, it slows my *mind* right down.", '我脑海里立刻浮现的是老校区附近一个藏在角落的小植物园。几年前一个下雨的午后躲避市中心喧嚣时偶然撞见。因为它偏小众清静，很少撞见人群，只有林荫小道、大树和小池塘。每逢忙得焦头烂额，我就会带本小说和咖啡坐在水边，彻底忘记时间；哪怕待上一小时都神清气爽，整个人瞬间静下来。', 'botanical|crowds|hectic|novel|stressed'],
+        ['社区老书店 (B)', "For me, it's a *cosy* independent *bookshop* / tucked away down a *quiet* side street near my *flat*. / A friend *dragged* me there last *winter* / when we were *hiding* from a sudden *downpour*. / Inside, it smells like *paper* and roasted *coffee*, / with warm *lamps* and soft jazz playing in the *background*. / On lazy *Sundays*, I'll browse the *shelves*, / pick up a *travel* book, and lose *track* of time in the window *seat*. / Compared with noisy *malls*, it's a real *breath* of fresh air. / Whenever life feels *non-stop*, that little corner gives me space to *breathe*.", '对我来说是家附近安静小巷里藏着的一家独立书店。去年冬天躲一阵骤雨时被朋友拽进去的。店里飘着纸香和现磨咖啡味，暖灯配着轻爵士。慵懒的周日我就逛逛书架、挑本游记窝在窗边，不知不觉就忘了时间；比起吵闹的商场简直耳目一新，生活连轴转时那里就是我的喘息角落。', 'bookshop|downpour|coffee|browse|breathe']
+      ]]]
     ],
     [
       'S-STARTER-P3B', 2, 'Part 3 · Urban Living', 55, 'Urban Development & Public Spaces',
       ['Why do so many people prefer living in big cities despite the high cost?', 'How important are public parks for people\'s mental well-being?', 'Should cities prioritize historic buildings or modern housing?'],
       ['分类展开（young graduates vs. families）', '用 `come at the expense of` 表达代价', '用 `tricky trade-off` 替代模板套话'],
-      ['Band 8.0 (Q3)', "There's a tricky trade-off here. Fast-growing cities need affordable housing, yet tearing down historic areas comes at the expense of local identity. Personally, adaptive reuse—keeping the historic exterior while modernising the inside—is the smartest compromise.", '`tricky trade-off`、`comes at the expense of`、`adaptive reuse` 无模板味。'],
-      'a tricky trade-off:棘手的权衡取舍|come at the expense of:以牺牲……为代价|a sense of belonging:归属感|urban sprawl:城市无序扩张',
-      ['`trade-off` 重音在前，`at the expense of` 弱读虚词。']
+      [
+        ['Band 8.0 (Q1)', "Honestly, I think it largely boils down to career prospects and sheer convenience. Big cities pack top employers, decent hospitals, and buzzing cultural scenes into one place. Even with sky-high rent eating up half a paycheque, young graduates often see it as a worthwhile investment in their future.", '`boils down to`、`career prospects`、`sky-high rent`、`investment in their future` 精准自然。'],
+        ['Band 8.0 (Q2)', "They're honestly vital. Spending all week boxed in by concrete and traffic takes a quiet toll on your mood, so having green space nearby helps people decompress after work and shake off stress. Parks also build a genuine sense of belonging across different age groups.", '`takes a quiet toll on`、`decompress after work`、`shake off stress`、`a sense of belonging`。'],
+        ['Band 8.0 (Q3)', "There's a really tricky trade-off here. Fast-growing cities desperately need affordable housing to curb urban sprawl, yet bulldozing old neighbourhoods comes at the expense of local identity. Personally, adaptive reuse—keeping historic facades while modernising the interiors—strikes the smartest middle ground.", '`tricky trade-off`、`urban sprawl`、`comes at the expense of`、`adaptive reuse` 无模板味。']
+      ],
+      '0@boils down to:归根结底在于……|0@career prospects:职业发展前景|0@sky-high rent:高昂的房租|0@investment in their future:对未来的投资|1@takes a quiet toll on:悄然损耗……|1@decompress after work:下班后释放压力|1@shake off stress:甩掉压力|1@a sense of belonging:归属感|2@tricky trade-off:棘手的权衡取舍|2@urban sprawl:城市无序扩张|2@comes at the expense of:以牺牲……为代价|2@adaptive reuse:旧建筑活化改造',
+      [
+        '**Q1**：`convenience` 重音在第二音节 `con-VE-nience`，`boils down to` 连读流畅。',
+        '**Q2**：`decompress` 重音在末音节 `de-com-PRESS`，重读对比词 `concrete` 与 `green space`。',
+        '**Q3**：`historic` 重音在第二音节 `his-TO-ric`，`trade-off` 重音在前，`at the expense of` 弱读虚词。'
+      ],
+      [[0, [
+        ['职业机会派 (A)', "I'd say it mainly *boils* down to career *prospects*. / Big cities have way more *job* openings, better *hospitals*, / and a much *livelier* social scene. / Even though the *sky-high* rent hurts every *month*, / lots of young *graduates* treat it as a *stepping* stone for their *future*.", '我觉得归根结底还是看职业前景。大城市岗位多、医疗好，社交文化也丰富得多；尽管每个月高昂房租让人肉疼，很多刚毕业的年轻人还是把它当成通往未来的跳板。', 'prospects|openings|graduates|stepping|future'],
+        ['便利社交派 (B)', "To be *fair*, convenience plays a *huge* part too. / You've got *late-night* restaurants, fast *subways*, / and concerts or *exhibitions* every single *weekend*. / For people in their *twenties*, that kind of *energy* / is hard to give *up*, even when living costs feel *crazy*.", '平心而论，便利度也占很大比重。深夜食堂、快捷地铁，加上周末看不完的演出和展览，对二十多岁的人来说，就算开销离谱也很难割舍那种活力。', 'convenience|subways|concerts|energy|crazy']
+      ]], [1, [
+        ['情绪减压派 (A)', "I think they're *massive* for mental *health*. / Being surrounded by *concrete* and traffic noise all *week* / quietly takes a *toll* on your *mood*. / Even a twenty-minute *stroll* under some *trees* / helps people *decompress* after work and *sleep* way better at *night*.", '我觉得对心理健康太关键了。整周被钢筋水泥和车流噪音包围，心情不知不觉就被消耗；哪怕下班在树荫下散步二十分钟，都能有效解压、晚上睡得香得多。', 'concrete|traffic|mood|stroll|decompress'],
+        ['社区连接派 (B)', "Beyond just *relaxing*, parks are one of the few *free* places / where *everyone* mixes—joggers, young *parents*, and *retired* folks playing chess. / In a busy *city* where neighbours barely *talk*, / sharing that *open* space gives people a *sense* of belonging.", '除了放松之外，公园还是少数免费让大家聚到一起的地方——跑步的、带娃的、下棋的大爷都在一块儿。在邻居很少串门的快节奏城市里，共享空间能带来实实在在的归属感。', 'relaxing|joggers|retired|neighbours|belonging']
+      ]], [2, [
+        ['活化改造派 (A)', "Honestly, it's a really *tricky* trade-off. / Fast-growing cities need *affordable* homes to limit *urban* sprawl, / yet tearing down *historic* streets comes at the *expense* of local *character*. / For me, *adaptive* reuse—keeping the old *outside* while upgrading the *inside*—is the smartest *compromise*.", '说实话这是个挺棘手的权衡。扩张中的城市需要平价住房来避免无序摊大饼，可拆掉历史街区又会牺牲城市记忆；我觉得保留老外立面、升级内部设施的活化改造最聪明。', 'affordable|sprawl|historic|character|compromise'],
+        ['实用优先派 (B)', "I'd lean slightly towards *modern* housing, to be *honest*. / Preserving a few *landmark* districts makes total *sense*, / since they give a *city* its soul. / That said, ordinary *families* still need safe, *decent* flats they can actually *afford*— / you can't turn a whole *city* into a *museum*.", '老实讲我稍微偏向现代住房。保留几片地标老街区完全应该，那是一座城市的灵魂；但普通家庭毕竟要住得起安全像样的房子，总不能把整座城都变成博物馆。', 'landmark|soul|families|afford|museum']
+      ]]]
     ],
     [
       'S-STARTER-P1C', 3, 'Part 1 · Apps & Tech', 30, 'Apps, Smartphones & Daily Tech',
       ['Which app on your phone do you use most often?', 'Do you think you spend too much time looking at screens?', 'Have you ever tried taking a break from social media?'],
       ['说具体 App 类型与真实场景', '用自嘲细节（mindlessly scrolling）提自然度', '控制在 25–40s'],
-      ['Band 8.0 (Q2)', "To be completely honest, probably yes. Since work already keeps me glued to a laptop all day, I put my phone on silent after nine; otherwise I end up mindlessly scrolling until midnight.", '`glued to a laptop`、`put my phone on silent`、`mindlessly scrolling`。'],
-      'glued to a screen:眼睛黏在屏幕上|mindlessly scrolling:漫无目的地刷手机|a digital detox:数字排毒|make a world of difference:带来天壤之别',
-      ['`To be completely honest` 稍快作引子，主句重读 `glued` 和 `mindlessly`。']
+      [
+        ['Band 8.0 (Q1)', "Easily my main messaging app—it's pretty much an all-in-one tool in daily life. Beyond staying in touch with family and colleagues, I use it to split bills, hail rides, and fire off quick voice notes on the go.", '`an all-in-one tool`、`staying in touch with`、`split bills`、`on the go`。'],
+        ['Band 8.0 (Q2)', "If I'm being completely honest, probably yes. Since work already keeps me glued to a screen all day, I try to put my phone on silent after nine; otherwise I just end up mindlessly scrolling until midnight and wrecking my sleep.", '`glued to a screen`、`put my phone on silent`、`end up`、`mindlessly scrolling`。'],
+        ['Band 8.0 (Q3)', "Yeah, I did a week-long digital detox right before a big exam last year. The first couple of days felt weirdly quiet—almost like I was going to miss out on something—but by the weekend my focus shot up, and it genuinely made a world of difference.", '`digital detox`、`miss out on`、`made a world of difference`。']
+      ],
+      '0@an all-in-one tool:一站式全能工具|0@staying in touch with:与……保持联系|0@split bills:AA分账|0@on the go:随时随地、在路上|1@glued to a screen:眼睛黏在屏幕上|1@put my phone on silent:把手机调成静音|1@mindlessly scrolling:漫无目的地刷手机|1@end up:最后落得、结果变成|2@digital detox:数字排毒|2@miss out on:错过……|2@made a world of difference:带来天壤之别|2@cut my screen time:减少刷屏时间',
+      [
+        '**Q1**：`colleagues` 重音在首音节 `/ˈkɒliːɡz/`（`-s` 发浊音 `/z/`），`all-in-one` 三词连成顺畅气流。',
+        '**Q2**：`If I\'m being completely honest` 稍快作引子，主句重读 `glued` 和 `mindlessly`。',
+        '**Q3**：`detox` 重音在首音节 `/ˈdiːtɒks/`，`couple of` 弱读 `of` 为 `/ə/`，`miss out on` 流畅连读。'
+      ],
+      [[0, [
+        ['全能聊天软件 (A)', "Definitely my main *messaging* app—it's basically an *all-in-one* tool now. / Apart from staying in *touch* with family and *friends*, / I use it to *split* bills after dinner / and send quick *voice* notes on the *go*.", '绝对是常用的聊天软件，现在简直是一站式全能工具。除了和亲友保持联系，饭后 AA 分账、路上随手发语音条全都靠它。', 'messaging|friends|split|voice|notes'],
+        ['播客音乐软件 (B)', "Probably my *podcast* and music app, *honestly*. / I plug in my *earbuds* every time I *commute* or wash *dishes*, / because it turns *boring* chores into something I actually *look* forward to.", '老实说大概是播客和音乐软件。每次通勤或者洗碗我都塞上耳机，它能把无聊家务变成我挺期待的独处时间。', 'podcast|earbuds|commute|boring|chores']
+      ]], [1, [
+        ['确实超时派 (A)', "If I'm being *honest*, yeah, way too *much*. / Work already keeps me *glued* to a screen all *day*, / so I try to put my *phone* on silent after *nine*. / Otherwise I end up *mindlessly* scrolling until *midnight*.", '说句实话，确实看太多了。白天上班眼睛已经一整天黏在屏幕上，所以我尽量九点后把手机静音，不然准会漫无目的地刷到半夜。', 'honest|glued|screen|silent|midnight'],
+        ['刻意控时派 (B)', "I *used* to, definitely, though I've gotten *better* lately. / I turned off most *notifications* / and leave my *phone* charging outside the *bedroom*. / It's surprising how much *calmer* evenings feel / when you aren't *glued* to a screen.", '以前肯定超标，不过最近好多了。我关掉大部分通知，晚上把手机放在卧室外充电；眼睛不黏在屏幕上时，晚上的心态意外平静得多。', 'notifications|charging|bedroom|calmer|screen']
+      ]], [2, [
+        ['考前断网派 (A)', "Yeah, I tried a week-long *digital* detox before a big *exam* last year. / For the first *couple* of days I kept feeling like I'd *miss* out on *news*, / yet by the *weekend* my focus felt way *sharper*— / it made a *world* of difference.", '试过，去年大考前搞了一周数字排毒。头两天总觉得自己会错过什么大新闻，可到了周末专注力明显在线得多，差别真的天壤之别。', 'detox|exam|couple|focus|difference'],
+        ['精简减负派 (B)', "Not a *full* break, to be *fair*, / because I still need it for *work* updates. / Instead, I *muted* noisy group chats / and deleted two *short-video* apps off my *home* screen, / which cut my *screen* time almost in *half*.", '平心而论没完全戒断，毕竟还要看工作通知。但我把吵闹的群都免打扰了，还从主屏删了两个短视频软件，刷屏时间直接砍了一半。', 'updates|muted|deleted|screen|half']
+      ]]]
     ],
     [
       'S-STARTER-P2C', 3, 'Part 2 · Cue Card', 120, 'Describe a useful app or piece of tech you rely on',
       'Describe a useful tool, app, or piece of technology you rely on regularly.',
       ['What the tool or app is and how you started using it', 'What main features it has and how you use it day to day', 'Whether it has any drawbacks or limitations', 'And explain why you would find it hard to live without it'],
-      ['Band 8.0 体验范答', "One tool I genuinely rely on is a spaced-repetition flashcard app I picked up last year for English study. Before that, I scribbled new phrases in notebooks and promptly forgot them. It's a real game-changer because ten minutes on the subway actually pays off, even though skipping two days leaves a daunting backlog.", '`game-changer`、`pays off`、`daunting backlog` 故事线与精度兼备。'],
-      'a real game-changer:彻底改变局面的利器|pay off in the long run:长期来看终有回报|a daunting backlog:令人望而生畏的积压|on the go:在路上、随时随地',
-      ['长句按意群停顿，`game-changer` 与 `backlog` 首音节清晰重读。']
+      ['Band 8.0 体验范答', "One tool I genuinely rely on is a spaced-repetition flashcard app I picked up last year while prepping for IELTS. Before that, I used to scribble new phrases in paper notebooks and promptly forget them a week later. What makes it a real game-changer is how it schedules each word right before it slips my mind, plus it plays native audio so I can check stress and linking on the go. I usually squeeze in ten minutes on the subway, and that tiny habit really does pay off in the long run. The only catch is that skipping two days leaves a daunting backlog of reviews. Even so, it's saved me hours of aimless cramming, and I'd honestly find it hard to study without it.", '`a real game-changer`、`slips my mind`、`on the go`、`pay off in the long run`、`the only catch`、`a daunting backlog`。'],
+      '0@a real game-changer:彻底改变局面的利器|0@slips my mind:从脑中溜走、淡忘|0@on the go:在路上、随时随地|0@pay off in the long run:长期来看终有回报|0@the only catch:唯一美中不足之处|0@a daunting backlog:令人望而生畏的积压',
+      ['长句按意群停顿，`game-changer` 与 `backlog` 首音节清晰重读，`on the go` 弱读 `the`。'],
+      [[0, [
+        ['背词工具 (A)', "One app I *genuinely* rely on every *day* / is a flashcard *tool* I picked up last year for *English*. / Before that, I'd *scribble* new words in a *notebook* / and forget them by *Friday*. / It's been a real *game-changer* / because it brings back each *phrase* right before it *slips* my mind. / I usually do ten *minutes* on the *go* during my subway *ride*, / and it genuinely *pays* off in the long *run*. / The only *downside* is that if I *skip* two days, / I wake up to a *daunting* backlog. / Still, it's made my *memory* way sharper, / so I'd hate to *study* without it.", '有款我每天真离不开的软件，是去年备考英语开始用的记忆闪卡工具。以前生词记在本子上，没到周五就忘光了；它简直改变了局面，总在词块快淡忘前推回来复习。我常在地铁上随时刷十分钟，长远看特别见效。唯一麻烦的是偷懒两天就会攒出吓人的待复习积压，但它让我记忆扎实多了，真离不了。', 'flashcard|notebook|slips|subway|backlog'],
+        ['地图导航 (B)', "A piece of *tech* I'd be lost *without* / is the map *app* on my phone. / I started *relying* on it heavily / when I moved to a *bigger* city and kept getting *turned* around. / It shows live *bus* times, the fastest *subway* exit, / and even nearby *cafés* with real *reviews*, / which is a *lifesaver* when you're on the *go*. / The main *catch* is that it *drains* my battery pretty *fast*, / and the *signal* drops out *underground*. / Even with those *quirks*, it saves me loads of *time* and stress / whenever I'm heading *somewhere* new.", '我真离不了的工具是手机地图导航。刚搬到大城市总转向时开始重度依赖它。它能看实时公交、最快的地铁出口，还能顺手查附近咖啡馆的真实评价，出门在外简直救星。唯一槽点是掉电挺快、进地下车库容易没信号，可就算有这些小毛病，去新地方时还是帮我省了无数时间和焦虑。', 'relying|subway|lifesaver|drains|underground']
+      ]]]
     ],
     [
       'S-STARTER-P3C', 3, 'Part 3 · Digital Society', 55, 'AI, Learning & Future Skills',
       ['How is artificial intelligence changing the way people learn new skills?', 'Do you worry that people are becoming overly dependent on digital tools?', 'What human skills will remain irreplaceable in the future?'],
       ['对比切入（sparring partner vs. crutch）', '区分提效与放弃独立思考', '45–65s 收束有力'],
-      ['Band 8.0 (Q2)', "There's a real risk if we treat smart tools as a crutch rather than a sparring partner. When an app writes everything automatically, our own mental muscles quietly weaken. On the flip side, using it to spot blind spots helps learners progress far faster.", '`crutch` vs `sparring partner`、`spot blind spots`、`On the flip side`。'],
-      'use it as a crutch:当成拐杖过度依赖|spot blind spots:发现思维盲区|on the flip side:反过来看|think on your feet:临场快速反应',
-      ['对比结构 `crutch` vs `sparring partner` 用对比重音突出核心观点。']
+      [
+        ['Band 8.0 (Q1)', "Honestly, it's making learning way more personalised and approachable. Instead of waiting all week for a teacher, you can get instant feedback, work at your own pace, and ask basic follow-up questions without feeling awkward. Of course, turning quick explanations into lasting mastery still takes real discipline.", '`instant feedback`、`at your own pace`、`follow-up questions`、`lasting mastery`。'],
+        ['Band 8.0 (Q2)', "Yeah, a little—especially when we treat tools as a crutch rather than a sparring partner. If an app drafts every email and solves every snag automatically, our own critical thinking quietly gets rusty. On the flip side, using it to spot blind spots helps learners progress way faster.", '`treat tools as a crutch` vs `a sparring partner`、`spot blind spots`、`on the flip side`。'],
+        ['Band 8.0 (Q3)', "I'd say genuine empathy, moral judgement, and being able to think on your feet will stay uniquely human. Algorithms can crunch data at lightning speed, sure, yet they can't truly read a room or comfort someone going through a crisis. That warm human touch is what builds lasting trust.", '`think on your feet`、`crunch data`、`read a room`、`a warm human touch`。']
+      ],
+      '0@instant feedback:即时反馈|0@at your own pace:按自己的节奏|0@follow-up questions:追问与跟进提问|0@lasting mastery:持久扎实的掌握|1@treat tools as a crutch:把工具当拐杖过度依赖|1@a sparring partner:思维陪练伙伴|1@spot blind spots:发现思维盲区|1@on the flip side:反过来看|2@think on your feet:临场快速反应|2@crunch data:高速处理数据|2@read a room:察言观色、感知氛围|2@a warm human touch:温暖的人情味',
+      [
+        '**Q1**：`artificial intelligence` 可自然简称 `AI`（`/ˌeɪˈaɪ/`），`personalised` 重音在首音节，`at your own pace` 流畅连读。',
+        '**Q2**：对比结构 `crutch` vs `sparring partner` 用对比重音突出核心观点，`on the flip side` 略停引出转折。',
+        '**Q3**：`irreplaceable` 重音在第三音节 `ir-re-PLA-ceable`，对比 `algorithms` 与 `empathy` 时放慢咬字。'
+      ],
+      [[0, [
+        ['个性化即时反馈 (A)', "I'd say AI makes *learning* way more *personal*. / Years ago everyone *stuck* to the exact same *textbook*, / whereas now you get *instant* feedback at *midnight* / and move at your *own* pace. / You can ask *silly* follow-up questions without feeling *embarrassed*, / which lowers the *barrier* to picking up new *skills*.", '我觉得 AI 让学习个性化多了。以前大家都啃同一本教材，现在哪怕半夜也能拿到即时反馈、按自己节奏学，还能放心地追问基础问题不尴尬，大大降低了学新技能的门槛。', 'personal|textbook|feedback|embarrassed|barrier'],
+        ['提效但仍需自律 (B)', "To be *fair*, it's a *brilliant* shortcut for getting *started*, / especially with *coding* or foreign *languages*. / That said, getting *polished* answers in two *seconds* / can trick you into *thinking* you've understood *everything*. / Building *lasting* mastery still comes *down* to regular, *focused* practice.", '平心而论，AI 确实是入门神器，尤其学编程或外语时；但两秒钟给你漂亮答案，很容易让人产生“我都懂了”的错觉，想真正扎实掌握归根结底还得靠规律专注地练习。', 'shortcut|polished|trick|mastery|focused']
+      ]], [1, [
+        ['防止思维退化 (A)', "Honestly, *yeah*, I do worry a *bit*. / If we start treating *tools* as a *crutch*, / letting apps write every *email* or solve every *problem*, / our own *thinking* muscles slowly get *rusty*. / Tech should *back* up our brains, / not do all the *heavy* lifting for *us*.", '说实话确实有点担心。如果把工具当成拐杖，每封邮件、每个难题都全丢给软件代劳，我们自己的思考肌肉就会慢慢生锈；科技应该是大脑的帮手，而不是替我们扛下全部脑力活。', 'crutch|email|muscles|rusty|lifting'],
+        ['工具进化正常化 (B)', "Not *overly*, to be *honest*. / People *panicked* about calculators and *spellcheck* too, / yet we just *shifted* our energy to more *creative* work. / On the *flip* side, using AI as a *sparring* partner / to spot blind *spots* actually sharpens your *judgement*.", '老实讲我倒没过度焦虑。当年大家也担心计算器和拼写检查，结果我们只是把精力转到了更有创意的工作上；反过来看，拿 AI 当陪练找思维盲区反而能打磨判断力。', 'panicked|shifted|creative|sparring|judgement']
+      ]], [2, [
+        ['共情与人情味 (A)', "For me, *genuine* empathy and real *communication* / will always stay *irreplaceable*. / A machine can *crunch* data and spit out *advice*, / yet it can't *read* a room or truly *feel* someone's pain. / That's why *doctors*, teachers, and *counsellors* / still need a warm *human* touch.", '对我来说，真诚的共情和有温度的沟通永远无法替代。机器能高速处理数据、甩出建议，却没法察言观色或感同身受；所以医生、老师和咨询师永远离不开温暖的人情味。', 'empathy|irreplaceable|machine|counsellors|touch'],
+        ['临场判断与创意 (B)', "I'd put my *money* on creativity and *thinking* on your *feet*. / AI is great at *remixing* old patterns, / yet handling a *messy* real-world *crisis* / or making a tough *ethical* call / still comes down to *lived* human experience and *building* lasting trust.", '我更押注创造力和临场应变。AI 擅长重组既有套路，可面对一团乱麻的现实危机或艰难伦理抉择时，终究得靠人类的真实阅历和长期建立起来的信任。', 'creativity|patterns|crisis|ethical|trust']
+      ]]]
     ]
   ].map(([id, mockSet, part, timeLimitSec, title, qOrCue, cuePoints, ver, idiomsStr, pronunciationTips, shRaw]) => ({
     id, mockSet, part, timeLimitSec, title,
     prompt: Array.isArray(qOrCue) ? qOrCue.map((q, i) => `${i + 1}) ${q}`).join(' ') : qOrCue,
     ...(Array.isArray(qOrCue) ? { questions: qOrCue } : { cueCardTitle: qOrCue }),
     cuePoints,
-    versions: [{ tag: ver[0], text: ver[1], note: ver[2] }],
-    idioms: idiomsStr.split('|').map(s => { const [phrase, meaning] = s.split(':'); return { phrase, meaning }; }),
+    versions: (Array.isArray(ver) && Array.isArray(ver[0]))
+      ? ver.map((v, vi) => ({ qIdx: vi, tag: v[0], text: v[1], note: v[2] }))
+      : [{ qIdx: 0, tag: ver[0], text: ver[1], note: ver[2] }],
+    idioms: idiomsStr.split('|').map(s => {
+      const m = s.match(/^(\d+)@([\s\S]+)$/);
+      const body = m ? m[2] : s;
+      const [phrase, meaning] = body.split(':');
+      return m ? { qIdx: Number(m[1]), phrase, meaning } : { phrase, meaning };
+    }),
     pronunciationTips,
     ...(shRaw ? { shadowScripts: shRaw.map(([qIdx, stList]) => ({ qIdx, stances: stList.map(([label, marked, cn, cl]) => ({ label, band: '7.0–7.5', marked, text: deriveShadowText(marked), cn, cloze: cl.split('|') })) })) } : {})
   }));
 
-  const SPEAKING_STARTER_CHUNKS = SPEAKING_STARTER_CARDS.flatMap(c => (c.idioms || []).map(x => ({ w: x.phrase, m: x.meaning }))).slice(0, 12);
+  const SPEAKING_STARTER_CHUNKS = SPEAKING_STARTER_CARDS.flatMap(c => (c.idioms || []).slice(0, 2).map(x => ({ w: x.phrase, m: x.meaning }))).slice(0, 12);
 
   // =========================================================================
   // IELTS Grammar Knowledge Tables (Noun Countability, Irregular Plurals,

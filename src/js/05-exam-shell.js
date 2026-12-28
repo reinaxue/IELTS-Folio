@@ -40,6 +40,648 @@
 
   const SH_CONTR = { "i'm": 'i am', "i'd": 'i would', "i've": 'i have', "i'll": 'i will', "it's": 'it is', "that's": 'that is', "there's": 'there is', "we're": 'we are', "we've": 'we have', "they're": 'they are', "don't": 'do not', "doesn't": 'does not', "didn't": 'did not', "can't": 'cannot', "won't": 'will not', "isn't": 'is not', "aren't": 'are not', "wasn't": 'was not', "weren't": 'were not', "haven't": 'have not', "hasn't": 'has not', "wouldn't": 'would not', "couldn't": 'could not', "shouldn't": 'should not' };
 
+  const SP_Q_MATCH_STOP = new Set([
+    'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'for', 'with', 'by', 'from', 'as',
+    'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'my', 'your', 'our',
+    'their', 'his', 'her', 'one', "one's", 'ones', 'someone', 'something', 'sb', 'sth',
+    'me', 'you', 'them', 'us', 'and', 'or', 'but', 'not', 'no', 'that', 'this', 'these',
+    'those', 'do', 'does', 'did', 'have', 'has', 'had', 'can', 'could', 'will', 'would',
+    'off', 'out', 'up', 'down', 'so', 'if', 'too', 'very', 'just', 'also', 'even'
+  ]);
+
+  const SP_IRREG_STEM = {
+    took: 'take', taken: 'take', kept: 'keep', felt: 'feel', struck: 'strike',
+    built: 'build', spent: 'spend', grew: 'grow', grown: 'grow', gave: 'give', given: 'give',
+    broke: 'break', broken: 'break', brought: 'bring', caught: 'catch', chose: 'choose', chosen: 'choose',
+    found: 'find', forgot: 'forget', forgotten: 'forget', got: 'get', gotten: 'get',
+    went: 'go', gone: 'go', held: 'hold', knew: 'know', known: 'know', left: 'leave',
+    lost: 'lose', made: 'make', paid: 'pay', ran: 'run', saw: 'see', seen: 'see',
+    sold: 'sell', sent: 'send', sat: 'sit', slept: 'sleep', spoke: 'speak', spoken: 'speak',
+    stood: 'stand', taught: 'teach', told: 'tell', thought: 'think',
+    understood: 'understand', wore: 'wear', worn: 'wear', won: 'win', wrote: 'write', written: 'write',
+    bought: 'buy', came: 'come', drew: 'draw', drawn: 'draw', drank: 'drink', drunk: 'drink',
+    drove: 'drive', driven: 'drive', ate: 'eat', eaten: 'eat', fell: 'fall', fallen: 'fall',
+    heard: 'hear', met: 'meet', began: 'begin', begun: 'begin'
+  };
+
+  const SP_GENERAL_TIP_PHRASES = new Set([
+    'however', 'still', 'that said', 'that being said', 'though', 'although', 'but', 'yet',
+    'not really', 'rather', 'rather than', 'on the other hand', 'in contrast', 'by contrast',
+    'at the same time', 'even so', 'for instance', 'for example', 'moreover', 'furthermore',
+    'in other words', 'in that sense', 'in simple terms', 'on top of that', 'first', 'second',
+    'third', 'finally', 'overall', 'honestly', 'actually', 'basically', 'personally',
+    'on the plus side', 'on the downside', 'on the flip side', 'yes definitely', 'definitely',
+    'so for me', 'for me', 'while', 'especially when', 'in general', 'in reality',
+    'but in reality', 'by and large', 'to be honest', 'to be completely honest',
+    'i am', 'i would', 'i will', 'i have', 'i had', 'i do', 'it is', 'there is', 'we are', 'they are'
+  ]);
+
+  function _spLightStem(w) {
+    let s = String(w || '').toLowerCase().replace(/^'+|'+$/g, '');
+    if (SP_IRREG_STEM[s]) s = SP_IRREG_STEM[s];
+    if (s.length > 4 && s.endsWith('ies')) s = s.slice(0, -3) + 'y';
+    else if (s.length > 4 && s.endsWith('ing')) s = s.slice(0, -3);
+    else if (s.length > 4 && s.endsWith('ed')) s = s.slice(0, -2);
+    else if (s.length > 3 && s.endsWith('es')) s = s.slice(0, -2);
+    else if (s.length > 3 && s.endsWith('s') && !s.endsWith('ss')) s = s.slice(0, -1);
+    if (s.length > 3 && s.endsWith('e') && !s.endsWith('ee')) s = s.slice(0, -1);
+    if (s.length > 3 && s[s.length - 1] === s[s.length - 2] && /[bcdfgklmnprstvz]/.test(s[s.length - 1])) {
+      s = s.slice(0, -1);
+    }
+    return s;
+  }
+
+  function extractSpeakingItemQuestionIndices(item, totalQs) {
+    const maxQ = Number(totalQs) > 0 ? Number(totalQs) : 20;
+    const out = new Set();
+    let hasExplicit = false;
+    const addIdx = idx => {
+      if (typeof idx === 'number' && !isNaN(idx) && idx >= 0 && idx < maxQ) out.add(Math.floor(idx));
+    };
+    const scanText = (str, strictPrefix) => {
+      const s = String(str || '');
+      if (!s) return;
+      const rangeRe = strictPrefix
+        ? /(?:^|[\s([（*【/、,，&·|+])Q(\d+)\s*[-–—~]\s*Q?(\d+)(?=$|[\s)\]）】:*：、,，/.·\-–—&|+])/gi
+        : /\bQ(\d+)\s*[-–—~]\s*Q?(\d+)\b/gi;
+      let m;
+      while ((m = rangeRe.exec(s)) !== null) {
+        hasExplicit = true;
+        const a = Math.max(1, Number(m[1]) || 0);
+        const b = Math.min(maxQ, Number(m[2]) || 0);
+        for (let n = a; n <= b; n++) addIdx(n - 1);
+      }
+      const singleRe = strictPrefix
+        ? /(?:^|[\s([（*【/、,，&·|+])Q(\d+)(?=$|[\s)\]）】:*：、,，/.·\-–—&|+])/gi
+        : /\bQ(\d+)\b/gi;
+      while ((m = singleRe.exec(s)) !== null) {
+        hasExplicit = true;
+        const n = Number(m[1]) || 0;
+        if (n >= 1) addIdx(n - 1);
+      }
+    };
+
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      const leadHeader = trimmed.match(/^(?:[*_]{1,2}|[\[【(（])?\s*(Q\d+(?:\s*(?:[-–—~]\s*Q?\d+|[/、,，&·|+]\s*Q\d+))*)\s*(?:[*_]{1,2}|[\]】)）])?\s*(?:[:：.。\-–—·]|\s|$)/i);
+      if (leadHeader && leadHeader[1]) {
+        scanText(leadHeader[1], false);
+      } else {
+        scanText(trimmed, true);
+      }
+      return hasExplicit ? Array.from(out).sort((a, b) => a - b) : null;
+    }
+    if (!item || typeof item !== 'object') return null;
+    let hasNumericExplicit = false;
+    if (typeof item.qIdx === 'number' && !isNaN(item.qIdx) && item.qIdx >= 0) {
+      hasExplicit = true;
+      hasNumericExplicit = true;
+      addIdx(item.qIdx);
+    }
+    if (Array.isArray(item.qIdxs) && item.qIdxs.length) {
+      hasExplicit = true;
+      hasNumericExplicit = true;
+      item.qIdxs.forEach(x => {
+        if (typeof x === 'number' && !isNaN(x) && x >= 0) addIdx(x);
+      });
+    }
+    if (hasNumericExplicit) {
+      return Array.from(out).sort((a, b) => a - b);
+    }
+    if (typeof item.q === 'number' && !isNaN(item.q) && item.q >= 1) {
+      hasExplicit = true;
+      addIdx(item.q - 1);
+    } else if (typeof item.q === 'string' && item.q.trim()) {
+      scanText(item.q, false);
+    }
+    if (typeof item.tag === 'string' && item.tag.trim()) {
+      scanText(item.tag, false);
+    }
+    return hasExplicit ? Array.from(out).sort((a, b) => a - b) : null;
+  }
+
+  function _getSpeakingQuestionContext(card, qIdx) {
+    const questions = parseSpeakingQuestions(card);
+    const part = detectSpeakingPart(card);
+    const isMultiQ = part !== 'P2' && questions.length > 1;
+    const qi = isMultiQ
+      ? Math.min(questions.length - 1, Math.max(0, Number(qIdx) || 0))
+      : 0;
+    return {
+      questions,
+      part,
+      isMultiQ,
+      qIdx: qi,
+      qLabel: isMultiQ ? `Q${qi + 1}` : ''
+    };
+  }
+
+  function buildSpeakingQuestionCorpora(card) {
+    const questions = parseSpeakingQuestions(card);
+    const n = questions.length;
+    const corpora = [];
+    const vers = Array.isArray(card && card.versions) ? card.versions : [];
+    const ss = Array.isArray(card && card.shadowScripts) ? card.shadowScripts : [];
+    for (let qi = 0; qi < n; qi++) {
+      const parts = [String(questions[qi] || '')];
+      vers.forEach(v => {
+        if (!v || !v.text) return;
+        const idxs = extractSpeakingItemQuestionIndices(v, n);
+        if (idxs && idxs.includes(qi)) {
+          parts.push(String(v.text || ''));
+          if (v.note) parts.push(String(v.note || ''));
+        }
+      });
+      ss.forEach(grp => {
+        if (grp && Number(grp.qIdx) === qi && Array.isArray(grp.stances)) {
+          grp.stances.forEach(st => {
+            if (st && st.text) parts.push(String(st.text));
+            if (st && st.marked) parts.push(String(st.marked).replace(/[*_/]/g, ' '));
+          });
+        }
+      });
+      const text = parts.join(' ').toLowerCase();
+      const words = text.match(/[a-z]+(?:'[a-z]+)?/g) || [];
+      const stems = new Set();
+      const stemSeq = [];
+      words.forEach(w => {
+        const st = _spLightStem(w);
+        stems.add(w);
+        stems.add(st);
+        stemSeq.push(st);
+      });
+      corpora.push({ text, words, stems, stemSeq });
+    }
+    return corpora;
+  }
+
+  function scoreSpeakingPhraseInCorpus(phrase, corpusObj) {
+    if (!phrase || !corpusObj || !corpusObj.text) return 0;
+    const pLow = String(phrase).toLowerCase().trim();
+    if (!pLow) return 0;
+    if (corpusObj.text.includes(pLow)) return 100;
+    if (typeof matchPhraseInTranscript === 'function' && matchPhraseInTranscript(phrase, corpusObj.text)) return 92;
+    const rawToks = pLow.replace(/[’‘]/g, "'").match(/[a-z]+(?:'[a-z]+)?/g) || [];
+    const content = rawToks.filter(t => !SP_Q_MATCH_STOP.has(t) && t.length > 1);
+    const toks = content.length ? content : rawToks;
+    if (!toks.length) return 0;
+    let hits = 0;
+    let distinctiveHits = 0;
+    toks.forEach(t => {
+      const st = _spLightStem(t);
+      if (corpusObj.stems.has(t) || corpusObj.stems.has(st)) {
+        hits++;
+        if (t.length >= 6) distinctiveHits++;
+      }
+    });
+    const ratio = hits / toks.length;
+    if (ratio >= 0.8 && hits >= Math.min(2, toks.length)) return Math.round(ratio * 80);
+    // Contiguous 2-word content bigram match (e.g. "keep public order" -> "public order", "build legal awareness" -> "legal awareness")
+    if (content.length >= 2 && Array.isArray(corpusObj.stemSeq)) {
+      for (let i = 0; i < content.length - 1; i++) {
+        const s1 = _spLightStem(content[i]);
+        const s2 = _spLightStem(content[i + 1]);
+        for (let j = 0; j < corpusObj.stemSeq.length - 1; j++) {
+          if (corpusObj.stemSeq[j] === s1 && corpusObj.stemSeq[j + 1] === s2) return 68;
+        }
+      }
+    }
+    // Distinctive long content word fallback (e.g. "photogenic spots" -> "photogenic", "seek reassurance" -> "reassurance")
+    if (toks.length >= 2 && distinctiveHits >= 1) {
+      return Math.max(15, Math.round(ratio * 55));
+    }
+    return 0;
+  }
+
+  function resolveSpeakingVersionsForQuestion(card, qIdx) {
+    const ctx = _getSpeakingQuestionContext(card, qIdx);
+    const allVers = (card && Array.isArray(card.versions)) ? card.versions.filter(v => v && v.text) : [];
+    if (!ctx.isMultiQ) {
+      return { matched: allVers, otherQVersions: [], isMultiQ: false, qIdx: 0, qLabel: '' };
+    }
+    const matched = [];
+    const otherQVersions = [];
+    allVers.forEach(v => {
+      const idxs = extractSpeakingItemQuestionIndices(v, ctx.questions.length);
+      if (idxs === null || idxs.includes(ctx.qIdx)) {
+        matched.push(v);
+      } else if (idxs.length) {
+        otherQVersions.push({ version: v, qIdx: idxs[0], qLabel: `Q${idxs[0] + 1}` });
+      }
+    });
+    return { matched, otherQVersions, isMultiQ: true, qIdx: ctx.qIdx, qLabel: ctx.qLabel };
+  }
+
+  function resolveSpeakingIdiomsForQuestion(card, qIdx) {
+    const ctx = _getSpeakingQuestionContext(card, qIdx);
+    const allIdioms = (card && Array.isArray(card.idioms)) ? card.idioms.filter(x => x && x.phrase) : [];
+    if (!ctx.isMultiQ || !allIdioms.length) {
+      return { matched: allIdioms, otherQIdioms: [], isMultiQ: ctx.isMultiQ, qIdx: ctx.qIdx, qLabel: ctx.qLabel, hasExplicitQ: false };
+    }
+    const taggedInfo = allIdioms.map(id => ({ id, idxs: extractSpeakingItemQuestionIndices(id, ctx.questions.length) }));
+    const hasExplicitQ = taggedInfo.some(x => x.idxs !== null);
+    const matched = [];
+    const otherQIdioms = [];
+    if (hasExplicitQ) {
+      taggedInfo.forEach(({ id, idxs }) => {
+        if (idxs === null || idxs.includes(ctx.qIdx)) {
+          matched.push(id);
+        } else if (idxs.length) {
+          otherQIdioms.push({ idiom: id, qIdx: idxs[0], qLabel: `Q${idxs[0] + 1}` });
+        }
+      });
+      return { matched, otherQIdioms, isMultiQ: true, qIdx: ctx.qIdx, qLabel: ctx.qLabel, hasExplicitQ: true };
+    }
+    // Legacy flat topic-level idioms: infer per-Q ownership from each Q's question/version/shadow corpus
+    const corpora = buildSpeakingQuestionCorpora(card);
+    allIdioms.forEach(id => {
+      let scores = corpora.map(c => scoreSpeakingPhraseInCorpus(id.phrase, c));
+      let maxScore = scores.length ? Math.max(...scores) : 0;
+      if (maxScore === 0 && id.example) {
+        const exScores = corpora.map(c => scoreSpeakingPhraseInCorpus(id.example, c));
+        const exMax = exScores.length ? Math.max(...exScores) : 0;
+        if (exMax > 0) {
+          scores = exScores;
+          maxScore = exMax;
+        }
+      }
+      if (maxScore === 0) {
+        matched.push(id);
+      } else if (maxScore >= 90) {
+        // Exact or ordered phrase match exists: only co-match Qs with exact/ordered hits (>=90)
+        if (scores[ctx.qIdx] >= 90) {
+          matched.push(id);
+        } else {
+          const bestQ = scores.indexOf(maxScore);
+          otherQIdioms.push({ idiom: id, qIdx: bestQ, qLabel: `Q${bestQ + 1}` });
+        }
+      } else if (maxScore >= 60) {
+        if (scores[ctx.qIdx] >= maxScore * 0.85) {
+          matched.push(id);
+        } else {
+          const bestQ = scores.indexOf(maxScore);
+          otherQIdioms.push({ idiom: id, qIdx: bestQ, qLabel: `Q${bestQ + 1}` });
+        }
+      } else {
+        // Distinctive partial-word fallback (<60): pin strictly when exactly one Q matches
+        const positiveQs = [];
+        for (let k = 0; k < scores.length; k++) {
+          if (scores[k] > 0) positiveQs.push(k);
+        }
+        if (positiveQs.length === 1) {
+          if (positiveQs[0] === ctx.qIdx) matched.push(id);
+          else otherQIdioms.push({ idiom: id, qIdx: positiveQs[0], qLabel: `Q${positiveQs[0] + 1}` });
+        } else {
+          matched.push(id);
+        }
+      }
+    });
+    return { matched, otherQIdioms, isMultiQ: true, qIdx: ctx.qIdx, qLabel: ctx.qLabel, hasExplicitQ: false };
+  }
+
+  const SP_TOPIC_CLUSTERS = [
+    { id: 'routine', en: ['morning', 'night', 'evening', 'sleep', 'bed', 'wake', 'schedule', 'routine', 'habit', 'daily', 'energy', 'tired', 'relax', 'unwind', 'workout', 'exercise', 'coffee', 'breakfast', 'dinner', 'scroll', 'late', 'early', 'rest', 'balance', 'busy', 'hectic', 'focus', 'alarm'], cn: ['作息', '熬夜', '早睡', '早起', '睡眠', '习惯', '日常', '精力', '放松', '锻炼', '忙碌', '平衡', '起床', '就寝'] },
+    { id: 'work_study', en: ['work', 'job', 'career', 'study', 'school', 'class', 'exam', 'student', 'graduate', 'teacher', 'colleague', 'office', 'task', 'skill', 'learn', 'practice', 'practise', 'patience', 'discipline', 'master', 'shortcut', 'salary', 'campus', 'lecture', 'deadline'], cn: ['工作', '学习', '职场', '校园', '考试', '技能', '练习', '耐心', '职业', '学科', '同事', '上班', '下班'] },
+    { id: 'city_home', en: ['city', 'urban', 'town', 'hometown', 'neighbourhood', 'neighborhood', 'street', 'house', 'flat', 'rent', 'live', 'local', 'community', 'park', 'green', 'garden', 'historic', 'building', 'concrete', 'quiet', 'crowd', 'noise', 'walkable', 'cafe', 'riverside', 'doorstep', 'transport', 'metro', 'subway', 'bus', 'car', 'traffic', 'commute', 'rush', 'pedestrian', 'sprawl', 'housing'], cn: ['城市', '家乡', '社区', '住房', '房租', '公园', '绿地', '街道', '交通', '通勤', '地铁', '建筑', '安静', '喧嚣', '街区', '出行'] },
+    { id: 'tech_media', en: ['tech', 'technology', 'phone', 'smartphone', 'screen', 'app', 'digital', 'online', 'social', 'media', 'internet', 'ai', 'artificial', 'intelligence', 'algorithm', 'tool', 'laptop', 'message', 'video', 'clip', 'scroll', 'detox', 'silent', 'battery', 'software', 'device', 'crutch', 'feedback'], cn: ['科技', '手机', '屏幕', '应用', '社交', '网络', '数字', '人工智能', '算法', '媒体', '电子', '工具', '刷屏', '线上'] },
+    { id: 'food_cook', en: ['cook', 'meal', 'food', 'kitchen', 'recipe', 'dish', 'restaurant', 'takeaway', 'eat', 'drink', 'coffee', 'tea', 'healthy', 'nutritious', 'flavour', 'flavor', 'dinner', 'lunch', 'breakfast', 'bake', 'ingredient', 'taste'], cn: ['做饭', '烹饪', '饮食', '餐厅', '外卖', '厨房', '美食', '营养', '早餐', '晚餐', '味道', '吃'] },
+    { id: 'travel_nature', en: ['travel', 'trip', 'holiday', 'vacation', 'tourist', 'scenery', 'nature', 'tree', 'forest', 'lake', 'coast', 'village', 'outdoor', 'walk', 'stroll', 'path', 'hike', 'weather', 'season', 'park', 'garden', 'view', 'explore', 'escape', 'botanical'], cn: ['旅行', '旅游', '风景', '自然', '户外', '散步', '植物', '乡村', '度假', '景点', '漫步', '绿荫'] },
+    { id: 'health_mind', en: ['health', 'mental', 'stress', 'mood', 'calm', 'peace', 'tranquil', 'anxious', 'nervous', 'fit', 'exercise', 'swim', 'sport', 'gym', 'wellbeing', 'decompress', 'recharge', 'energy', 'sleep', 'empathy', 'emotion', 'comfort', 'unwind'], cn: ['健康', '压力', '心理', '情绪', '减压', '运动', '健身', '睡眠', '共情', '放松', '舒缓', '充电'] },
+    { id: 'people_social', en: ['friend', 'family', 'parent', 'child', 'kid', 'young', 'old', 'people', 'person', 'relationship', 'bond', 'rapport', 'trust', 'belong', 'chat', 'talk', 'communicate', 'team', 'community', 'culture', 'human', 'empathy', 'advice', 'help'], cn: ['朋友', '家人', '人物', '社交', '沟通', '关系', '信任', '归属', '童年', '人情', '交流', '陪伴'] },
+    { id: 'money_shop', en: ['money', 'cost', 'price', 'expensive', 'pricey', 'cheap', 'afford', 'affordable', 'budget', 'buy', 'shop', 'spend', 'save', 'pay', 'economy', 'finance', 'income', 'rent', 'invest', 'investment', 'bill'], cn: ['钱', '消费', '价格', '预算', '购物', '省钱', '房租', '投资', '实惠', '财务', '开销', '划算'] },
+    { id: 'leisure_art', en: ['hobby', 'free', 'weekend', 'read', 'book', 'novel', 'music', 'instrument', 'film', 'movie', 'art', 'museum', 'podcast', 'game', 'watch', 'listen', 'play', 'enjoy', 'fun', 'creative', 'photograph', 'photo', 'story'], cn: ['爱好', '休闲', '周末', '阅读', '音乐', '电影', '艺术', '博物馆', '播客', '创意', '看书', '娱乐'] }
+  ].map(c => ({
+    id: c.id,
+    enStems: new Set(c.en.flatMap(w => [w, _spLightStem(w)])),
+    cn: c.cn
+  }));
+
+  const SP_CN_NOISE_BIGRAMS = new Set([
+    '口语', '本题', '词块', '表达', '地道', '参考', '范答', '进阶', '练习', '话题',
+    '自然', '高频', '核心', '必稳', '基本', '精校', '词组', '单词', '实用', '常见',
+    '可以', '能够', '时候', '进行', '一种', '让人', '自己', '大家', '觉得', '比较'
+  ]);
+
+  function _spBuildTextCorpus(rawText) {
+    const text = String(rawText || '').toLowerCase();
+    const words = text.match(/[a-z]+(?:'[a-z]+)?/g) || [];
+    const stems = new Set();
+    const contentStems = new Set();
+    const stemSeq = [];
+    words.forEach(w => {
+      const st = _spLightStem(w);
+      stems.add(w);
+      stems.add(st);
+      stemSeq.push(st);
+      if (w.length > 2 && !SP_Q_MATCH_STOP.has(w)) {
+        contentStems.add(w);
+        contentStems.add(st);
+      }
+    });
+    return { text, words, stems, contentStems, stemSeq };
+  }
+
+  function _spExtractCnBigrams(str) {
+    const out = new Set();
+    const runs = String(str || '').match(/[\u4e00-\u9fff]{2,}/g) || [];
+    runs.forEach(run => {
+      for (let i = 0; i < run.length - 1; i++) {
+        const bg = run.slice(i, i + 2);
+        if (!SP_CN_NOISE_BIGRAMS.has(bg)) out.add(bg);
+      }
+    });
+    return out;
+  }
+
+  function _spDetectTopicClusters(corpusObj, rawStr) {
+    const hits = new Set();
+    const s = String(rawStr || '');
+    SP_TOPIC_CLUSTERS.forEach(cl => {
+      let matched = false;
+      if (corpusObj && corpusObj.contentStems) {
+        for (const st of corpusObj.contentStems) {
+          if (cl.enStems.has(st)) { matched = true; break; }
+        }
+      }
+      if (!matched && s) {
+        for (let i = 0; i < cl.cn.length; i++) {
+          if (s.includes(cl.cn[i])) { matched = true; break; }
+        }
+      }
+      if (matched) hits.add(cl.id);
+    });
+    return hits;
+  }
+
+  function buildSpeakingActiveContextProfile(card, qIdx, stanceIdx) {
+    if (!card || typeof card !== 'object') return null;
+    const ctx = _getSpeakingQuestionContext(card, qIdx);
+    const qi = ctx.qIdx;
+    const activeQText = ctx.questions[qi] || card.cueCardTitle || card.prompt || card.title || '';
+
+    // Active shadow stance text (if shadowScripts / versions available)
+    const opts = typeof getSpeakingShadowOptions === 'function' ? getSpeakingShadowOptions(card, qi) : [];
+    const safeStanceIdx = opts.length ? Math.min(opts.length - 1, Math.max(0, Number(stanceIdx) || 0)) : 0;
+    const activeOpt = opts[safeStanceIdx] || null;
+    const activeStanceText = activeOpt ? `${activeOpt.text || ''} ${(activeOpt.marked || '').replace(/[*_/]/g, ' ')}` : '';
+    const activeStanceObj = activeStanceText.trim() ? _spBuildTextCorpus(activeStanceText) : null;
+
+    // Active question full corpus: question + all stances for qi + Q-matched Band 8.0 versions
+    const qParts = [activeQText];
+    const qCnParts = [];
+    const ss = Array.isArray(card.shadowScripts) ? card.shadowScripts : [];
+    const shHit = ss.find(s => s && Number(s.qIdx) === qi) || (ctx.part === 'P2' ? ss[0] : null);
+    if (shHit && Array.isArray(shHit.stances)) {
+      shHit.stances.forEach(st => {
+        if (st && st.text) qParts.push(String(st.text));
+        if (st && st.marked) qParts.push(String(st.marked).replace(/[*_/]/g, ' '));
+        if (st && st.cn) qCnParts.push(String(st.cn));
+      });
+    }
+    const verRes = resolveSpeakingVersionsForQuestion(card, qi);
+    (verRes.matched || []).forEach(v => {
+      if (v && v.text) qParts.push(String(v.text));
+      if (v && v.note) {
+        qParts.push(String(v.note));
+        qCnParts.push(String(v.note));
+      }
+    });
+    const activeQRaw = qParts.join(' ');
+    const activeQCnRaw = qCnParts.join(' ');
+    const activeQObj = _spBuildTextCorpus(activeQRaw);
+
+    // Card-level background corpus: title, part, cueCardTitle, cuePoints, tags
+    const cardParts = [
+      card.title || '',
+      card.part || '',
+      card.cueCardTitle || '',
+      ...(Array.isArray(card.cuePoints) ? card.cuePoints : []),
+      ...(Array.isArray(card.tags) ? card.tags : [])
+    ];
+    const cardRaw = cardParts.join(' ');
+    const cardObj = _spBuildTextCorpus(cardRaw);
+
+    const activeTopics = _spDetectTopicClusters(activeQObj, activeQRaw + ' ' + activeQCnRaw);
+    const cardTopics = _spDetectTopicClusters(cardObj, cardRaw);
+    const activeCnBigrams = _spExtractCnBigrams(activeQCnRaw);
+    const cardCnBigrams = _spExtractCnBigrams(cardRaw);
+
+    return {
+      part: ctx.part,
+      qIdx: qi,
+      qLabel: ctx.qLabel,
+      activeStanceObj,
+      activeQObj,
+      cardObj,
+      activeTopics,
+      cardTopics,
+      activeCnBigrams,
+      cardCnBigrams
+    };
+  }
+
+  function scoreSpeakingChunkRelevance(item, profile, packMeta) {
+    if (!item || !profile) return 0;
+    const phrase = String(item.w || item.phrase || '').trim();
+    const meaning = String(item.m || item.meaning || '').trim();
+    const tip = String(item.tip || item.example || '').trim();
+    if (!phrase) return 0;
+
+    let score = 0;
+
+    // 1. Direct appearance inside active Q's shadow scripts / Band 8.0 answers
+    const qHit = scoreSpeakingPhraseInCorpus(phrase, profile.activeQObj);
+    if (qHit >= 90) score += 120;
+    else if (qHit >= 60) score += 75;
+    else if (qHit > 0) score += Math.round(qHit * 0.9);
+
+    if (profile.activeStanceObj) {
+      const stanceHit = scoreSpeakingPhraseInCorpus(phrase, profile.activeStanceObj);
+      if (stanceHit >= 90) score += 25;
+      else if (stanceHit >= 60) score += 12;
+    }
+
+    // 2. English content-stem overlap (phrase + tip vs active Q & card metadata)
+    const itemCorpus = _spBuildTextCorpus(`${phrase} ${tip}`);
+    let qStemPts = 0;
+    let cardStemPts = 0;
+    const countedStems = new Set();
+    itemCorpus.contentStems.forEach(st => {
+      const normSt = _spLightStem(st);
+      if (countedStems.has(normSt)) return;
+      countedStems.add(normSt);
+      if (profile.activeQObj && profile.activeQObj.contentStems.has(normSt)) {
+        qStemPts += 14;
+      } else if (profile.cardObj && profile.cardObj.contentStems.has(normSt)) {
+        cardStemPts += 7;
+      }
+    });
+    score += Math.min(42, qStemPts) + Math.min(21, cardStemPts);
+
+    // 3. Topic cluster affinity (EN stems + CN keywords in meaning/tip)
+    const itemTopics = _spDetectTopicClusters(itemCorpus, `${meaning} ${tip}`);
+    let activeTopicPts = 0;
+    let cardTopicPts = 0;
+    itemTopics.forEach(tid => {
+      if (profile.activeTopics.has(tid)) activeTopicPts += 18;
+      else if (profile.cardTopics.has(tid)) cardTopicPts += 9;
+    });
+    score += Math.min(36, activeTopicPts) + Math.min(18, cardTopicPts);
+
+    // 4. Chinese semantic bigram overlap (meaning/tip vs active Q/card Chinese)
+    const itemCn = _spExtractCnBigrams(`${meaning} ${tip}`);
+    let activeCnPts = 0;
+    let cardCnPts = 0;
+    itemCn.forEach(bg => {
+      if (profile.activeCnBigrams.has(bg)) activeCnPts += 10;
+      else if (profile.cardCnBigrams.has(bg)) cardCnPts += 5;
+    });
+    score += Math.min(20, activeCnPts) + Math.min(10, cardCnPts);
+
+    // 5. Pack-level topic affinity (subtle boost when pack title/part matches active topic)
+    if (packMeta && (packMeta.title || packMeta.part)) {
+      const pkStr = `${packMeta.title || ''} ${packMeta.part || ''}`;
+      const pkCorpus = _spBuildTextCorpus(pkStr);
+      const pkTopics = _spDetectTopicClusters(pkCorpus, pkStr);
+      let pkTopicHit = false;
+      pkTopics.forEach(tid => {
+        if (profile.activeTopics.has(tid) || profile.cardTopics.has(tid)) pkTopicHit = true;
+      });
+      if (pkTopicHit) score += 8;
+    }
+
+    // 6. Part alignment tie-breaker from tip
+    if (tip && profile.part) {
+      const pNum = profile.part.replace(/^P/i, '');
+      if (new RegExp(`part\\s*${pNum}\\b`, 'i').test(tip)) score += 4;
+    }
+
+    return score;
+  }
+
+  function _isGeneralSpeakingTipSpan(rawSpan) {
+    const s = String(rawSpan || '').trim();
+    if (!s) return true;
+    if ((s.startsWith('/') && s.endsWith('/')) || s === '/') return true;
+    // Ignore syllable-stress markers like `pro-VI-ded`, `-ed`, `-ac-`, `-tim-`
+    if (/^-?[a-z]+-$|^-[a-z]+$/i.test(s) || /[a-z]+-[A-Z]{2,}/.test(s)) return true;
+    const cleaned = s.replace(/[↗↘,.!?;:()\[\]…]/g, ' ').replace(/\.\.\./g, ' ').replace(/[’‘]/g, "'").replace(/\s+/g, ' ').trim();
+    if (!cleaned) return true;
+    const low = cleaned.toLowerCase();
+    // Skip general contraction examples like `I'm`, `I'd rather`, `I'm not`, `It's`
+    if (/(?:^|\s)(?:i'm|i'd|i've|i'll|it's|that's|there's|we're|we've|they're|don't|doesn't|didn't|can't|won't|isn't|aren't)(?=$|\s)/i.test(low)) {
+      const nonContr = low.split(/\s+/).filter(w => !w.includes("'") && !SP_Q_MATCH_STOP.has(w) && !SP_GENERAL_TIP_PHRASES.has(w));
+      if (!nonContr.length) return true;
+    }
+    if (SP_GENERAL_TIP_PHRASES.has(low)) return true;
+    const words = low.match(/[a-z]+(?:'[a-z]+)?/g) || [];
+    if (!words.length) return true;
+    if (words.every(w => w.length < 3 || SP_Q_MATCH_STOP.has(w) || SP_GENERAL_TIP_PHRASES.has(w))) return true;
+    return false;
+  }
+
+  function _matchTipSpanInCorpus(rawSpan, corpusObj) {
+    if (!corpusObj || !corpusObj.text) return false;
+    const cleaned = String(rawSpan || '')
+      .replace(/[↗↘()\[\]…]/g, ' ')
+      .replace(/\.\.\./g, ' ')
+      .replace(/[’‘]/g, "'")
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+    if (!cleaned) return false;
+    const rawToks = cleaned.match(/[a-z]+(?:'[a-z]+)?/g) || [];
+    if (!rawToks.length) return false;
+
+    // Single-word span: exact or stemmed match
+    if (rawToks.length === 1) {
+      const w = rawToks[0];
+      return corpusObj.stems.has(w) || corpusObj.stems.has(_spLightStem(w));
+    }
+
+    // Multi-word span: check exact substring / transcript matcher first
+    const plainPhrase = rawToks.join(' ');
+    if (corpusObj.text.includes(plainPhrase)) return true;
+    if (typeof matchPhraseInTranscript === 'function' && matchPhraseInTranscript(plainPhrase, corpusObj.text)) return true;
+
+    // 2-word collocation/phrasal verb (e.g. `sleep in`, `head off`, `live show`, `laptop keyboard`): require close proximity (<= 3 tokens)
+    if (rawToks.length === 2 && Array.isArray(corpusObj.stemSeq)) {
+      const s0 = _spLightStem(rawToks[0]);
+      const s1 = _spLightStem(rawToks[1]);
+      for (let i = 0; i < corpusObj.stemSeq.length; i++) {
+        if (corpusObj.stemSeq[i] === s0 || corpusObj.words[i] === rawToks[0]) {
+          for (let j = i + 1; j <= Math.min(corpusObj.stemSeq.length - 1, i + 3); j++) {
+            if (corpusObj.stemSeq[j] === s1 || corpusObj.words[j] === rawToks[1]) return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    // 3+ word span (e.g. `forests, lakes, and walking trails`): require high unique content-word coverage (>= 0.75)
+    const content = Array.from(new Set(rawToks.filter(t => !t.includes("'") && !SP_Q_MATCH_STOP.has(t) && t.length > 1)));
+    if (!content.length) return false;
+    let hits = 0;
+    content.forEach(t => {
+      if (corpusObj.stems.has(t) || corpusObj.stems.has(_spLightStem(t))) hits++;
+    });
+    return (hits / content.length) >= 0.75 && hits >= Math.min(2, content.length);
+  }
+
+  function resolveSpeakingPronunciationTipsForQuestion(card, qIdx) {
+    const ctx = _getSpeakingQuestionContext(card, qIdx);
+    const allTips = (card && Array.isArray(card.pronunciationTips))
+      ? card.pronunciationTips.filter(t => typeof t === 'string' && t.trim())
+      : [];
+    if (!ctx.isMultiQ || !allTips.length) {
+      return { matched: allTips, otherQTips: [], isMultiQ: ctx.isMultiQ, qIdx: ctx.qIdx, qLabel: ctx.qLabel };
+    }
+    let corpora = null;
+    const matched = [];
+    const otherQTips = [];
+    allTips.forEach(pt => {
+      const idxs = extractSpeakingItemQuestionIndices(pt, ctx.questions.length);
+      if (idxs !== null) {
+        if (idxs.includes(ctx.qIdx)) matched.push(pt);
+        else if (idxs.length) otherQTips.push({ tip: pt, qIdx: idxs[0], qLabel: `Q${idxs[0] + 1}` });
+        return;
+      }
+      // Untracked/legacy tip: inspect cited English spans inside `...`
+      const specificSpans = [];
+      const btRe = /`([^`]+)`/g;
+      let m;
+      while ((m = btRe.exec(pt)) !== null) {
+        const inner = m[1].trim();
+        if (!inner || (inner.startsWith('/') && inner.endsWith('/'))) continue;
+        // Split slash-listed alternatives like `However / Still / That said` unless it is a sentence chunk with ellipsis
+        const parts = (inner.includes(' / ') && !inner.includes(','))
+          ? inner.split(/\s*\/\s*/)
+          : [inner];
+        parts.forEach(part => {
+          const seg = part.trim();
+          if (!seg || _isGeneralSpeakingTipSpan(seg)) return;
+          specificSpans.push(seg);
+        });
+      }
+      if (!specificSpans.length) {
+        matched.push(pt);
+        return;
+      }
+      if (!corpora) corpora = buildSpeakingQuestionCorpora(card);
+      const hitQs = [];
+      for (let k = 0; k < corpora.length; k++) {
+        const c = corpora[k];
+        if (specificSpans.some(sp => _matchTipSpanInCorpus(sp, c))) hitQs.push(k);
+      }
+      if (!hitQs.length || hitQs.includes(ctx.qIdx) || hitQs.length === corpora.length) {
+        matched.push(pt);
+      } else {
+        otherQTips.push({ tip: pt, qIdx: hitQs[0], qLabel: `Q${hitQs[0] + 1}` });
+      }
+    });
+    return { matched, otherQTips, isMultiQ: true, qIdx: ctx.qIdx, qLabel: ctx.qLabel };
+  }
+
   function getSpeakingShadowOptions(card, qIdx) {
     const out = [], qi = Number(qIdx) || 0;
     const ss = card && Array.isArray(card.shadowScripts) ? card.shadowScripts : [];
@@ -49,11 +691,8 @@
         if (s && s.text) out.push({ label: s.label || '立场 A', band: s.band || '7.0–7.5', text: s.text, marked: s.marked || s.text, cn: s.cn || '', cloze: Array.isArray(s.cloze) ? s.cloze : [] });
       });
     }
-    const vers = card && Array.isArray(card.versions) ? card.versions : [];
-    const qTagRe = new RegExp(`\\bQ${qi + 1}\\b`, 'i');
-    vers.forEach(v => {
-      if (!v || !v.text) return;
-      if (detectSpeakingPart(card) !== 'P2' && /\bQ\d+\b/i.test(v.tag || '') && !qTagRe.test(v.tag || '')) return;
+    const verRes = resolveSpeakingVersionsForQuestion(card, qi);
+    verRes.matched.forEach(v => {
       out.push({ label: v.tag || 'Band 8.0 进阶', band: '8.0+', text: v.text, marked: v.text, cn: v.note ? stripRich(v.note) : '', cloze: [] });
     });
     return out;
@@ -591,28 +1230,64 @@
 
   function renderSpeakingStudySectionHtml(card, tab, refHintHtml, opts) {
     const o = opts || {};
-    const verHtml = (card.versions && card.versions.length)
-      ? `<div class="speaking-box" style="margin:0;">${card.versions.map(v => `<div class="ver-entry"><div class="sp-between">${v.tag ? `<div class="ver-tag">${escapeHtml(v.tag)}</div>` : '<span></span>'}${supportsTTS ? `<button type="button" class="btn btn-sm" data-speak-text="${escapeHtml(v.text)}">🔊 整段试听</button>` : ''}</div><div class="en-hero sp-model-sents" style="font-size:13.8px;">${renderClickableModelSentencesHtml(v.text)}</div>${v.note ? `<div class="ver-note">${formatRich(v.note)}</div>` : ''}</div>`).join('')}</div>`
+    let resolvedQIdx = 0;
+    if (typeof o.qIdx === 'number' && !isNaN(o.qIdx)) {
+      resolvedQIdx = Math.max(0, Math.floor(o.qIdx));
+    } else if (o.slotKey) {
+      const sm = String(o.slotKey).match(/#Q(\d+)$/i);
+      if (sm) resolvedQIdx = Math.max(0, Number(sm[1]) - 1);
+    }
+    const verRes = resolveSpeakingVersionsForQuestion(card, resolvedQIdx);
+    const idiomRes = resolveSpeakingIdiomsForQuestion(card, resolvedQIdx);
+    const prTipsRes = resolveSpeakingPronunciationTipsForQuestion(card, resolvedQIdx);
+    const activeQLabel = o.qLabel || verRes.qLabel || '';
+
+    const renderIdiomRow = (id, qTag) => `<div class="sp-idiom-row" data-idiom-speak="${escapeHtml(id.phrase)}"><div>${qTag ? `<span class="sp-idiom-qtag">${escapeHtml(qTag)}</span>` : ''}<strong>${escapeHtml(id.phrase)}</strong>${supportsTTS ? `<button type="button" class="btn btn-sm sp-idiom-tts" data-speak="${escapeHtml(id.phrase)}">🔊</button>` : ''}</div><span>${escapeHtml(id.meaning)}</span></div>`;
+
+    let verHtml = '';
+    if (verRes.matched.length) {
+      verHtml = `<div class="speaking-box" style="margin:0;">${verRes.matched.map(v => `<div class="ver-entry"><div class="sp-between">${v.tag ? `<div class="ver-tag">${escapeHtml(v.tag)}</div>` : '<span></span>'}${supportsTTS ? `<button type="button" class="btn btn-sm" data-speak-text="${escapeHtml(v.text)}">🔊 整段试听</button>` : ''}</div><div class="en-hero sp-model-sents" style="font-size:13.8px;">${renderClickableModelSentencesHtml(v.text)}</div>${v.note ? `<div class="ver-note">${formatRich(v.note)}</div>` : ''}</div>`).join('')}</div>`;
+    } else if (verRes.isMultiQ && verRes.otherQVersions.length) {
+      const seenSib = new Set();
+      const sibChips = verRes.otherQVersions.filter(x => {
+        if (seenSib.has(x.qIdx)) return false;
+        seenSib.add(x.qIdx);
+        return true;
+      }).map(x => `<button type="button" class="sp-fb-sib-chip" data-sp-jump-q="${x.qIdx}" data-sp-jump-tab="models" title="切到 ${escapeHtml(x.qLabel)} 查看范答">查看 ${escapeHtml(x.qLabel)}</button>`).join('');
+      verHtml = `<div class="sp-fb-empty-state"><div class="sp-fb-empty-title">${escapeHtml(activeQLabel)} 暂无内置 Band 8.0+ 范答</div><div class="sp-faint">可先跟读左侧 ${escapeHtml(activeQLabel)} 范文，或点「📤 导出本问」由 Antigravity 生成 ${escapeHtml(activeQLabel)} 专属 Band 8.0+ 升格版。</div>${sibChips ? `<div class="sp-fb-empty-siblings"><span>同话题其他问已有范答：</span>${sibChips}</div>` : ''}</div>`;
+    }
+
+    let idHtml = '';
+    const otherIdiomsDrawerHtml = (idiomRes.isMultiQ && idiomRes.otherQIdioms.length && (!idiomRes.hasExplicitQ || !idiomRes.matched.length))
+      ? `<details class="sp-study-other-details"><summary class="sp-study-other-summary"><span>📦 同话题其他问表达 (${idiomRes.otherQIdioms.length})</span><span class="sp-study-caret">点击展开迁移复用</span></summary><div class="sp-idiom-list" style="margin-top:6px;">${idiomRes.otherQIdioms.map(x => renderIdiomRow(x.idiom, x.qLabel)).join('')}</div></details>`
       : '';
-    const idHtml = (card.idioms && card.idioms.length)
-      ? `<div class="sp-idiom-list">${card.idioms.map(id => `<div class="sp-idiom-row" data-idiom-speak="${escapeHtml(id.phrase)}"><div><strong>${escapeHtml(id.phrase)}</strong>${supportsTTS ? `<button type="button" class="btn btn-sm sp-idiom-tts" data-speak="${escapeHtml(id.phrase)}">🔊</button>` : ''}</div><span>${escapeHtml(id.meaning)}</span></div>`).join('')}</div>`
-      : '';
-    const prTipsHtml = (card.pronunciationTips && card.pronunciationTips.length)
-      ? `<ul class="cue-list">${card.pronunciationTips.map(pt => `<li>${formatRich(pt)}</li>`).join('')}</ul>`
+    if (idiomRes.matched.length) {
+      idHtml = `<div class="sp-idiom-list">${idiomRes.matched.map(id => renderIdiomRow(id, '')).join('')}</div>${otherIdiomsDrawerHtml}`;
+    } else if (idiomRes.isMultiQ && idiomRes.otherQIdioms.length) {
+      idHtml = `<div class="sp-study-q-hint">${escapeHtml(activeQLabel)} 暂无单独匹配的内置地道表达，可切至「Band 8.0+ 范答」查看本问亮点词，或展开下方同话题词块迁移复用。</div>${otherIdiomsDrawerHtml}`;
+    }
+
+    const prTipsListHtml = prTipsRes.matched.length
+      ? `<div class="sp-ph-sec"><div class="sp-ph-sec-title">🎯 ${activeQLabel ? `${escapeHtml(activeQLabel)} ` : ''}发音与语调要点</div><ul class="cue-list">${prTipsRes.matched.map(pt => `<li>${formatRich(pt)}</li>`).join('')}</ul></div>`
       : '';
     const prGuideHtml = typeof renderSpeakingPronunciationGuideHtml === 'function'
-      ? renderSpeakingPronunciationGuideHtml(card)
+      ? renderSpeakingPronunciationGuideHtml(card, {
+          qIdx: resolvedQIdx,
+          shadowStanceIdx: o.shadowStanceIdx,
+          isMultiQ: verRes.isMultiQ,
+          qLabel: activeQLabel
+        })
       : '';
-    const prHtml = [prGuideHtml, prTipsHtml].filter(Boolean).join('');
+    const prHtml = [prGuideHtml, prTipsListHtml].filter(Boolean).join('');
     if (tab === 'all') {
       return [
         verHtml,
-        idHtml ? `<div class="cue-card-box" style="background:var(--canvas);"><div class="mini-label">💎 本题地道表达</div>${idHtml}</div>` : '',
-        prHtml ? `<div class="cue-card-box" style="background:var(--canvas);"><div class="mini-label">🎵 发音与连读要点</div>${prHtml}</div>` : ''
+        idHtml ? `<div class="cue-card-box" style="background:var(--canvas);"><div class="mini-label">💎 ${activeQLabel ? `${escapeHtml(activeQLabel)} ` : '本题'}地道表达</div>${idHtml}</div>` : '',
+        prHtml ? `<div class="cue-card-box" style="background:var(--canvas);"><div class="mini-label">🎵 ${activeQLabel ? `${escapeHtml(activeQLabel)} ` : ''}发音与连读要点</div>${prHtml}</div>` : ''
       ].filter(Boolean).join('');
     }
-    if (tab === 'models') return verHtml || '<div class="sp-faint">本题暂无内置范答，可点「📤 导出本问」由 Antigravity 生成 Band 8.0+ 升格版。</div>';
-    if (tab === 'idioms') return idHtml || '<div class="sp-faint">本题暂无专属表达，可切换右侧至 SRS 词库。</div>';
+    if (tab === 'models') return verHtml || `<div class="sp-faint">本题暂无内置范答，可点「${verRes.isMultiQ ? '📤 导出本问' : '📤 导出评审包'}」由 Antigravity 生成 Band 8.0+ 升格版。</div>`;
+    if (tab === 'idioms') return idHtml || '<div class="sp-faint">本题暂无专属表达，可切换左侧至 SRS 词库。</div>';
     if (tab === 'pr') return prHtml || '<div class="sp-faint">注意自然缩略（I\'m / I\'d）与关键词重音。</div>';
 
     // Feedback tab: per-slot vs whole-topic isolation
@@ -682,7 +1357,7 @@
       `;
     }
 
-    return refHintHtml || '<div class="sp-faint">暂无考官评语。录完点击「📤 导出评审包」发给 Antigravity，批改后点击「📥 导入评语」即可常驻显示。</div>';
+    return refHintHtml || `<div class="sp-faint">暂无考官评语。录完点击「${verRes.isMultiQ ? '📤 导出本问' : '📤 导出评审包'}」发给 Antigravity，批改后点击「📥 导入评语」即可常驻显示。</div>`;
   }
 
   function detectSpeakingPart(card) {
@@ -1397,7 +2072,16 @@
       const missPreview = shadowAlign.missedWords.slice(0, 5).join(' · ');
       pushC('shadow', 'PR', sSt, `跟读识别清晰度 ${shadowAlign.accuracyPct}%（${shadowAlign.matched}/${shadowAlign.total}词）`, missPreview ? `漏读/听偏：${missPreview}` : '全部目标词清晰命中！');
     }
-    const prChecklist = (Array.isArray(card.pronunciationTips) && card.pronunciationTips.length) ? card.pronunciationTips : ['注意自然缩略（I\'m / I\'d）与关键词重音。'];
+    const prQIdx = (typeof p.qIdx === 'number' && !isNaN(p.qIdx))
+      ? Math.max(0, Math.floor(p.qIdx))
+      : (() => {
+          const sm = p.slotKey ? String(p.slotKey).match(/#Q(\d+)$/i) : null;
+          return sm ? Math.max(0, Number(sm[1]) - 1) : 0;
+        })();
+    const resolvedPrTips = typeof resolveSpeakingPronunciationTipsForQuestion === 'function'
+      ? resolveSpeakingPronunciationTipsForQuestion(card, prQIdx).matched
+      : (Array.isArray(card.pronunciationTips) ? card.pronunciationTips : []);
+    const prChecklist = resolvedPrTips.length ? resolvedPrTips : ['注意自然缩略（I\'m / I\'d）与关键词重音。'];
     const issueCnt = checks.filter(c => c.status === 'issue').length;
     const warnCnt = checks.filter(c => c.status === 'warn').length;
     const acousticOnly = durationSec > 0 && wordCount === 0;
@@ -1772,7 +2456,7 @@
           if (o.onTranscriptLive) o.onTranscriptLive(trTxt);
           const refSc = o.referenceScript || (sp.practiceMode === 'shadow' ? getActiveShadowScript(card, sp) : null);
           sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({
-            card, part, transcript: trTxt, durationSec: sp.recSeconds, acousticStats: acStats,
+            card, part, slotKey, qIdx: sp.qIdx, transcript: trTxt, durationSec: sp.recSeconds, acousticStats: acStats,
             targetPhrases: o.targetPhrases || sp.activePhrases || card.idioms || [],
             referenceScript: refSc
           });
@@ -1934,7 +2618,7 @@
     let activeDiag = (sp.localDiagBySlot && sp.localDiagBySlot[slotKey]) || null;
     if (!activeDiag && (activeTr.trim() || actualDur > 0)) {
       activeDiag = analyzeSpeakingLocalCheck({
-        card, part, transcript: activeTr, durationSec: actualDur,
+        card, part, slotKey, qIdx: sp.qIdx, transcript: activeTr, durationSec: actualDur,
         acousticStats: (sp.acousticBySlot && sp.acousticBySlot[slotKey]) || null,
         targetPhrases: sp.activePhrases || card.idioms || []
       });

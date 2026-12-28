@@ -861,13 +861,13 @@
       </div>
 
       <div class="settings-section" id="lan-pair-section" style="display:none">
-        <div class="settings-section-title">🔐 输入局域网 6 位配对码</div>
+        <div class="settings-section-title">🔒 输入 6 位配对码（应用内直接配对）</div>
         <div style="font-size:12px;color:var(--ink-muted);line-height:1.55;margin-bottom:8px;">
-          为保护个人学习数据，局域网设备首次连接需输入电脑端终端或扫码弹窗中显示的 6 位数字配对码（验证通过后将记住本机）。
+          输入电脑端终端或扫码窗口显示的 6 位数字配对码；验证通过后将记住本机并立即自动回传本地排队进度（无需刷新页面）。
         </div>
         <div style="display:flex;gap:8px;align-items:center;">
-          <input type="text" class="form-control" id="lan-pair-code-input" inputmode="numeric" maxlength="12" autocomplete="one-time-code" placeholder="输入 6 位配对码" style="letter-spacing:0.16em;font-family:var(--font-mono);font-weight:700;">
-          <button type="button" class="btn btn-primary btn-sm" id="btn-lan-pair-submit" style="white-space:nowrap;">验证并同步</button>
+          <input type="text" class="form-control" id="lan-pair-code-input" inputmode="numeric" maxlength="16" autocomplete="one-time-code" placeholder="输入 6 位配对码" style="letter-spacing:0.16em;font-family:var(--font-mono);font-weight:700;">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-lan-pair-submit" style="white-space:nowrap;">配对并立即同步</button>
         </div>
         <div id="lan-pair-error" style="display:none;font-size:12px;color:var(--clay);margin-top:6px;"></div>
       </div>
@@ -961,7 +961,7 @@
             6 位配对码：<strong id="lan-pair-code-display" style="font-family:var(--font-mono);letter-spacing:0.12em;color:var(--accent-deep);"></strong>
           </div>
           <div style="font-size:11.5px;color:var(--ink-faint);margin-top:6px;line-height:1.5;">
-            💡 若手机无法打开，请确认电脑与手机在同一 Wi-Fi / 热点，并在 Windows Defender 防火墙放行当前端口的专用网络入站。
+            💡 若手机无法打开，请确认电脑与手机在同一 Wi-Fi / 热点，并在 Windows Defender 防火墙放行当前端口及 UDP 5353 (mDNS) 的专用/公用网络入站。
           </div>
         </div>
       </div>

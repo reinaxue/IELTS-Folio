@@ -3013,7 +3013,13 @@
                 ...prevSc,
                 versions: modelLines.map((text, idx) => {
                   const prevV = (prevSc.versions && prevSc.versions[idx]) || {};
-                  return { tag: prevV.tag || `版本 ${idx + 1} · Band 8.0+`, text, note: prevV.note || '' };
+                  return {
+                    ...(typeof prevV.qIdx === 'number' ? { qIdx: prevV.qIdx } : {}),
+                    ...(Array.isArray(prevV.qIdxs) ? { qIdxs: prevV.qIdxs } : {}),
+                    tag: prevV.tag || `版本 ${idx + 1} · Band 8.0+`,
+                    text,
+                    note: prevV.note || ''
+                  };
                 })
               };
             }
@@ -3031,7 +3037,7 @@
           markDirty();
           closeAddModal();
           renderAll();
-          showToast(`已更新笔记 ${editId}，记得导出最新 HTML 固化保存`);
+          showToast(`已更新笔记 ${editId}，纯离线使用记得点「💾 保存离线本」固化保存`);
           return;
         }
 
@@ -3063,7 +3069,7 @@
         clearNoteModalFields();
         closeAddModal();
         navigateTo(mod, 'notes');
-        showToast(`已保存 ${id}，可点「导出最新 HTML」固化备份`);
+        showToast(`已保存 ${id}，纯离线使用可点「💾 保存离线本」固化备份`);
       });
     }
   })();
@@ -4029,29 +4035,22 @@
     const isTyping = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (document.activeElement && document.activeElement.isContentEditable);
 
     if (e.key === 'Escape') {
-      if (e.__folioEscHandled) return;
-      const hadModal = typeof isAnyModalOpen === 'function' ? isAnyModalOpen() : false;
-      const popOpen = Boolean(document.getElementById('accent-popover-menu') && document.getElementById('accent-popover-menu').classList.contains('open'));
-      const qeOpen = Boolean(document.getElementById('quick-entry-menu') && document.getElementById('quick-entry-menu').classList.contains('open'));
-      const hlOpen = Boolean(document.getElementById('hl-popover') && document.getElementById('hl-popover').style.display !== 'none');
       hideDictSelectionPill();
-      if (typeof closeCommandPalette === 'function') closeCommandPalette();
-      closePasteModal();
-      closePromptStudioModal();
-      closeAddModal();
-      closeQuickWordModal();
-      closeQuickNoteModal();
-      closeSpeakingFeedbackModal();
-      if (typeof closeSettingsModal === 'function') closeSettingsModal();
-      if (typeof closeQuickEntryMenu === 'function') closeQuickEntryMenu();
-      if (typeof closeAccentPopover === 'function') closeAccentPopover();
-      if (typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
-      if (typeof closeAudioDiagModal === 'function') closeAudioDiagModal();
-      if (typeof closeLanSyncModal === 'function') closeLanSyncModal();
-      if (typeof closeImportModeModal === 'function') closeImportModeModal();
-      if (typeof hideHighlightPopover === 'function') hideHighlightPopover();
+      if (e.__folioEscHandled) return;
+      // Fallback single-topmost close only if 03-utils-shell.js handler didn't already pop a modal/popover
+      const isElOpen = id => {
+        const el = document.getElementById(id);
+        return Boolean(el && el.classList && el.classList.contains('open'));
+      };
+      if (isElOpen('cmdp-modal') && typeof closeCommandPalette === 'function') { e.preventDefault(); closeCommandPalette(true); return; }
+      if (isElOpen('paste-modal')) { e.preventDefault(); closePasteModal(); return; }
+      if (isElOpen('add-modal')) { e.preventDefault(); closeAddModal(); return; }
+      if (isElOpen('quick-word-modal')) { e.preventDefault(); closeQuickWordModal(); return; }
+      if (isElOpen('quick-note-modal')) { e.preventDefault(); closeQuickNoteModal(); return; }
+      if (isElOpen('speaking-feedback-modal')) { e.preventDefault(); closeSpeakingFeedbackModal(); return; }
+      const hadModal = typeof isAnyModalOpen === 'function' ? isAnyModalOpen() : false;
       const anyExamOnEsc = typeof isAnyExamActive === 'function' ? isAnyExamActive() : Boolean(examState && examState.active);
-      if (!hadModal && !popOpen && !qeOpen && !hlOpen && !anyExamOnEsc && currentView === 'train' && MODULE_ORDER.includes(currentModule)) {
+      if (!hadModal && !anyExamOnEsc && currentView === 'train' && MODULE_ORDER.includes(currentModule)) {
         const st = trainerState && trainerState[currentModule];
         if (st && st.exitConfirmOpen) {
           e.preventDefault();
@@ -4603,7 +4602,12 @@
       if (typeof ss.includeStarters === 'boolean') st.includeStarters = ss.includeStarters;
       if (ss.packId !== undefined) st.packId = ss.packId || null;
       if (typeof ss.manualSourceLock === 'boolean') st.manualSourceLock = ss.manualSourceLock;
-      if (typeof ss.phraseSource === 'string') st.phraseSource = ss.phraseSource;
+      st._isFlashHandoff = false;
+      if (typeof ss.phraseSource === 'string') {
+        const isExplicitSrc = ss.phraseSourceExplicit === true;
+        st._phraseSourceExplicit = isExplicitSrc;
+        st.phraseSource = (ss.phraseSource === 'topic' || isExplicitSrc) ? ss.phraseSource : 'topic';
+      }
       if (typeof ss.showPhraseCn === 'boolean') st.showPhraseCn = ss.showPhraseCn;
       if (typeof ss.practiceMode === 'string') st.practiceMode = ss.practiceMode;
       if (typeof ss.blindListen === 'boolean') st.blindListen = ss.blindListen;
@@ -4679,6 +4683,7 @@
   // Wrap renderAll cleanly to route `mock` -> 1:1 CD-IELTS Exam Hall and persist viewSnap
   if (typeof renderAll === 'function' && typeof mountCdIeltsExamHallView === 'function') {
     const _baseRenderAll = renderAll;
+    let _lastViewSnapRouteSig = '';
     renderAll = function renderAllWithMockRouting() {
       let res;
       if (currentModule === 'mock') {
@@ -4686,7 +4691,18 @@
       } else {
         res = _baseRenderAll();
       }
-      if (typeof saveViewSnapshot === 'function') saveViewSnapshot();
+      const curTrainerMode = (currentView === 'train' && typeof trainerState !== 'undefined' && trainerState && trainerState[currentModule])
+        ? String(trainerState[currentModule].mode || '')
+        : '';
+      const routeSig = `${currentModule}|${currentView}|${curTrainerMode}`;
+      if (routeSig !== _lastViewSnapRouteSig) {
+        _lastViewSnapRouteSig = routeSig;
+        if (typeof saveViewSnapshot === 'function') saveViewSnapshot();
+      } else if (typeof scheduleViewSnapshot === 'function') {
+        scheduleViewSnapshot(400);
+      } else if (typeof saveViewSnapshot === 'function') {
+        saveViewSnapshot();
+      }
       return res;
     };
     if (typeof window !== 'undefined') window.renderAll = renderAll;

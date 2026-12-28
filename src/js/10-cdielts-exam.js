@@ -18,11 +18,26 @@
     '6': 'six', '7': 'seven', '8': 'eight', '9': 'nine', '10': 'ten',
     '11': 'eleven', '12': 'twelve', '13': 'thirteen', '14': 'fourteen', '15': 'fifteen',
     '16': 'sixteen', '17': 'seventeen', '18': 'eighteen', '19': 'nineteen', '20': 'twenty',
+    '30': 'thirty', '40': 'forty', '50': 'fifty', '60': 'sixty', '70': 'seventy', '80': 'eighty', '90': 'ninety',
+    '100': 'one hundred', '1000': 'one thousand',
     '1st': 'first', '2nd': 'second', '3rd': 'third', '4th': 'fourth', '5th': 'fifth',
     '6th': 'sixth', '7th': 'seventh', '8th': 'eighth', '9th': 'ninth', '10th': 'tenth'
   };
   const CD_NUM_REV = {};
   Object.keys(CD_NUM_WORDS).forEach(k => { CD_NUM_REV[CD_NUM_WORDS[k]] = k; });
+  const CD_SPOKEN_NUM_TOKENS = new Set([
+    'zero', 'oh', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine',
+    'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen',
+    'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety',
+    'hundred', 'thousand', 'million', 'half', 'quarter',
+    'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth',
+    'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth',
+    'twentieth', 'thirtieth'
+  ]);
+  const CD_SPOKEN_NUM_LINKERS = new Set(['and', 'past', 'to', 'a', 'point']);
+  const CD_TIME_MERIDIEM_RE = /^(?:am|pm|a\.m\.?|p\.m\.?|o['’]?clock)$/i;
+  const CD_UK_POSTCODE_RE = /^[A-Z]{1,2}\d[A-Z\d]?\s+\d[A-Z]{2}$/i;
+  const CD_PHONE_MULTI_RE = /^\+?\d[\d-]{0,5}(?:\s+\d[\d-]{1,8}){1,4}$/;
 
   const CD_MONTH_MAP = {
     jan: 'january', january: 'january',
@@ -68,6 +83,7 @@
   }
 
   const CD_MOD_LABELS = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+  const CD_MOD_EN_LABELS = { listening: 'Listening', reading: 'Reading', writing: 'Writing', speaking: 'Speaking' };
   const CD_SUITE_ORDER = ['listening', 'reading', 'writing', 'speaking'];
 
   // Compact built-in fallback paper if sibling papers/index.js is absent
@@ -81,7 +97,7 @@
       listening: {
         totalTimeSec: 600, reviewTimeSec: 120,
         parts: [{
-          partNum: 1, title: 'Part 1 · Questions 1–5', audioRel: '',
+          partNum: 1, title: 'Part 1 · Questions 1–5', audioRel: '', audioMode: 'tts-demo',
           transcript: 'Welcome to Northbridge Sports Centre. Membership costs thirty-five pounds per month, and swimming sessions start at 7 am on Tuesdays. Please bring a padlock for the lockers and register at reception.',
           groups: [{
             range: [1, 5], type: 'gap', wordLimit: 'ONE WORD AND/OR A NUMBER', maxWords: 2,
@@ -144,6 +160,8 @@
     lobbyMode: 'exam', // 'exam' | 'practice'
     lobbyTab: 'papers', // 'papers' | 'notes'
     lobbyBookFilter: 'all',
+    lobbyNoteQuery: '',
+    lobbyNoteExpanded: {},
     session: null, // Active exam overlay session
     spMediaRecorder: null,
     spStream: null,
@@ -154,7 +172,10 @@
     spPrepTimer: null,
     spPrepLeft: 0,
     partTransitionTimer: null,
-    audioEl: null
+    autoNextPartTimer: null,
+    audioEl: null,
+    audioLoadSeq: 0,
+    audioLoadedKey: ''
   };
 
   if (typeof registerMasterVolumeMediaHook === 'function') {
@@ -175,9 +196,24 @@
   function cdToast(msg) {
     if (typeof showToast === 'function') showToast(msg);
   }
+  function dismissCdLoadingToast() {
+    try {
+      const el = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+        ? document.getElementById('toast')
+        : null;
+      if (el && el.classList && typeof el.classList.remove === 'function') {
+        el.classList.remove('show');
+      }
+      if (typeof showToast === 'function' && showToast._t) {
+        clearTimeout(showToast._t);
+        showToast._t = null;
+      }
+    } catch (e) {}
+  }
   function cdWords(s) {
-    if (typeof countWords === 'function') return countWords(s);
-    const m = String(s || '').trim().match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g);
+    // Official IDP IELTS Writing word count: hyphenated words (well-known), contractions (don't),
+    // and formatted numbers (1,000 / 3.5%) each count as 1 word; standalone punctuation counts as 0.
+    const m = String(s || '').trim().match(/[A-Za-z0-9\u00C0-\u024F]+(?:(?:['’_-]|[.,](?=\d))[A-Za-z0-9\u00C0-\u024F]+)*/g);
     return m ? m.length : 0;
   }
   function cdToday() {
@@ -264,6 +300,7 @@
   function normalizeIeltsAnswer(raw) {
     let s = String(raw == null ? '' : raw).trim().toLowerCase();
     s = s.replace(/[’‘`]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-');
+    s = s.replace(/[()]/g, '');
     s = s.replace(/\bper\s+cent\b/g, '%').replace(/\bpercent\b/g, '%');
     s = s.replace(/^[£$€¥]\s*(?=\d)/, '');
     // Time meridiem normalization BEFORE trailing punctuation trim: a.m./p.m. -> am/pm
@@ -289,7 +326,11 @@
     const before = str.slice(0, m.index);
     const inside = m[1];
     const after = str.slice(m.index + m[0].length);
-    const withOpt = expandParenOptional(`${before} ${inside} ${after}`);
+    const joined = `${before}${inside}${after}`;
+    const spaced = `${before} ${inside} ${after}`;
+    const withOpt = expandParenOptional(joined).concat(
+      joined.replace(/\s+/g, ' ').trim() === spaced.replace(/\s+/g, ' ').trim() ? [] : expandParenOptional(spaced)
+    );
     const withoutOpt = expandParenOptional(`${before} ${after}`);
     return withOpt.concat(withoutOpt);
   }
@@ -398,20 +439,45 @@
     return /[a-zA-Z]{3,}/.test(clean);
   }
 
+  function resolveOptionBoxTerm(optMap, rawVal) {
+    if (!optMap || !rawVal) return '';
+    const trimmed = String(rawVal || '').trim();
+    if (!trimmed) return '';
+    const firstBranch = trimmed.split('/')[0].trim();
+    const up = firstBranch.toUpperCase();
+    return optMap[firstBranch] || optMap[up] || '';
+  }
+
+  function isSrsWorthyOptionText(txt, isWordBox) {
+    const clean = String(txt || '').replace(/\*\*/g, '').replace(/\*/g, '').trim();
+    if (!clean || !isObjectiveVocabWord(clean)) return false;
+    if (isWordBox) return true;
+    // For non-wordbox matching groups (e.g. concise flowchart terms), avoid pulling full sentences into SRS
+    if (/[.?!]$/.test(clean)) return false;
+    const words = clean.split(/\s+/).filter(Boolean);
+    return clean.length <= 45 && words.length <= 4;
+  }
+
   function gradeObjectiveModule(mod, sectionData, userAnswers) {
     const answersMap = (sectionData && sectionData.answers) || {};
     const qNums = Object.keys(answersMap).map(Number).filter(n => !isNaN(n)).sort((a, b) => a - b);
     const groups = collectAllGroups(mod, sectionData);
     const partByQ = {};
     const typeByQ = {};
+    const optMetaByQ = {};
     const multiGroups = [];
 
     groups.forEach(({ partNum, group }) => {
       const r = group.range || [];
+      const hasDescOpts = Array.isArray(group.optionsBox) && group.optionsBox.length && !isTrivialOptionsBox(group.optionsBox);
+      const optMap = hasDescOpts ? buildOptionMap(group.optionsBox) : null;
+      const isWordBox = hasDescOpts && isSummaryWordBoxGroup(group);
+      const isHeadings = hasDescOpts && isMatchingHeadingsGroup(group);
       if (r.length === 2) {
         for (let q = r[0]; q <= r[1]; q++) {
           partByQ[q] = partNum;
           typeByQ[q] = group.type || 'gap';
+          if (optMap) optMetaByQ[q] = { optMap, isWordBox, isHeadings };
         }
       }
       if (group.type === 'multi' && r.length === 2) {
@@ -472,16 +538,34 @@
       }
       if (isHit) correctCount++;
       const displayKey = Array.isArray(rawKey) ? rawKey.join(' / ') : String(rawKey || '');
-      if (!isHit && isObjectiveVocabWord(displayKey)) {
-        const w = displayKey.replace(/\([^)]*\)/g, '').split('/')[0].trim();
-        if (w && !missedWords.includes(w)) missedWords.push(w);
+      const optMeta = optMetaByQ[q] || null;
+      const resolvedExpectedTxt = optMeta ? resolveOptionBoxTerm(optMeta.optMap, displayKey) : '';
+      const resolvedUserTxt = (optMeta && userRaw) ? resolveOptionBoxTerm(optMeta.optMap, userRaw) : '';
+      const expectedDisplay = resolvedExpectedTxt
+        ? `${displayKey.split('/')[0].trim()} · ${resolvedExpectedTxt}`
+        : displayKey;
+      const userDisplay = resolvedUserTxt
+        ? `${userRaw.trim()} · ${resolvedUserTxt}`
+        : userRaw;
+
+      let vocabTerm = '';
+      if (resolvedExpectedTxt && !optMeta.isHeadings && isSrsWorthyOptionText(resolvedExpectedTxt, optMeta.isWordBox)) {
+        vocabTerm = resolvedExpectedTxt.replace(/\*\*/g, '').replace(/\*/g, '').trim();
+      } else if (isObjectiveVocabWord(displayKey)) {
+        vocabTerm = displayKey.replace(/\([^)]*\)/g, '').split('/')[0].trim();
+      }
+      if (!isHit && vocabTerm && !missedWords.includes(vocabTerm)) {
+        missedWords.push(vocabTerm);
       }
       rows.push({
         q,
         partNum: partByQ[q] || 1,
         type: typeByQ[q] || 'gap',
         user: userRaw,
+        userDisplay,
         expected: displayKey,
+        expectedDisplay,
+        vocabTerm,
         correct: isHit
       });
     });
@@ -493,37 +577,126 @@
 
   // ---- Audio Folder Picker & Smart Cambridge Filename Matcher ----
   function matchAudioFileToKey(filePathStr) {
-    const s = String(filePathStr || '').replace(/\\/g, '/');
-    if (!/\.(?:mp3|m4a|wav|ogg)$/i.test(s)) return null;
-    // Detect book number (cam17..21, 剑17..21, IELTS17..21, C17..21)
+    const s = String(filePathStr || '').replace(/\\/g, '/').trim();
+    if (!/\.(?:mp3|m4a|wav|ogg|opus|aac)$/i.test(s)) return null;
+    const segs = s.split('/').filter(Boolean);
+    if (!segs.length) return null;
+    const rawFile = segs[segs.length - 1];
+    const baseName = rawFile.replace(/\.(?:mp3|m4a|wav|ogg|opus|aac)$/i, '').trim();
+    const dirSegs = segs.slice(0, -1).reverse(); // closest parent directory first
+    const searchSegs = [baseName].concat(dirSegs);
+
+    const detectBook = seg => {
+      const m = seg.match(/(?:^|[^a-z0-9])(?:cambridge(?:\s*[-_ ]?\s*ielts)?|cam|ielts|c)\s*[-_ ]?0?(1[0-9]|2[0-5])(?=$|[^0-9])/i)
+        || seg.match(/剑桥?雅?思?\s*[-_ ]?0?(1[0-9]|2[0-5])(?=$|[^0-9])/);
+      return m ? ('cam' + m[1]) : null;
+    };
+
     let bookId = '*';
-    const bm = s.match(/(?:^|[^a-z0-9])(?:cam|ielts|c)\s*0?(1[0-9]|2[0-5])(?=$|[^0-9])/i)
-      || s.match(/剑桥?雅?思?\s*(1[0-9]|2[0-5])/);
-    if (bm) bookId = 'cam' + bm[1];
-    // Detect test number & part/audio/section number (underscore-safe boundaries)
-    const tm = s.match(/(?:^|[^a-z0-9])(?:test|t)\s*[-_ ]?([1-4])(?=$|[^0-9])/i);
-    const pm = s.match(/(?:^|[^a-z0-9])(?:part|section|audio|p|s)\s*[-_ ]?([1-4])(?=$|[^0-9])/i);
-    if (!tm || !pm) return null;
-    return { bookId, testNum: Number(tm[1]), partNum: Number(pm[1]) };
+    for (let i = 0; i < searchSegs.length; i++) {
+      const b = detectBook(searchSegs[i]);
+      if (b) { bookId = b; break; }
+    }
+
+    let testNum = null;
+    let partNum = null;
+
+    // 1. Compact combined T<1-4>P<1-4> / C18T3P1 / Test 3 - Part 1 / c18_t3_p1 in basename
+    const compactTp = baseName.match(/(?:^|[^a-z]|(?:cambridge(?:\s*[-_ ]?\s*ielts)?|cam|ielts|c)\s*[-_ ]?0?(?:1[0-9]|2[0-5]))(?:test|t)\s*[-_ ]?0?([1-4])[\s\-_.]*(?:part|section|sec|audio|track|p|s)\s*[-_ ]?0?([1-4])(?=$|[^0-9])/i);
+    if (compactTp) {
+      testNum = Number(compactTp[1]);
+      partNum = Number(compactTp[2]);
+    }
+
+    // 2. Numeric triple in basename: 18-3-1 / 18_3_1 / 18.3.1 / C18-3-1 (rejects ISO dates like 2026-03-01)
+    if (!testNum || !partNum) {
+      const numTriple = baseName.match(/^(?:(?:cambridge(?:\s*[-_ ]?\s*ielts)?|cam|ielts|c|剑桥?雅?思?)\s*[-_ ]?)?(1[0-9]|2[0-5])\s*[-_.]\s*([1-4])\s*[-_.]\s*([1-4])(?:$|[^0-9])/i);
+      if (numTriple) {
+        if (bookId === '*') bookId = 'cam' + numTriple[1];
+        testNum = Number(numTriple[2]);
+        partNum = Number(numTriple[3]);
+      }
+    }
+
+    // 3. Pure numeric pair in basename: 3-1 / 3_1 / 3.1 (e.g. Cambridge 18/3-1.mp3)
+    if (!testNum || !partNum) {
+      const numPair = baseName.match(/^([1-4])\s*[-_.]\s*([1-4])$/);
+      if (numPair) {
+        testNum = Number(numPair[1]);
+        partNum = Number(numPair[2]);
+      }
+    }
+
+    // 4. Separate test & part detection (basename first, then closest parent folder outward)
+    const detectTest = seg => {
+      const m = seg.match(/(?:^|[^a-z0-9])(?:test|t)\s*[-_ ]?0?([1-4])(?=$|[^0-9])/i)
+        || seg.match(/(?:测试|第)\s*([1-4])\s*套?/);
+      return m ? Number(m[1]) : null;
+    };
+    const detectPart = (seg, isBasename) => {
+      const m = seg.match(/(?:^|[^a-z0-9])(?:part|section|sec|p|s)\s*[-_ ]?0?([1-4])(?=$|[^0-9])/i)
+        || seg.match(/第\s*([1-4])\s*(?:部分|篇)/);
+      if (m) return Number(m[1]);
+      if (isBasename) {
+        const mBase = seg.match(/(?:^|[^a-z0-9])(?:audio|track)\s*[-_ ]?0?([1-4])(?=$|[^0-9])/i)
+          || seg.match(/^0?([1-4])$/);
+        if (mBase) return Number(mBase[1]);
+      }
+      return null;
+    };
+
+    if (!partNum) {
+      for (let i = 0; i < searchSegs.length; i++) {
+        const p = detectPart(searchSegs[i], i === 0);
+        if (p) { partNum = p; break; }
+      }
+    }
+    if (!testNum) {
+      for (let i = 0; i < searchSegs.length; i++) {
+        const t = detectTest(searchSegs[i]);
+        if (t) { testNum = t; break; }
+      }
+    }
+
+    if (!testNum || !partNum) return null;
+    return { bookId, testNum, partNum };
   }
 
-  function handleAudioFolderFiles(fileList) {
+  function clearMountedAudio() {
+    cdState.mountedAudio.forEach(entry => {
+      if (entry && entry.url) { try { URL.revokeObjectURL(entry.url); } catch (e) {} }
+    });
+    cdState.mountedAudio.clear();
+    cdState.mountedCount = 0;
+  }
+
+  function handleAudioFolderFiles(fileList, opts) {
     if (!fileList || !fileList.length) return 0;
+    const rawPref = opts && typeof opts.preferredBookId === 'string' ? opts.preferredBookId.trim().toLowerCase() : '';
+    const prefBook = /^cam\d+$/.test(rawPref) ? rawPref : '';
     let added = 0;
     for (let i = 0; i < fileList.length; i++) {
       const f = fileList[i];
-      const rel = f.webkitRelativePath || f.name;
+      if (!f) continue;
+      const rel = f.webkitRelativePath || f.name || '';
       const m = matchAudioFileToKey(rel);
       if (!m) continue;
-      const url = URL.createObjectURL(f);
-      const exactKey = `${m.bookId}:${m.testNum}:${m.partNum}`;
+      // Explicit bookId in path always wins; only unlabeled folders bind to active book context
+      const effectiveBookId = m.bookId !== '*' ? m.bookId : (prefBook || '*');
+      const url = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(f)
+        : `blob:mock/${encodeURIComponent(rel || f.name || '')}`;
+      const exactKey = `${effectiveBookId}:${m.testNum}:${m.partNum}`;
       const prev = cdState.mountedAudio.get(exactKey);
       if (prev && prev.url) { try { URL.revokeObjectURL(prev.url); } catch (e) {} }
-      cdState.mountedAudio.set(exactKey, { url, name: f.name });
-      // Also store wildcard fallback if no book matched or as convenience
-      if (m.bookId === '*') {
-        cdState.mountedAudio.set(`*:${m.testNum}:${m.partNum}`, { url, name: f.name });
-      }
+      cdState.mountedAudio.set(exactKey, {
+        url,
+        name: f.name || rel.split('/').pop() || exactKey,
+        relPath: rel,
+        bookId: effectiveBookId,
+        testNum: m.testNum,
+        partNum: m.partNum
+      });
       added++;
     }
     cdState.mountedCount = cdState.mountedAudio.size;
@@ -534,11 +707,61 @@
     const bId = (testObj && testObj.bookId) || '*';
     const tNum = (testObj && testObj.testNum) || 1;
     const pNum = (partObj && partObj.partNum) || 1;
-    const hit = cdState.mountedAudio.get(`${bId}:${tNum}:${pNum}`)
-      || cdState.mountedAudio.get(`*:${tNum}:${pNum}`);
-    if (hit) return { src: hit.url, label: hit.name, mounted: true };
-    if (partObj && partObj.audioRel) return { src: partObj.audioRel, label: partObj.audioRel.split('/').pop(), mounted: false };
-    return { src: '', label: '未挂载音频', mounted: false };
+    const expectedRel = (partObj && partObj.audioRel) ? String(partObj.audioRel) : '';
+    const audioMode = (partObj && partObj.audioMode) ? String(partObj.audioMode) : '';
+    const audioIssue = (partObj && partObj.audioIssue && typeof partObj.audioIssue === 'object') ? partObj.audioIssue : null;
+    const expectedFile = expectedRel
+      ? expectedRel.split('/').pop()
+      : ((bId && bId !== '*' && bId !== 'builtin' && bId !== 'personal-notes' && audioMode !== 'tts-demo') ? `t${tNum}_p${pNum}.mp3` : '');
+    const exactHit = (bId && bId !== '*') ? cdState.mountedAudio.get(`${bId}:${tNum}:${pNum}`) : null;
+    const wildHit = !exactHit ? cdState.mountedAudio.get(`*:${tNum}:${pNum}`) : null;
+    const hit = exactHit || wildHit;
+    if (hit) {
+      return {
+        src: hit.url,
+        label: hit.name,
+        relPath: expectedRel,
+        expectedFile: expectedFile || hit.name,
+        mounted: true,
+        exactBookMatch: Boolean(exactHit),
+        isDemoTts: false,
+        audioIssue: null
+      };
+    }
+    if (audioMode === 'tts-demo') {
+      return {
+        src: '',
+        label: 'Demo TTS 语音示范',
+        relPath: '',
+        expectedFile: '',
+        mounted: false,
+        exactBookMatch: false,
+        isDemoTts: true,
+        audioIssue: null
+      };
+    }
+    if (expectedRel) {
+      return {
+        src: expectedRel,
+        label: expectedFile || expectedRel,
+        relPath: expectedRel,
+        expectedFile: expectedFile || expectedRel,
+        mounted: false,
+        exactBookMatch: false,
+        isDemoTts: false,
+        audioIssue
+      };
+    }
+    return {
+      src: '',
+      label: expectedFile || '未挂载音频',
+      relPath: '',
+      expectedFile,
+      mounted: false,
+      exactBookMatch: false,
+      isDemoTts: false,
+      audioIssue
+    };
   }
 
   // ---- Dynamic Zero-CORS Script Loader (file:// & local server) ----
@@ -617,6 +840,45 @@
     });
   }
 
+  function isSpokenNumberToken(tok) {
+    const low = String(tok || '').toLowerCase().replace(/^[,.;:!?()[\]"'“”‘’]+|[,.;:!?()[\]"'“”‘’]+$/g, '');
+    if (!low) return false;
+    if (/^[£$€¥+-]?\d+(?:[.,:/-]\d+)*(?:st|nd|rd|th|%|s|am|pm)?$/i.test(low)) return true;
+    if (CD_SPOKEN_NUM_TOKENS.has(low)) return true;
+    if (low.includes('-')) {
+      const parts = low.split('-').filter(Boolean);
+      if (parts.length >= 2 && parts.every(pt => CD_SPOKEN_NUM_TOKENS.has(pt) || /^\d+$/.test(pt))) return true;
+    }
+    return false;
+  }
+
+  function isSpokenNumberOrTimePhrase(raw) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return false;
+    const toks = trimmed.split(/\s+/).filter(Boolean);
+    if (!toks.length) return false;
+    let hasNum = false;
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i].replace(/^[,.;:!?()[\]"'“”‘’]+|[,.;:!?()[\]"'“”‘’]+$/g, '');
+      const low = t.toLowerCase();
+      if (!low) continue;
+      if (isSpokenNumberToken(low)) {
+        hasNum = true;
+      } else if (CD_TIME_MERIDIEM_RE.test(low) && i === toks.length - 1 && hasNum) {
+        continue;
+      } else if (low === 'a' && i === 0 && toks.length >= 2) {
+        const nextLow = toks[1].replace(/^[,.;:!?()[\]"'“”‘’]+|[,.;:!?()[\]"'“”‘’]+$/g, '').toLowerCase();
+        if (/^(?:hundred|thousand|million|quarter|half)$/.test(nextLow)) continue;
+        return false;
+      } else if (CD_SPOKEN_NUM_LINKERS.has(low) && i > 0 && i < toks.length - 1) {
+        continue;
+      } else {
+        return false;
+      }
+    }
+    return hasNum;
+  }
+
   // ---- Official IELTS Word/Number Limit Checker (separates wordCount & numCount) ----
   function checkIeltsWordLimit(val, wordLimitStr, maxWords) {
     const raw = String(val == null ? '' : val).trim();
@@ -642,13 +904,28 @@
     const tokens = raw ? raw.split(/\s+/).filter(Boolean) : [];
     let wordCount = 0;
     let numCount = 0;
-    const numTokenRe = /^[£$€¥+-]?\d+(?:[.,:/-]\d+)*(?:st|nd|rd|th|%|s|am|pm)?$/i;
-    tokens.forEach(tok => {
-      const stripped = tok.replace(/^[,.;:!?()[\]"'“”‘’]+|[,.;:!?()[\]"'“”‘’]+$/g, '');
-      if (!stripped) return;
-      if (numTokenRe.test(stripped)) numCount++;
-      else wordCount++;
-    });
+    const parenFree = raw.replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
+    const normLow = parenFree.toLowerCase();
+
+    if (!tokens.length) {
+      // empty
+    } else if (CD_UK_POSTCODE_RE.test(parenFree) || CD_PHONE_MULTI_RE.test(parenFree) || isSpokenNumberOrTimePhrase(raw)) {
+      // Official IELTS rules: postcodes (DW30 7YZ), multi-part phone numbers (0412 665 903),
+      // and written-out numbers/times (two hundred and fifty, three thirty, eleven am) count as A NUMBER
+      numCount = 1;
+    } else if (CD_DATE_DM_RE.test(normLow) || CD_DATE_MD_RE.test(normLow)) {
+      // Official IELTS date expressions (e.g. "the 13th of January", "24(th) April", "6th April") = 1 word + 1 number
+      wordCount = 1;
+      numCount = 1;
+    } else {
+      const numTokenRe = /^[£$€¥+-]?\d+(?:[.,:/-]\d+)*(?:st|nd|rd|th|%|s|am|pm)?$/i;
+      tokens.forEach(tok => {
+        const stripped = tok.replace(/^[,.;:!?()[\]"'“”‘’]+|[,.;:!?()[\]"'“”‘’]+$/g, '');
+        if (!stripped) return;
+        if (numTokenRe.test(stripped)) numCount++;
+        else wordCount++;
+      });
+    }
 
     const limitLabel = wlRaw || (numberOnly ? 'A NUMBER ONLY' : (maxW === 1 ? 'ONE WORD ONLY' : (maxW > 1 ? `NO MORE THAN ${maxW} WORDS` : '')));
     if (!tokens.length || (!numberOnly && maxW <= 0)) {
@@ -680,32 +957,82 @@
     const wlStr = (inp.dataset && inp.dataset.wordLimit) || '';
     const maxW = Number(inp.dataset && inp.dataset.maxWords) || 0;
     const res = checkIeltsWordLimit(inp.value, wlStr, maxW);
-    inp.classList.toggle('is-over', res.over);
+    const isStrict = Boolean(cdState.session && cdState.session.mode === 'exam');
+    const showWarn = Boolean(!isStrict && res.over);
+    inp.classList.toggle('is-over', showWarn);
     const wrap = inp.closest ? inp.closest('.cd-blank-wrap') : null;
     const tipEl = wrap && typeof wrap.querySelector === 'function' ? wrap.querySelector('.cd-wl-tip') : null;
     if (tipEl) {
-      tipEl.textContent = res.over ? res.reason : '';
-      tipEl.style.display = res.over ? 'inline-flex' : 'none';
+      tipEl.textContent = showWarn ? res.reason : '';
+      tipEl.style.display = showWarn ? 'inline-flex' : 'none';
     }
     return res;
   }
 
-  // ---- Markdown-Lite Gap Body Renderer ({{N}} inline inputs + tables/lists) ----
+  function cdFormatInlineMd(seg) {
+    let h = cdEsc(seg);
+    h = h.replace(/&lt;br\s*\/?&gt;/gi, '<br>');
+    h = h.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+    h = h.replace(/\*\*([^*\n]+)\*([^*\n]+)\*\*\*/g, '<strong>$1<em>$2</em></strong>');
+    h = h.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+    h = h.replace(/(^|[\s([{"'“‘>;])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?=$|[\s.,;:!?)\]}"'”’<&])/g, '$1<em>$2</em>');
+    return h;
+  }
+
+  function renderDdSlotHtml(q, val, optMap, opts) {
+    const o = opts || {};
+    const keyUp = String(val || '').trim().toUpperCase();
+    const matchKey = optMap && optMap[keyUp] ? keyUp : (optMap && optMap[String(val || '').trim()] ? String(val || '').trim() : keyUp);
+    const optText = (optMap && optMap[matchKey]) || '';
+    const isFilled = Boolean(val && optText);
+    const cls = ['cd-dd-slot'];
+    if (isFilled) cls.push('is-filled');
+    if (o.isHeading) cls.push('is-heading-slot');
+    if (o.inPassage) cls.push('is-in-passage');
+    if (o.isActive) cls.push('is-active');
+    if (o.isTarget) cls.push('is-target');
+    let fbHtml = '';
+    if (o.checked && o.gradeMap && o.gradeMap[q]) {
+      const gr = o.gradeMap[q];
+      cls.push(gr.correct ? 'is-ok' : 'is-bad');
+      fbHtml = gr.correct
+        ? `<span class="cd-instant-fb ok">✓</span>`
+        : `<span class="cd-instant-fb bad">✗ ${cdEsc(gr.expectedDisplay || gr.expected)}</span>`;
+    }
+    const inner = isFilled
+      ? `<span class="cd-dd-slot-pill" draggable="true" data-cd-drag-key="${cdEsc(matchKey)}" data-cd-from-q="${q}" data-cd-group="${cdEsc(o.groupKey || '')}"><span class="cd-dd-pill-text">${o.isHeading ? `<strong>${cdEsc(matchKey)}</strong> ` : ''}${cdFormatInlineMd(optText)}</span><button type="button" class="cd-dd-clear" data-cd-dd-clear="${q}" data-cd-group="${cdEsc(o.groupKey || '')}" title="Clear" aria-label="Clear Question ${q}">×</button></span>`
+      : `<span class="cd-dd-slot-num">${q}</span>`;
+    const wrapTag = o.inPassage ? 'div' : 'span';
+    return `<${wrapTag} class="cd-dd-wrap${o.inPassage ? ' is-in-passage' : ''}" data-q-anchor="${q}"><span class="${cls.join(' ')}" data-cd-dd-slot="${q}" data-cd-group="${cdEsc(o.groupKey || '')}" tabindex="0" role="button" aria-label="Question ${q}">${inner}</span>${fbHtml}</${wrapTag}>`;
+  }
+
+  // ---- Markdown-Lite Gap Body Renderer ({{N}} inline inputs / drag-drop slots + tables/lists) ----
   function renderInlineRich(text, answers, extraMeta) {
     // Split on {{N}} tokens
     const parts = String(text || '').split(/(\{\{\d+\}\})/g);
+    const isStrict = Boolean(extraMeta && extraMeta.strictExam);
+    const ddOptMap = extraMeta && extraMeta.ddOptMap ? extraMeta.ddOptMap : null;
     return parts.map(seg => {
       const m = seg.match(/^\{\{(\d+)\}\}$/);
       if (!m) {
-        return cdEsc(seg).replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+        return cdFormatInlineMd(seg);
       }
       const q = Number(m[1]);
       const val = (answers && answers[String(q)]) || '';
+      if (ddOptMap) {
+        return renderDdSlotHtml(q, val, ddOptMap, {
+          groupKey: extraMeta.groupKey,
+          isActive: extraMeta.activeQ === q,
+          checked: extraMeta.checked,
+          gradeMap: extraMeta.gradeMap
+        });
+      }
       const wlStr = (extraMeta && extraMeta.wordLimit) || '';
       const maxW = (extraMeta && extraMeta.maxWords) ? extraMeta.maxWords : 0;
       const wlRes = checkIeltsWordLimit(val, wlStr, maxW);
+      const showWarn = Boolean(!isStrict && wlRes.over);
       const cls = ['cd-gap-input'];
-      if (wlRes.over) cls.push('is-over');
+      if (showWarn) cls.push('is-over');
       let fbHtml = '';
       if (extraMeta && extraMeta.checked && extraMeta.gradeMap && extraMeta.gradeMap[q]) {
         const g = extraMeta.gradeMap[q];
@@ -714,8 +1041,8 @@
           ? `<span class="cd-instant-fb ok">✓</span>`
           : `<span class="cd-instant-fb bad">✗ ${cdEsc(g.expected)}</span>`;
       }
-      const wlTipHtml = `<span class="cd-wl-tip" data-cd-wl-tip="${q}" style="display:${wlRes.over ? 'inline-flex' : 'none'}">${wlRes.over ? cdEsc(wlRes.reason) : ''}</span>`;
-      return `<span class="cd-blank-wrap" data-q-anchor="${q}"><span class="cd-qnum-tag">${q}</span><input type="text" class="${cls.join(' ')}" data-cd-q="${q}" data-word-limit="${cdEsc(wlStr)}" data-max-words="${maxW}" value="${cdEsc(val)}" autocomplete="off" spellcheck="false" aria-label="Question ${q}">${wlTipHtml}${fbHtml}</span>`;
+      const wlTipHtml = `<span class="cd-wl-tip" data-cd-wl-tip="${q}" style="display:${showWarn ? 'inline-flex' : 'none'}">${showWarn ? cdEsc(wlRes.reason) : ''}</span>`;
+      return `<span class="cd-blank-wrap" data-q-anchor="${q}"><input type="text" class="${cls.join(' ')}" data-cd-q="${q}" data-word-limit="${cdEsc(wlStr)}" data-max-words="${maxW}" tabindex="${q}" placeholder="${q}" title="Question ${q}" value="${cdEsc(val)}" autocomplete="off" spellcheck="false" aria-label="Question ${q}">${wlTipHtml}${fbHtml}</span>`;
     }).join('');
   }
 
@@ -764,32 +1091,209 @@
     return `<div class="cd-gap-body">${out.join('')}</div>`;
   }
 
-  // ---- Question Group Renderer (gap / mcq / multi / match / tfng / ynng) ----
+  function isTrivialOptionsBox(optionsBox) {
+    if (!Array.isArray(optionsBox) || !optionsBox.length) return true;
+    return optionsBox.every(o => {
+      if (!o || typeof o !== 'object') return true;
+      const k = String(o.key == null ? '' : o.key).trim().toUpperCase();
+      const t = String(o.text == null ? '' : o.text).trim().toUpperCase();
+      if (!t || k === t) return true;
+      const trivM = t.match(/^(?:PARAGRAPH|SECTION|LOCATION|PART|AREA|LETTER|OPTION)\s+([A-Z])[.:]?$/);
+      return Boolean(trivM && trivM[1] === k);
+    });
+  }
+
+  function getMatchOptionKeys(g) {
+    if (g && Array.isArray(g.optionKeys) && g.optionKeys.length) {
+      return g.optionKeys.map(k => String(k).trim()).filter(Boolean);
+    }
+    if (g && Array.isArray(g.optionsBox) && g.optionsBox.length) {
+      return g.optionsBox.map(o => String(o && o.key != null ? o.key : '').trim()).filter(Boolean);
+    }
+    const inst = String((g && g.instruction) || '');
+    const rngM = inst.match(/\b([A-Z])[–-]([A-Z])\b/);
+    if (rngM) {
+      const c1 = rngM[1].charCodeAt(0);
+      const c2 = rngM[2].charCodeAt(0);
+      if (c2 >= c1 && c2 - c1 <= 15) {
+        const arr = [];
+        for (let c = c1; c <= c2; c++) arr.push(String.fromCharCode(c));
+        return arr;
+      }
+    }
+    const listM = inst.match(/\bA,\s*B(?:,\s*C)?(?:,\s*or\s*|\s+or\s+)([C-H])\b/);
+    if (listM) {
+      const c2 = listM[1].charCodeAt(0);
+      const arr = [];
+      for (let c = 65; c <= c2; c++) arr.push(String.fromCharCode(c));
+      return arr;
+    }
+    return ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+  }
+
+  function isMatchingHeadingsGroup(g) {
+    if (!g || g.type !== 'match' || !Array.isArray(g.optionsBox) || !g.optionsBox.length || isTrivialOptionsBox(g.optionsBox)) return false;
+    const allRoman = g.optionsBox.every(o => /^[ivx]+$/i.test(String((o && o.key) || '').trim()));
+    return allRoman || /\bheadings?\b/i.test(String(g.instruction || ''));
+  }
+
+  function isSummaryWordBoxGroup(g) {
+    return Boolean(g && g.type === 'gap' && Array.isArray(g.optionsBox) && g.optionsBox.length && !isTrivialOptionsBox(g.optionsBox));
+  }
+
+  function buildOptionMap(optionsBox) {
+    const map = {};
+    (optionsBox || []).forEach(o => {
+      if (!o || o.key == null) return;
+      const k = String(o.key).trim();
+      map[k] = String(o.text || '');
+      map[k.toUpperCase()] = String(o.text || '');
+    });
+    return map;
+  }
+
+  function groupAllowsLetterReuse(g) {
+    return /more than once/i.test(String((g && g.instruction) || ''));
+  }
+
+  function getUsedKeysInGroup(g, answers) {
+    const used = new Set();
+    const r = (g && g.range) || [];
+    if (r.length === 2 && answers) {
+      for (let q = r[0]; q <= r[1]; q++) {
+        const v = String(answers[String(q)] || '').trim();
+        if (v) {
+          used.add(v);
+          used.add(v.toUpperCase());
+        }
+      }
+    }
+    return used;
+  }
+
+  function renderDdBankHtml(optionsBox, gIdx, usedKeys, allowReuse, opts) {
+    const o = opts || {};
+    const cls = ['cd-dd-bank'];
+    if (o.isHeadings) cls.push('is-headings');
+    if (o.isFlow) cls.push('is-flow-bank');
+    const titleTxt = o.title || (o.isHeadings ? 'List of Headings' : 'Options');
+    return `
+      <div class="${cls.join(' ')}" data-cd-dd-bank="${cdEsc(gIdx)}">
+        <div class="cd-dd-bank-head">
+          <span>${cdEsc(titleTxt)}</span>
+          <span class="cd-dd-bank-hint">Drag or click into a gap</span>
+        </div>
+        <div class="cd-dd-bank-list">
+          ${(optionsBox || []).map(opt => {
+            const k = String(opt.key || '').trim();
+            const isUsed = !allowReuse && (usedKeys.has(k) || usedKeys.has(k.toUpperCase()));
+            return `<button type="button" class="cd-dd-chip${o.isHeadings ? ' is-heading' : ''}${isUsed ? ' is-used' : ''}" draggable="true" data-cd-dd-chip="${cdEsc(k)}" data-cd-group="${cdEsc(gIdx)}"><span class="cd-dd-chip-key">${cdEsc(k)}</span><span class="cd-dd-chip-txt">${cdFormatInlineMd(opt.text || '')}</span></button>`;
+          }).join('')}
+        </div>
+      </div>`;
+  }
+
+  function renderFlowArrowHtml() {
+    return '<div class="cd-flow-arrow" aria-hidden="true"><svg viewBox="0 0 24 22" width="22" height="20"><line x1="12" y1="1" x2="12" y2="15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><polygon points="7,13 17,13 12,20" fill="currentColor"/></svg></div>';
+  }
+
+  function getGroupVisualHtml(g) {
+    if (!g || typeof g !== 'object') return '';
+    const svgRaw = g.chartSvg || g.mapSvg || g.diagramSvg || g.figureSvg || '';
+    if (svgRaw && String(svgRaw).trim()) return String(svgRaw);
+    const imgSrc = g.image || g.mapImage || g.diagramImage || g.figureImage || '';
+    if (imgSrc && String(imgSrc).trim()) return `<img src="${cdEsc(imgSrc)}" alt="Diagram">`;
+    return '';
+  }
+
+  // ---- Question Group Renderer (gap / dd-summary / mcq / multi / match / headings / flowchart / map / radio-matrix / tfng / ynng) ----
   function renderQuestionGroup(g, gIdx, s) {
     const range = g.range || [1, 1];
     const rangeTxt = range[0] === range[1] ? `Question ${range[0]}` : `Questions ${range[0]}–${range[1]}`;
     const isPractice = s.mode === 'practice';
-    const checked = Boolean(isPractice && s.checkedGroups[gIdx]);
+    const isPostReview = Boolean(s.submitted && s.reportContextReview);
+    const isStrict = !isPractice && !isPostReview;
+    const checked = Boolean((isPractice && s.checkedGroups[gIdx]) || isPostReview);
     let gradeMap = null;
     if (checked) {
-      const fullGrade = gradeObjectiveModule(s.module, s.sectionData, s.answers);
+      const fullGrade = (isPostReview && s.report && Array.isArray(s.report.rows) && s.report.rows.length)
+        ? s.report
+        : gradeObjectiveModule(s.module, s.sectionData, s.answers);
       gradeMap = {};
-      fullGrade.rows.forEach(r => { gradeMap[r.q] = r; });
+      (fullGrade.rows || []).forEach(r => { gradeMap[r.q] = r; });
     }
-    const checkBtn = isPractice
+    const checkBtn = (isPractice && !isPostReview)
       ? `<button type="button" class="btn btn-sm" data-cd-check-group="${gIdx}">${checked ? '🔄 隐藏核对' : '✓ 核对本组'}</button>`
       : '';
     const wlHtml = g.wordLimit ? `<span class="cd-wordlimit">${cdEsc(g.wordLimit)}</span>` : '';
-    const visualHtml = g.chartSvg
-      ? `<div class="cd-chart-wrap">${g.chartSvg}</div>`
-      : (g.image ? `<div class="cd-chart-wrap"><img src="${cdEsc(g.image)}" alt="Diagram"></div>` : '');
-    const optBoxHtml = (Array.isArray(g.optionsBox) && g.optionsBox.length)
-      ? `<div class="cd-opt-box"><div class="cd-opt-box-grid">${g.optionsBox.map(o => `<div><strong>${cdEsc(o.key)}</strong> ${cdEsc(o.text)}</div>`).join('')}</div></div>`
+    const rawVisual = getGroupVisualHtml(g);
+    const useMapSplit = Boolean(s && s.module === 'listening' && rawVisual);
+    const visualHtml = rawVisual
+      ? (useMapSplit ? '' : `<div class="cd-chart-wrap" data-cd-visual-slot="${cdEsc(gIdx)}">${rawVisual}</div>`)
+      : '';
+    const isWordBoxSummary = isSummaryWordBoxGroup(g);
+    const isHeadings = isMatchingHeadingsGroup(g);
+    const isFlowChart = Boolean(g.flowChart);
+    const hasDescriptiveOptBox = Array.isArray(g.optionsBox) && g.optionsBox.length && !isTrivialOptionsBox(g.optionsBox);
+    const suppressStandardOptBox = isWordBoxSummary || isHeadings || (isFlowChart && g.type === 'match' && hasDescriptiveOptBox);
+    const optBoxHtml = (hasDescriptiveOptBox && !suppressStandardOptBox)
+      ? `<div class="cd-opt-box"><div class="cd-opt-box-grid">${g.optionsBox.map(o => `<div><strong>${cdEsc(o.key)}</strong> ${cdFormatInlineMd(o.text)}</div>`).join('')}</div></div>`
       : '';
 
     let contentHtml = '';
-    if (g.type === 'gap') {
-      contentHtml = renderGapBody(g.body || '', s.answers, { wordLimit: g.wordLimit || '', maxWords: g.maxWords || 0, checked, gradeMap });
+    if (isFlowChart && g.type === 'gap') {
+      const steps = Array.isArray(g.flowSteps) && g.flowSteps.length
+        ? g.flowSteps
+        : String(g.body || '').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#') && !/^[-*•]?\s*↓$/.test(l)).map(l => l.replace(/^[-*•]\s+/, ''));
+      const meta = { wordLimit: g.wordLimit || '', maxWords: g.maxWords || 0, checked, gradeMap, strictExam: isStrict };
+      contentHtml = `
+        <div class="cd-flowchart">
+          ${g.flowTitle ? `<div class="cd-flow-title">${cdEsc(g.flowTitle)}</div>` : ''}
+          ${steps.map((st, idx) => `<div class="cd-flow-box">${renderInlineRich(st, s.answers, meta)}</div>${idx < steps.length - 1 ? renderFlowArrowHtml() : ''}`).join('')}
+        </div>`;
+    } else if (isFlowChart && g.type === 'match' && hasDescriptiveOptBox) {
+      const optMap = buildOptionMap(g.optionsBox);
+      const usedKeys = getUsedKeysInGroup(g, s.answers);
+      const allowReuse = groupAllowsLetterReuse(g);
+      const boxesHtml = (g.items || []).map((it, idx) => {
+        const cur = String(s.answers[String(it.q)] || '');
+        const slotHtml = renderDdSlotHtml(it.q, cur, optMap, {
+          groupKey: gIdx,
+          isActive: s.activeQ === it.q,
+          checked,
+          gradeMap
+        });
+        const promptRaw = String(it.prompt || '');
+        const stepContent = /_{3,}/.test(promptRaw)
+          ? cdFormatInlineMd(promptRaw).replace(/_{3,}/, slotHtml)
+          : `<div class="cd-flow-stage-row"><span class="cd-flow-stage-lbl">${cdFormatInlineMd(promptRaw)}</span>${slotHtml}</div>`;
+        return `<div class="cd-flow-box">${stepContent}</div>${idx < (g.items || []).length - 1 ? renderFlowArrowHtml() : ''}`;
+      }).join('');
+      const bankHtml = renderDdBankHtml(g.optionsBox, gIdx, usedKeys, allowReuse, { isFlow: true, title: 'Choose from the box' });
+      contentHtml = `
+        <div class="cd-flow-split">
+          <div class="cd-flowchart">
+            ${g.flowTitle ? `<div class="cd-flow-title">${cdEsc(g.flowTitle)}</div>` : ''}
+            ${boxesHtml}
+          </div>
+          ${bankHtml}
+        </div>`;
+    } else if (isWordBoxSummary) {
+      const ddOptMap = buildOptionMap(g.optionsBox);
+      const usedKeys = getUsedKeysInGroup(g, s.answers);
+      const allowReuse = groupAllowsLetterReuse(g);
+      const bodyHtml = renderGapBody(g.body || '', s.answers, {
+        ddOptMap,
+        groupKey: gIdx,
+        activeQ: s.activeQ,
+        checked,
+        gradeMap,
+        strictExam: isStrict
+      });
+      const bankHtml = renderDdBankHtml(g.optionsBox, gIdx, usedKeys, allowReuse, { title: 'Word / Phrase List' });
+      contentHtml = `${bodyHtml}${bankHtml}`;
+    } else if (g.type === 'gap') {
+      contentHtml = renderGapBody(g.body || '', s.answers, { wordLimit: g.wordLimit || '', maxWords: g.maxWords || 0, checked, gradeMap, strictExam: isStrict });
       if (Array.isArray(g.sentenceAudioItems) && g.sentenceAudioItems.length) {
         contentHtml += `<div class="cd-note-tts-bar" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">${g.sentenceAudioItems.map((it, si) => `<button type="button" class="btn btn-sm cd-note-tts-btn" data-cd-note-tts="${cdEsc(it.fullSpoken)}">🔊 朗读第 ${si + 1} 句</button>`).join('')}</div>`;
       }
@@ -806,11 +1310,11 @@
       }
       contentHtml = `
         <div class="cd-qitem" data-q-anchor="${range[0]}">
-          <div class="cd-qitem-prompt"><span class="cd-qnum-tag">${range[0]}–${range[1]}</span><div>${cdEsc(g.prompt || `Choose ${pick} letters.`)}</div></div>
+          <div class="cd-qitem-prompt"><span class="cd-qnum-tag">${range[0]}–${range[1]}</span><div>${cdFormatInlineMd(g.prompt || `Choose ${pick} letters.`)}</div></div>
           <div class="cd-opts-col">
             ${(g.options || []).map(o => {
               const sel = chosen.includes(String(o.key).toUpperCase());
-              return `<label class="cd-opt-lbl ${sel ? 'is-selected' : ''}"><input type="checkbox" data-cd-multi-start="${range[0]}" data-cd-multi-end="${range[1]}" data-cd-multi-pick="${pick}" value="${cdEsc(o.key)}" ${sel ? 'checked' : ''}><span><strong>${cdEsc(o.key)}</strong> ${cdEsc(o.text)}</span></label>`;
+              return `<label class="cd-opt-lbl ${sel ? 'is-selected' : ''}"><input type="checkbox" data-cd-multi-start="${range[0]}" data-cd-multi-end="${range[1]}" data-cd-multi-pick="${pick}" value="${cdEsc(o.key)}" ${sel ? 'checked' : ''}><span><strong>${cdEsc(o.key)}</strong> ${cdFormatInlineMd(o.text)}</span></label>`;
             }).join('')}
           </div>
           ${fbHtml}
@@ -823,11 +1327,11 @@
           : '';
         return `
           <div class="cd-qitem ${s.activeQ === it.q ? 'is-active' : ''}" data-q-anchor="${it.q}">
-            <div class="cd-qitem-prompt"><span class="cd-qnum-tag">${it.q}</span><div>${cdEsc(it.prompt)} ${fb}</div></div>
+            <div class="cd-qitem-prompt"><span class="cd-qnum-tag">${it.q}</span><div>${cdFormatInlineMd(it.prompt)} ${fb}</div></div>
             <div class="cd-opts-col">
               ${(it.options || []).map(o => {
                 const sel = cur === String(o.key).toUpperCase();
-                return `<label class="cd-opt-lbl ${sel ? 'is-selected' : ''}"><input type="radio" name="cd_q_${it.q}" data-cd-q="${it.q}" value="${cdEsc(o.key)}" ${sel ? 'checked' : ''}><span><strong>${cdEsc(o.key)}</strong> ${cdEsc(o.text)}</span></label>`;
+                return `<label class="cd-opt-lbl ${sel ? 'is-selected' : ''}"><input type="radio" name="cd_q_${it.q}" data-cd-q="${it.q}" value="${cdEsc(o.key)}" ${sel ? 'checked' : ''}><span><strong>${cdEsc(o.key)}</strong> ${cdFormatInlineMd(o.text)}</span></label>`;
               }).join('')}
             </div>
           </div>`;
@@ -841,41 +1345,99 @@
           : '';
         return `
           <div class="cd-qitem ${s.activeQ === it.q ? 'is-active' : ''}" data-q-anchor="${it.q}">
-            <div class="cd-qitem-prompt"><span class="cd-qnum-tag">${it.q}</span><div>${cdEsc(it.prompt)} ${fb}</div></div>
+            <div class="cd-qitem-prompt"><span class="cd-qnum-tag">${it.q}</span><div>${cdFormatInlineMd(it.prompt)} ${fb}</div></div>
             <div class="cd-opts-row">
               ${choices.map(ch => `<label class="cd-opt-lbl ${cur === ch ? 'is-selected' : ''}"><input type="radio" name="cd_q_${it.q}" data-cd-q="${it.q}" value="${ch}" ${cur === ch ? 'checked' : ''}><span>${ch}</span></label>`).join('')}
             </div>
           </div>`;
       }).join('');
-    } else if (g.type === 'match') {
-      const keys = (g.optionsBox || []).map(o => o.key);
-      const fallbackKeys = keys.length ? keys : ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
-      contentHtml = (g.items || []).map(it => {
-        const cur = String(s.answers[String(it.q)] || '').toUpperCase();
-        const fb = checked && gradeMap && gradeMap[it.q]
-          ? (gradeMap[it.q].correct ? `<span class="cd-instant-fb ok">✓</span>` : `<span class="cd-instant-fb bad">✗ ${cdEsc(gradeMap[it.q].expected)}</span>`)
-          : '';
+    } else if (isHeadings) {
+      const optMap = buildOptionMap(g.optionsBox);
+      const usedKeys = getUsedKeysInGroup(g, s.answers);
+      const allowReuse = groupAllowsLetterReuse(g);
+      const bankHtml = renderDdBankHtml(g.optionsBox, gIdx, usedKeys, allowReuse, { isHeadings: true, title: 'List of Headings' });
+      const rowsHtml = (g.items || []).map(it => {
+        const cur = String(s.answers[String(it.q)] || '');
+        const slotHtml = renderDdSlotHtml(it.q, cur, optMap, {
+          groupKey: gIdx,
+          isHeading: true,
+          isActive: s.activeQ === it.q,
+          checked,
+          gradeMap
+        });
         return `
-          <div class="cd-qitem ${s.activeQ === it.q ? 'is-active' : ''}" data-q-anchor="${it.q}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:flex-start;gap:8px;flex:1;min-width:200px;"><span class="cd-qnum-tag">${it.q}</span><span>${cdEsc(it.prompt)} ${fb}</span></div>
-            <select class="cd-match-select" data-cd-q="${it.q}" aria-label="Question ${it.q}">
-              <option value="">-- 选择 --</option>
-              ${fallbackKeys.map(k => `<option value="${cdEsc(k)}" ${cur === String(k).toUpperCase() ? 'selected' : ''}>${cdEsc(k)}</option>`).join('')}
-            </select>
+          <div class="cd-qitem cd-heading-qrow ${s.activeQ === it.q ? 'is-active' : ''}" data-q-anchor="${it.q}">
+            <div class="cd-heading-qlbl"><span class="cd-qnum-tag">${it.q}</span><span>${cdFormatInlineMd(it.prompt)}</span></div>
+            ${slotHtml}
           </div>`;
       }).join('');
+      contentHtml = `${bankHtml}<div class="cd-heading-qlist">${rowsHtml}</div>`;
+    } else if (g.type === 'match') {
+      const fallbackKeys = getMatchOptionKeys(g);
+      const useRadioMatrix = fallbackKeys.length <= 10 && fallbackKeys.every(k => k.length <= 2);
+      if (useRadioMatrix) {
+        contentHtml = `
+          <div class="cd-radio-matrix-wrap${useMapSplit ? ' is-map-matrix' : ''}">
+            <table class="cd-radio-matrix${useMapSplit ? ' is-compact' : ''}">
+              <thead>
+                <tr>
+                  <th class="cd-rm-qcol"></th>
+                  ${fallbackKeys.map(k => `<th class="cd-rm-kcol">${cdEsc(k)}</th>`).join('')}
+                </tr>
+              </thead>
+              <tbody>
+                ${(g.items || []).map(it => {
+                  const cur = String(s.answers[String(it.q)] || '').toUpperCase();
+                  const fb = checked && gradeMap && gradeMap[it.q]
+                    ? (gradeMap[it.q].correct ? `<span class="cd-instant-fb ok">✓</span>` : `<span class="cd-instant-fb bad">✗ ${cdEsc(gradeMap[it.q].expected)}</span>`)
+                    : '';
+                  return `
+                    <tr class="cd-qitem cd-rm-row ${s.activeQ === it.q ? 'is-active' : ''}" data-q-anchor="${it.q}">
+                      <td class="cd-rm-prompt"><span class="cd-qnum-tag">${it.q}</span><span class="cd-rm-text">${cdFormatInlineMd(it.prompt)} ${fb}</span></td>
+                      ${fallbackKeys.map(k => {
+                        const sel = cur === String(k).toUpperCase();
+                        return `<td class="cd-rm-cell${sel ? ' is-selected' : ''}"><label class="cd-rm-lbl"><input type="radio" class="cd-rm-radio" name="cd_q_${it.q}" data-cd-q="${it.q}" value="${cdEsc(k)}" ${sel ? 'checked' : ''} aria-label="Question ${it.q} Option ${cdEsc(k)}"></label></td>`;
+                      }).join('')}
+                    </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>`;
+      } else {
+        contentHtml = (g.items || []).map(it => {
+          const cur = String(s.answers[String(it.q)] || '').toUpperCase();
+          const fb = checked && gradeMap && gradeMap[it.q]
+            ? (gradeMap[it.q].correct ? `<span class="cd-instant-fb ok">✓</span>` : `<span class="cd-instant-fb bad">✗ ${cdEsc(gradeMap[it.q].expected)}</span>`)
+            : '';
+          return `
+            <div class="cd-qitem ${s.activeQ === it.q ? 'is-active' : ''}" data-q-anchor="${it.q}" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:flex-start;gap:8px;flex:1;min-width:200px;"><span class="cd-qnum-tag">${it.q}</span><span>${cdFormatInlineMd(it.prompt)} ${fb}</span></div>
+              <select class="cd-match-select" data-cd-q="${it.q}" aria-label="Question ${it.q}">
+                <option value="">${isStrict ? 'Select' : '-- 选择 --'}</option>
+                ${fallbackKeys.map(k => `<option value="${cdEsc(k)}" ${cur === String(k).toUpperCase() ? 'selected' : ''}>${cdEsc(k)}</option>`).join('')}
+              </select>
+            </div>`;
+        }).join('');
+      }
     }
 
+    const mapSplitPct = (s && typeof s.mapSplitPct === 'number') ? s.mapSplitPct : 52;
+    const bodyAreaHtml = useMapSplit
+      ? `<div class="cd-map-split" data-cd-map-split="1">
+           <div class="cd-map-left" style="flex:0 0 ${mapSplitPct}%;"><div class="cd-map-visual" data-cd-visual-slot="${cdEsc(gIdx)}">${rawVisual}</div></div>
+           <div class="cd-splitter cd-map-splitter" role="separator" aria-orientation="vertical" aria-label="Resize map and questions" tabindex="0" title="拖拽调整地图与答题表比例（双击重置 50/50）"></div>
+           <div class="cd-map-right">${optBoxHtml}${contentHtml}</div>
+         </div>`
+      : `${visualHtml}${optBoxHtml}${contentHtml}`;
+
     return `
-      <section class="cd-qgroup" data-cd-group-key="${cdEsc(gIdx)}">
+      <section class="cd-qgroup${useMapSplit ? ' cd-qgroup-map' : ''}" data-cd-group-key="${cdEsc(gIdx)}">
         <div class="cd-qgroup-head">
           <span class="cd-qgroup-range">${rangeTxt} ${wlHtml}</span>
           ${checkBtn}
         </div>
-        <div class="cd-qgroup-inst">${cdEsc(g.instruction || '')}</div>
-        ${visualHtml}
-        ${optBoxHtml}
-        ${contentHtml}
+        <div class="cd-qgroup-inst">${cdFormatInlineMd(g.instruction || '')}</div>
+        ${bodyAreaHtml}
       </section>`;
   }
 
@@ -1614,13 +2176,56 @@
     startExamByMeta(picked.book, picked.testMeta.id, mod, mode, suite);
   }
 
-  function renderPersonalNotesExamTabHtml() {
+  function listAllNoteExamCatalogTasks(mod, data) {
+    const allNotes = Array.isArray(data && data.notes) ? data.notes : [];
+    const seen = new Set();
+    const out = [];
+    const pushItem = it => {
+      if (!it || !it.id || seen.has(it.id)) return;
+      seen.add(it.id);
+      out.push(it);
+    };
+    if (mod === 'reading') {
+      allNotes.filter(n => n && n.module === 'reading' && n.readingAnatomy).forEach(pushItem);
+    } else if (mod === 'writing') {
+      allNotes.filter(n => n && n.module === 'writing').forEach(pushItem);
+      const wStarters = (typeof WRITING_ESSAY_STARTERS !== 'undefined' && Array.isArray(WRITING_ESSAY_STARTERS)) ? WRITING_ESSAY_STARTERS : [];
+      wStarters.forEach(pushItem);
+    } else if (mod === 'listening') {
+      allNotes.filter(n => n && n.module === 'listening' && n.listeningCard).forEach(pushItem);
+      const lStarters = (typeof LISTENING_EXAM_STARTERS !== 'undefined' && Array.isArray(LISTENING_EXAM_STARTERS)) ? LISTENING_EXAM_STARTERS : [];
+      lStarters.forEach(pushItem);
+    } else if (mod === 'speaking') {
+      allNotes.filter(n => n && n.module === 'speaking').map(cdNormalizeSpCard).forEach(pushItem);
+      const sStarters = (typeof SPEAKING_STARTER_CARDS !== 'undefined' && Array.isArray(SPEAKING_STARTER_CARDS)) ? SPEAKING_STARTER_CARDS : [];
+      sStarters.forEach(pushItem);
+    }
+    return out;
+  }
+
+  function renderPersonalNotesExamSectionsHtml() {
     const data = typeof getMergedData === 'function' ? getMergedData() : { notes: [], noteMemory: {} };
     const mem = data.noteMemory || {};
+    const qRaw = String(cdState.lobbyNoteQuery || '').trim();
+    const qLow = qRaw.toLowerCase();
+    const expandedMap = cdState.lobbyNoteExpanded || {};
+    let totalMatched = 0;
+
     const sections = CD_SUITE_ORDER.map(mod => {
       const icon = mod === 'listening' ? '🎧' : (mod === 'reading' ? '📖' : (mod === 'writing' ? '✍️' : '🗣️'));
-      const tasks = resolveNoteTasksForExam(mod, 'bundle', null, data);
-      const cardsHtml = tasks.slice(0, 18).map(t => {
+      const allTasks = listAllNoteExamCatalogTasks(mod, data);
+      const filtered = qLow
+        ? allTasks.filter(t => {
+            const hay = [t.id, t.title, t.taskType, t.source, t.prompt, (t.speakingCard && t.speakingCard.part) || '']
+              .filter(Boolean).join(' ').toLowerCase();
+            return hay.includes(qLow);
+          })
+        : allTasks;
+      totalMatched += filtered.length;
+      const isExpanded = Boolean(qLow || expandedMap[mod]);
+      const visible = isExpanded ? filtered.slice(0, 200) : filtered.slice(0, 18);
+      const hiddenCount = Math.max(0, filtered.length - visible.length);
+      const cardsHtml = visible.map(t => {
         const displayTitle = mod === 'reading' ? cdStripSpoiler(t.title || t.id) : (t.title || t.id);
         const nm = mem[t.id] || {};
         const lastBadge = nm.lastAttempt
@@ -1635,21 +2240,119 @@
             </div>
           </div>`;
       }).join('');
+      const expandBtnHtml = (!qLow && filtered.length > 18)
+        ? `<div class="cd-notes-expand-row"><button type="button" class="btn btn-sm" data-cd-notes-expand="${cdEsc(mod)}">${isExpanded ? `▲ 收起为前 18 项` : `▼ 展开全部 ${filtered.length} 项（还有 ${hiddenCount} 项）`}</button></div>`
+        : '';
       return `
         <section class="cd-notes-mod-section">
           <div class="cd-notes-mod-head">
             <div>
-              <strong>${icon} ${CD_MOD_LABELS[mod]}个人笔记抽测（共 ${tasks.length} 项）</strong>
+              <strong>${icon} ${CD_MOD_LABELS[mod]}个人笔记抽测（${qLow ? `匹配 ${filtered.length} / ${allTasks.length}` : `共 ${allTasks.length}`} 项）</strong>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
               ${mod === 'writing' ? `<button type="button" class="btn btn-sm" data-cd-note-launch="writing|single|W-CUSTOM-PROMPT">✏️ 自定义作文题</button>` : ''}
-              <button type="button" class="btn btn-primary btn-sm" data-cd-note-launch="${cdEsc(mod)}|bundle|">▶ 整套连测 (${Math.min(tasks.length, 18)})</button>
+              <button type="button" class="btn btn-primary btn-sm" data-cd-note-launch="${cdEsc(mod)}|bundle|">▶ 整套连测 (${Math.min(allTasks.length, 18)})</button>
             </div>
           </div>
-          <div class="cd-note-exam-grid">${cardsHtml || '<div class="cd-lobby-sub">暂无可抽测笔记，可先在对应科目中添加或导入笔记。</div>'}</div>
+          <div class="cd-note-exam-grid">${cardsHtml || `<div class="cd-lobby-sub">${qLow ? '当前关键词下无匹配笔记。' : '暂无可抽测笔记，可先在对应科目中添加或导入笔记。'}</div>`}</div>
+          ${expandBtnHtml}
         </section>`;
     }).join('');
-    return `<div style="display:flex;flex-direction:column;gap:14px;">${sections}</div>`;
+    return { sections, totalMatched };
+  }
+
+  function renderPersonalNotesExamTabHtml() {
+    const qRaw = String(cdState.lobbyNoteQuery || '');
+    const { sections, totalMatched } = renderPersonalNotesExamSectionsHtml();
+    return `
+      <div class="cd-notes-search-bar">
+        <input type="search" id="cd-notes-exam-search" class="cd-notes-search-inp" value="${cdEsc(qRaw)}" placeholder="🔍 搜索个人笔记标题 / ID / 题型（覆盖全部 4 科笔记，不再截断）..." aria-label="搜索个人笔记抽测">
+        <span class="cd-notes-search-meta" id="cd-notes-search-meta">${qRaw.trim() ? `共匹配 ${totalMatched} 项` : `共 ${totalMatched} 项可抽测`}</span>
+        ${qRaw.trim() ? `<button type="button" class="btn btn-sm" id="cd-notes-search-clear">清空</button>` : ''}
+      </div>
+      <div id="cd-notes-exam-sections" style="display:flex;flex-direction:column;gap:14px;">${sections}</div>`;
+  }
+
+  function buildHistoryFallbackTestObj(rec) {
+    const mod = rec.module || 'listening';
+    const title = rec.testTitle || rec.testId || '历史真机模考';
+    const stub = {
+      id: rec.testId || rec.id || 'HISTORY-MOCK',
+      bookId: rec.bookId || 'builtin',
+      year: rec.year || 2026,
+      testNum: 1,
+      title
+    };
+    if (mod === 'writing') {
+      stub.writing = {
+        totalTimeSec: 3600,
+        task1: { title: 'Task 1', minWords: 150, recommendedMin: 20, prompt: '' },
+        task2: { title: 'Task 2', minWords: 250, recommendedMin: 40, prompt: '' }
+      };
+    } else if (mod === 'speaking') {
+      stub.speaking = { totalTimeSec: 840, part1: { topic: 'Part 1', questions: [] }, part2: { cueCardTitle: '', cuePoints: [] }, part3: { topic: 'Part 3', questions: [] } };
+    } else {
+      stub[mod] = { totalTimeSec: mod === 'listening' ? 1800 : 3600, parts: [], passages: [], answers: {} };
+    }
+    return stub;
+  }
+
+  function openSavedHistoryReport(rec, indexListOpt) {
+    if (!rec || typeof rec !== 'object' || !CD_MOD_LABELS[rec.module]) return Promise.resolve(false);
+    const launchWithTestObj = testObj => {
+      const targetTest = testObj || buildHistoryFallbackTestObj(rec);
+      const hasSavedAnswers = Boolean(rec.answers && typeof rec.answers === 'object' && Object.keys(rec.answers).length);
+      const subScoresFromRec = (rec.subScores && typeof rec.subScores === 'object')
+        ? { ...rec.subScores }
+        : (rec.aiFeedback && rec.aiFeedback.criteria ? { ...rec.aiFeedback.criteria } : null);
+      const restoreOpts = {
+        submitted: true,
+        attemptId: rec.id || '',
+        autoSaved: true,
+        syncedToPlan: Boolean(rec.syncedToPlan),
+        srsAdded: Boolean(rec.srsAdded),
+        noteSavedId: rec.noteSavedId || '',
+        aiFeedback: rec.aiFeedback || null,
+        answers: hasSavedAnswers ? { ...rec.answers } : {},
+        writingDrafts: (rec.writingDrafts && typeof rec.writingDrafts === 'object') ? { task1: '', task2: '', ...rec.writingDrafts } : { task1: '', task2: '' },
+        speakingTranscripts: (rec.speakingTranscripts && typeof rec.speakingTranscripts === 'object') ? { ...rec.speakingTranscripts } : {},
+        speakingPrepNote: String(rec.speakingPrepNote || ''),
+        report: {
+          durationSec: Number(rec.durationSec) || 0,
+          band: typeof rec.band === 'number' ? rec.band : null,
+          rawScore: rec.rawScore != null ? rec.rawScore : null,
+          totalQuestions: rec.totalQuestions != null ? rec.totalQuestions : null,
+          missedWords: Array.isArray(rec.missedWords) ? rec.missedWords.slice() : [],
+          subScores: subScoresFromRec,
+          _legacyMissedItems: (!hasSavedAnswers && Array.isArray(rec.missedItems)) ? rec.missedItems.slice() : null
+        },
+        _fromHistory: true,
+        _historyDate: rec.date || '',
+        _skipReloadPause: true
+      };
+      openCdExamSession(targetTest, rec.module, rec.mode || 'exam', null, restoreOpts);
+      return true;
+    };
+
+    const resolveBook = list => {
+      if (!Array.isArray(list) || !list.length) return launchWithTestObj(null);
+      let book = list.find(b => b && b.bookId === rec.bookId);
+      if (!book && rec.testId) {
+        book = list.find(b => b && Array.isArray(b.tests) && b.tests.some(t => t.id === rec.testId));
+      }
+      if (!book) return launchWithTestObj(null);
+      return loadBookPack(book)
+        .then(pack => {
+          const hit = (pack && Array.isArray(pack.tests)) ? pack.tests.find(t => t.id === rec.testId) : null;
+          return launchWithTestObj(hit || null);
+        })
+        .catch(() => launchWithTestObj(null));
+    };
+
+    if (Array.isArray(indexListOpt) && indexListOpt.length) {
+      return Promise.resolve(resolveBook(indexListOpt));
+    }
+    return ensurePaperIndex().then(resolveBook).catch(() => launchWithTestObj(null));
   }
 
   function paintLobby(containerEl, indexList) {
@@ -1713,13 +2416,16 @@
 
     const recentHtml = history.length
       ? `<div class="cd-history-panel">
-           <strong style="font-size:13.5px;">📈 最近真机模考记录（共 ${history.length} 条）</strong>
+           <div class="cd-history-head">
+             <strong style="font-size:13.5px;">📈 最近真机模考记录（共 ${history.length} 条）</strong>
+             <span class="cd-history-hint">点击任意记录重开报告 · 导入 AI 批改 / 回看错题 / 加入 SRS</span>
+           </div>
            <div class="cd-history-list">
-             ${history.slice(0, 8).map(h => `
-               <div class="cd-history-row">
-                 <span><strong>${cdEsc(h.testId || '')}</strong> · ${CD_MOD_LABELS[h.module] || h.module} · <span style="opacity:.75">${h.mode === 'exam' ? '全真考场' : '精练复盘'}</span></span>
-                 <span>${h.rawScore != null ? `${h.rawScore}/${h.totalQuestions || 40} · ` : ''}<strong>Band ${typeof h.band === 'number' ? h.band.toFixed(1) : '--'}</strong> · <span style="opacity:.7">${cdEsc(h.date || '')}</span></span>
-               </div>`).join('')}
+             ${history.slice(0, 12).map((h, hIdx) => `
+               <button type="button" class="cd-history-row cd-history-btn" data-cd-open-history="${cdEsc(h.id || '')}" data-cd-history-idx="${hIdx}" title="点击重新打开本场完整报告">
+                 <span class="cd-history-left"><strong>${cdEsc(h.testId || '')}</strong> · ${CD_MOD_LABELS[h.module] || h.module} · <span style="opacity:.75">${h.mode === 'exam' ? '全真考场' : '精练复盘'}</span>${h.aiFeedback ? ' <span class="cd-score-pill has-val">🤖 AI</span>' : ''}${h.syncedToPlan ? ' <span class="cd-score-pill">✓ 已同步</span>' : ''}</span>
+                 <span class="cd-history-right">${h.rawScore != null ? `${h.rawScore}/${h.totalQuestions || 40} · ` : ''}<strong>Band ${typeof h.band === 'number' ? h.band.toFixed(1) : '--'}</strong> · <span style="opacity:.7">${cdEsc(h.date || '')}</span> <span class="cd-history-open-lbl">查看报告 →</span></span>
+               </button>`).join('')}
            </div>
          </div>`
       : '';
@@ -1751,7 +2457,7 @@
 
         <div class="cd-stage-strip">
           <strong>当前四科阶段自适应：</strong> ${stageChips}
-          <span style="margin-left:auto;font-size:12px;">${cdState.lobbyMode === 'exam' ? '全真模式：听力严格一遍过 + 2:00 检查 · 阅读禁用 Ctrl+F · 冲刺锁定脚手架' : '精练模式：支持暂停快进 · 单组即时核对（保留高亮） · 查看听力原文与分阶脚手架'}</span>
+          <span style="margin-left:auto;font-size:12px;">${cdState.lobbyMode === 'exam' ? '全真模式：听力严格一遍过 + 2:00 检查 · 全科禁用 Ctrl+F · 全阶段隐藏脚手架' : '精练模式：支持暂停快进 · 单组即时核对（保留高亮） · 查看听力原文与分阶脚手架'}</span>
         </div>
 
         ${isNotesTab
@@ -1768,10 +2474,58 @@
         paintLobby(containerEl, indexList);
       });
     });
-    containerEl.querySelectorAll('[data-cd-note-launch]').forEach(btn => {
+    const bindNotesExamDynamicEvents = scope => {
+      if (!scope) return;
+      scope.querySelectorAll('[data-cd-note-launch]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const [m, sc, nid] = btn.dataset.cdNoteLaunch.split('|');
+          openNoteExamSession(m, sc || 'single', nid || undefined);
+        });
+      });
+      scope.querySelectorAll('[data-cd-notes-expand]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const m = btn.dataset.cdNotesExpand;
+          if (!cdState.lobbyNoteExpanded) cdState.lobbyNoteExpanded = {};
+          cdState.lobbyNoteExpanded[m] = !cdState.lobbyNoteExpanded[m];
+          const secWrap = containerEl.querySelector('#cd-notes-exam-sections');
+          if (secWrap) {
+            const res = renderPersonalNotesExamSectionsHtml();
+            secWrap.innerHTML = res.sections;
+            bindNotesExamDynamicEvents(secWrap);
+          } else {
+            paintLobby(containerEl, indexList);
+          }
+        });
+      });
+    };
+    bindNotesExamDynamicEvents(containerEl);
+    const notesSearchInp = containerEl.querySelector('#cd-notes-exam-search');
+    if (notesSearchInp) {
+      notesSearchInp.addEventListener('input', () => {
+        cdState.lobbyNoteQuery = notesSearchInp.value;
+        const secWrap = containerEl.querySelector('#cd-notes-exam-sections');
+        const metaEl = containerEl.querySelector('#cd-notes-search-meta');
+        if (secWrap) {
+          const res = renderPersonalNotesExamSectionsHtml();
+          secWrap.innerHTML = res.sections;
+          if (metaEl) metaEl.textContent = cdState.lobbyNoteQuery.trim() ? `共匹配 ${res.totalMatched} 项` : `共 ${res.totalMatched} 项可抽测`;
+          bindNotesExamDynamicEvents(secWrap);
+        }
+      });
+    }
+    const notesSearchClear = containerEl.querySelector('#cd-notes-search-clear');
+    if (notesSearchClear) {
+      notesSearchClear.addEventListener('click', () => {
+        cdState.lobbyNoteQuery = '';
+        paintLobby(containerEl, indexList);
+      });
+    }
+    containerEl.querySelectorAll('[data-cd-open-history]').forEach(btn => {
       btn.addEventListener('click', () => {
-        const [m, sc, nid] = btn.dataset.cdNoteLaunch.split('|');
-        openNoteExamSession(m, sc || 'single', nid || undefined);
+        const recId = btn.dataset.cdOpenHistory;
+        const hIdx = Number(btn.dataset.cdHistoryIdx);
+        const rec = (recId && history.find(x => x && x.id === recId)) || history[hIdx];
+        if (rec) openSavedHistoryReport(rec, indexList);
       });
     });
     containerEl.querySelectorAll('[data-cd-set-mode]').forEach(btn => {
@@ -1794,7 +2548,8 @@
       mountBtn.addEventListener('click', () => folderInp.click());
       folderInp.addEventListener('change', () => {
         const cnt = handleAudioFolderFiles(folderInp.files);
-        cdToast(cnt ? `成功识别并挂载 ${cnt} 段剑桥听力 MP3！` : '未识别到匹配命名（如 t1_p1.mp3 / Test1 Part1.mp3 / 剑20听力 T1-P1.mp3）的音频文件');
+        try { folderInp.value = ''; } catch (e) {}
+        cdToast(cnt ? `成功识别并挂载 ${cnt} 段剑桥听力 MP3！` : '未识别到匹配命名（如 cam18/t3_p1.mp3、C18T3P1.mp3、Test 3/Part 1.mp3、18-3-1.mp3）的音频文件');
         paintLobby(containerEl, indexList);
       });
     }
@@ -2029,12 +2784,54 @@
     return Boolean(info && info.src);
   }
 
+  function resetListeningAudioEl(opts) {
+    cdState.audioLoadSeq = (cdState.audioLoadSeq || 0) + 1;
+    cdState.audioLoadedKey = '';
+    if (cdState.autoNextPartTimer) {
+      clearTimeout(cdState.autoNextPartTimer);
+      cdState.autoNextPartTimer = null;
+    }
+    const au = cdState.audioEl;
+    if (au) {
+      try {
+        au.ontimeupdate = null;
+        au.onerror = null;
+        au.onended = null;
+        au.onloadedmetadata = null;
+        au.pause();
+        if (typeof au.removeAttribute === 'function') {
+          au.removeAttribute('src');
+          if (au.src && (typeof HTMLMediaElement === 'undefined' || !(au instanceof HTMLMediaElement))) {
+            au.src = '';
+          }
+        } else {
+          au.src = '';
+        }
+        if (typeof au.load === 'function') au.load();
+      } catch (e) {}
+    }
+    if (opts && opts.clearError && cdState.session) {
+      cdState.session.audioErrorMsg = '';
+      cdState.session.audioErrorInfo = null;
+    }
+  }
+
+  function revokeSessionSpeakingUrls(s) {
+    if (s && s.speakingUrls && typeof s.speakingUrls === 'object') {
+      Object.values(s.speakingUrls).forEach(u => {
+        try { if (u) URL.revokeObjectURL(u); } catch (e) {}
+      });
+      s.speakingUrls = {};
+    }
+  }
+
   function stopExamTimersAndAudio() {
     const s = cdState.session;
     if (s && s.timerHandle) { clearInterval(s.timerHandle); s.timerHandle = null; }
     if (s) s.endAt = null;
     if (cdState.partTransitionTimer) { clearTimeout(cdState.partTransitionTimer); cdState.partTransitionTimer = null; }
-    if (cdState.audioEl) { try { cdState.audioEl.pause(); cdState.audioEl.src = ''; } catch (e) {} }
+    if (cdSelChangeTimer) { clearTimeout(cdSelChangeTimer); cdSelChangeTimer = null; }
+    resetListeningAudioEl({ clearError: true });
     if (typeof stopAllAudio === 'function') stopAllAudio();
     else { try { if (typeof window !== 'undefined' && window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {} }
     if (s) s.ttsPlaying = false;
@@ -2044,7 +2841,9 @@
   }
 
   function openCdExamSession(testObj, mod, mode, suiteQueue, restoreOpts) {
+    const prevSession = cdState.session;
     stopExamTimersAndAudio();
+    revokeSessionSpeakingUrls(prevSession);
     const ro = (restoreOpts && typeof restoreOpts === 'object') ? restoreOpts : null;
     const sectionData = testObj[mod] || {};
     const stageInfo = cdGetStage(mod);
@@ -2082,8 +2881,50 @@
     if (restoredSubmitted) {
       const rr = (ro && ro.report && typeof ro.report === 'object') ? ro.report : {};
       if (mod === 'listening' || mod === 'reading') {
-        const reGraded = gradeObjectiveModule(mod, sectionData, (ro && ro.answers) || {});
-        restoredReport = { ...reGraded, durationSec: Number(rr.durationSec) || 0 };
+        const hasAns = Boolean(ro && ro.answers && Object.keys(ro.answers).length);
+        const hasSectionAns = Boolean(sectionData && sectionData.answers && Object.keys(sectionData.answers).length);
+        if (!hasAns && ro && ro._fromHistory && Array.isArray(rr._legacyMissedItems)) {
+          const legRows = rr._legacyMissedItems.map(it => ({
+            q: it.q,
+            partNum: it.partNum || 1,
+            type: it.type || 'gap',
+            user: it.user || '',
+            userDisplay: it.user || '',
+            expected: it.expected || '',
+            expectedDisplay: it.expected || '',
+            vocabTerm: isObjectiveVocabWord(it.expected) ? String(it.expected).replace(/\([^)]*\)/g, '').split('/')[0].trim() : '',
+            correct: false
+          }));
+          const rawScore = typeof rr.rawScore === 'number' ? rr.rawScore : Math.max(0, (Number(rr.totalQuestions) || 40) - legRows.length);
+          const totalQuestions = Number(rr.totalQuestions) || 40;
+          restoredReport = {
+            rawScore,
+            totalQuestions,
+            band: typeof rr.band === 'number' ? rr.band : convertBand(mod, rawScore, totalQuestions),
+            rows: legRows,
+            missedWords: Array.isArray(rr.missedWords) ? rr.missedWords.slice() : [],
+            durationSec: Number(rr.durationSec) || 0,
+            isLegacySummaryOnly: true
+          };
+        } else if (hasSectionAns) {
+          const reGraded = gradeObjectiveModule(mod, sectionData, (ro && ro.answers) || {});
+          restoredReport = {
+            ...reGraded,
+            durationSec: Number(rr.durationSec) || 0,
+            ...(typeof rr.rawScore === 'number' && !hasAns ? { rawScore: rr.rawScore, band: typeof rr.band === 'number' ? rr.band : reGraded.band } : {})
+          };
+        } else {
+          const rawScore = typeof rr.rawScore === 'number' ? rr.rawScore : 0;
+          const totalQuestions = Number(rr.totalQuestions) || 40;
+          restoredReport = {
+            rawScore,
+            totalQuestions,
+            band: typeof rr.band === 'number' ? rr.band : convertBand(mod, rawScore, totalQuestions),
+            rows: [],
+            missedWords: Array.isArray(rr.missedWords) ? rr.missedWords.slice() : [],
+            durationSec: Number(rr.durationSec) || 0
+          };
+        }
       } else if (mod === 'writing') {
         const { items: taskStats, totalWords } = buildWritingTaskWordCounts({
           testObj,
@@ -2111,6 +2952,27 @@
       }
     }
 
+    const initPartIdx = (ro && typeof ro.partIdx === 'number') ? Math.max(0, ro.partIdx) : 0;
+    const rawActiveQ = (ro && typeof ro.activeQ === 'number') ? ro.activeQ : 1;
+    let calibratedActiveQ = rawActiveQ;
+    if (mod === 'listening' || mod === 'reading') {
+      const partList = mod === 'listening' ? (sectionData.parts || []) : (sectionData.passages || []);
+      const activePartObj = partList[initPartIdx] || partList[0];
+      if (activePartObj && Array.isArray(activePartObj.groups) && activePartObj.groups.length) {
+        let minQ = Infinity;
+        let maxQ = -Infinity;
+        activePartObj.groups.forEach(gr => {
+          if (gr && Array.isArray(gr.range) && gr.range.length === 2) {
+            if (gr.range[0] < minQ) minQ = gr.range[0];
+            if (gr.range[1] > maxQ) maxQ = gr.range[1];
+          }
+        });
+        if (minQ !== Infinity && (calibratedActiveQ < minQ || calibratedActiveQ > maxQ)) {
+          calibratedActiveQ = minQ;
+        }
+      }
+    }
+
     cdState.session = {
       testObj,
       module: mod,
@@ -2121,12 +2983,13 @@
       contrast: prevContrast,
       fontSize: prevFont,
       splitPct: (ro && typeof ro.splitPct === 'number') ? ro.splitPct : 50,
-      partIdx: (ro && typeof ro.partIdx === 'number') ? Math.max(0, ro.partIdx) : 0,
+      mapSplitPct: (ro && typeof ro.mapSplitPct === 'number') ? Math.max(32, Math.min(68, ro.mapSplitPct)) : 52,
+      partIdx: initPartIdx,
       writingTask: defaultWTask,
       writingTaskTimers: (ro && ro.writingTaskTimers && typeof ro.writingTaskTimers === 'object') ? { ...ro.writingTaskTimers } : {},
       speakingPart: (ro && typeof ro.speakingPart === 'number') ? ro.speakingPart : (Number(sectionData.initialSpeakingPart) || 1),
       speakingQIdx: (ro && typeof ro.speakingQIdx === 'number') ? ro.speakingQIdx : 0,
-      activeQ: (ro && typeof ro.activeQ === 'number') ? ro.activeQ : 1,
+      activeQ: calibratedActiveQ,
       answers: (ro && ro.answers && typeof ro.answers === 'object') ? { ...ro.answers } : {},
       writingDrafts: restoredDrafts,
       prevWritingText: '',
@@ -2142,9 +3005,15 @@
       scaffoldOpen: (ro && typeof ro.scaffoldOpen === 'boolean') ? ro.scaffoldOpen : (stageInfo.stage === 'foundation'),
       scratchOpen: Boolean(ro && ro.scratchOpen),
       scratchpad: prevScratch,
+      settingsOpen: false,
+      hideScreenOpen: false,
+      armedDrag: null,
+      armedSlot: null,
       helpOpen: false,
       aiModalOpen: false,
       timerHidden: Boolean(ro && ro.timerHidden),
+      timerShowSec: false,
+      _timerHover: false,
       totalSec,
       remainSec: restoredRemainSec,
       endAt: null,
@@ -2154,6 +3023,7 @@
       listenSpeed: 1.0,
       listenProgressPct: 0,
       audioErrorMsg: '',
+      audioErrorInfo: null,
       partTransitionMsg: '',
       ttsUsedParts: (ro && ro.ttsUsedParts && typeof ro.ttsUsedParts === 'object') ? { ...ro.ttsUsedParts } : {},
       ttsPlaying: false,
@@ -2164,6 +3034,9 @@
       attemptId: (ro && typeof ro.attemptId === 'string') ? ro.attemptId : '',
       autoSaved: Boolean(ro && ro.autoSaved),
       submitted: restoredSubmitted,
+      reportContextReview: false,
+      fromHistory: Boolean(ro && ro._fromHistory),
+      historyDate: (ro && typeof ro._historyDate === 'string') ? ro._historyDate : '',
       report: restoredReport,
       aiFeedback: (ro && ro.aiFeedback && typeof ro.aiFeedback === 'object') ? ro.aiFeedback : null,
       noteSavedId: (ro && typeof ro.noteSavedId === 'string') ? ro.noteSavedId : '',
@@ -2175,8 +3048,12 @@
     };
 
     ensureOverlayDom();
+    if (typeof document !== 'undefined' && document.body && document.body.classList) {
+      document.body.classList.add('cd-exam-open');
+    }
     if (!cdState.session.pausedByReload && !cdState.session.submitted) startSessionCountdown();
     renderExamOverlay();
+    dismissCdLoadingToast();
     bindGlobalExamKeys(true);
     if (mod === 'speaking') {
       hydrateSpeakingBlobsFromDb(cdState.session, ro && ro.speakingRecordedSlots);
@@ -2276,25 +3153,34 @@
       const totalP = parts.length || 4;
       const curP = (parts[s.partIdx] && parts[s.partIdx].partNum) || (s.partIdx + 1);
       if (s.listenPhase === 'playing') {
-        el.textContent = `🎧 Part ${curP}/${totalP} · 一遍过播放中`;
+        el.textContent = `🎧 Part ${curP}/${totalP} · Playing`;
         el.className = 'cd-timer is-playing';
       } else {
-        el.textContent = `🎧 Part ${curP}/${totalP} · 待开始一遍过`;
+        el.textContent = `🎧 Part ${curP}/${totalP} · Ready`;
         el.className = 'cd-timer is-ready';
       }
       return;
     }
     if (s.timerHidden) {
-      el.textContent = '⏱ 已隐藏 (点击显示)';
+      el.textContent = s.mode === 'exam' ? '⏱ Time hidden (click to show)' : '⏱ 已隐藏 (点击显示)';
       el.className = 'cd-timer';
       return;
     }
-    const prefix = (s.module === 'listening' && s.listenPhase === 'review2m') ? '检查时间 ' : '⏱ ';
-    el.textContent = prefix + fmtClock(s.remainSec);
+    const exactClock = fmtClock(s.remainSec);
+    if (el.setAttribute) el.setAttribute('title', `Exact time: ${exactClock} · Click to toggle exact seconds / hide`);
+    if (s.module === 'listening' && s.listenPhase === 'review2m') {
+      el.textContent = `Review · ${exactClock}`;
+      el.className = 'cd-timer' + (s.remainSec <= 30 ? ' is-red' : ' is-review');
+      return;
+    }
+    if (s.mode === 'exam' && s.remainSec > 300 && !s.timerShowSec && !s._timerHover) {
+      const minsLeft = Math.max(1, Math.ceil(s.remainSec / 60));
+      el.textContent = `${minsLeft} ${minsLeft === 1 ? 'minute' : 'minutes'} remaining`;
+    } else {
+      el.textContent = s.mode === 'exam' ? `${exactClock} remaining` : `⏱ ${exactClock}`;
+    }
     el.className = 'cd-timer'
-      + (s.listenPhase === 'review2m'
-        ? (s.remainSec <= 30 ? ' is-red' : ' is-review')
-        : (s.remainSec <= 300 ? ' is-red' : (s.remainSec <= 600 ? ' is-amber' : '')));
+      + (s.remainSec <= 300 ? ' is-red' : (s.remainSec <= 600 ? ' is-amber' : ''));
   }
 
   function ensureOverlayDom() {
@@ -2389,26 +3275,80 @@
     if (ta && typeof ta.focus === 'function') setTimeout(() => ta.focus(), 10);
   }
 
+  function serializeHlZoneForCache(z) {
+    if (!z) return '';
+    if (typeof z.cloneNode === 'function') {
+      const clone = z.cloneNode(true);
+      if (typeof clone.querySelectorAll === 'function') {
+        clone.querySelectorAll('.cd-instant-fb, .cd-multi-fb').forEach(el => el.remove());
+        clone.querySelectorAll('.cd-gap-input').forEach(inp => inp.classList.remove('is-ok', 'is-bad'));
+        // Strip authoritative SVG/visual payloads before caching so sanitizePaneHtml's SVG drop never destroys them;
+        // rehydrateVisualSlotsFromSession() restores authoritative visuals on every render & F5 reload.
+        clone.querySelectorAll('[data-cd-visual-slot]').forEach(slot => { slot.innerHTML = ''; });
+      }
+      return clone.innerHTML;
+    }
+    return z.innerHTML || '';
+  }
+
   function saveZoneHighlightsToCache() {
     const s = cdState.session;
     if (!s || typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
     document.querySelectorAll('#cd-exam-overlay .cd-hl-zone[data-hl-key]').forEach(z => {
       if (z.querySelector('mark.cd-hl')) {
-        if (typeof z.cloneNode === 'function') {
-          const clone = z.cloneNode(true);
-          if (typeof clone.querySelectorAll === 'function') {
-            clone.querySelectorAll('.cd-instant-fb, .cd-multi-fb').forEach(el => el.remove());
-            clone.querySelectorAll('.cd-gap-input').forEach(inp => inp.classList.remove('is-ok', 'is-bad'));
-          }
-          s.paneHtmlCache[z.dataset.hlKey] = clone.innerHTML;
-        } else {
-          s.paneHtmlCache[z.dataset.hlKey] = z.innerHTML;
-        }
+        s.paneHtmlCache[z.dataset.hlKey] = serializeHlZoneForCache(z);
       } else {
         delete s.paneHtmlCache[z.dataset.hlKey];
       }
     });
     triggerCdSnapSave();
+  }
+
+  function findGroupByKeyForSession(s, groupKey) {
+    if (!s || !groupKey || !s.sectionData) return null;
+    const m = String(groupKey).match(/^([LR])(\d+)_(\d+)$/);
+    if (!m) return null;
+    const pIdx = Number(m[2]);
+    const gIdx = Number(m[3]);
+    const list = m[1] === 'L' ? (s.sectionData.parts || []) : (s.sectionData.passages || []);
+    const part = list[pIdx];
+    if (!part || !Array.isArray(part.groups)) return null;
+    return part.groups[gIdx] || null;
+  }
+
+  function rehydrateVisualSlotsFromSession(ov, s) {
+    if (!ov || !s || (s.submitted && !s.reportContextReview) || typeof ov.querySelectorAll !== 'function') return 0;
+    let restored = 0;
+    const ensureVisualInSlot = (slot, key) => {
+      if (!slot || !key) return;
+      const g = findGroupByKeyForSession(s, key);
+      if (!g) return;
+      const rawVisual = getGroupVisualHtml(g);
+      if (rawVisual && (!slot.innerHTML || (slot.innerHTML.indexOf('<svg') === -1 && slot.innerHTML.indexOf('<img') === -1))) {
+        slot.innerHTML = rawVisual;
+        restored++;
+      }
+    };
+    ov.querySelectorAll('[data-cd-visual-slot]').forEach(slot => {
+      ensureVisualInSlot(slot, slot.dataset && slot.dataset.cdVisualSlot);
+    });
+    // Fallback for legacy cached panes that lack data-cd-visual-slot attribute
+    ov.querySelectorAll('section.cd-qgroup[data-cd-group-key]').forEach(sec => {
+      const gk = sec.dataset && sec.dataset.cdGroupKey;
+      if (!gk || typeof sec.querySelectorAll !== 'function') return;
+      sec.querySelectorAll('.cd-map-visual, .cd-chart-wrap').forEach(slot => {
+        if (slot.dataset && slot.dataset.cdVisualSlot) return;
+        ensureVisualInSlot(slot, gk);
+      });
+    });
+    // Rehydrate stripped flowchart connector arrows after highlight + F5 sanitization
+    ov.querySelectorAll('.cd-flow-arrow').forEach(arr => {
+      if (!arr.innerHTML || arr.innerHTML.indexOf('<svg') === -1) {
+        arr.innerHTML = '<svg viewBox="0 0 24 22" width="22" height="20"><line x1="12" y1="1" x2="12" y2="15" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><polygon points="7,13 17,13 12,20" fill="currentColor"/></svg>';
+        restored++;
+      }
+    });
+    return restored;
   }
 
   function isCoarseTouchDevice() {
@@ -2453,7 +3393,7 @@
     const r = sel.getRangeAt(0);
     const anc = r.commonAncestorContainer;
     const ancEl = anc && anc.nodeType === 1 ? anc : (anc && anc.parentElement);
-    if (!ancEl || ancEl.closest('input,select,textarea,button')) return;
+    if (!ancEl || ancEl.closest('input,select,textarea,button,.cd-map-visual,.cd-chart-wrap,svg')) return;
     const zone = ancEl.closest('#cd-exam-overlay .cd-hl-zone');
     if (!zone) return;
     cdPendingRange = r.cloneRange();
@@ -2600,7 +3540,7 @@
     }
     ov.querySelectorAll('.cd-hl-zone').forEach(zone => {
       zone.addEventListener('mouseup', e => {
-        if (e.target.closest('input,select,textarea,button')) return;
+        if (e.target.closest('input,select,textarea,button,.cd-map-visual,.cd-chart-wrap,svg')) return;
         const sel = window.getSelection();
         if (sel && !sel.isCollapsed && sel.rangeCount) {
           const r = sel.getRangeAt(0);
@@ -2616,11 +3556,11 @@
         hideHlMenu();
       });
       zone.addEventListener('touchend', e => {
-        if (e.target.closest('input,select,textarea,button')) return;
+        if (e.target.closest('input,select,textarea,button,.cd-map-visual,.cd-chart-wrap,svg')) return;
         setTimeout(() => tryShowHlMenuFromSelection(), 60);
       }, { passive: true });
       zone.addEventListener('contextmenu', e => {
-        if (e.target.closest('input,select,textarea')) return;
+        if (e.target.closest('input,select,textarea,.cd-map-visual,.cd-chart-wrap,svg')) return;
         e.preventDefault();
         const sel = window.getSelection();
         const hasSel = Boolean(sel && !sel.isCollapsed && sel.rangeCount && zone.contains(sel.getRangeAt(0).commonAncestorContainer) && sel.toString().trim().length > 0);
@@ -2676,6 +3616,23 @@
         e.preventDefault();
         e.stopPropagation();
         hideNotePopover();
+        return;
+      }
+      if (s.hideScreenOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        s.hideScreenOpen = false;
+        setCdModalVisible('cd-hide-screen', false);
+        return;
+      }
+      if (s.settingsOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        s.settingsOpen = false;
+        const spEl = document.getElementById('cd-settings-popover');
+        if (spEl) spEl.style.display = 'none';
+        const sbEl = document.getElementById('cd-btn-settings');
+        if (sbEl) sbEl.classList.remove('active');
         return;
       }
       const cbd = document.getElementById('cd-confirm-backdrop');
@@ -2761,6 +3718,14 @@
     if (targetPart !== s.partIdx) {
       saveZoneHighlightsToCache();
       s.partIdx = targetPart;
+      if (s.module === 'listening') {
+        s.audioErrorMsg = '';
+        s.audioErrorInfo = null;
+        if (s.mode === 'practice' || s.listenPhase !== 'playing') {
+          resetListeningAudioEl();
+          s.listenProgressPct = 0;
+        }
+      }
       renderExamOverlay();
     } else {
       updateBottomBarDom();
@@ -2768,8 +3733,10 @@
     setTimeout(() => {
       const ov = document.getElementById('cd-exam-overlay');
       if (!ov) return;
+      ov.querySelectorAll('.cd-qitem.is-active').forEach(el => el.classList.remove('is-active'));
       const inp = ov.querySelector(`[data-cd-q="${q}"]`);
       const anchor = ov.querySelector(`[data-q-anchor="${q}"]`) || inp;
+      if (anchor && anchor.classList && anchor.classList.contains('cd-qitem')) anchor.classList.add('is-active');
       if (anchor && anchor.scrollIntoView) anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
       if (inp && inp.focus) inp.focus();
     }, 30);
@@ -2839,11 +3806,131 @@
     cur.ttsPlaying = false;
     cur.remainSec = Number(cur.sectionData && cur.sectionData.reviewTimeSec) || 120;
     cur.audioErrorMsg = '';
+    cur.audioErrorInfo = null;
     startSessionCountdown();
     showPartTransitionBanner('✅ 听力全部播完 · 已自动启动官方 02:00 检查倒计时（可自由切换各 Part 核对拼写）', 0);
     cdToast('🎧 听力播放结束！已自动进入官方 02:00 答题检查倒计时');
     syncListeningControlsDom();
     triggerCdSnapSaveImmediate();
+  }
+
+  function buildListeningAudioErrorModel(s, partObj) {
+    if (!s || s.module !== 'listening') return null;
+    const curTestId = (s.testObj && s.testObj.id) || '';
+    const curPartIdx = Number(s.partIdx) || 0;
+    const parts = (s.sectionData && s.sectionData.parts) || [];
+    const part = partObj || parts[curPartIdx] || parts[0];
+    if (!part) return null;
+    const info = resolvePartAudioSrc(s.testObj, part);
+    const pNum = part.partNum || (curPartIdx + 1);
+    const hasTranscript = Boolean(part.transcript && String(part.transcript).trim());
+    const isExam = s.mode === 'exam';
+
+    // Explicit audio-integrity warning (e.g. C-P0-1 cam21/t4_p2.mp3 byte-identical duplicate of t3_p1.mp3)
+    if (info.audioIssue && !info.mounted) {
+      const expectedFile = info.expectedFile || info.label || `Part ${pNum} MP3`;
+      const relPath = info.relPath || '';
+      const actions = [{ action: 'mount', label: '📁 挂载音频文件夹', primary: true }];
+      if (hasTranscript) {
+        actions.push(
+          isExam
+            ? { action: 'switch-practice-tts', label: '切练习模式用 TTS 试听', primary: false }
+            : { action: 'tts', label: '🔊 用 TTS 朗读本 Part', primary: false }
+        );
+      }
+      const msg = String(info.audioIssue.message || `音频文件异常（${expectedFile}）：检测到与其它套题重复的原声文件，已阻止误播。`);
+      return {
+        kind: info.audioIssue.kind || 'corrupt-duplicate',
+        expectedFile,
+        relPath,
+        hasTranscript,
+        isExam,
+        text: msg,
+        actions
+      };
+    }
+
+    const err = s.audioErrorInfo;
+    if (!err) return null;
+    // Render-level stale guard: never render an error belonging to another test or another part
+    if (err.testId && curTestId && err.testId !== curTestId) return null;
+    if (typeof err.partIdx === 'number' && err.partIdx !== curPartIdx) return null;
+
+    const expectedFile = info.expectedFile || err.expectedFile || info.label || `Part ${pNum} MP3`;
+    const relPath = info.relPath || err.relPath || '';
+    const pathNote = (relPath && relPath !== expectedFile) ? `（路径：${relPath}）` : '';
+
+    if (err.kind === 'autoplay') {
+      const text = `浏览器拦截了自动播放（${expectedFile}）：请点击手动开始播放。`;
+      return {
+        kind: 'autoplay',
+        expectedFile,
+        relPath,
+        text,
+        actions: [{ action: 'retry', label: '▶ 手动开始播放', primary: true }]
+      };
+    }
+
+    const actions = [{ action: 'mount', label: '📁 挂载音频文件夹', primary: true }];
+    let text = '';
+    if (isExam) {
+      text = err.kind === 'unmounted'
+        ? `当前 Part ${pNum} 未挂载本地音频（${expectedFile}）${pathNote}：全真考场需挂载本地 MP3 文件夹（支持父目录自动识别书号/套题/Part）。`
+        : `未能读取当前音频（${expectedFile}）${pathNote}：请点击右侧挂载包含剑桥听力 MP3 的本地文件夹（支持父目录自动识别书号/套题/Part）。`;
+      if (err.kind === 'missing') {
+        actions.push({ action: 'retry', label: '↻ 重试', primary: false });
+      }
+      if (hasTranscript) {
+        actions.push({ action: 'switch-practice-tts', label: '切练习模式用 TTS 试听', primary: false });
+      }
+    } else {
+      text = hasTranscript
+        ? `未能读取当前音频（${expectedFile}）${pathNote}：可一键挂载本地 MP3 文件夹，或用 TTS 朗读本 Part 原文。`
+        : `未能读取当前音频（${expectedFile}）${pathNote}：本卷暂未附带听力原文，请挂载本地 MP3 文件夹继续练习。`;
+      if (hasTranscript) {
+        actions.push({ action: 'tts', label: '🔊 用 TTS 朗读本 Part', primary: false });
+      }
+      if (err.kind === 'missing') {
+        actions.push({ action: 'retry', label: '↻ 重试', primary: false });
+      }
+    }
+
+    return {
+      kind: err.kind || 'missing',
+      expectedFile,
+      relPath,
+      hasTranscript,
+      isExam,
+      text,
+      actions
+    };
+  }
+
+  function renderListeningAudioErrorHtml(s, partObj) {
+    const model = buildListeningAudioErrorModel(s, partObj);
+    if (!model) return '';
+    const fileChip = model.expectedFile ? `<code class="cd-audio-err-file">${cdEsc(model.expectedFile)}</code>` : '';
+    const pathChip = (model.relPath && model.relPath !== model.expectedFile)
+      ? ` <span style="opacity:.82;font-size:12px;">(${cdEsc(model.relPath)})</span>`
+      : '';
+    let bodyLine = '';
+    if (model.kind === 'corrupt-duplicate') {
+      bodyLine = `⚠️ ${cdEsc(model.text)}`;
+    } else if (model.kind === 'autoplay') {
+      bodyLine = `⚠️ 浏览器拦截了自动播放 ${fileChip}：请点击按钮手动开始。`;
+    } else if (model.isExam) {
+      bodyLine = model.kind === 'unmounted'
+        ? `⚠️ 当前 Part 未挂载本地音频 ${fileChip}${pathChip}：请挂载本地 MP3 文件夹（自动识别书号 / Test / Part）。`
+        : `⚠️ 未能读取音频 ${fileChip}${pathChip}：请挂载本地 MP3 文件夹（支持父目录自动识别书号 / Test / Part）。`;
+    } else {
+      bodyLine = model.hasTranscript
+        ? `⚠️ 未能读取音频 ${fileChip}${pathChip}：请挂载本地 MP3 文件夹，或直接用 TTS 朗读本 Part。`
+        : `⚠️ 未能读取音频 ${fileChip}${pathChip}：本卷暂无听力原文，请挂载本地 MP3 文件夹。`;
+    }
+    const btnsHtml = model.actions.map(a =>
+      `<button type="button" class="cd-audio-err-btn${a.primary ? ' is-primary' : ''}" data-cd-err-action="${cdEsc(a.action)}">${cdEsc(a.label)}</button>`
+    ).join('');
+    return `<div class="cd-audio-err-text">${bodyLine}</div><div class="cd-audio-err-actions">${btnsHtml}</div>`;
   }
 
   function syncListeningControlsDom() {
@@ -2852,7 +3939,9 @@
     if (!s || s.module !== 'listening' || !ov) return;
     const parts = (s.sectionData && s.sectionData.parts) || [];
     const part = parts[s.partIdx] || parts[0];
-    const hasReal = partHasRealAudio(s, part);
+    const audioInfo = resolvePartAudioSrc(s.testObj, part);
+    const hasReal = Boolean(audioInfo && audioInfo.src && !audioInfo.audioIssue);
+    const isDemoTts = Boolean(audioInfo && audioInfo.isDemoTts && !audioInfo.mounted);
     const isPlaying = Boolean((cdState.audioEl && !cdState.audioEl.paused && cdState.audioEl.src) || s.ttsPlaying);
 
     const toggleBtn = ov.querySelector('#cd-btn-audio-toggle');
@@ -2869,8 +3958,17 @@
 
     const errBox = ov.querySelector('#cd-audio-error-box');
     if (errBox) {
-      errBox.textContent = s.audioErrorMsg ? `⚠️ ${s.audioErrorMsg}` : '';
-      errBox.style.display = s.audioErrorMsg ? 'block' : 'none';
+      const errHtml = renderListeningAudioErrorHtml(s, part);
+      if (errHtml) {
+        errBox.innerHTML = errHtml;
+        errBox.style.display = 'flex';
+      } else if (s.audioErrorMsg) {
+        errBox.textContent = `⚠️ ${s.audioErrorMsg}`;
+        errBox.style.display = 'flex';
+      } else {
+        errBox.innerHTML = '';
+        errBox.style.display = 'none';
+      }
     }
 
     const transBar = ov.querySelector('#cd-part-transition-bar');
@@ -2887,35 +3985,35 @@
       const skipRevBtn = examSlot.querySelector('#cd-btn-enter-review2m');
       const showStart = s.listenPhase === 'ready' || (s.listenPhase === 'playing' && !isPlaying);
       if (startBtn) {
-        const isNoteTtsOnly = Boolean(s.testObj && s.testObj.isNoteExam && !hasReal && part && part.transcript);
+        const isTtsStart = Boolean((isDemoTts || (s.testObj && s.testObj.isNoteExam)) && !hasReal && part && part.transcript);
         startBtn.style.display = showStart ? 'inline-flex' : 'none';
-        startBtn.textContent = isNoteTtsOnly
+        startBtn.textContent = isTtsStart
           ? (s.partIdx > 0
-            ? `▶ 朗读 Part ${(part && part.partNum) || (s.partIdx + 1)} (单遍 TTS)`
-            : `▶ 开始 TTS 单遍听力朗读 (Part 1→${parts.length || 1})`)
+            ? `▶ Play Part ${(part && part.partNum) || (s.partIdx + 1)} (Demo TTS)`
+            : `▶ Start Listening Audio (Part 1→${parts.length || 4} TTS)`)
           : (s.partIdx > 0
-            ? `▶ 继续播放 Part ${(part && part.partNum) || (s.partIdx + 1)}`
-            : `▶ 开始全真听力连播 (Part 1→${parts.length || 4})`);
+            ? `▶ Resume Part ${(part && part.partNum) || (s.partIdx + 1)}`
+            : `▶ Start Listening (Part 1→${parts.length || 4})`);
       }
       if (playingLbl) {
         playingLbl.style.display = (s.listenPhase === 'playing' && isPlaying) ? 'inline-flex' : 'none';
-        playingLbl.textContent = `🎧 Part ${(part && part.partNum) || (s.partIdx + 1)}/${parts.length || 4} 一遍过播放中（不可暂停/拖拽）`;
+        playingLbl.textContent = `🎧 Part ${(part && part.partNum) || (s.partIdx + 1)}/${parts.length || 4} playing (no pause/seek)`;
       }
       if (revLbl) revLbl.style.display = s.listenPhase === 'review2m' ? 'inline-flex' : 'none';
-      if (skipRevBtn) skipRevBtn.style.display = (!hasReal && s.listenPhase !== 'review2m' && s.listenPhase !== 'done') ? 'inline-flex' : 'none';
+      if (skipRevBtn) skipRevBtn.style.display = (!hasReal && !isDemoTts && s.listenPhase !== 'review2m' && s.listenPhase !== 'done') ? 'inline-flex' : 'none';
     }
 
     const ttsBtn = ov.querySelector('#cd-btn-tts-part');
     if (ttsBtn && s.mode === 'exam') {
-      if (hasReal) {
+      if (hasReal || isDemoTts) {
         ttsBtn.style.display = 'none';
       } else {
         ttsBtn.style.display = 'inline-flex';
         const used = Boolean(s.ttsUsedParts && s.ttsUsedParts[s.partIdx]);
         ttsBtn.disabled = Boolean(used || s.ttsPlaying);
         ttsBtn.textContent = s.ttsPlaying
-          ? '🔊 单遍朗读中...'
-          : (used ? '✓ 本段 TTS 已播完' : '🔊 无 MP3 · 单遍 TTS 朗读本段');
+          ? '🔊 Playing TTS...'
+          : (used ? '✓ TTS Completed' : '🔊 Offline TTS (Single Pass)');
       }
     }
 
@@ -2928,7 +4026,7 @@
     const parts = (s.sectionData && s.sectionData.parts) || [];
     const p = parts[s.partIdx];
     if (!p || !p.transcript) return;
-    if (s.mode === 'exam') {
+    if (s.mode === 'exam' && !s.reportContextReview) {
       if (partHasRealAudio(s, p)) {
         cdToast('当前 Part 已挂载真实 MP3，全真模式请使用官方原声连播');
         return;
@@ -2948,6 +4046,7 @@
       s.listenPhase = 'playing';
       s.ttsPlaying = true;
       s.audioErrorMsg = '';
+      s.audioErrorInfo = null;
       syncListeningControlsDom();
       const onTtsFinish = () => {
         if (cdState.session !== s || s.submitted) return;
@@ -3011,59 +4110,126 @@
     cdToast(`🔊 正在用语音朗读本段听力原文${modeTagPr}`);
   }
 
+  function setListeningAudioError(s, partIdx, part, kind, info) {
+    if (!s || s.module !== 'listening') return;
+    const pNum = (part && part.partNum) || (partIdx + 1);
+    const expectedFile = (info && (info.expectedFile || info.label)) || `Part ${pNum} MP3`;
+    const relPath = (info && info.relPath) || '';
+    s.audioErrorInfo = {
+      kind,
+      testId: (s.testObj && s.testObj.id) || '',
+      partIdx,
+      partNum: pNum,
+      expectedFile,
+      relPath
+    };
+    const model = buildListeningAudioErrorModel(s, part);
+    s.audioErrorMsg = model ? model.text : `未能读取音频 (${expectedFile})`;
+  }
+
   function playListeningPart(partIdx) {
     const s = cdState.session;
-    if (!s || s.module !== 'listening') return;
-    const parts = s.sectionData.parts || [];
+    if (!s || s.module !== 'listening' || (s.submitted && !s.reportContextReview)) return;
+    const parts = (s.sectionData && s.sectionData.parts) || [];
     const part = parts[partIdx];
     if (!part) return;
+    if (!cdState.audioEl && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      cdState.audioEl = document.createElement('audio');
+      cdState.audioEl.preload = 'auto';
+    }
+    // Always detach previous listeners, cancel pending next-part timer, and bump monotonic seq
+    resetListeningAudioEl({ clearError: true });
+    const seq = cdState.audioLoadSeq;
+    const sessionRef = s;
+    const expectedTestId = (s.testObj && s.testObj.id) || '';
+    const isStale = () => (
+      seq !== cdState.audioLoadSeq
+      || cdState.session !== sessionRef
+      || !cdState.session
+      || (cdState.session.submitted && !cdState.session.reportContextReview)
+      || ((cdState.session.testObj && cdState.session.testObj.id) || '') !== expectedTestId
+      || cdState.session.partIdx !== partIdx
+    );
+
     const info = resolvePartAudioSrc(s.testObj, part);
-    const au = cdState.audioEl;
-    s.audioErrorMsg = '';
-    if (!info.src) {
-      // Never get stuck in 'playing' when no MP3 is mounted
+    // Demo TTS mode: cleanly use offline TTS without raising missing-file error
+    if (info.isDemoTts && !info.mounted && part.transcript) {
+      playListeningTtsSinglePass();
+      return;
+    }
+    // Corrupt-duplicate audio guard (e.g. C21-T4 Part 2): refuse to play wrong track silently!
+    if (info.audioIssue && !info.mounted) {
       if (s.listenPhase === 'playing') s.listenPhase = 'ready';
-      s.audioErrorMsg = s.mode === 'exam'
-        ? '当前 Part 未挂载本地 MP3（可点顶栏「📂 音频」挂载目录，或点「🔊 无 MP3 · 单遍 TTS 朗读本段」回退，不会卡死）'
-        : '当前 Part 未挂载 MP3（可点击「📂 音频」挂载本地音频目录，或点击「🔊 TTS 朗读本段」试听）';
+      setListeningAudioError(s, partIdx, part, info.audioIssue.kind || 'corrupt-duplicate', info);
+      cdToast(`⚠️ ${info.audioIssue.message || '检测到异常重复音频文件，已阻止误播'}`);
       syncListeningControlsDom();
       return;
     }
+    const au = cdState.audioEl;
+    if (!info.src || !au) {
+      // Never get stuck in 'playing' when no MP3 is mounted
+      if (s.listenPhase === 'playing') s.listenPhase = 'ready';
+      setListeningAudioError(s, partIdx, part, 'unmounted', info);
+      cdToast(`未找到 Part ${part.partNum || (partIdx + 1)} 音频 (${info.expectedFile || 'MP3'})，请点击「📁 挂载音频文件夹」`);
+      syncListeningControlsDom();
+      return;
+    }
+
+    const loadKey = `${expectedTestId}:${partIdx}:${info.src}`;
+    cdState.audioLoadedKey = loadKey;
     const effVol = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : s.listenVolume;
     s.listenVolume = effVol;
     au.volume = effVol;
     au.muted = (typeof isMasterMuted === 'function' && isMasterMuted()) || effVol <= 0;
-    au.playbackRate = s.mode === 'exam' ? 1.0 : s.listenSpeed;
-    au.src = info.src;
+    au.playbackRate = (s.mode === 'exam' && !s.reportContextReview) ? 1.0 : s.listenSpeed;
+
+    let errNotified = false;
+    const handleMissingFailure = () => {
+      if (isStale()) return;
+      if (sessionRef.listenPhase === 'playing') sessionRef.listenPhase = 'ready';
+      setListeningAudioError(sessionRef, partIdx, part, 'missing', info);
+      if (!errNotified) {
+        errNotified = true;
+        cdToast(`未能读取 ${info.expectedFile || info.label}，请点击提示栏「📁 挂载音频文件夹」`);
+      }
+      syncListeningControlsDom();
+    };
+
     au.ontimeupdate = () => {
-      if (!cdState.session || !au.duration) return;
-      cdState.session.listenProgressPct = Math.min(100, (au.currentTime / au.duration) * 100);
+      if (isStale() || !au.duration) return;
+      sessionRef.listenProgressPct = Math.min(100, (au.currentTime / au.duration) * 100);
       const fill = document.getElementById('cd-audio-fill');
       const tm = document.getElementById('cd-audio-time');
-      if (fill) fill.style.width = cdState.session.listenProgressPct.toFixed(1) + '%';
+      if (fill) fill.style.width = sessionRef.listenProgressPct.toFixed(1) + '%';
       if (tm) tm.textContent = `${fmtClock(au.currentTime)} / ${fmtClock(au.duration)}`;
     };
     au.onerror = () => {
-      if (!cdState.session) return;
-      if (cdState.session.listenPhase === 'playing') cdState.session.listenPhase = 'ready';
-      cdState.session.audioErrorMsg = `未能读取音频 (${info.label})：请通过「📂 音频」挂载文件夹，或使用「🔊 TTS 朗读」体验`;
-      syncListeningControlsDom();
+      handleMissingFailure();
     };
     au.onended = () => {
-      if (!cdState.session || cdState.session.submitted) return;
-      const cur = cdState.session;
-      if (cur.mode === 'exam') {
+      if (isStale()) return;
+      const cur = sessionRef;
+      if (cur.mode === 'exam' && !cur.submitted) {
         if (cur.partIdx + 1 < parts.length) {
           saveZoneHighlightsToCache();
           const prevNum = (parts[cur.partIdx] && parts[cur.partIdx].partNum) || (cur.partIdx + 1);
           cur.partIdx++;
-          const nextP = parts[cur.partIdx];
-          const nextNum = (nextP && nextP.partNum) || (cur.partIdx + 1);
+          const nextIdx = cur.partIdx;
+          const nextP = parts[nextIdx];
+          const nextNum = (nextP && nextP.partNum) || (nextIdx + 1);
           const firstG = (nextP && nextP.groups && nextP.groups[0]) || null;
           if (firstG && firstG.range) cur.activeQ = firstG.range[0];
+          cur.audioErrorMsg = '';
+          cur.audioErrorInfo = null;
+          cur.listenProgressPct = 0;
           cur.partTransitionMsg = `🎧 Part ${prevNum} 播放完毕 → 已切换至 Part ${nextNum}${firstG && firstG.range ? ` (Questions ${firstG.range[0]}–${firstG.range[1]})` : ''}`;
           renderExamOverlay();
-          setTimeout(() => playListeningPart(cur.partIdx), 800);
+          if (cdState.autoNextPartTimer) clearTimeout(cdState.autoNextPartTimer);
+          cdState.autoNextPartTimer = setTimeout(() => {
+            cdState.autoNextPartTimer = null;
+            if (cdState.session !== cur || cur.submitted || cur.partIdx !== nextIdx) return;
+            playListeningPart(nextIdx);
+          }, 800);
         } else {
           enterListeningReview2m(cur);
         }
@@ -3071,14 +4237,29 @@
         syncListeningControlsDom();
       }
     };
+
+    au.src = info.src;
     s.listenPhase = 'playing';
-    au.play().then(() => {
-      syncListeningControlsDom();
-    }).catch(() => {
-      if (s.listenPhase === 'playing') s.listenPhase = 'ready';
-      s.audioErrorMsg = '浏览器拦截自动播放，请点击「▶ 播放」手动开始';
-      syncListeningControlsDom();
-    });
+    const playPromise = typeof au.play === 'function' ? au.play() : null;
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise.then(() => {
+        if (isStale()) return;
+        sessionRef.audioErrorMsg = '';
+        sessionRef.audioErrorInfo = null;
+        syncListeningControlsDom();
+      }).catch(err => {
+        if (isStale()) return;
+        const errName = (err && err.name) || '';
+        if (errName === 'AbortError') return;
+        if (errName === 'NotAllowedError') {
+          if (sessionRef.listenPhase === 'playing') sessionRef.listenPhase = 'ready';
+          setListeningAudioError(sessionRef, partIdx, part, 'autoplay', info);
+          syncListeningControlsDom();
+          return;
+        }
+        handleMissingFailure();
+      });
+    }
     syncListeningControlsDom();
   }
 
@@ -3946,6 +5127,7 @@
     const rec = {
       id: recId,
       testId: s.testObj.id,
+      testTitle: s.testObj.title || s.testObj.id || '',
       bookId: s.testObj.bookId || '',
       year: s.testObj.year || 2026,
       module: s.module,
@@ -3963,8 +5145,13 @@
       notes: s.module === 'writing'
         ? (writingStats ? writingStats.items.map(it => `${it.shortLabel}:${it.wc}w`).join(' ') : `T1:${r.wc1 || 0}w T2:${r.wc2 || 0}w`)
         : '',
-      syncedToPlan: xo.syncedToPlan !== undefined ? Boolean(xo.syncedToPlan) : Boolean(s.syncedToPlan)
+      syncedToPlan: xo.syncedToPlan !== undefined ? Boolean(xo.syncedToPlan) : Boolean(s.syncedToPlan),
+      srsAdded: Boolean(s.srsAdded),
+      noteSavedId: s.noteSavedId || ''
     };
+    if ((s.module === 'writing' || s.module === 'speaking') && r.subScores && typeof r.subScores === 'object') {
+      rec.subScores = { ...r.subScores };
+    }
     if (s.module === 'writing' && s.writingDrafts) {
       if (writingStats) {
         const draftsOut = {};
@@ -3993,14 +5180,20 @@
         rec.speakingPrepNote = String(s.speakingPrepNote).trim().slice(0, 3000);
       }
     } else if ((s.module === 'listening' || s.module === 'reading') && Array.isArray(r.rows)) {
+      const compactAnswers = {};
+      Object.keys(s.answers || {}).forEach(k => {
+        const val = String(s.answers[k] || '').trim();
+        if (val) compactAnswers[k] = val.slice(0, 80);
+      });
+      rec.answers = compactAnswers;
       rec.missedItems = r.rows
         .filter(row => row && !row.correct)
         .slice(0, 40)
         .map(row => ({
           q: row.q,
           partNum: row.partNum || 1,
-          user: String(row.user || '').slice(0, 80),
-          expected: String(row.expected || '').slice(0, 120),
+          user: String(row.userDisplay || row.user || '').slice(0, 80),
+          expected: String(row.expectedDisplay || row.expected || '').slice(0, 120),
           type: String(row.type || 'gap')
         }));
     }
@@ -4325,43 +5518,93 @@
     ov.setAttribute('data-cd-contrast', s.contrast);
     ov.setAttribute('data-cd-font', s.fontSize);
 
-    const masterVolBtnHtml = typeof renderMasterVolumeBtnHtml === 'function'
-      ? renderMasterVolumeBtnHtml('cd-tbtn cd-master-vol-btn')
-      : '<button type="button" class="cd-tbtn cd-master-vol-btn" data-master-vol-toggle="1" title="全局总音量控制（控制朗读、听音、录音回放与考场音频）"><span class="mv-icon" aria-hidden="true">🔊</span><span class="mv-pct">100%</span></button>';
+    const isExam = s.mode === 'exam';
+    const showVolume = s.module === 'listening' || s.module === 'speaking';
+    const masterVolBtnHtml = showVolume
+      ? (typeof renderMasterVolumeBtnHtml === 'function'
+          ? renderMasterVolumeBtnHtml('cd-tbtn cd-master-vol-btn')
+          : '<button type="button" class="cd-tbtn cd-master-vol-btn" data-master-vol-toggle="1" title="全局总音量控制（控制朗读、听音、录音回放与考场音频）"><span class="mv-icon" aria-hidden="true">🔊</span><span class="mv-pct">100%</span></button>')
+      : '';
+    const modLabel = isExam ? (CD_MOD_EN_LABELS[s.module] || s.module) : CD_MOD_LABELS[s.module];
 
     const topBarHtml = `
       <header class="cd-topbar">
         <div class="cd-top-left">
           <span class="cd-cand-id">CN-IELTS-2026</span>
-          <span class="cd-top-title">${cdEsc(s.testObj.title)} · ${CD_MOD_LABELS[s.module]}</span>
-          <span class="cd-mode-tag ${s.mode === 'practice' ? 'is-practice' : ''}">${s.mode === 'exam' ? '全真考场' : '精练复盘'}</span>
+          <span class="cd-top-title">${cdEsc(s.testObj.title)} · ${cdEsc(modLabel)}</span>
+          <span class="cd-mode-tag ${s.mode === 'practice' ? 'is-practice' : ''}">${isExam ? 'IDP Exam' : '精练复盘'}</span>
         </div>
         <div class="cd-top-center">
-          <div class="cd-timer" id="cd-timer-el" title="点击隐藏/显示倒计时">⏱ ${fmtClock(s.remainSec)}</div>
+          <div class="cd-timer" id="cd-timer-el" title="Click to toggle exact seconds / hide">⏱ ${fmtClock(s.remainSec)}</div>
         </div>
         <div class="cd-top-right">
           ${masterVolBtnHtml}
           ${s.module === 'listening' ? `
-            <button type="button" class="cd-tbtn" id="cd-top-mount-audio">📂 音频${cdState.mountedCount ? `(${cdState.mountedCount})` : ''}</button>
+            <button type="button" class="cd-tbtn" id="cd-top-mount-audio" title="挂载本地剑桥听力 MP3 文件夹">📂 ${isExam ? 'Audio' : '音频'}${cdState.mountedCount ? `(${cdState.mountedCount})` : ''}</button>
             <input type="file" id="cd-top-audio-input" webkitdirectory directory multiple style="display:none">
           ` : ''}
-          <button type="button" class="cd-tbtn ${s.contrast === 'white' ? 'active' : ''}" data-cd-contrast="white" title="白底黑字">白底</button>
-          <button type="button" class="cd-tbtn ${s.contrast === 'black' ? 'active' : ''}" data-cd-contrast="black" title="黑底白字">黑底白</button>
-          <button type="button" class="cd-tbtn ${s.contrast === 'yellow' ? 'active' : ''}" data-cd-contrast="yellow" title="黑底黄字">黑底黄</button>
-          <button type="button" class="cd-tbtn ${s.fontSize === 'std' ? 'active' : ''}" data-cd-font="std" title="Standard 16px">A</button>
-          <button type="button" class="cd-tbtn ${s.fontSize === 'lg' ? 'active' : ''}" data-cd-font="lg" title="Large 19px">A+</button>
-          <button type="button" class="cd-tbtn ${s.fontSize === 'xl' ? 'active' : ''}" data-cd-font="xl" title="Extra Large 22px">A++</button>
-          <button type="button" class="cd-tbtn ${s.scratchOpen ? 'active' : ''}" id="cd-btn-scratch">📝 草稿纸</button>
-          <button type="button" class="cd-tbtn" id="cd-btn-help">❓ Help</button>
-          ${!s.submitted ? `<button type="button" class="cd-tbtn cd-tbtn-submit" id="cd-btn-submit">✓ 交卷评分</button>` : ''}
-          <button type="button" class="cd-tbtn cd-tbtn-exit" id="cd-btn-exit">退出</button>
+          ${!s.submitted ? `<button type="button" class="cd-tbtn" id="cd-btn-hide" title="暂离遮屏（倒计时继续，等同官方 IDP Hide 按钮）">${isExam ? 'Hide' : '🙈 遮屏'}</button>` : ''}
+          <div class="cd-settings-wrap">
+            <button type="button" class="cd-tbtn ${s.settingsOpen ? 'active' : ''}" id="cd-btn-settings" title="对比度、字号与草稿纸设置">⚙ ${isExam ? 'Settings' : '设置'}</button>
+            <div class="cd-settings-popover" id="cd-settings-popover" style="display:${s.settingsOpen ? 'flex' : 'none'};">
+              <div class="cd-set-group">
+                <div class="cd-set-label">Contrast · 对比度</div>
+                <div class="cd-set-btns">
+                  <button type="button" class="cd-set-opt ${s.contrast === 'white' ? 'active' : ''}" data-cd-contrast="white">Black on White</button>
+                  <button type="button" class="cd-set-opt ${s.contrast === 'black' ? 'active' : ''}" data-cd-contrast="black">White on Black</button>
+                  <button type="button" class="cd-set-opt ${s.contrast === 'yellow' ? 'active' : ''}" data-cd-contrast="yellow">Yellow on Black</button>
+                </div>
+              </div>
+              <div class="cd-set-group">
+                <div class="cd-set-label">Text size · 字号</div>
+                <div class="cd-set-btns cd-set-row">
+                  <button type="button" class="cd-set-opt ${s.fontSize === 'std' ? 'active' : ''}" data-cd-font="std">Regular</button>
+                  <button type="button" class="cd-set-opt ${s.fontSize === 'lg' ? 'active' : ''}" data-cd-font="lg">Large</button>
+                  <button type="button" class="cd-set-opt ${s.fontSize === 'xl' ? 'active' : ''}" data-cd-font="xl">Extra Large</button>
+                </div>
+              </div>
+              <div class="cd-set-group cd-set-footer">
+                <button type="button" class="cd-set-opt ${s.scratchOpen ? 'active' : ''}" id="cd-btn-scratch">📝 ${isExam ? 'Scratchpad / Notes' : '电子草稿纸'}</button>
+              </div>
+            </div>
+          </div>
+          <button type="button" class="cd-tbtn" id="cd-btn-help" title="考场快捷键与规则说明">? Help</button>
+          ${!s.submitted ? `<button type="button" class="cd-tbtn cd-tbtn-submit" id="cd-btn-submit" title="检查作答并交卷评分">${isExam ? '✓ Submit' : '✓ 交卷评分'}</button>` : ''}
+          <button type="button" class="cd-tbtn cd-tbtn-exit" id="cd-btn-exit" title="退出考场">${isExam ? 'Exit' : '退出'}</button>
         </div>
       </header>`;
 
     let mainHtml = '';
     let bottomHtml = '';
+    let ctxBarHtml = '';
+    const isPostContextReview = Boolean(s.submitted && s.reportContextReview && (s.module === 'reading' || s.module === 'listening'));
 
-    if (s.submitted) {
+    if (isPostContextReview) {
+      const r = s.report || {};
+      const parts = s.module === 'listening' ? (s.sectionData.parts || []) : (s.sectionData.passages || []);
+      const rowMap = {};
+      (r.rows || []).forEach(rw => { if (rw) rowMap[rw.q] = rw; });
+      const partPills = parts.map((p, idx) => {
+        const pQs = getQuestionNumbersForPartObj(p);
+        const wrongCnt = pQs.filter(q => rowMap[q] && !rowMap[q].correct).length;
+        const pLbl = s.module === 'listening' ? `Part ${p.partNum || (idx + 1)}` : `Passage ${p.passageNum || (idx + 1)}`;
+        const badge = wrongCnt > 0
+          ? `<span class="cd-ctx-wrong-pill">${wrongCnt} 错</span>`
+          : `<span class="cd-ctx-ok-pill">全对</span>`;
+        return `<button type="button" class="cd-part-tab ${s.partIdx === idx ? 'active' : ''}" data-cd-ctx-part="${idx}">${cdEsc(pLbl)}${badge}</button>`;
+      }).join('');
+      ctxBarHtml = `
+        <div class="cd-ctx-review-bar" id="cd-ctx-review-bar">
+          <div class="cd-ctx-review-left">
+            <strong>🔍 原卷错题上下文回看（只读）</strong>
+            <span>答对 ${r.rawScore != null ? r.rawScore : 0}/${r.totalQuestions || 40} · Band ${typeof r.band === 'number' ? r.band.toFixed(1) : '--'}</span>
+          </div>
+          <div class="cd-ctx-review-parts">${partPills}</div>
+          <button type="button" class="btn btn-primary btn-sm" id="cd-rep-back-report">← 返回评分报告</button>
+        </div>`;
+      mainHtml = s.module === 'reading' ? renderReadingWorkspace(s) : renderListeningWorkspace(s);
+      bottomHtml = renderBottomBarHtml(s);
+    } else if (s.submitted) {
       mainHtml = renderReportHtml(s);
     } else if (s.module === 'reading') {
       mainHtml = renderReadingWorkspace(s);
@@ -4377,6 +5620,16 @@
       bottomHtml = renderBottomBarHtml(s);
     }
 
+    const hideScreenHtml = `
+      <div class="cd-hide-screen" id="cd-hide-screen" style="display:${s.hideScreenOpen ? 'flex' : 'none'};">
+        <div class="cd-hide-card">
+          <div class="cd-hide-badge">IDP IELTS on Computer</div>
+          <h2>Screen Hidden</h2>
+          <p>Your test content is hidden while you step away. The test clock continues running.</p>
+          <button type="button" class="btn btn-primary" id="cd-btn-resume-hide">Resume test</button>
+        </div>
+      </div>`;
+
     const scratchHtml = `
       <div class="cd-scratchpad" id="cd-scratchpad" style="display:${s.scratchOpen ? 'flex' : 'none'};">
         <div class="cd-scratch-head"><span>📝 电子草稿纸 (全科通用)</span><button type="button" class="cd-tbtn" id="cd-scratch-close">收起</button></div>
@@ -4388,11 +5641,14 @@
         <div class="cd-modal">
           <h3 style="margin:0 0 10px;">❓ CD-IELTS (Inspera) 官方机考快捷键与规则</h3>
           <ul style="margin:0 0 12px;padding-left:18px;line-height:1.7;">
-            <li><strong>Tab / Shift+Tab</strong>：在填空框与题项间快速切换</li>
+            <li><strong>Tab / Shift+Tab</strong>：在填空框与题项间按题号递增切换</li>
             <li><strong>Alt+N / Alt+P</strong>：下一题 / 上一题（自动跨 Part / Passage）</li>
             <li><strong>Alt+R</strong>：标记 / 取消当前题 Review 复查圆圈</li>
+            <li><strong>拖拽或点击填槽</strong>：选词填空、标题匹配与流程图均支持拖拽词卡或点槽+点词填选</li>
             <li><strong>Ctrl+C / V / X / Z</strong>：支持常规复制/粘贴/撤销</li>
             <li><strong>Ctrl+F</strong>：全真考场模式官方禁用，精练复盘模式开放</li>
+            <li><strong>Hide / 遮屏</strong>：官方暂离遮屏（倒计时继续），点击 Resume test 或按 Esc 恢复</li>
+            <li><strong>⚙ Settings / 设置</strong>：零重绘切换三种对比度、Regular/Large/Extra Large 字号与电子草稿纸；支持拖拽分栏条调宽（双击还原 50/50）</li>
             <li><strong>划词或右键</strong>：在阅读文章与听力/阅读题区呼出 <code>Highlight</code> 荧光高亮与 <code>Note</code> 内联批注</li>
             <li><strong>听力规则</strong>：全真模式 Part 1→4 严格一遍过，结束后自动启动官方 <strong>02:00 检查倒计时</strong></li>
           </ul>
@@ -4422,7 +5678,8 @@
         </div>
       </div>`;
 
-    ov.innerHTML = topBarHtml + `<div class="cd-workspace">${mainHtml}</div>` + bottomHtml + scratchHtml + helpHtml + confirmModalHtml + aiModalHtml;
+    ov.innerHTML = topBarHtml + ctxBarHtml + `<div class="cd-workspace${isPostContextReview ? ' is-post-review' : ''}">${mainHtml}</div>` + bottomHtml + hideScreenHtml + scratchHtml + helpHtml + confirmModalHtml + aiModalHtml;
+    rehydrateVisualSlotsFromSession(ov, s);
     syncAnswersToRestoredControls(ov, s);
     updateTimerDom();
     bindExamOverlayEvents(ov);
@@ -4431,22 +5688,78 @@
     triggerCdSnapSave();
   }
 
-  function applyGroupCheckInPlace(ov, s, gIdx) {
+  function syncDragDropGroupDom(ov, s, groupKey) {
+    if (!ov || !s || !groupKey) return;
+    const g = findGroupByKeyForSession(s, groupKey);
+    if (!g || !Array.isArray(g.optionsBox)) return;
+    const optMap = buildOptionMap(g.optionsBox);
+    const usedKeys = getUsedKeysInGroup(g, s.answers);
+    const allowReuse = groupAllowsLetterReuse(g);
+    const isHeading = isMatchingHeadingsGroup(g);
+
+    ov.querySelectorAll(`[data-cd-dd-slot][data-cd-group="${groupKey}"]`).forEach(slot => {
+      const q = Number(slot.dataset.cdDdSlot);
+      const val = String((s.answers && s.answers[String(q)]) || '').trim();
+      const keyUp = val.toUpperCase();
+      const matchKey = optMap[keyUp] ? keyUp : (optMap[val] ? val : keyUp);
+      const optText = optMap[matchKey] || '';
+      const filled = Boolean(val && optText);
+      slot.classList.toggle('is-filled', filled);
+      slot.classList.toggle('is-active', s.activeQ === q);
+      slot.classList.toggle('is-target', Boolean(s.armedSlot && s.armedSlot.group === groupKey && s.armedSlot.q === q));
+      if (filled) {
+        slot.innerHTML = `<span class="cd-dd-slot-pill" draggable="true" data-cd-drag-key="${cdEsc(matchKey)}" data-cd-from-q="${q}" data-cd-group="${cdEsc(groupKey)}"><span class="cd-dd-pill-text">${isHeading ? `<strong>${cdEsc(matchKey)}</strong> ` : ''}${cdFormatInlineMd(optText)}</span><button type="button" class="cd-dd-clear" data-cd-dd-clear="${q}" data-cd-group="${cdEsc(groupKey)}" title="Clear" aria-label="Clear Question ${q}">×</button></span>`;
+      } else {
+        slot.innerHTML = `<span class="cd-dd-slot-num">${q}</span>`;
+      }
+    });
+
+    ov.querySelectorAll(`[data-cd-dd-chip][data-cd-group="${groupKey}"]`).forEach(chip => {
+      const k = String(chip.dataset.cdDdChip || '').trim();
+      const isUsed = !allowReuse && (usedKeys.has(k) || usedKeys.has(k.toUpperCase()));
+      chip.classList.toggle('is-used', isUsed);
+      const isArmed = Boolean(s.armedDrag && s.armedDrag.group === groupKey && s.armedDrag.key === k);
+      chip.classList.toggle('is-armed', isArmed);
+    });
+  }
+
+  function applyGroupCheckInPlace(ov, s, gIdx, forceChecked) {
     if (!ov || !s || !gIdx) return;
     const sec = ov.querySelector(`section.cd-qgroup[data-cd-group-key="${gIdx}"]`);
     if (!sec) return;
-    const checked = Boolean(s.checkedGroups && s.checkedGroups[gIdx]);
+    const checked = forceChecked !== undefined ? Boolean(forceChecked) : Boolean(s.checkedGroups && s.checkedGroups[gIdx]);
     const chkBtn = sec.querySelector(`[data-cd-check-group="${gIdx}"]`);
     if (chkBtn) chkBtn.textContent = checked ? '🔄 隐藏核对' : '✓ 核对本组';
 
     // Strip previous feedback nodes in this group only (preserving ALL user <mark class="cd-hl"> highlights!)
     sec.querySelectorAll('.cd-instant-fb, .cd-multi-fb').forEach(el => el.remove());
-    sec.querySelectorAll('.cd-gap-input').forEach(inp => inp.classList.remove('is-ok', 'is-bad'));
+    sec.querySelectorAll('.cd-gap-input, .cd-dd-slot').forEach(el => el.classList.remove('is-ok', 'is-bad'));
 
     if (!checked) return;
-    const fullGrade = gradeObjectiveModule(s.module, s.sectionData, s.answers);
+    const fullGrade = (s.submitted && s.reportContextReview && s.report && Array.isArray(s.report.rows) && s.report.rows.length)
+      ? s.report
+      : gradeObjectiveModule(s.module, s.sectionData, s.answers);
     const gradeMap = {};
     (fullGrade.rows || []).forEach(r => { gradeMap[r.q] = r; });
+
+    // Drag-drop slots (Summary word box / Matching headings / Flowchart match)
+    const ddSlots = sec.querySelectorAll('[data-cd-dd-slot]');
+    if (ddSlots && ddSlots.length) {
+      ddSlots.forEach(slot => {
+        const q = Number(slot.dataset.cdDdSlot);
+        const g = gradeMap[q];
+        if (!g) return;
+        slot.classList.add(g.correct ? 'is-ok' : 'is-bad');
+        const wrap = slot.closest('.cd-dd-wrap') || slot.parentNode;
+        if (wrap) {
+          const span = document.createElement('span');
+          span.className = `cd-instant-fb ${g.correct ? 'ok' : 'bad'}`;
+          span.textContent = g.correct ? '✓' : `✗ ${g.expectedDisplay || g.expected}`;
+          wrap.appendChild(span);
+        }
+      });
+      return;
+    }
 
     // Gap inputs
     sec.querySelectorAll('input[type="text"][data-cd-q]').forEach(inp => {
@@ -4458,7 +5771,7 @@
       if (wrap) {
         const span = document.createElement('span');
         span.className = `cd-instant-fb ${g.correct ? 'ok' : 'bad'}`;
-        span.textContent = g.correct ? '✓' : `✗ ${g.expected}`;
+        span.textContent = g.correct ? '✓' : `✗ ${g.expectedDisplay || g.expected}`;
         wrap.appendChild(span);
       }
     });
@@ -4473,51 +5786,74 @@
         const div = document.createElement('div');
         div.className = 'cd-multi-fb';
         div.style.cssText = 'margin-top:6px;font-size:12.5px;font-weight:700;color:var(--cd-accent);';
-        div.textContent = `参考答案：${g.expected}（顺序不限）`;
+        div.textContent = `参考答案：${g.expectedDisplay || g.expected}（顺序不限）`;
         box.appendChild(div);
       }
       return;
     }
 
-    // MCQ / TFNG / YNNG / Match
+    // MCQ / TFNG / YNNG / Match / Radio Matrix
     sec.querySelectorAll('.cd-qitem[data-q-anchor]').forEach(item => {
       const q = Number(item.dataset.qAnchor);
       const g = gradeMap[q];
       if (!g) return;
-      const host = item.querySelector('.cd-qitem-prompt > div') || item.querySelector('div > span:last-child') || item;
+      const host = item.querySelector('.cd-qitem-prompt > div')
+        || item.querySelector('.cd-map-qtext')
+        || item.querySelector('.cd-rm-text')
+        || item.querySelector('div > span:last-child')
+        || item;
       const span = document.createElement('span');
       span.className = `cd-instant-fb ${g.correct ? 'ok' : 'bad'}`;
-      span.textContent = g.correct ? '✓' : `✗ ${g.expected}`;
+      span.textContent = g.correct ? '✓' : `✗ ${g.expectedDisplay || g.expected}`;
       host.appendChild(span);
     });
   }
 
   function applyAllCheckedGroupsInPlace(ov, s) {
-    if (!ov || !s || s.mode !== 'practice' || !s.checkedGroups) return;
+    if (!ov || !s) return;
+    if (s.submitted && s.reportContextReview) {
+      ov.querySelectorAll('section.cd-qgroup[data-cd-group-key]').forEach(sec => {
+        const gk = sec.dataset && sec.dataset.cdGroupKey;
+        if (gk) applyGroupCheckInPlace(ov, s, gk, true);
+      });
+      return;
+    }
+    if (s.mode !== 'practice' || !s.checkedGroups) return;
     Object.keys(s.checkedGroups).forEach(k => {
       if (s.checkedGroups[k]) applyGroupCheckInPlace(ov, s, k);
     });
   }
 
   function syncAnswersToRestoredControls(ov, s) {
-    if (!ov || !s || s.submitted || (s.module !== 'listening' && s.module !== 'reading')) return;
+    const isPostReview = Boolean(s && s.submitted && s.reportContextReview);
+    if (!ov || !s || (s.submitted && !isPostReview) || (s.module !== 'listening' && s.module !== 'reading')) return;
     const ans = s.answers || {};
     ov.querySelectorAll('input[type="text"][data-cd-q]').forEach(inp => {
       const v = String(ans[inp.dataset.cdQ] || '');
       if (inp.value !== v) inp.value = v;
-      syncGapWordLimitDom(inp);
+      if (isPostReview) inp.disabled = true;
+      else syncGapWordLimitDom(inp);
     });
     ov.querySelectorAll('input[type="radio"][data-cd-q]').forEach(rad => {
       const cur = String(ans[rad.dataset.cdQ] || '').toUpperCase();
       const sel = cur === String(rad.value || '').toUpperCase();
       rad.checked = sel;
-      const lbl = rad.closest('.cd-opt-lbl');
+      if (isPostReview) rad.disabled = true;
+      const lbl = rad.closest('.cd-opt-lbl, .cd-map-pill');
       if (lbl) lbl.classList.toggle('is-selected', sel);
+      const rmCell = rad.closest('.cd-rm-cell');
+      if (rmCell) rmCell.classList.toggle('is-selected', sel);
     });
     ov.querySelectorAll('select[data-cd-q]').forEach(sel => {
       const cur = String(ans[sel.dataset.cdQ] || '');
       if (sel.value !== cur) sel.value = cur;
+      if (isPostReview) sel.disabled = true;
     });
+    const ddGroupKeys = new Set();
+    ov.querySelectorAll('[data-cd-dd-slot][data-cd-group]').forEach(sl => {
+      if (sl.dataset && sl.dataset.cdGroup) ddGroupKeys.add(sl.dataset.cdGroup);
+    });
+    ddGroupKeys.forEach(gk => syncDragDropGroupDom(ov, s, gk));
     const multiBoxes = new Set();
     ov.querySelectorAll('input[type="checkbox"][data-cd-multi-start]').forEach(chk => {
       const box = chk.closest('.cd-qitem');
@@ -4536,11 +5872,30 @@
       box.querySelectorAll('input[type="checkbox"]').forEach(chk => {
         const sel = chosen.has(String(chk.value || '').toUpperCase());
         chk.checked = sel;
+        if (isPostReview) chk.disabled = true;
         const lbl = chk.closest('.cd-opt-lbl');
         if (lbl) lbl.classList.toggle('is-selected', sel);
       });
     });
     applyAllCheckedGroupsInPlace(ov, s);
+  }
+
+  function findHeadingMapForPassage(p, partIdx) {
+    if (!p || !Array.isArray(p.groups)) return null;
+    for (let i = 0; i < p.groups.length; i++) {
+      const g = p.groups[i];
+      if (isMatchingHeadingsGroup(g)) {
+        const byLabel = {};
+        (g.items || []).forEach(it => {
+          const m = String(it.prompt || '').match(/\b(?:Paragraph|Section)\s+([A-Z])\b/i);
+          if (m) byLabel[m[1].toUpperCase()] = it.q;
+        });
+        if (Object.keys(byLabel).length) {
+          return { groupKey: `R${partIdx}_${i}`, group: g, optMap: buildOptionMap(g.optionsBox), byLabel };
+        }
+      }
+    }
+    return null;
   }
 
   function renderReadingWorkspace(s) {
@@ -4549,17 +5904,30 @@
     if (!p) return '<div class="cd-pane-single">本卷暂无阅读文章数据。</div>';
     const hlKey = `R-P${p.passageNum}`;
     const qHlKey = `RQ-P${p.passageNum}`;
+    const headingCtx = findHeadingMapForPassage(p, s.partIdx);
     const passageInner = s.paneHtmlCache[hlKey] || `
       <h2 class="cd-passage-title">${cdEsc(p.title)}</h2>
       ${p.subtitle ? `<div class="cd-passage-sub">${cdEsc(p.subtitle)}</div>` : ''}
-      ${(p.paragraphs || []).map(pa => `<div class="cd-para">${pa.label ? `<span class="cd-para-lbl">${cdEsc(pa.label)}</span>` : ''}<div class="cd-para-txt">${cdEsc(pa.text)}</div></div>`).join('')}`;
+      ${(p.paragraphs || []).map(pa => {
+        const lbl = String(pa.label || '').trim();
+        const txt = String(pa.text || '');
+        const isFootnote = !lbl && /^\s*\*+\s*[A-Za-z]/.test(txt);
+        if (isFootnote) {
+          return `<div class="cd-para cd-para-footnote"><div class="cd-para-txt">${cdEsc(txt).replace(/\n/g, '<br>')}</div></div>`;
+        }
+        const hq = headingCtx && lbl ? headingCtx.byLabel[lbl.toUpperCase()] : null;
+        const inParaSlotHtml = hq
+          ? `<div class="cd-para-heading-row"><span class="cd-para-heading-tag">Heading for ${cdEsc(lbl)}</span>${renderDdSlotHtml(hq, (s.answers && s.answers[String(hq)]) || '', headingCtx.optMap, { groupKey: headingCtx.groupKey, isHeading: true, inPassage: true, isActive: s.activeQ === hq })}</div>`
+          : '';
+        return `${inParaSlotHtml}<div class="cd-para">${lbl ? `<span class="cd-para-lbl">${cdEsc(lbl)}</span>` : ''}<div class="cd-para-txt">${cdEsc(txt)}</div></div>`;
+      }).join('')}`;
     const groupsHtml = s.paneHtmlCache[qHlKey]
       ? s.paneHtmlCache[qHlKey]
       : (p.groups || []).map((g, i) => renderQuestionGroup(g, `R${s.partIdx}_${i}`, s)).join('');
     return `
       <div class="cd-split" id="cd-split">
         <div class="cd-pane-left cd-hl-zone" data-hl-key="${hlKey}" style="flex:0 0 ${s.splitPct}%;">${passageInner}</div>
-        <div class="cd-splitter" id="cd-splitter" title="拖拽调整分栏比例（双击重置 50/50）"></div>
+        <div class="cd-splitter" id="cd-splitter" role="separator" aria-orientation="vertical" aria-label="Resize passage and questions" tabindex="0" title="拖拽调整分栏比例（双击重置 50/50）"></div>
         <div class="cd-pane-right cd-hl-zone" data-hl-key="${qHlKey}">${groupsHtml}</div>
       </div>`;
   }
@@ -4569,8 +5937,10 @@
     const p = parts[s.partIdx] || parts[0];
     if (!p) return '<div class="cd-pane-single">本卷暂无听力数据。</div>';
     const audioInfo = resolvePartAudioSrc(s.testObj, p);
-    const hasReal = Boolean(audioInfo && audioInfo.src);
-    const isExam = s.mode === 'exam';
+    const hasReal = Boolean(audioInfo && audioInfo.src && !audioInfo.audioIssue);
+    const isDemoTts = Boolean(audioInfo && audioInfo.isDemoTts && !audioInfo.mounted);
+    const isPostReview = Boolean(s.submitted && s.reportContextReview);
+    const isExam = s.mode === 'exam' && !isPostReview;
     const isPlaying = Boolean((cdState.audioEl && !cdState.audioEl.paused && cdState.audioEl.src) || s.ttsPlaying);
     const speedBtns = !isExam
       ? [0.85, 1.0, 1.15, 1.25].map(sp => `<button type="button" class="btn btn-sm ${s.listenSpeed === sp ? 'btn-primary' : ''}" data-cd-speed="${sp}">${sp}x</button>`).join('')
@@ -4579,16 +5949,25 @@
     const groupsHtml = s.paneHtmlCache[qHlKey]
       ? s.paneHtmlCache[qHlKey]
       : (p.groups || []).map((g, i) => renderQuestionGroup(g, `L${s.partIdx}_${i}`, s)).join('');
-    const showTtsBtn = Boolean(p.transcript && (!isExam || !hasReal));
+    const showTtsBtn = Boolean(p.transcript && (!isExam || (!hasReal && !isDemoTts)));
     const ttsUsed = Boolean(s.ttsUsedParts && s.ttsUsedParts[s.partIdx]);
     const showExamStart = isExam && (s.listenPhase === 'ready' || (s.listenPhase === 'playing' && !isPlaying));
+    const errHtml = renderListeningAudioErrorHtml(s, p);
+    const hasErr = Boolean(errHtml || s.audioErrorMsg);
+    const headerAudioTag = audioInfo.mounted ? `✓ 已挂载: ${audioInfo.label}` : audioInfo.label;
+    const isTtsStart = Boolean((isDemoTts || (s.testObj && s.testObj.isNoteExam)) && !hasReal && p.transcript);
 
     return `
-      <div class="cd-pane-single">
-        <div class="cd-part-header">
-          <div><strong>${cdEsc(p.title || `Part ${p.partNum}`)}</strong> <span style="opacity:.75;font-size:12.5px;">(${cdEsc(audioInfo.label)})</span></div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+      <div class="cd-pane-single cd-listen-pane">
+        <div class="cd-part-header cd-listen-bar-compact">
+          <div class="cd-listen-part-meta">
+            <strong>${cdEsc(p.title || `Part ${p.partNum}`)}</strong>
+            <span class="cd-listen-audio-tag">(${cdEsc(headerAudioTag)})</span>
+            ${isDemoTts ? '<span class="cd-demo-tts-badge">Built-in Offline TTS Demo</span>' : ''}
+          </div>
+          <div class="cd-listen-part-tools">
             ${!isExam && p.transcript ? `<button type="button" class="btn btn-sm" id="cd-btn-transcript">${s.showTranscript ? '🙈 隐藏原文' : '📄 查看听力原文'}</button>` : ''}
+            ${!isExam && !p.transcript ? '<span class="cd-no-tr-tag" title="本册剑桥真题暂未内置文字稿">暂无听力原文</span>' : ''}
             ${showTtsBtn ? `<button type="button" class="btn btn-sm" id="cd-btn-tts-part" ${(isExam && (ttsUsed || s.ttsPlaying)) ? 'disabled' : ''}>${isExam ? (s.ttsPlaying ? '🔊 单遍朗读中...' : (ttsUsed ? '✓ 本段 TTS 已播完' : '🔊 无 MP3 · 单遍 TTS 朗读本段')) : '🔊 TTS 朗读本段'}</button>` : ''}
           </div>
         </div>
@@ -4596,10 +5975,10 @@
         <div class="cd-audio-strip">
           ${isExam
             ? `<div id="cd-exam-audio-slot" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                 <button type="button" class="btn btn-primary btn-sm" id="cd-btn-audio-start" style="display:${showExamStart ? 'inline-flex' : 'none'};">${(s.testObj && s.testObj.isNoteExam && !hasReal && p.transcript) ? (s.partIdx > 0 ? `▶ 朗读 Part ${p.partNum} (单遍 TTS)` : `▶ 开始 TTS 单遍听力朗读 (Part 1→${parts.length || 1})`) : (s.partIdx > 0 ? `▶ 继续播放 Part ${p.partNum}` : `▶ 开始全真听力连播 (Part 1→${parts.length || 4})`)}</button>
-                 <span id="cd-exam-playing-lbl" style="display:${(s.listenPhase === 'playing' && isPlaying) ? 'inline-flex' : 'none'};">🎧 Part ${p.partNum}/${parts.length || 4} 一遍过播放中（不可暂停/拖拽）</span>
-                 <strong id="cd-exam-review-lbl" style="display:${s.listenPhase === 'review2m' ? 'inline-flex' : 'none'};">✅ 听力播放完毕 · 正在进行官方 02:00 检查倒计时（可自由切换各 Part 核对拼写）</strong>
-                 <button type="button" class="btn btn-sm" id="cd-btn-enter-review2m" style="display:${(!hasReal && s.listenPhase !== 'review2m' && s.listenPhase !== 'done') ? 'inline-flex' : 'none'};">⏱ 无 MP3 直接进入 02:00 检查</button>
+                 <button type="button" class="btn btn-primary btn-sm" id="cd-btn-audio-start" style="display:${showExamStart ? 'inline-flex' : 'none'};">${isTtsStart ? (s.partIdx > 0 ? `▶ Play Part ${p.partNum} (Demo TTS)` : `▶ Start Listening Audio (Part 1→${parts.length || 4} TTS)`) : (s.partIdx > 0 ? `▶ Resume Part ${p.partNum}` : `▶ Start Listening (Part 1→${parts.length || 4})`)}</button>
+                 <span id="cd-exam-playing-lbl" style="display:${(s.listenPhase === 'playing' && isPlaying) ? 'inline-flex' : 'none'};">🎧 Part ${p.partNum}/${parts.length || 4} playing (no pause/seek)</span>
+                 <strong id="cd-exam-review-lbl" style="display:${s.listenPhase === 'review2m' ? 'inline-flex' : 'none'};">✅ Audio finished · Official 02:00 review countdown active</strong>
+                 <button type="button" class="btn btn-sm" id="cd-btn-enter-review2m" style="display:${(!hasReal && !isDemoTts && s.listenPhase !== 'review2m' && s.listenPhase !== 'done') ? 'inline-flex' : 'none'};">⏱ 无 MP3 直接进入 02:00 检查</button>
                </div>`
             : `<button type="button" class="btn btn-primary btn-sm" id="cd-btn-audio-toggle">${isPlaying ? '⏸ 暂停' : '▶ 播放'}</button>
                <button type="button" class="btn btn-sm" id="cd-btn-audio-back">-5s</button>
@@ -4608,7 +5987,7 @@
           <div class="cd-audio-progress" id="cd-audio-bar" style="${isExam ? '' : 'cursor:pointer;'}"><div class="cd-audio-fill" id="cd-audio-fill" style="width:${s.listenProgressPct.toFixed(1)}%"></div></div>
           <span id="cd-audio-time" style="font-family:var(--font-mono);font-size:12.5px;">--:--</span>
         </div>
-        <div id="cd-audio-error-box" class="cd-audio-err" style="display:${s.audioErrorMsg ? 'block' : 'none'};">${s.audioErrorMsg ? `⚠️ ${cdEsc(s.audioErrorMsg)}` : ''}</div>
+        <div id="cd-audio-error-box" class="cd-audio-err" style="display:${hasErr ? 'flex' : 'none'};">${errHtml || (s.audioErrorMsg ? `⚠️ ${cdEsc(s.audioErrorMsg)}` : '')}</div>
         ${(!isExam && p.transcript) ? `<div class="cd-transcript-box" id="cd-transcript-box" style="display:${s.showTranscript ? 'block' : 'none'};">${cdEsc(p.transcript)}</div>` : ''}
         <div class="cd-hl-zone" data-hl-key="${qHlKey}">${groupsHtml}</div>
       </div>`;
@@ -4729,18 +6108,24 @@
     const minW = Number(task.minWords) || (tKey === 'task1' ? 150 : 250);
     const pct = Math.min(100, Math.round((wc / Math.max(1, minW)) * 100));
     const stage = s.stageInfo ? s.stageInfo.stage : 'consolidation';
-    const lockedScaffold = stage === 'sprint' && s.mode === 'exam';
-    const hints = lockedScaffold ? [] : cdGetWritingHints(task.topicTags || []);
+    const isStrictExam = s.mode === 'exam';
+    const isNoteExam = Boolean(s.testObj && s.testObj.isNoteExam);
+    const showScaffold = !isStrictExam;
+    const hints = showScaffold ? cdGetWritingHints(task.topicTags || []) : [];
     const b7 = Array.isArray(task.band7Hints) ? task.band7Hints : [];
+    const partIdxNum = Math.max(1, tasks.findIndex(t => t.key === tKey) + 1);
+    const recMin = Number(task.recommendedMin) || (tKey === 'task1' ? 20 : 40);
 
-    const taskBtnsHtml = tasks.map((t, idx) => {
-      const label = (s.testObj && s.testObj.isNoteExam)
-        ? `${t.taskType || t.noteId || `Task ${idx + 1}`} (≥${t.minWords || 250}词 · ${cdWords(s.writingDrafts[t.key])}w)`
-        : `${idx === 0 ? 'Task 1' : 'Task 2'} (建议 ${t.recommendedMin || (idx === 0 ? 20 : 40)}m · ≥${t.minWords || (idx === 0 ? 150 : 250)}词 · 已写 ${cdWords(s.writingDrafts[t.key])})`;
-      return `<button type="button" class="btn btn-sm ${tKey === t.key ? 'btn-primary' : ''}" data-cd-wtask="${cdEsc(t.key)}">${cdEsc(label)}</button>`;
-    }).join('');
+    const taskBtnsHtml = (!isStrictExam || isNoteExam)
+      ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">${tasks.map((t, idx) => {
+          const label = isNoteExam
+            ? `${t.taskType || t.noteId || `Task ${idx + 1}`} (≥${t.minWords || 250}词 · ${cdWords(s.writingDrafts[t.key])}w)`
+            : `${idx === 0 ? 'Task 1' : 'Task 2'} (建议 ${t.recommendedMin || (idx === 0 ? 20 : 40)}m · ≥${t.minWords || (idx === 0 ? 150 : 250)}词 · 已写 ${cdWords(s.writingDrafts[t.key])})`;
+          return `<button type="button" class="btn btn-sm ${tKey === t.key ? 'btn-primary' : ''}" data-cd-wtask="${cdEsc(t.key)}">${cdEsc(label)}</button>`;
+        }).join('')}</div>`
+      : `<div class="cd-w-idp-banner"><strong>Part ${partIdxNum}</strong><span>You should spend about ${recMin} minutes on this task. Write at least ${minW} words.</span></div>`;
 
-    const noteTimerPresetsHtml = (s.testObj && s.testObj.isNoteExam)
+    const noteTimerPresetsHtml = isNoteExam
       ? `<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px;">
            <span style="font-size:12px;color:var(--cd-muted);align-self:center;">独立计时：</span>
            <button type="button" class="btn btn-sm" data-cd-w-preset="20">20m T1</button>
@@ -4759,11 +6144,10 @@
              <button type="button" class="btn btn-sm ${minW === 250 ? 'btn-primary' : ''}" data-cd-custom-target="250">250 词 (Task 2)</button>
            </div>
          </div>`
-      : `<div style="white-space:pre-wrap;margin-bottom:12px;">${cdEsc(task.prompt || '')}</div>`;
+      : `<div class="cd-w-prompt-text">${cdEsc(task.prompt || '')}</div>`;
 
-    const scaffoldHtml = lockedScaffold
-      ? `<div class="cd-scaffold-box">🔒 <strong>冲刺全真模式</strong>：写作阶段脚手架与搭配提示已锁定隐藏，完全模拟真实考场。</div>`
-      : `<div class="cd-scaffold-box">
+    const scaffoldHtml = showScaffold
+      ? `<div class="cd-scaffold-box">
            <div style="display:flex;justify-content:space-between;align-items:center;">
              <strong>🧭 分阶写作脚手架（当前：${cdEsc(s.stageInfo.label || stage)}）</strong>
              <button type="button" class="btn btn-sm" id="cd-btn-toggle-scaffold">${s.scaffoldOpen ? '收起' : '展开搭配与框架'}</button>
@@ -4772,36 +6156,46 @@
              ${b7.length ? `<ul style="margin:8px 0;padding-left:18px;">${b7.map(h => `<li>${cdEsc(h)}</li>`).join('')}</ul>` : ''}
              <div class="cd-chip-wrap">${hints.slice(0, stage === 'foundation' ? 12 : 6).map(h => `<button type="button" class="cd-hint-chip" data-cd-insert-chip="${cdEsc(h.w)}" title="${cdEsc(h.m || '')}">${cdEsc(h.w)}${stage === 'foundation' && h.m ? ` · ${cdEsc(h.m)}` : ''}</button>`).join('')}</div>
            </div>
+         </div>`
+      : '';
+
+    const rightPaneHtml = isStrictExam
+      ? `<div class="cd-pane-right cd-pane-writing-strict">
+           <textarea class="cd-writing-editor cd-writing-editor-strict" id="cd-writing-ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Write your response here...">${cdEsc(draft)}</textarea>
+           <div class="cd-wc-bar cd-wc-bar-strict">
+             <span id="cd-wc-label">Words: ${wc}</span>
+           </div>
+         </div>`
+      : `<div class="cd-pane-right">
+           <div class="cd-w-toolbar">
+             <span class="cd-w-pace-hint" id="cd-writing-pace-hint">${cdEsc(getWritingPaceHintText(s))}</span>
+             <div class="cd-w-tools">
+               <button type="button" class="cd-w-tool-btn" id="cd-w-undo" title="撤销上一步输入 (Ctrl+Z)">↶ 撤销</button>
+               <button type="button" class="cd-w-tool-btn" id="cd-w-copy" title="复制当前作答">📋 复制</button>
+             </div>
+           </div>
+           <textarea class="cd-writing-editor" id="cd-writing-ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Start typing your ${cdEsc(task.title || tKey)} essay here...">${cdEsc(draft)}</textarea>
+           <div class="cd-wc-progress-wrap">
+             <div class="cd-wc-progress-track" aria-hidden="true"><div class="cd-wc-progress-fill ${wc >= minW ? 'is-met' : ''}" id="cd-wc-progress-fill" style="width:${pct}%;"></div></div>
+             <div class="cd-wc-bar" style="margin-top:2px;">
+               <span id="cd-wc-label" class="${wc >= minW ? 'cd-wc-ok' : ''}">Word count: ${wc} / ${minW}${wc >= minW ? ' · 已达标 ✓' : ''}</span>
+               <span style="font-size:12px;opacity:.75;">精练模式 · spellcheck=false</span>
+             </div>
+           </div>
          </div>`;
 
     return `
       <div class="cd-split" id="cd-split">
         <div class="cd-pane-left" style="flex:0 0 ${s.splitPct}%;">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">${taskBtnsHtml}</div>
+          ${taskBtnsHtml}
           ${noteTimerPresetsHtml}
-          <h3 style="margin:0 0 8px;">${cdEsc(task.title || tKey.toUpperCase())}</h3>
+          ${!isStrictExam ? `<h3 style="margin:0 0 8px;">${cdEsc(task.title || tKey.toUpperCase())}</h3>` : ''}
           ${customPromptHtml}
           ${task.chartSvg ? `<div class="cd-chart-wrap">${task.chartSvg}</div>` : (task.chartImg ? `<div class="cd-chart-wrap"><img src="${cdEsc(task.chartImg)}" alt="Task 1 Chart"></div>` : '')}
           ${scaffoldHtml}
         </div>
-        <div class="cd-splitter" id="cd-splitter" title="拖拽调整宽度"></div>
-        <div class="cd-pane-right">
-          <div class="cd-w-toolbar">
-            <span class="cd-w-pace-hint" id="cd-writing-pace-hint">${cdEsc(getWritingPaceHintText(s))}</span>
-            <div class="cd-w-tools">
-              <button type="button" class="cd-w-tool-btn" id="cd-w-undo" title="撤销上一步输入 (Ctrl+Z)">↶ 撤销</button>
-              <button type="button" class="cd-w-tool-btn" id="cd-w-copy" title="复制当前作答">📋 复制</button>
-            </div>
-          </div>
-          <textarea class="cd-writing-editor" id="cd-writing-ta" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="Start typing your ${cdEsc(task.title || tKey)} essay here... (Spellcheck disabled per official CD-IELTS rules)">${cdEsc(draft)}</textarea>
-          <div class="cd-wc-progress-wrap">
-            <div class="cd-wc-progress-track" aria-hidden="true"><div class="cd-wc-progress-fill ${wc >= minW ? 'is-met' : ''}" id="cd-wc-progress-fill" style="width:${pct}%;"></div></div>
-            <div class="cd-wc-bar" style="margin-top:2px;">
-              <span id="cd-wc-label" class="${wc >= minW ? 'cd-wc-ok' : ''}">Word count: ${wc} / ${minW}${wc >= minW ? ' · 已达标 ✓' : ''}</span>
-              <span style="font-size:12px;opacity:.75;">官方拼写检查已关闭 (spellcheck=false)</span>
-            </div>
-          </div>
-        </div>
+        <div class="cd-splitter" id="cd-splitter" role="separator" aria-orientation="vertical" aria-label="Resize prompt and editor" tabindex="0" title="拖拽调整宽度（双击重置 50/50）"></div>
+        ${rightPaneHtml}
       </div>`;
   }
 
@@ -4827,16 +6221,16 @@
       ? '点击开始新一轮作答（将自动覆盖本题旧录音与转写）'
       : '点击开始本题录音并计时（再次点击将自动覆盖本题旧内容）';
     const stage = s.stageInfo ? s.stageInfo.stage : 'consolidation';
-    const blindLocked = stage === 'sprint' && s.mode === 'exam';
+    const showScaffold = s.mode !== 'exam';
 
-    const scaffoldHtml = blindLocked
-      ? `<div class="cd-scaffold-box">🔒 <strong>冲刺全真盲说模式</strong>：已隐藏提示框架，模拟考官面对面即兴作答。</div>`
-      : `<div class="cd-scaffold-box">
+    const scaffoldHtml = showScaffold
+      ? `<div class="cd-scaffold-box">
            <strong>🧭 口语分阶脚手架（${cdEsc(s.stageInfo.label || stage)}）</strong>
            ${s.speakingPart === 2
              ? `<div style="margin-top:6px;">💡 Band 7.0–7.5 四段法：<strong>背景定位 (15s) → 细节描绘 (45s) → 具体经历/故事复用 (40s) → 个人反思升华 (20s)</strong>。可复用 8 大核心个人故事素材（人物/地点/物品/经历串联）！</div>`
              : `<div style="margin-top:6px;">💡 Band 7.0–7.5 结构：<strong>Direct Answer (直接观点) → Reason/Example (个人例子) → Contrast/Nuance (补充对比)</strong>，注意自然重音与停顿。</div>`}
-         </div>`;
+         </div>`
+      : '';
 
     const micHintHtml = !micSupported
       ? `<div class="cd-mic-fallback-tip">ℹ️ 当前环境浏览器限制麦克风，已切换为「计时 + 文字转写」模式；如需录音请使用本机访问或开启证书安全连接。</div>`
@@ -4881,37 +6275,74 @@
       </div>`;
   }
 
+  function getQuestionNumbersForPartObj(partObj) {
+    const out = [];
+    if (!partObj || !Array.isArray(partObj.groups)) return out;
+    partObj.groups.forEach(g => {
+      const r = g && g.range;
+      if (Array.isArray(r) && r.length === 2) {
+        for (let q = r[0]; q <= r[1]; q++) {
+          if (!out.includes(q)) out.push(q);
+        }
+      } else if (g && Array.isArray(g.items)) {
+        g.items.forEach(it => {
+          const q = Number(it && it.q);
+          if (q && !out.includes(q)) out.push(q);
+        });
+      }
+    });
+    return out.sort((a, b) => a - b);
+  }
+
   function renderBottomBarHtml(s) {
+    const isExam = s.mode === 'exam';
     if (s.module === 'writing') {
       const tasks = getCdWritingTasksList(s);
       const tabs = tasks.map((t, idx) => {
-        const shortLbl = (s.testObj && s.testObj.isNoteExam) ? (t.taskType || t.noteId || `Task ${idx + 1}`) : (idx === 0 ? 'Task 1' : 'Task 2');
+        const shortLbl = (s.testObj && s.testObj.isNoteExam)
+          ? (t.taskType || t.noteId || `Task ${idx + 1}`)
+          : (isExam ? `Part ${idx + 1}` : (idx === 0 ? 'Task 1' : 'Task 2'));
         return `<button type="button" class="cd-part-tab ${s.writingTask === t.key ? 'active' : ''}" data-cd-wtask="${cdEsc(t.key)}">${cdEsc(shortLbl)} (${cdWords(s.writingDrafts[t.key])}w)</button>`;
       }).join('');
-      return `<footer class="cd-bottombar"><div class="cd-bot-row"><div class="cd-part-tabs">${tabs}</div><div><span>快捷键：Alt+N / Alt+P 切换 Task</span></div></div></footer>`;
+      return `<footer class="cd-bottombar cd-bottombar-idp" id="cd-bottombar"><div class="cd-bot-row"><div class="cd-part-tabs">${tabs}</div><div class="cd-bot-controls"><span class="cd-bot-shortcut">${isExam ? 'Alt+N / Alt+P' : '快捷键：Alt+N / Alt+P 切换 Task'}</span></div></div></footer>`;
     }
     if (s.module === 'speaking') {
-      return `<footer class="cd-bottombar"><div class="cd-bot-row"><div class="cd-part-tabs">${[1, 2, 3].map(p => `<button type="button" class="cd-part-tab ${s.speakingPart === p ? 'active' : ''}" data-cd-spart="${p}">Part ${p}</button>`).join('')}</div><div><button type="button" class="cd-part-tab" id="cd-bot-prev">◀ Prev</button> <button type="button" class="cd-part-tab" id="cd-bot-next">Next ▶</button></div></div></footer>`;
+      return `<footer class="cd-bottombar cd-bottombar-idp" id="cd-bottombar"><div class="cd-bot-row"><div class="cd-part-tabs">${[1, 2, 3].map(p => `<button type="button" class="cd-part-tab ${s.speakingPart === p ? 'active' : ''}" data-cd-spart="${p}">Part ${p}</button>`).join('')}</div><div class="cd-bot-controls"><button type="button" class="cd-part-tab" id="cd-bot-prev">◀</button><button type="button" class="cd-part-tab" id="cd-bot-next">▶</button></div></div></footer>`;
     }
     const parts = s.module === 'listening' ? (s.sectionData.parts || []) : (s.sectionData.passages || []);
-    const qNums = getQuestionNumbersForSession(s);
-    const tabsHtml = parts.map((p, i) => `<button type="button" class="cd-part-tab ${i === s.partIdx ? 'active' : ''}" data-cd-part="${i}">${s.module === 'listening' ? `Part ${p.partNum}` : `Passage ${p.passageNum}`}</button>`).join('');
-    const qBtnsHtml = qNums.map(q => {
-      const answered = Boolean(String(s.answers[String(q)] || '').trim());
-      const cls = ['cd-qbtn', answered ? 'is-answered' : '', s.activeQ === q ? 'is-active' : '', s.reviewed.has(q) ? 'is-review' : ''].filter(Boolean).join(' ');
-      return `<button type="button" class="${cls}" data-cd-navq="${q}">${q}</button>`;
+    const isPostReview = Boolean(s.submitted && s.reportContextReview);
+    const gradeByQ = {};
+    if (isPostReview && s.report && Array.isArray(s.report.rows)) {
+      s.report.rows.forEach(rw => { if (rw) gradeByQ[rw.q] = rw; });
+    }
+    const partGroupsHtml = parts.map((p, i) => {
+      const pLbl = s.module === 'listening' ? `Part ${p.partNum || (i + 1)}` : `Part ${p.passageNum || (i + 1)}`;
+      const pQs = getQuestionNumbersForPartObj(p);
+      const ansCnt = pQs.filter(q => Boolean(String(s.answers[String(q)] || '').trim())).length;
+      if (i === s.partIdx) {
+        const qBtns = pQs.map(q => {
+          const answered = Boolean(String(s.answers[String(q)] || '').trim());
+          const revCls = isPostReview && gradeByQ[q] ? (gradeByQ[q].correct ? 'is-rev-ok' : 'is-rev-bad') : '';
+          const cls = ['cd-qbtn', answered ? 'is-answered' : '', s.activeQ === q ? 'is-active' : '', s.reviewed.has(q) ? 'is-review' : '', revCls].filter(Boolean).join(' ');
+          return `<button type="button" class="${cls}" data-cd-navq="${q}">${q}</button>`;
+        }).join('');
+        return `<div class="cd-bot-part-group is-active" data-cd-part-group="${i}"><button type="button" class="cd-part-tab active" data-cd-part="${i}">${cdEsc(pLbl)}</button><div class="cd-qgrid">${qBtns}</div></div>`;
+      }
+      return `<button type="button" class="cd-part-tab cd-part-collapsed" data-cd-part="${i}" title="切换到 ${cdEsc(pLbl)} (${ansCnt}/${pQs.length})">${cdEsc(pLbl)} <span class="cd-part-count" data-cd-part-count="${i}">${ansCnt}/${pQs.length}</span></button>`;
     }).join('');
+    const revLbl = s.reviewed.has(s.activeQ)
+      ? (isExam ? '🚩 Review' : '🚩 已标记')
+      : (isExam ? '🏳 Review' : '🏳 标记');
     return `
-      <footer class="cd-bottombar" id="cd-bottombar">
-        <div class="cd-bot-row">
-          <div class="cd-part-tabs">${tabsHtml}</div>
-          <div style="display:flex;align-items:center;gap:6px;">
-            <button type="button" class="cd-part-tab" id="cd-bot-review">${s.reviewed.has(s.activeQ) ? '🚩 已标记 Review' : '🏳️ 标记 Review (Alt+R)'}</button>
-            <button type="button" class="cd-part-tab" id="cd-bot-prev">◀ Prev</button>
-            <button type="button" class="cd-part-tab" id="cd-bot-next">Next ▶</button>
+      <footer class="cd-bottombar cd-bottombar-idp" id="cd-bottombar">
+        <div class="cd-bot-row cd-bot-single-row">
+          <div class="cd-bot-nav-groups">${partGroupsHtml}</div>
+          <div class="cd-bot-controls">
+            <button type="button" class="cd-part-tab cd-bot-review-btn ${s.reviewed.has(s.activeQ) ? 'is-marked' : ''}" id="cd-bot-review" title="标记当前题 Review 复查 (Alt+R)">${revLbl}</button>
+            <button type="button" class="cd-part-tab cd-bot-step-btn" id="cd-bot-prev" title="上一题 (Alt+P)">◀</button>
+            <button type="button" class="cd-part-tab cd-bot-step-btn" id="cd-bot-next" title="下一题 (Alt+N)">▶</button>
           </div>
         </div>
-        <div class="cd-qgrid">${qBtnsHtml}</div>
       </footer>`;
   }
 
@@ -4919,27 +6350,142 @@
     const s = cdState.session;
     const bar = document.getElementById('cd-bottombar');
     if (!s || !bar) return;
+    const isExam = s.mode === 'exam';
     bar.querySelectorAll('[data-cd-navq]').forEach(btn => {
       const q = Number(btn.dataset.cdNavq);
       btn.classList.toggle('is-answered', Boolean(String(s.answers[String(q)] || '').trim()));
       btn.classList.toggle('is-active', s.activeQ === q);
       btn.classList.toggle('is-review', s.reviewed.has(q));
     });
+    const parts = s.module === 'listening' ? (s.sectionData.parts || []) : (s.sectionData.passages || []);
+    bar.querySelectorAll('[data-cd-part-count]').forEach(sp => {
+      const idx = Number(sp.dataset.cdPartCount);
+      const pObj = parts[idx];
+      if (!pObj) return;
+      const pQs = getQuestionNumbersForPartObj(pObj);
+      const ansCnt = pQs.filter(q => Boolean(String(s.answers[String(q)] || '').trim())).length;
+      sp.textContent = `${ansCnt}/${pQs.length}`;
+    });
     const revBtn = document.getElementById('cd-bot-review');
-    if (revBtn) revBtn.textContent = s.reviewed.has(s.activeQ) ? '🚩 已标记 Review' : '🏳️ 标记 Review (Alt+R)';
+    if (revBtn) {
+      const marked = s.reviewed.has(s.activeQ);
+      revBtn.textContent = marked ? (isExam ? '🚩 Review' : '🚩 已标记') : (isExam ? '🏳 Review' : '🏳 标记');
+      revBtn.classList.toggle('is-marked', marked);
+    }
+  }
+
+  function getScoreSyncDeltaLabel(s, bandOverride) {
+    if (!s || !s.module) return '';
+    const modEn = CD_MOD_EN_LABELS[s.module] || s.module;
+    const newBandRaw = typeof bandOverride === 'number'
+      ? bandOverride
+      : (s.report && typeof s.report.band === 'number' ? s.report.band : null);
+    if (newBandRaw === null) return '';
+    let curBand = null;
+    try {
+      const data = typeof getMergedData === 'function' ? getMergedData() : null;
+      const plan = typeof getStudyPlan === 'function' ? getStudyPlan(data) : null;
+      const rawCur = plan && plan.currentScores ? plan.currentScores[s.module] : null;
+      if (rawCur !== null && rawCur !== undefined && rawCur !== '' && !isNaN(Number(rawCur))) {
+        curBand = Number(rawCur);
+      }
+    } catch (e) {}
+    const nextStr = newBandRaw.toFixed(1);
+    if (curBand === null) return `${modEn} — → ${nextStr}`;
+    const curStr = curBand.toFixed(1);
+    if (curStr === nextStr) return `${modEn} ${curStr} → ${nextStr}`;
+    return `${modEn} ${curStr} → ${nextStr}`;
+  }
+
+  function launchReadingWrongWordsDrill(missedWords, typoByExpected) {
+    const words = Array.isArray(missedWords) ? missedWords : [];
+    const seen = new Set();
+    const data = typeof getMergedData === 'function' ? getMergedData() : { packs: [], notes: [], knowledge: [], srs: {} };
+    const modPacks = Array.isArray(data.packs) ? data.packs.filter(p => p && p.module === 'reading') : [];
+    const packLookup = new Map();
+    modPacks.forEach(pk => (pk.items || []).forEach(it => {
+      const k = String((it && it.w) || '').trim().toLowerCase();
+      if (k && !packLookup.has(k)) packLookup.set(k, { ...it, _packTier: pk.tier || 'T2' });
+    }));
+    const items = [];
+    words.forEach(rawW => {
+      const w = String(rawW || '').trim();
+      const key = w.toLowerCase();
+      if (!w || seen.has(key)) return;
+      seen.add(key);
+      const ref = packLookup.get(key) || null;
+      const resolvedM = (ref && ref.m)
+        || (typeof resolveWordMeaningQuick === 'function' ? resolveWordMeaningQuick('reading', w, { asyncBackfill: true, merged: data }) : '')
+        || (typeof getWordMeaning === 'function' ? (getWordMeaning('reading', w) || '') : '');
+      const got = (typoByExpected && typoByExpected[key] && typoByExpected[key] !== '(未填)') ? typoByExpected[key] : '';
+      items.push({
+        w,
+        m: resolvedM || '',
+        t: (ref && (ref.t || ref._packTier)) || 'T2',
+        k: (ref && ref.k) || (w.includes(' ') ? 'phrase' : 'word'),
+        tip: got ? `模考误填：${got}` : ((ref && ref.tip) || '本场模考错词'),
+        usage: (ref && ref.usage) || null
+      });
+    });
+    if (!items.length) {
+      cdToast('本场暂无阅读错词需要速刷！');
+      return 0;
+    }
+    if (typeof trainerState !== 'undefined' && trainerState && trainerState.reading) {
+      const st = trainerState.reading;
+      st.mode = 'vocab';
+      st.source = 'due';
+      st.dueChunkIdx = 0;
+      st.dueChunks = [items];
+      st.dueFullPool = items;
+      st.items = items;
+      st.idx = 0;
+      st.mcqPicked = null;
+      st.flipped = false;
+      st.lastTiming = null;
+      st.roundDone = false;
+      st.roundRight = 0;
+      st.roundTotal = 0;
+      st.roundTimeSum = 0;
+      st.roundTimeCount = 0;
+      st.roundTimedOut = 0;
+      st.roundGaveUp = 0;
+      st.roundWrongItems = [];
+      st.isRetryWrong = false;
+      st.history = {};
+      st.maxReachedIdx = 0;
+      st.manualSourceLock = true;
+      st.previewOpen = false;
+      st._isReadyLobby = false;
+      st._pendingLobby = false;
+      st._restoredFromSnap = true;
+      st._checkedAt = 0;
+      const fallbackPool = [
+        ...items,
+        ...(typeof extractReadingKbVocab === 'function' ? extractReadingKbVocab(data) : []),
+        ...modPacks.slice(0, 2).flatMap(p => p.items || [])
+      ];
+      st.mcqOptions = (typeof buildReadingMcqChoices === 'function')
+        ? buildReadingMcqChoices(st.items, 0, fallbackPool)
+        : [];
+    }
+    if (typeof navigateTo === 'function') navigateTo('reading', 'train', { skipLobby: true });
+    cdToast(`▶ 已载入本场 ${items.length} 个阅读错词进入精准速刷！`);
+    return items.length;
   }
 
   function renderAiFeedbackCardHtml(s) {
     const ai = s && s.aiFeedback;
     if (!ai) return '';
     const isNoteExam = Boolean(s && s.testObj && s.testObj.isNoteExam);
+    const deltaLbl = getScoreSyncDeltaLabel(s, typeof ai.band === 'number' ? ai.band : undefined);
     const critEntries = Object.entries(ai.criteria || {});
     const critLabels = { tr: 'TR/TA', cc: 'CC', lr: 'LR', gra: 'GRA', fc: 'FC', pr: 'PR' };
     return `
       <div class="cd-qgroup cd-ai-card">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">
           <strong>🤖 ${cdEsc(ai.source || 'AI 考官精批结果')}${ai.band != null ? ` · Overall Band ${Number(ai.band).toFixed(1)}` : ''}</strong>
-          ${!isNoteExam ? `<button type="button" class="btn btn-primary btn-sm" id="cd-ai-sync-plan" ${s.syncedToPlan ? 'disabled' : ''}>${s.syncedToPlan ? '✅ 已用实测分同步节奏计划' : '📊 用此实测分同步节奏计划'}</button>` : ''}
+          ${!isNoteExam ? `<button type="button" class="btn btn-primary btn-sm" id="cd-ai-sync-plan" ${s.syncedToPlan ? 'disabled' : ''}>${s.syncedToPlan ? '✅ 已用实测分同步节奏计划' : `📊 同步节奏计划${deltaLbl ? ` (${cdEsc(deltaLbl)})` : ''}`}</button>` : ''}
         </div>
         ${critEntries.length ? `<div class="cd-ai-crit-row">${critEntries.map(([k, v]) => `<span class="cd-score-pill has-val">${critLabels[k] || k.toUpperCase()}: ${Number(v).toFixed(1)}</span>`).join('')}</div>` : ''}
         ${ai.feedback ? `<div style="margin:8px 0;font-size:13.5px;line-height:1.6;">${cdEsc(ai.feedback)}</div>` : ''}
@@ -4957,27 +6503,41 @@
     const nextMod = s.suiteQueue ? s.suiteQueue[s.suiteQueue.indexOf(s.module) + 1] : null;
     const nextBtnHtml = nextMod ? `<button type="button" class="btn btn-primary" id="cd-rep-next-mod">🚀 继续下一科：${CD_MOD_LABELS[nextMod]} →</button>` : '';
     const autoBadgeHtml = s.autoSaved ? `<span class="cd-badge cd-badge-done">✓ 已自动归档记录（刷新不丢失）</span>` : '';
+    const syncDeltaLbl = getScoreSyncDeltaLabel(s);
+    const syncBtnText = s.syncedToPlan
+      ? `✅ 已回写学习节奏${syncDeltaLbl ? ` (${cdEsc(syncDeltaLbl)})` : ''}`
+      : `📊 回写实测分并微调节奏${syncDeltaLbl ? ` (${cdEsc(syncDeltaLbl)})` : ''}`;
 
     if (s.module === 'listening' || s.module === 'reading') {
       const pct = Math.round((r.rawScore * 100) / Math.max(1, r.totalQuestions));
       const missedList = Array.isArray(r.missedWords) ? r.missedWords : [];
       const wrongCount = (r.rows || []).filter(row => row && !row.correct).length;
+      const hasContextParts = Boolean(
+        s.sectionData && (
+          (s.module === 'listening' && Array.isArray(s.sectionData.parts) && s.sectionData.parts.length) ||
+          (s.module === 'reading' && Array.isArray(s.sectionData.passages) && s.sectionData.passages.length)
+        )
+      );
       const missedStripHtml = missedList.length
         ? `<div class="cd-qgroup"><strong style="font-size:13.5px;">🔍 错题高频词速查（点击 📖 查离线牛津词典）</strong><div class="cd-missed-chips">${missedList.map(w => `<span class="cd-missed-chip"><span>${cdEsc(w)}</span><button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${cdEsc(w)}" title="查牛津离线词典">📖</button></span>`).join('')}</div></div>`
         : '';
       const rowsHtml = (r.rows || []).map(row => {
-        const cleanQuery = isObjectiveVocabWord(row.expected)
-          ? String(row.expected || '').replace(/\([^)]*\)/g, '').split('/')[0].trim()
-          : '';
+        const cleanQuery = row.vocabTerm
+          || (isObjectiveVocabWord(row.expected)
+            ? String(row.expected || '').replace(/\([^)]*\)/g, '').split('/')[0].trim()
+            : '');
         const dictBtn = cleanQuery
           ? ` <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${cdEsc(cleanQuery)}" title="查牛津离线词典">📖</button>`
           : '';
+        const qCell = hasContextParts
+          ? `<button type="button" class="cd-rep-qjump-btn" data-cd-rep-jump-q="${row.q}" title="定位至原卷 Q${row.q} 上下文">Q${row.q}</button>`
+          : `<strong>Q${row.q}</strong>`;
         return `
         <tr class="${row.correct ? 'cd-diff-row-ok' : 'cd-diff-row-bad'}">
-          <td><strong>Q${row.q}</strong></td>
+          <td>${qCell}</td>
           <td>${s.module === 'listening' ? `Part ${row.partNum}` : `P${row.partNum}`}</td>
-          <td>${cdEsc(row.user || '(空)')}</td>
-          <td><strong>${cdEsc(row.expected)}</strong>${dictBtn}</td>
+          <td>${cdEsc(row.userDisplay || row.user || '(空)')}</td>
+          <td><strong>${cdEsc(row.expectedDisplay || row.expected)}</strong>${dictBtn}</td>
           <td>${row.correct ? '✅ 正确' : '❌ 错/漏'}</td>
         </tr>`;
       }).join('');
@@ -5010,7 +6570,9 @@
 
       const replayBannerHtml = (s.testObj && s.testObj.noteMeta && s.testObj.noteMeta.replayEntry)
         ? `<div class="cd-qgroup" style="border-left:4px solid var(--cd-accent);"><strong>📜 历史作答回放（${cdEsc(s.testObj.noteMeta.replayEntry.date || '')}）：</strong>已还原历史填答与标准答案对照，下方可展开考官彩色句法解剖。</div>`
-        : '';
+        : (s.fromHistory
+          ? `<div class="cd-qgroup" style="border-left:4px solid var(--cd-accent);"><strong>📜 历史模考报告重开${s.historyDate ? `（${cdEsc(s.historyDate)}）` : ''}：</strong>可随时回看原卷上下文、将错词加入 SRS 或同步学习节奏。</div>`
+          : '');
 
       return `
         <div class="cd-report-wrap">
@@ -5023,7 +6585,8 @@
           </div>
           ${replayBannerHtml}
           <div class="cd-report-actions">
-            ${!(s.testObj && s.testObj.isNoteExam) ? `<button type="button" class="btn btn-primary" id="cd-rep-sync-score" ${s.syncedToPlan ? 'disabled' : ''}>${s.syncedToPlan ? '✅ 已回写学习节奏' : '📊 回写最新真机分并自动微调学习节奏'}</button>` : ''}
+            ${hasContextParts ? `<button type="button" class="btn btn-accent-soft" id="cd-rep-toggle-context">🔍 回看原卷上下文</button>` : ''}
+            ${!(s.testObj && s.testObj.isNoteExam) ? `<button type="button" class="btn btn-primary" id="cd-rep-sync-score" ${s.syncedToPlan ? 'disabled' : ''}>${syncBtnText}</button>` : ''}
             ${missedList.length ? `<button type="button" class="btn btn-accent-soft" id="cd-rep-add-srs" ${s.srsAdded ? 'disabled' : ''}>${s.srsAdded ? '✅ 已加入 SRS' : `📥 错题词一键加入 SRS (${missedList.length})`}</button>` : ''}
             ${(s.srsAdded && missedList.length) ? `<button type="button" class="btn btn-primary" id="cd-rep-drill-missed">▶ 立即速刷这 ${missedList.length} 个错词</button>` : ''}
             <button type="button" class="btn" id="cd-rep-save-note">${s.noteSavedId ? `📝 已存精析笔记 (${cdEsc(s.noteSavedId)}) · 更新` : '📝 错题存为精析笔记'}</button>
@@ -5032,7 +6595,7 @@
           </div>
           ${missedStripHtml}
           <div class="cd-rep-filter-bar">
-            <strong style="font-size:13.5px;">📋 逐题作答对照表（共 ${r.totalQuestions} 题）</strong>
+            <strong style="font-size:13.5px;">📋 逐题作答对照表（${r.isLegacySummaryOnly ? `历史错题 ${r.rows.length} 题` : `共 ${r.totalQuestions} 题`}）</strong>
             <label class="cd-rep-only-wrong-lbl">
               <input type="checkbox" id="cd-rep-only-wrong" ${s.onlyWrongFilter ? 'checked' : ''}>
               <span>仅看错题 (${wrongCount} 题)</span>
@@ -5104,7 +6667,7 @@
           <button type="button" class="btn btn-primary" id="cd-rep-copy-ai">📋 一键复制 4 维度考官批改包 (发给 AI 精批)</button>
           <button type="button" class="btn btn-accent-soft" id="cd-rep-import-ai">📥 导入 AI 批改 JSON</button>
           <button type="button" class="btn" id="cd-rep-save-note">${s.noteSavedId ? `📝 已存永久笔记 (${cdEsc(s.noteSavedId)}) · 更新` : '📝 一键转为永久精析笔记'}</button>
-          ${!(s.testObj && s.testObj.isNoteExam) ? `<button type="button" class="btn btn-accent-soft" id="cd-rep-sync-score" ${s.syncedToPlan ? 'disabled' : ''}>${s.syncedToPlan ? '✅ 已回写学习节奏' : '📊 回写实测分并自动微调学习节奏'}</button>` : ''}
+          ${!(s.testObj && s.testObj.isNoteExam) ? `<button type="button" class="btn btn-accent-soft" id="cd-rep-sync-score" ${s.syncedToPlan ? 'disabled' : ''}>${syncBtnText}</button>` : ''}
           ${nextBtnHtml}
           <button type="button" class="btn" id="cd-rep-back-lobby">返回考场大厅</button>
         </div>
@@ -5236,9 +6799,13 @@
       closeExamOverlay();
       return;
     }
+    const preservesNoteWritingDraft = Boolean(s.testObj && s.testObj.isNoteExam && s.module === 'writing');
+    const exitWarnMsg = preservesNoteWritingDraft
+      ? '当前模块尚未交卷评分。退出考场将返回主界面（个人笔记写作草稿已自动暂存）。'
+      : '当前模块尚未交卷评分。退出考场将返回主界面，本场未交卷作答（含真卷写作草稿与客观题填答）将被清空。';
     dlg.innerHTML = `
       <h3 style="margin:0 0 8px;">🚪 确认退出当前考场？</h3>
-      <div style="font-size:13.5px;line-height:1.6;opacity:.88;">当前模块尚未交卷评分。退出考场将返回主界面（写作草稿已自动暂存，客观题未交卷作答将被清空）。</div>
+      <div style="font-size:13.5px;line-height:1.6;opacity:.88;">${exitWarnMsg}</div>
       <div class="cd-presubmit-actions">
         <button type="button" class="btn btn-primary btn-sm" id="cd-confirm-cancel">← 继续答题</button>
         <button type="button" class="btn btn-sm" id="cd-confirm-ok">确认退出考场</button>
@@ -5251,12 +6818,49 @@
     if (okBtn) okBtn.addEventListener('click', () => { closeM(); closeExamOverlay(); });
   }
 
+  function runOverlayCleanup(ov) {
+    if (!ov) return;
+    if (ov.classList && typeof ov.classList.remove === 'function') {
+      ov.classList.remove('cd-is-resizing');
+    }
+    if (Array.isArray(ov._cdCleanupFns)) {
+      while (ov._cdCleanupFns.length) {
+        const fn = ov._cdCleanupFns.pop();
+        try { if (typeof fn === 'function') fn(); } catch (e) {}
+      }
+    }
+  }
+
   // ---- Bind All Exam Overlay Interactions (In-Place DOM Updates, Zero Destructive Redraws) ----
   function bindExamOverlayEvents(ov) {
     const s = cdState.session;
     if (!s) return;
+    runOverlayCleanup(ov);
+    ov._cdCleanupFns = [];
+    const addTrackedListener = (target, type, fn, opts) => {
+      if (!target || typeof target.addEventListener !== 'function') return;
+      target.addEventListener(type, fn, opts);
+      ov._cdCleanupFns.push(() => {
+        try { target.removeEventListener(type, fn, opts); } catch (e) {}
+      });
+    };
 
     const b = (id, fn) => { const el = ov.querySelector('#' + id); if (el) el.addEventListener('click', fn); };
+    const timerEl = ov.querySelector('#cd-timer-el');
+    if (timerEl) {
+      timerEl.addEventListener('mouseenter', () => {
+        if (s.mode === 'exam' && s.remainSec > 300 && !s.timerHidden && !s.timerShowSec && !isListeningExamAudioDriven(s)) {
+          s._timerHover = true;
+          updateTimerDom();
+        }
+      });
+      timerEl.addEventListener('mouseleave', () => {
+        if (s._timerHover) {
+          s._timerHover = false;
+          updateTimerDom();
+        }
+      });
+    }
     b('cd-timer-el', () => {
       if (s.pausedByReload) {
         resumeCdSessionFromReload();
@@ -5264,9 +6868,43 @@
         return;
       }
       if (isListeningExamAudioDriven(s)) return;
-      s.timerHidden = !s.timerHidden;
+      if (s.mode === 'exam' && s.remainSec > 300) {
+        if (!s.timerHidden && !s.timerShowSec) s.timerShowSec = true;
+        else if (s.timerShowSec) { s.timerShowSec = false; s.timerHidden = true; }
+        else { s.timerHidden = false; }
+      } else {
+        s.timerHidden = !s.timerHidden;
+      }
       updateTimerDom();
       triggerCdSnapSave();
+    });
+    // Settings popover toggle (IN-PLACE, ZERO redraw!)
+    const setSettingsOpenInPlace = open => {
+      s.settingsOpen = Boolean(open);
+      const pop = ov.querySelector('#cd-settings-popover');
+      if (pop) pop.style.display = s.settingsOpen ? 'flex' : 'none';
+      const btn = ov.querySelector('#cd-btn-settings');
+      if (btn) btn.classList.toggle('active', s.settingsOpen);
+    };
+    b('cd-btn-settings', ev => {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      setSettingsOpenInPlace(!s.settingsOpen);
+    });
+    // Official IDP Hide Screen cover toggle (IN-PLACE, ZERO redraw, timer keeps running!)
+    const setHideScreenInPlace = open => {
+      s.hideScreenOpen = Boolean(open);
+      const scr = ov.querySelector('#cd-hide-screen');
+      if (scr) scr.style.display = s.hideScreenOpen ? 'flex' : 'none';
+      if (s.hideScreenOpen) setSettingsOpenInPlace(false);
+    };
+    b('cd-btn-hide', () => setHideScreenInPlace(true));
+    b('cd-btn-resume-hide', () => setHideScreenInPlace(false));
+    addTrackedListener(ov, 'click', ev => {
+      if (!s.settingsOpen) return;
+      const t = ev.target;
+      if (t && typeof t.closest === 'function' && !t.closest('.cd-settings-wrap')) {
+        setSettingsOpenInPlace(false);
+      }
     });
     // Contrast toggle: IN-PLACE attribute & button active update (ZERO renderExamOverlay!)
     ov.querySelectorAll('[data-cd-contrast]').forEach(btn => btn.addEventListener('click', () => {
@@ -5291,6 +6929,7 @@
       const btn = ov.querySelector('#cd-btn-scratch');
       if (btn) btn.classList.toggle('active', s.scratchOpen);
       if (s.scratchOpen) {
+        setSettingsOpenInPlace(false);
         const ta = ov.querySelector('#cd-scratch-ta');
         if (ta && typeof ta.focus === 'function') setTimeout(() => ta.focus(), 10);
       }
@@ -5369,95 +7008,282 @@
     });
     const topMount = ov.querySelector('#cd-top-mount-audio');
     const topInp = ov.querySelector('#cd-top-audio-input');
+    const triggerFolderMountPicker = () => {
+      if (topInp) topInp.click();
+    };
     if (topMount && topInp) {
-      topMount.addEventListener('click', () => topInp.click());
+      topMount.addEventListener('click', triggerFolderMountPicker);
       topInp.addEventListener('change', () => {
-        const cnt = handleAudioFolderFiles(topInp.files);
-        cdToast(cnt ? `已挂载 ${cnt} 段本地听力 MP3！` : '未找到匹配的剑桥听力 MP3');
+        const cnt = handleAudioFolderFiles(topInp.files, {
+          preferredBookId: s.testObj && s.testObj.bookId
+        });
+        try { topInp.value = ''; } catch (e) {}
+        const parts = (s.sectionData && s.sectionData.parts) || [];
+        const curPart = parts[s.partIdx] || parts[0];
+        const resolved = curPart ? resolvePartAudioSrc(s.testObj, curPart) : null;
+        if (cnt > 0 && resolved && resolved.mounted) {
+          resetListeningAudioEl({ clearError: true });
+          s.listenProgressPct = 0;
+          cdToast(`✅ 已挂载 ${cnt} 段听力 MP3，当前 Part ${curPart.partNum || (s.partIdx + 1)} (${resolved.label}) 已就绪！`);
+        } else if (cnt > 0) {
+          const expName = (resolved && resolved.expectedFile) || `Part ${(curPart && curPart.partNum) || (s.partIdx + 1)} MP3`;
+          cdToast(`已识别 ${cnt} 段音频，但未包含当前套题 ${expName}（请检查所选目录）`);
+        } else {
+          cdToast('未识别到匹配的剑桥听力 MP3（支持如 cam18/t3_p1.mp3、C18T3P1.mp3、Test 3/Part 1.mp3、18-3-1.mp3）');
+        }
         renderExamOverlay();
       });
     }
 
-    // Draggable Split Pane (supports horizontal desktop & vertical mobile/iPad flex-direction: column)
-    const splitter = ov.querySelector('#cd-splitter');
-    const splitWrap = ov.querySelector('#cd-split');
-    if (splitter && splitWrap) {
-      const leftPane = splitWrap.querySelector('.cd-pane-left');
-      splitter.addEventListener('dblclick', () => {
-        s.splitPct = 50;
-        if (leftPane) leftPane.style.flex = '0 0 50%';
+    // Reusable Draggable Split Pane Helper (Reading Passage|Questions, Writing Prompt|Editor, Listening Map|Matrix)
+    const bindResizableSplitter = (splitterEl, wrapEl, leftPaneEl, opts) => {
+      if (!splitterEl || !wrapEl || !leftPaneEl) return;
+      const minPct = (opts && opts.minPct) || 28;
+      const maxPct = (opts && opts.maxPct) || 72;
+      const resetPct = (opts && opts.resetPct) || 50;
+      const getPct = (opts && opts.getPct) || (() => 50);
+      const setPct = (opts && opts.setPct) || (() => {});
+
+      const applyPct = pct => {
+        const clamped = Math.max(minPct, Math.min(maxPct, pct));
+        setPct(clamped);
+        leftPaneEl.style.flex = `0 0 ${clamped.toFixed(1)}%`;
+      };
+      splitterEl.addEventListener('dblclick', () => {
+        applyPct(resetPct);
         triggerCdSnapSave();
       });
+      splitterEl.addEventListener('keydown', ev => {
+        if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          applyPct(getPct() - 2);
+          triggerCdSnapSave();
+        } else if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          applyPct(getPct() + 2);
+          triggerCdSnapSave();
+        } else if (ev.key === 'Home' || ev.key === 'Enter') {
+          ev.preventDefault();
+          applyPct(resetPct);
+          triggerCdSnapSave();
+        }
+      });
       const applyDragPos = (clientX, clientY) => {
-        const rect = splitWrap.getBoundingClientRect();
-        const isCol = window.getComputedStyle(splitWrap).flexDirection === 'column';
+        const rect = wrapEl.getBoundingClientRect();
+        const isCol = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+          && window.getComputedStyle(wrapEl).flexDirection === 'column';
         const pct = isCol
           ? Math.max(22, Math.min(78, ((clientY - rect.top) / Math.max(1, rect.height)) * 100))
-          : Math.max(28, Math.min(72, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
-        s.splitPct = pct;
-        if (leftPane) leftPane.style.flex = `0 0 ${pct.toFixed(1)}%`;
+          : ((clientX - rect.left) / Math.max(1, rect.width)) * 100;
+        applyPct(pct);
       };
       if (typeof window !== 'undefined' && 'PointerEvent' in window) {
-        splitter.addEventListener('pointerdown', ev => {
+        splitterEl.addEventListener('pointerdown', ev => {
           ev.preventDefault();
           const pid = ev.pointerId;
-          splitter.classList.add('is-dragging');
-          if (typeof splitter.setPointerCapture === 'function' && pid != null) {
-            try { splitter.setPointerCapture(pid); } catch (e) {}
+          splitterEl.classList.add('is-dragging');
+          ov.classList.add('cd-is-resizing');
+          if (typeof splitterEl.setPointerCapture === 'function' && pid != null) {
+            try { splitterEl.setPointerCapture(pid); } catch (e) {}
           }
           const onMove = mv => {
             if (pid != null && mv.pointerId != null && mv.pointerId !== pid) return;
             applyDragPos(mv.clientX, mv.clientY);
           };
-          const onUp = upEv => {
-            if (pid != null && upEv && upEv.pointerId != null && upEv.pointerId !== pid) return;
-            splitter.classList.remove('is-dragging');
-            if (typeof splitter.releasePointerCapture === 'function' && pid != null) {
+          const cleanupDrag = () => {
+            splitterEl.classList.remove('is-dragging');
+            ov.classList.remove('cd-is-resizing');
+            if (typeof splitterEl.releasePointerCapture === 'function' && pid != null) {
               try {
-                if (!splitter.hasPointerCapture || splitter.hasPointerCapture(pid)) splitter.releasePointerCapture(pid);
+                if (!splitterEl.hasPointerCapture || splitterEl.hasPointerCapture(pid)) splitterEl.releasePointerCapture(pid);
               } catch (e) {}
             }
-            splitter.removeEventListener('pointermove', onMove);
-            splitter.removeEventListener('pointerup', onUp);
-            splitter.removeEventListener('pointercancel', onUp);
+            splitterEl.removeEventListener('pointermove', onMove);
+            splitterEl.removeEventListener('pointerup', onUp);
+            splitterEl.removeEventListener('pointercancel', onUp);
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);
             window.removeEventListener('pointercancel', onUp);
+          };
+          const onUp = upEv => {
+            if (pid != null && upEv && upEv.pointerId != null && upEv.pointerId !== pid) return;
+            cleanupDrag();
             triggerCdSnapSave();
           };
-          splitter.addEventListener('pointermove', onMove);
-          splitter.addEventListener('pointerup', onUp);
-          splitter.addEventListener('pointercancel', onUp);
+          ov._cdCleanupFns.push(cleanupDrag);
+          splitterEl.addEventListener('pointermove', onMove);
+          splitterEl.addEventListener('pointerup', onUp);
+          splitterEl.addEventListener('pointercancel', onUp);
           window.addEventListener('pointermove', onMove);
           window.addEventListener('pointerup', onUp);
           window.addEventListener('pointercancel', onUp);
         });
       } else {
-        splitter.addEventListener('touchstart', ev => {
+        splitterEl.addEventListener('touchstart', ev => {
           if (!ev.touches || !ev.touches.length) return;
           ev.preventDefault();
-          splitter.classList.add('is-dragging');
+          splitterEl.classList.add('is-dragging');
+          ov.classList.add('cd-is-resizing');
           const onTouchMove = mv => {
             if (!mv.touches || !mv.touches.length) return;
             mv.preventDefault();
             applyDragPos(mv.touches[0].clientX, mv.touches[0].clientY);
           };
-          const onTouchEnd = () => {
-            splitter.classList.remove('is-dragging');
+          const cleanupTouch = () => {
+            splitterEl.classList.remove('is-dragging');
+            ov.classList.remove('cd-is-resizing');
             window.removeEventListener('touchmove', onTouchMove);
             window.removeEventListener('touchend', onTouchEnd);
             window.removeEventListener('touchcancel', onTouchEnd);
+          };
+          const onTouchEnd = () => {
+            cleanupTouch();
             triggerCdSnapSave();
           };
+          ov._cdCleanupFns.push(cleanupTouch);
           window.addEventListener('touchmove', onTouchMove, { passive: false });
           window.addEventListener('touchend', onTouchEnd);
           window.addEventListener('touchcancel', onTouchEnd);
         }, { passive: false });
       }
+    };
+
+    const splitter = ov.querySelector('#cd-splitter');
+    const splitWrap = ov.querySelector('#cd-split');
+    if (splitter && splitWrap) {
+      bindResizableSplitter(splitter, splitWrap, splitWrap.querySelector('.cd-pane-left'), {
+        minPct: 28,
+        maxPct: 72,
+        resetPct: 50,
+        getPct: () => s.splitPct || 50,
+        setPct: v => { s.splitPct = v; }
+      });
+    }
+    ov.querySelectorAll('.cd-map-split[data-cd-map-split]').forEach(mapWrap => {
+      const mSplitter = mapWrap.querySelector('.cd-map-splitter');
+      const mLeft = mapWrap.querySelector('.cd-map-left');
+      bindResizableSplitter(mSplitter, mapWrap, mLeft, {
+        minPct: 32,
+        maxPct: 68,
+        resetPct: 50,
+        getPct: () => s.mapSplitPct || 52,
+        setPct: v => { s.mapSplitPct = v; }
+      });
+    });
+
+    if (s.submitted && s.reportContextReview) {
+      b('cd-rep-back-report', () => {
+        if (s.module === 'listening') resetListeningAudioEl({ clearError: true });
+        s.reportContextReview = false;
+        renderExamOverlay();
+      });
+      const switchReviewPart = idx => {
+        s.partIdx = idx;
+        const list = s.module === 'listening' ? (s.sectionData.parts || []) : (s.sectionData.passages || []);
+        const firstG = list[idx] && list[idx].groups && list[idx].groups[0];
+        if (firstG && firstG.range) s.activeQ = firstG.range[0];
+        if (s.module === 'listening') {
+          resetListeningAudioEl({ clearError: true });
+          s.listenProgressPct = 0;
+        }
+        renderExamOverlay();
+      };
+      ov.querySelectorAll('[data-cd-ctx-part], [data-cd-part]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.cdCtxPart !== undefined ? btn.dataset.cdCtxPart : btn.dataset.cdPart);
+          if (!isNaN(idx)) switchReviewPart(idx);
+        });
+      });
+      ov.querySelectorAll('[data-cd-navq]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const q = Number(btn.dataset.cdNavq);
+          if (!q) return;
+          const targetPart = findPartIndexForQ(s, q);
+          s.activeQ = q;
+          if (targetPart !== s.partIdx) {
+            s.partIdx = targetPart;
+            renderExamOverlay();
+          } else {
+            updateBottomBarDom();
+          }
+          setTimeout(() => {
+            const curOv = document.getElementById('cd-exam-overlay');
+            const anchor = curOv && curOv.querySelector(`[data-q-anchor="${q}"]`);
+            if (anchor && anchor.scrollIntoView) anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }, 30);
+        });
+      });
+      b('cd-bot-prev', () => stepQuestion(-1));
+      b('cd-bot-next', () => stepQuestion(1));
+      b('cd-btn-transcript', () => {
+        s.showTranscript = !s.showTranscript;
+        syncListeningControlsDom();
+      });
+      b('cd-btn-audio-toggle', () => {
+        const parts = (s.sectionData && s.sectionData.parts) || [];
+        const curPart = parts[s.partIdx] || parts[0];
+        const info = curPart ? resolvePartAudioSrc(s.testObj, curPart) : null;
+        const expectedKey = `${(s.testObj && s.testObj.id) || ''}:${s.partIdx}:${(info && info.src) || ''}`;
+        const au = cdState.audioEl;
+        if (!au || !au.src || au.error || cdState.audioLoadedKey !== expectedKey) {
+          playListeningPart(s.partIdx);
+          return;
+        }
+        if (au.paused) {
+          const p = au.play();
+          if (p && typeof p.then === 'function') p.then(() => syncListeningControlsDom()).catch(() => {});
+        } else {
+          au.pause();
+          syncListeningControlsDom();
+        }
+      });
+      b('cd-btn-audio-back', () => { if (cdState.audioEl) cdState.audioEl.currentTime = Math.max(0, cdState.audioEl.currentTime - 5); });
+      b('cd-btn-audio-fwd', () => { if (cdState.audioEl && cdState.audioEl.duration) cdState.audioEl.currentTime = Math.min(cdState.audioEl.duration, cdState.audioEl.currentTime + 5); });
+      ov.querySelectorAll('[data-cd-speed]').forEach(btn => btn.addEventListener('click', () => {
+        s.listenSpeed = Number(btn.dataset.cdSpeed) || 1.0;
+        if (cdState.audioEl) cdState.audioEl.playbackRate = s.listenSpeed;
+        syncListeningControlsDom();
+      }));
+      const revBar = ov.querySelector('#cd-audio-bar');
+      if (revBar) {
+        revBar.addEventListener('click', ev => {
+          if (!cdState.audioEl || !cdState.audioEl.duration) return;
+          const r = revBar.getBoundingClientRect();
+          const frac = Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)));
+          cdState.audioEl.currentTime = frac * cdState.audioEl.duration;
+        });
+      }
+      b('cd-btn-tts-part', () => playListeningTtsSinglePass());
+      return;
     }
 
     if (s.submitted) {
       b('cd-rep-back-lobby', () => closeExamOverlay());
+      b('cd-rep-toggle-context', () => {
+        s.reportContextReview = true;
+        // Jump to the first part containing a mistake if any
+        const firstWrong = s.report && Array.isArray(s.report.rows) ? s.report.rows.find(rw => rw && !rw.correct) : null;
+        if (firstWrong && firstWrong.q) {
+          s.partIdx = findPartIndexForQ(s, firstWrong.q);
+          s.activeQ = firstWrong.q;
+        }
+        renderExamOverlay();
+      });
+      ov.querySelectorAll('[data-cd-rep-jump-q]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const q = Number(btn.dataset.cdRepJumpQ);
+          if (!q) return;
+          s.reportContextReview = true;
+          s.partIdx = findPartIndexForQ(s, q);
+          s.activeQ = q;
+          renderExamOverlay();
+          setTimeout(() => {
+            const curOv = document.getElementById('cd-exam-overlay');
+            const anchor = curOv && curOv.querySelector(`[data-q-anchor="${q}"]`);
+            if (anchor && anchor.scrollIntoView) anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }, 30);
+        });
+      });
       b('cd-rep-next-mod', () => {
         const nextMod = s.suiteQueue && s.suiteQueue[s.suiteQueue.indexOf(s.module) + 1];
         if (nextMod) openCdExamSession(s.testObj, nextMod, s.mode, s.suiteQueue);
@@ -5467,10 +7293,11 @@
           cdToast('ℹ️ 个人笔记抽测不覆盖全局学习节奏实测分');
           return;
         }
+        const deltaBefore = getScoreSyncDeltaLabel(s);
         s.syncedToPlan = true;
         const rec = makeAttemptRecord(s, s.report.band, { syncedToPlan: true });
         cdSaveAttempt(rec, true);
-        cdToast(`✅ 已回写 ${CD_MOD_LABELS[s.module]} Band ${rec.band.toFixed(1)}，学习节奏与阶段权重已自动更新！`);
+        cdToast(`✅ 已回写 ${deltaBefore || `${CD_MOD_LABELS[s.module]} Band ${rec.band.toFixed(1)}`}，学习节奏与阶段权重已自动更新！`);
         renderExamOverlay();
         triggerCdSnapSaveImmediate();
       };
@@ -5480,6 +7307,9 @@
       b('cd-rep-save-note', () => {
         const nid = saveCdSessionAsPermanentNote(s);
         if (nid) {
+          if (!(s.testObj && s.testObj.isNoteExam)) {
+            cdSaveAttempt(makeAttemptRecord(s, s.report ? s.report.band : null, { syncedToPlan: s.syncedToPlan }), false);
+          }
           cdToast(`📝 已存为永久精析笔记 ${nid}，可在${CD_MOD_LABELS[s.module]}笔记库浏览与复习！`);
           renderExamOverlay();
         }
@@ -5487,6 +7317,9 @@
       b('cd-rep-add-srs', () => {
         const added = cdAddMissedToSrs(s.module, s.report.missedWords || []);
         s.srsAdded = true;
+        if (!(s.testObj && s.testObj.isNoteExam)) {
+          cdSaveAttempt(makeAttemptRecord(s, s.report ? s.report.band : null, { syncedToPlan: s.syncedToPlan }), false);
+        }
         cdToast(added > 0 ? `📥 已将 ${added} 个错题核心词加入 ${CD_MOD_LABELS[s.module]} SRS（今日到期）！` : '已同步错题词至记忆队列');
         renderExamOverlay();
         triggerCdSnapSaveImmediate();
@@ -5498,8 +7331,8 @@
         const typoByExpected = {};
         rows.forEach(rw => {
           if (rw && !rw.correct) {
-            const clean = String(rw.expected || '').replace(/\([^)]*\)/g, '').split('/')[0].trim().toLowerCase();
-            if (clean && !typoByExpected[clean]) typoByExpected[clean] = rw.user || '(未填)';
+            const clean = String(rw.vocabTerm || rw.expected || '').replace(/\([^)]*\)/g, '').split('/')[0].trim().toLowerCase();
+            if (clean && !typoByExpected[clean]) typoByExpected[clean] = rw.userDisplay || rw.user || '(未填)';
           }
         });
         const pairs = missedWords.map(w => ({ expected: w, got: typoByExpected[String(w).toLowerCase()] || '' }));
@@ -5507,20 +7340,7 @@
         if (mod === 'listening' && typeof launchListeningWrongWordsDrill === 'function') {
           launchListeningWrongWordsDrill(pairs);
         } else if (mod === 'reading') {
-          if (typeof trainerState !== 'undefined' && trainerState && trainerState.reading) {
-            trainerState.reading.mode = 'vocab';
-            trainerState.reading.source = 'due';
-            trainerState.reading.dueChunkIdx = 0;
-            trainerState.reading.manualSourceLock = true;
-            trainerState.reading.previewOpen = false;
-            trainerState.reading._isReadyLobby = false;
-            trainerState.reading._pendingLobby = false;
-          }
-          if (typeof initReadingVocab === 'function' && typeof getMergedData === 'function') {
-            initReadingVocab(getMergedData());
-          }
-          if (typeof navigateTo === 'function') navigateTo('reading', 'train', { skipLobby: true });
-          cdToast(`▶ 已直达阅读到期复习，优先速刷 ${missedWords.length} 个错题核心词！`);
+          launchReadingWrongWordsDrill(missedWords, typoByExpected);
         }
       });
       const onlyWrongCb = ov.querySelector('#cd-rep-only-wrong');
@@ -5616,13 +7436,209 @@
         s.activeQ = Number(q);
         const parent = rad.closest('.cd-qitem');
         if (parent) {
-          parent.querySelectorAll('.cd-opt-lbl').forEach(l => l.classList.remove('is-selected'));
-          const lbl = rad.closest('.cd-opt-lbl');
+          parent.querySelectorAll('.cd-opt-lbl, .cd-map-pill, .cd-rm-cell').forEach(l => l.classList.remove('is-selected'));
+          const lbl = rad.closest('.cd-opt-lbl, .cd-map-pill');
           if (lbl) lbl.classList.add('is-selected');
+          const rmCell = rad.closest('.cd-rm-cell');
+          if (rmCell) rmCell.classList.add('is-selected');
+          ov.querySelectorAll('.cd-qitem.is-active').forEach(el => el.classList.remove('is-active'));
+          parent.classList.add('is-active');
         }
         updateBottomBarDom();
         triggerCdSnapSave();
       });
+    });
+
+    // Enforce strictly ascending numeric Tab order on all gap inputs (including cached DOM)
+    ov.querySelectorAll('input[type="text"][data-cd-q]').forEach(inp => {
+      const qNum = Number(inp.dataset.cdQ);
+      if (qNum > 0) inp.tabIndex = qNum;
+    });
+
+    // Official IDP Drag & Drop + Effortless 2-Click Placement (Summary Word Box, Matching Headings & Flowcharts)
+    const advanceActiveSlotInGroup = (groupKey, fromQ) => {
+      const g = findGroupByKeyForSession(s, groupKey);
+      const r = g && g.range;
+      if (!r || r.length !== 2) return;
+      for (let nq = fromQ + 1; nq <= r[1]; nq++) {
+        if (!String(s.answers[String(nq)] || '').trim()) {
+          s.activeQ = nq;
+          s.armedSlot = { group: groupKey, q: nq };
+          syncDragDropGroupDom(ov, s, groupKey);
+          updateBottomBarDom();
+          return;
+        }
+      }
+    };
+
+    const applyDdAssign = (groupKey, targetQ, optionKey, fromQ) => {
+      if (!groupKey || !targetQ) return;
+      if (s.pausedByReload) resumeCdSessionFromReload();
+      const g = findGroupByKeyForSession(s, groupKey);
+      const allowReuse = groupAllowsLetterReuse(g);
+      const prevValAtTarget = String(s.answers[String(targetQ)] || '').trim();
+      const keyNorm = String(optionKey || '').trim();
+      if (fromQ && Number(fromQ) !== Number(targetQ)) {
+        // Move or swap between two slots
+        s.answers[String(fromQ)] = prevValAtTarget;
+      } else if (!allowReuse && g && Array.isArray(g.range) && g.range.length === 2 && keyNorm) {
+        for (let q = g.range[0]; q <= g.range[1]; q++) {
+          if (q !== Number(targetQ) && String(s.answers[String(q)] || '').trim().toUpperCase() === keyNorm.toUpperCase()) {
+            s.answers[String(q)] = '';
+          }
+        }
+      }
+      s.answers[String(targetQ)] = keyNorm;
+      s.activeQ = Number(targetQ);
+      s.armedDrag = null;
+      s.armedSlot = null;
+      syncDragDropGroupDom(ov, s, groupKey);
+      if (s.mode === 'practice' && s.checkedGroups && s.checkedGroups[groupKey]) {
+        applyGroupCheckInPlace(ov, s, groupKey);
+      }
+      updateBottomBarDom();
+      triggerCdSnapSave();
+    };
+
+    let activeDragPayload = null;
+    addTrackedListener(ov, 'dragstart', ev => {
+      const t = ev.target;
+      if (!t || typeof t.closest !== 'function') return;
+      const chip = t.closest('[data-cd-dd-chip]');
+      const pill = !chip ? t.closest('.cd-dd-slot-pill[data-cd-drag-key]') : null;
+      if (chip) {
+        activeDragPayload = { group: chip.dataset.cdGroup, key: chip.dataset.cdDdChip, fromQ: null };
+        if (ev.dataTransfer) {
+          try { ev.dataTransfer.setData('text/plain', JSON.stringify(activeDragPayload)); ev.dataTransfer.effectAllowed = 'move'; } catch (e) {}
+        }
+      } else if (pill) {
+        activeDragPayload = { group: pill.dataset.cdGroup, key: pill.dataset.cdDragKey, fromQ: Number(pill.dataset.cdFromQ) || null };
+        if (ev.dataTransfer) {
+          try { ev.dataTransfer.setData('text/plain', JSON.stringify(activeDragPayload)); ev.dataTransfer.effectAllowed = 'move'; } catch (e) {}
+        }
+      }
+    });
+    addTrackedListener(ov, 'dragover', ev => {
+      const t = ev.target;
+      if (!t || typeof t.closest !== 'function') return;
+      const slot = t.closest('[data-cd-dd-slot]');
+      const bank = !slot ? t.closest('[data-cd-dd-bank]') : null;
+      if (slot || (bank && activeDragPayload && activeDragPayload.fromQ)) {
+        ev.preventDefault();
+        if (slot) slot.classList.add('is-drag-over');
+      }
+    });
+    addTrackedListener(ov, 'dragleave', ev => {
+      const t = ev.target;
+      const slot = t && typeof t.closest === 'function' ? t.closest('[data-cd-dd-slot]') : null;
+      if (slot) slot.classList.remove('is-drag-over');
+    });
+    addTrackedListener(ov, 'drop', ev => {
+      const t = ev.target;
+      if (!t || typeof t.closest !== 'function') return;
+      ov.querySelectorAll('.cd-dd-slot.is-drag-over').forEach(el => el.classList.remove('is-drag-over'));
+      let payload = activeDragPayload;
+      if (!payload && ev.dataTransfer) {
+        try { payload = JSON.parse(ev.dataTransfer.getData('text/plain') || 'null'); } catch (e) {}
+      }
+      activeDragPayload = null;
+      if (!payload || !payload.group) return;
+      const slot = t.closest('[data-cd-dd-slot]');
+      if (slot && slot.dataset.cdGroup === payload.group) {
+        ev.preventDefault();
+        applyDdAssign(payload.group, Number(slot.dataset.cdDdSlot), payload.key, payload.fromQ);
+        return;
+      }
+      const bank = t.closest('[data-cd-dd-bank]');
+      if (bank && payload.fromQ && bank.dataset.cdDdBank === payload.group) {
+        ev.preventDefault();
+        applyDdAssign(payload.group, payload.fromQ, '', null);
+      }
+    });
+    const handleSlotActivate = (gk, q) => {
+      const existingVal = String(s.answers[String(q)] || '').trim();
+      // 1. Tile was armed -> place (or replace) directly into clicked slot
+      if (s.armedDrag && s.armedDrag.group === gk) {
+        applyDdAssign(gk, q, s.armedDrag.key, null);
+        return;
+      }
+      // 2. Another slot in the same group was armed -> swap/move if either has a tile
+      if (s.armedSlot && s.armedSlot.group === gk && s.armedSlot.q !== q) {
+        const srcQ = s.armedSlot.q;
+        const srcVal = String(s.answers[String(srcQ)] || '').trim();
+        if (srcVal) {
+          applyDdAssign(gk, q, srcVal, srcQ);
+          return;
+        }
+      }
+      // 3. Clicking the SAME already-armed filled slot -> return tile cleanly to bank
+      if (s.armedSlot && s.armedSlot.group === gk && s.armedSlot.q === q && existingVal) {
+        applyDdAssign(gk, q, '', null);
+        return;
+      }
+      // 4. Otherwise mark clicked slot as active target (ready for 1-click tile placement or swap)
+      s.activeQ = q;
+      s.armedDrag = null;
+      s.armedSlot = { group: gk, q };
+      syncDragDropGroupDom(ov, s, gk);
+      updateBottomBarDom();
+    };
+    addTrackedListener(ov, 'click', ev => {
+      const t = ev.target;
+      if (!t || typeof t.closest !== 'function') return;
+      const clearBtn = t.closest('[data-cd-dd-clear]');
+      if (clearBtn) {
+        ev.stopPropagation();
+        applyDdAssign(clearBtn.dataset.cdGroup, Number(clearBtn.dataset.cdDdClear), '', null);
+        return;
+      }
+      const chip = t.closest('[data-cd-dd-chip]');
+      if (chip) {
+        const gk = chip.dataset.cdGroup;
+        const key = chip.dataset.cdDdChip;
+        const g = findGroupByKeyForSession(s, gk);
+        const r = g && g.range;
+        // Priority 1: explicitly targeted slot in this group (even if filled -> replaces cleanly!)
+        if (s.armedSlot && s.armedSlot.group === gk) {
+          const targetQ = s.armedSlot.q;
+          applyDdAssign(gk, targetQ, key, null);
+          advanceActiveSlotInGroup(gk, targetQ);
+          return;
+        }
+        // Priority 2: current activeQ is an empty slot in this group -> fill immediately & auto-advance
+        const inRange = Boolean(r && r.length === 2 && s.activeQ >= r[0] && s.activeQ <= r[1]);
+        if (inRange && !String(s.answers[String(s.activeQ)] || '').trim()) {
+          const curQ = s.activeQ;
+          applyDdAssign(gk, curQ, key, null);
+          advanceActiveSlotInGroup(gk, curQ);
+        } else {
+          // Priority 3: arm/disarm tile for next slot click
+          s.armedSlot = null;
+          s.armedDrag = (s.armedDrag && s.armedDrag.group === gk && s.armedDrag.key === key)
+            ? null
+            : { group: gk, key };
+          syncDragDropGroupDom(ov, s, gk);
+        }
+        return;
+      }
+      const slot = t.closest('[data-cd-dd-slot]');
+      if (slot) {
+        handleSlotActivate(slot.dataset.cdGroup, Number(slot.dataset.cdDdSlot));
+      }
+    });
+    addTrackedListener(ov, 'keydown', ev => {
+      const t = ev.target;
+      const slot = t && typeof t.closest === 'function' ? t.closest('[data-cd-dd-slot]') : null;
+      if (!slot) return;
+      if (ev.key === 'Backspace' || ev.key === 'Delete') {
+        if (slot.classList.contains('is-filled')) {
+          ev.preventDefault();
+          applyDdAssign(slot.dataset.cdGroup, Number(slot.dataset.cdDdSlot), '', null);
+        }
+      } else if (ev.key === 'Enter' || ev.key === ' ') {
+        ev.preventDefault();
+        handleSlotActivate(slot.dataset.cdGroup, Number(slot.dataset.cdDdSlot));
+      }
     });
     ov.querySelectorAll('select[data-cd-q]').forEach(sel => {
       sel.addEventListener('change', () => {
@@ -5686,14 +7702,54 @@
     });
     b('cd-btn-audio-toggle', () => {
       if (s.pausedByReload) resumeCdSessionFromReload();
+      const parts = (s.sectionData && s.sectionData.parts) || [];
+      const curPart = parts[s.partIdx] || parts[0];
+      const info = curPart ? resolvePartAudioSrc(s.testObj, curPart) : null;
+      const expectedKey = `${(s.testObj && s.testObj.id) || ''}:${s.partIdx}:${(info && info.src) || ''}`;
       const au = cdState.audioEl;
-      if (!au.src || au.error) { playListeningPart(s.partIdx); return; }
+      if (!au || !au.src || au.error || cdState.audioLoadedKey !== expectedKey) {
+        playListeningPart(s.partIdx);
+        return;
+      }
       const effVol = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : s.listenVolume;
       au.volume = effVol;
       au.muted = (typeof isMasterMuted === 'function' && isMasterMuted()) || effVol <= 0;
-      if (au.paused) au.play().then(() => syncListeningControlsDom()).catch(() => {});
-      else { au.pause(); syncListeningControlsDom(); }
+      if (au.paused) {
+        const p = au.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => syncListeningControlsDom()).catch(() => playListeningPart(s.partIdx));
+        }
+      } else {
+        au.pause();
+        syncListeningControlsDom();
+      }
     });
+    const errBoxEl = ov.querySelector('#cd-audio-error-box');
+    if (errBoxEl) {
+      errBoxEl.addEventListener('click', ev => {
+        const btn = ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('[data-cd-err-action]') : null;
+        if (!btn) return;
+        const act = btn.dataset.cdErrAction;
+        if (act === 'mount') {
+          triggerFolderMountPicker();
+        } else if (act === 'retry') {
+          if (s.pausedByReload) resumeCdSessionFromReload();
+          playListeningPart(s.partIdx || 0);
+        } else if (act === 'tts') {
+          playListeningTtsSinglePass();
+        } else if (act === 'switch-practice-tts') {
+          saveZoneHighlightsToCache();
+          resetListeningAudioEl({ clearError: true });
+          s.mode = 'practice';
+          s.listenPhase = 'ready';
+          s.listenProgressPct = 0;
+          if (!s.pausedByReload && !s.submitted) startSessionCountdown();
+          cdToast('已切换为「精练复盘」模式，正在用 TTS 朗读本 Part');
+          renderExamOverlay();
+          playListeningTtsSinglePass();
+        }
+      });
+    }
     b('cd-btn-audio-back', () => { if (cdState.audioEl) cdState.audioEl.currentTime = Math.max(0, cdState.audioEl.currentTime - 5); });
     b('cd-btn-audio-fwd', () => { if (cdState.audioEl && cdState.audioEl.duration) cdState.audioEl.currentTime = Math.min(cdState.audioEl.duration, cdState.audioEl.currentTime + 5); });
     ov.querySelectorAll('[data-cd-speed]').forEach(btn => btn.addEventListener('click', () => {
@@ -5766,8 +7822,12 @@
         const pct = Math.min(100, Math.round((wc / Math.max(1, minW)) * 100));
         const lbl = ov.querySelector('#cd-wc-label');
         if (lbl) {
-          lbl.textContent = `Word count: ${wc} / ${minW}${wc >= minW ? ' · 已达标 ✓' : ''}`;
-          lbl.classList.toggle('cd-wc-ok', wc >= minW);
+          if (s.mode === 'exam') {
+            lbl.textContent = `Words: ${wc}`;
+          } else {
+            lbl.textContent = `Word count: ${wc} / ${minW}${wc >= minW ? ' · 已达标 ✓' : ''}`;
+            lbl.classList.toggle('cd-wc-ok', wc >= minW);
+          }
         }
         const fill = ov.querySelector('#cd-wc-progress-fill');
         if (fill) {
@@ -5785,7 +7845,9 @@
         }
         const botBtn = ov.querySelector(`.cd-bottombar [data-cd-wtask="${k}"]`);
         if (botBtn) {
-          const shortLbl = (s.testObj && s.testObj.isNoteExam) ? (task.taskType || task.noteId || k) : (k === 'task1' ? 'Task 1' : 'Task 2');
+          const shortLbl = (s.testObj && s.testObj.isNoteExam)
+            ? (task.taskType || task.noteId || k)
+            : (s.mode === 'exam' ? (k === 'task1' ? 'Part 1' : 'Part 2') : (k === 'task1' ? 'Task 1' : 'Task 2'));
           botBtn.textContent = `${shortLbl} (${wc}w)`;
         }
         triggerCdSnapSave();
@@ -5903,12 +7965,13 @@
       const firstG = list[idx] && list[idx].groups && list[idx].groups[0];
       if (firstG && firstG.range) s.activeQ = firstG.range[0];
       if (s.module === 'listening') {
+        s.audioErrorMsg = '';
+        s.audioErrorInfo = null;
         if (prevIdx !== idx && list[idx]) {
           s.partTransitionMsg = `🎧 已切换至 Part ${list[idx].partNum || (idx + 1)}${firstG && firstG.range ? ` (Questions ${firstG.range[0]}–${firstG.range[1]})` : ''}`;
         }
-        if (s.mode === 'practice' && cdState.audioEl) {
-          cdState.audioEl.pause();
-          cdState.audioEl.src = '';
+        if (s.mode === 'practice' || s.listenPhase !== 'playing') {
+          resetListeningAudioEl();
           s.listenProgressPct = 0;
         }
       }
@@ -5933,15 +7996,15 @@
     hideNotePopover();
     if (typeof closeMasterVolumePopover === 'function') closeMasterVolumePopover();
     const wasNoteExam = Boolean(cdState.session && cdState.session.testObj && cdState.session.testObj.isNoteExam);
-    if (cdState.session && cdState.session.speakingUrls) {
-      Object.values(cdState.session.speakingUrls).forEach(u => {
-        try { URL.revokeObjectURL(u); } catch (e) {}
-      });
-    }
+    revokeSessionSpeakingUrls(cdState.session);
     const ov = document.getElementById('cd-exam-overlay');
-    if (ov && typeof ov.remove === 'function') ov.remove();
+    if (ov) {
+      runOverlayCleanup(ov);
+      if (typeof ov.remove === 'function') ov.remove();
+    }
     cdState.session = null;
     if (typeof document !== 'undefined') {
+      if (document.body && document.body.classList) document.body.classList.remove('cd-exam-open');
       const ca = document.getElementById('content-area');
       if (ca && ca.style && ca.style.display === 'none') ca.style.display = 'block';
       const mh = document.getElementById('module-header');
@@ -5987,15 +8050,7 @@
       if (ov && typeof ov.querySelectorAll === 'function') {
         ov.querySelectorAll('.cd-hl-zone[data-hl-key]').forEach(z => {
           if (z.querySelector('mark.cd-hl')) {
-            if (typeof z.cloneNode === 'function') {
-              const clone = z.cloneNode(true);
-              if (typeof clone.querySelectorAll === 'function') {
-                clone.querySelectorAll('.cd-instant-fb, .cd-multi-fb').forEach(el => el.remove());
-              }
-              s.paneHtmlCache[z.dataset.hlKey] = clone.innerHTML;
-            } else {
-              s.paneHtmlCache[z.dataset.hlKey] = z.innerHTML;
-            }
+            s.paneHtmlCache[z.dataset.hlKey] = serializeHlZoneForCache(z);
           } else {
             delete s.paneHtmlCache[z.dataset.hlKey];
           }
@@ -6055,6 +8110,7 @@
           contrast: s.contrast || 'white',
           fontSize: s.fontSize || 'std',
           splitPct: Number(s.splitPct) || 50,
+          mapSplitPct: Number(s.mapSplitPct) || 52,
           timerHidden: Boolean(s.timerHidden),
           remainSec: typeof s.remainSec === 'number' ? Math.max(0, Math.floor(s.remainSec)) : undefined,
           submitted: Boolean(s.submitted),
@@ -6191,8 +8247,10 @@
     restoreCdIeltsViewSnapshot,
     openCdExamSession,
     closeExamOverlay,
+    openExitConfirmModal,
     openNoteExamSession,
     noteToCdSectionAdapter,
+    cdWords,
     checkIeltsWordLimit,
     convertBand,
     normalizeIeltsAnswer,
@@ -6200,6 +8258,33 @@
     expandOfficialKeyVariants,
     gradeObjectiveModule,
     matchAudioFileToKey,
+    handleAudioFolderFiles,
+    clearMountedAudio,
+    resolvePartAudioSrc,
+    resetListeningAudioEl,
+    playListeningPart,
+    buildListeningAudioErrorModel,
+    renderListeningAudioErrorHtml,
+    isTrivialOptionsBox,
+    getMatchOptionKeys,
+    isMatchingHeadingsGroup,
+    isSummaryWordBoxGroup,
+    cdFormatInlineMd,
+    rehydrateVisualSlotsFromSession,
+    getGroupVisualHtml,
+    renderQuestionGroup,
+    openSavedHistoryReport,
+    launchReadingWrongWordsDrill,
+    getScoreSyncDeltaLabel,
+    renderPersonalNotesExamTabHtml,
+    makeAttemptRecord,
+    getAudioDebugState: () => ({
+      audioEl: cdState.audioEl,
+      audioLoadSeq: cdState.audioLoadSeq,
+      audioLoadedKey: cdState.audioLoadedKey,
+      mountedCount: cdState.mountedCount,
+      session: cdState.session
+    }),
     parseExaminerAiJson,
     buildAiGradingBundle,
     buildBoundedPaneHtmlCache,

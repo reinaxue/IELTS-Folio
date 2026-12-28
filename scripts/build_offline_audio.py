@@ -19,6 +19,7 @@ Python 3.8.5+ compatible (run with an interpreter that has `edge-tts` installed)
 from __future__ import annotations
 
 import argparse
+import ast
 import asyncio
 import datetime
 import json
@@ -147,20 +148,127 @@ def split_sentences(text: str) -> list[str]:
     clean = re.sub(r"\s+", " ", clean).strip()
     if not clean:
         return []
-    # Protect common abbreviations
+    # Protect decimals and common abbreviations
+    protected = re.sub(r"(\d)\.(\d)", lambda m: m.group(1) + "\x00" + m.group(2), clean)
     protected = re.sub(
-        r"\b(Mr|Mrs|Ms|Dr|Prof|St|e\.g|i\.e|etc|a\.m|p\.m|U\.S|U\.K)\.",
+        r"\b(Mr|Mrs|Ms|Dr|Prof|St|e\.g|i\.e|etc|a\.m|p\.m|U\.S\.A|U\.S|U\.K)\.",
         lambda m: m.group(0).replace(".", "\x00"),
-        clean,
+        protected,
         flags=re.IGNORECASE,
     )
-    parts = re.split(r"(?<=[.!?])\s+", protected)
+    parts = re.findall(r'[^.!?]+(?:[.!?]+["\'\u201d\u2019)\]]*)?', protected) or [protected]
     out: list[str] = []
     for p in parts:
         sent = p.replace("\x00", ".").strip()
         if sent and re.search(r"[A-Za-z]", sent):
             out.append(sent)
     return out
+
+
+def _derive_shadow_text(marked: str) -> str:
+    """Mirror deriveShadowText() in src/js/00-constants.js."""
+    s = strip_rich(str(marked or ""))
+    s = re.sub(r"\s*/\s*", " ", s)
+    s = re.sub(r"\s+", " ", s)
+    return s.strip()
+
+
+def _collect_speaking_card_texts(sc: dict[str, Any], out: list[str]) -> None:
+    """Extract all TTS-playable speaking strings from a speakingCard object."""
+    cue_title = str(sc.get("cueCardTitle") or "").strip()
+    if cue_title:
+        out.append(cue_title)
+    for q in sc.get("questions") or []:
+        if isinstance(q, str) and q.strip():
+            out.append(q.strip())
+    for idm in sc.get("idioms") or []:
+        if isinstance(idm, dict):
+            phrase = str(idm.get("phrase") or idm.get("w") or "").strip()
+            if phrase:
+                out.append(phrase)
+            ex = str(idm.get("example") or "").strip()
+            if ex:
+                out.append(ex)
+        elif isinstance(idm, str) and idm.strip():
+            out.append(idm.strip())
+    for sh in sc.get("shadowScripts") or []:
+        if not isinstance(sh, dict):
+            continue
+        stances = sh.get("stances")
+        if isinstance(stances, list):
+            for st in stances:
+                if not isinstance(st, dict):
+                    continue
+                st_txt = str(st.get("text") or "").strip()
+                if not st_txt and st.get("marked"):
+                    st_txt = _derive_shadow_text(str(st.get("marked") or ""))
+                if st_txt:
+                    out.append(st_txt)
+                    out.extend(split_sentences(st_txt))
+        en = str(sh.get("en") or "").strip()
+        if en:
+            out.append(en)
+            out.extend(split_sentences(en))
+    for ver in sc.get("versions") or []:
+        if not isinstance(ver, dict):
+            continue
+        txt = str(ver.get("text") or "").strip()
+        if txt:
+            out.append(txt)
+            out.extend(split_sentences(txt))
+
+
+def _collect_speaking_starter_texts(src_dir: Path, out: list[str]) -> None:
+    """Extract TTS-playable speaking strings from SPEAKING_STARTER_CARDS in src/js/00-constants.js."""
+    const_file = src_dir / "js" / "00-constants.js"
+    if not const_file.is_file():
+        return
+    raw_js = const_file.read_text(encoding="utf-8")
+    m = re.search(r"const SPEAKING_STARTER_CARDS\s*=\s*(\[[\s\S]*?\])\s*\.map\(", raw_js)
+    if not m:
+        return
+    try:
+        cards = ast.literal_eval(m.group(1))
+    except (SyntaxError, ValueError):
+        return
+    if not isinstance(cards, list):
+        return
+    for row in cards:
+        if not isinstance(row, list) or len(row) < 10:
+            continue
+        q_or_cue = row[5]
+        ver = row[7]
+        idioms_str = row[8]
+        sh_raw = row[10] if len(row) > 10 else None
+        if isinstance(q_or_cue, list):
+            for q in q_or_cue:
+                if isinstance(q, str) and q.strip():
+                    out.append(q.strip())
+        elif isinstance(q_or_cue, str) and q_or_cue.strip():
+            out.append(q_or_cue.strip())
+        if isinstance(ver, list):
+            ver_items = ver if (ver and isinstance(ver[0], list)) else [ver]
+            for v in ver_items:
+                if isinstance(v, list) and len(v) >= 2 and isinstance(v[1], str) and v[1].strip():
+                    txt = v[1].strip()
+                    out.append(txt)
+                    out.extend(split_sentences(txt))
+        if isinstance(idioms_str, str) and idioms_str.strip():
+            for seg in idioms_str.split("|"):
+                body = re.sub(r"^\d+@", "", seg)
+                phrase = body.split(":", 1)[0].strip()
+                if phrase:
+                    out.append(phrase)
+        if isinstance(sh_raw, list):
+            for grp in sh_raw:
+                if not isinstance(grp, list) or len(grp) < 2 or not isinstance(grp[1], list):
+                    continue
+                for st in grp[1]:
+                    if isinstance(st, list) and len(st) >= 2 and isinstance(st[1], str):
+                        txt = _derive_shadow_text(st[1])
+                        if txt:
+                            out.append(txt)
+                            out.extend(split_sentences(txt))
 
 
 def collect_corpus_entries(
@@ -222,23 +330,11 @@ def collect_corpus_entries(
         if mod == "speaking" and include_speaking_scripts:
             for note in data.get("notes") or []:
                 sc = note.get("speakingCard") or {}
-                for q in sc.get("questions") or []:
-                    if isinstance(q, str) and q.strip():
-                        buckets["SPEAKING_SCRIPTS"].append(q.strip())
-                for idm in sc.get("idioms") or []:
-                    if isinstance(idm, dict) and idm.get("w"):
-                        buckets["SPEAKING_SCRIPTS"].append(str(idm["w"]).strip())
-                    elif isinstance(idm, str) and idm.strip():
-                        buckets["SPEAKING_SCRIPTS"].append(idm.strip())
-                for sh in sc.get("shadowScripts") or []:
-                    en = str((sh or {}).get("en") or "").strip()
-                    if en:
-                        buckets["SPEAKING_SCRIPTS"].append(en)
-                        buckets["SPEAKING_SCRIPTS"].extend(split_sentences(en))
-                for ver in sc.get("versions") or []:
-                    txt = str((ver or {}).get("text") or "").strip()
-                    if txt:
-                        buckets["SPEAKING_SCRIPTS"].extend(split_sentences(txt))
+                if isinstance(sc, dict):
+                    _collect_speaking_card_texts(sc, buckets["SPEAKING_SCRIPTS"])
+
+    if include_speaking_scripts and not isinstance(profile, Path):
+        _collect_speaking_starter_texts(SRC_DIR, buckets["SPEAKING_SCRIPTS"])
 
     order = ["T1", "SPEAKING_SCRIPTS", "PACK_EXAMPLES", "T2", "T3", "OTHER"]
     seen_hashes: dict[str, str] = {}

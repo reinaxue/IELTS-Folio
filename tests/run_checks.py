@@ -978,10 +978,18 @@ def test_v25_dynamic_sw_fingerprint() -> None:
 
         entry_path = serve_dir / "ielts-notes.html"
         entry_path.write_text("<!DOCTYPE html><html><body>v1</body></html>", encoding="utf-8")
+        papers_dir = serve_dir / "papers"
+        papers_dir.mkdir(parents=True, exist_ok=True)
+        (papers_dir / "index.js").write_text("window.__IELTS_PAPER_INDEX__ = [];\n", encoding="utf-8")
+        cam_sample = papers_dir / "cam17.js"
+        cam_sample.write_text("window.__IELTS_PAPERS__ = {}; window.__IELTS_PAPERS__['cam17'] = {};\n", encoding="utf-8")
 
         ver1, sig1 = srv_mod.compute_app_cache_version(entry_path)
         assert re.fullmatch(r"[0-9a-f]{8}", ver1), f"Expected 8-hex SW fingerprint, got {ver1!r}"
         assert sig1[1] == entry_path.stat().st_size
+        pver1, psig1 = srv_mod.compute_papers_cache_version(papers_dir)
+        assert re.fullmatch(r"[0-9a-f]{8}", pver1), f"Expected 8-hex SW papers fingerprint, got {pver1!r}"
+        assert len(psig1) == 2
 
         port = srv_mod.find_free_port("127.0.0.1", 18890)
         cfg = srv_mod.FolioServerConfig(
@@ -1017,7 +1025,9 @@ def test_v25_dynamic_sw_fingerprint() -> None:
             st1, hdrs1, sw1 = fetch_sw()
             assert st1 == 200
             assert "no-cache" in hdrs1.get("cache-control", "").lower()
-            assert f'const APP_CACHE = "ielts-folio-app-{ver1}"' in sw1, f"Missing ver1 {ver1} in /sw.js"
+            assert 'const APP_CACHE = "ielts-folio-app-v1"' in sw1, "APP_CACHE must stay stable (ielts-folio-app-v1) across rebuilds"
+            assert f'const APP_FINGERPRINT = "{ver1}"' in sw1, f"Missing APP_FINGERPRINT {ver1} in /sw.js"
+            assert f'const PAPERS_CACHE = "ielts-folio-papers-v1-{pver1}"' in sw1, f"Missing pver1 {pver1} in /sw.js"
             assert "const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE, AUDIO_PACK_CACHE])" in sw1
             assert "AUDIO_PACK_CLIP_RE" in sw1 and "/audio/manifest.js" in sw1
             assert "buildRangeResponseFromFull" in sw1 and "status: 206" in sw1 and "CACHE_AUDIO_URLS" in sw1
@@ -1037,7 +1047,8 @@ def test_v25_dynamic_sw_fingerprint() -> None:
             assert ver2 != ver1 and sig2 != sig1
             st2, _hdrs2, sw2 = fetch_sw()
             assert st2 == 200 and sw2 != sw1
-            assert f'const APP_CACHE = "ielts-folio-app-{ver2}"' in sw2
+            assert 'const APP_CACHE = "ielts-folio-app-v1"' in sw2
+            assert f'const APP_FINGERPRINT = "{ver2}"' in sw2
 
             # 2) Mutate ONLY mtime while keeping identical byte size
             cur_st = entry_path.stat()
@@ -1047,12 +1058,33 @@ def test_v25_dynamic_sw_fingerprint() -> None:
             assert sig3[0] != sig2[0] and ver3 != ver2, "mtime_ns bump must produce a fresh fingerprint"
             st3, _hdrs3, sw3 = fetch_sw()
             assert st3 == 200 and sw3 != sw2
-            assert f'const APP_CACHE = "ielts-folio-app-{ver3}"' in sw3
+            assert 'const APP_CACHE = "ielts-folio-app-v1"' in sw3
+            assert f'const APP_FINGERPRINT = "{ver3}"' in sw3
+
+            # 3) Mutate /papers/cam17.js content/size -> PAPERS_CACHE fingerprint must refresh immediately
+            cam_sample.write_text(
+                "window.__IELTS_PAPERS__ = {}; window.__IELTS_PAPERS__['cam17'] = {updated: true};\n",
+                encoding="utf-8",
+            )
+            pver2, psig2 = srv_mod.compute_papers_cache_version(papers_dir)
+            assert pver2 != pver1 and psig2 != psig1
+            st4, _hdrs4, sw4 = fetch_sw()
+            assert st4 == 200 and sw4 != sw3
+            assert f'const PAPERS_CACHE = "ielts-folio-papers-v1-{pver2}"' in sw4
+
+            # 4) Mutate ONLY /papers/cam17.js mtime -> PAPERS_CACHE fingerprint must still refresh
+            pst = cam_sample.stat()
+            os.utime(str(cam_sample), ns=(pst.st_atime_ns, pst.st_mtime_ns + 5_000_000_000))
+            pver3, psig3 = srv_mod.compute_papers_cache_version(papers_dir)
+            assert pver3 != pver2 and psig3 != psig2
+            st5, _hdrs5, sw5 = fetch_sw()
+            assert st5 == 200 and sw5 != sw4
+            assert f'const PAPERS_CACHE = "ielts-folio-papers-v1-{pver3}"' in sw5
         finally:
             httpd.shutdown()
             httpd.server_close()
 
-    print("  [PASS] V25 /sw.js dynamic APP_CACHE fingerprint refreshes immediately on HTML (mtime_ns, size) change")
+    print("  [PASS] V25 /sw.js dynamic APP_CACHE & PAPERS_CACHE fingerprints refresh immediately on HTML/papers (mtime_ns, size) change")
 
 
 def test_v254_offline_audio_pack_and_server_tts() -> None:
@@ -1109,12 +1141,51 @@ def test_v254_offline_audio_pack_and_server_tts() -> None:
             }, ensure_ascii=False),
             encoding="utf-8",
         )
+        (pdir_ex / "speaking.json").write_text(
+            json.dumps({
+                "notes": [{
+                    "id": "S-EX-01",
+                    "speakingCard": {
+                        "questions": ["Do you prefer mornings or nights?"],
+                        "idioms": [{"qIdx": 0, "phrase": "knock out demanding tasks", "meaning": "搞定烧脑任务"}],
+                        "shadowScripts": [{
+                            "qIdx": 0,
+                            "stances": [{
+                                "label": "早起派 (A)",
+                                "text": "Honestly, I'm a morning person. Coffee wakes me up fast.",
+                            }],
+                        }],
+                        "versions": [{
+                            "qIdx": 0,
+                            "tag": "Band 8.0 (Q1)",
+                            "text": "I'm definitely a morning person. I knock out demanding tasks before noon.",
+                        }],
+                    },
+                }],
+                "packs": [],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
         ex_entries = boa.collect_corpus_entries(pdir_ex)
         ex_hashes = {h for h, _, _ in ex_entries}
         exp_ex_hash = boa.compute_auto_audio_hash(boa.normalize_auto_audio_key(sample_ex_en))
         exp_dict_hash = boa.compute_auto_audio_hash(boa.normalize_auto_audio_key("Please book your accommodation in advance."))
         assert exp_ex_hash in ex_hashes, "PACK_EXAMPLES must collect Writing usage.examples[].en"
         assert exp_dict_hash in ex_hashes, "PACK_EXAMPLES must collect interpolated Listening dictationItems"
+        for sp_expected in (
+            "knock out demanding tasks",
+            "Honestly, I'm a morning person. Coffee wakes me up fast.",
+            "Honestly, I'm a morning person.",
+            "Coffee wakes me up fast.",
+            "I'm definitely a morning person. I knock out demanding tasks before noon.",
+            "I knock out demanding tasks before noon.",
+        ):
+            sp_h = boa.compute_auto_audio_hash(boa.normalize_auto_audio_key(sp_expected))
+            assert sp_h in ex_hashes, f"SPEAKING_SCRIPTS must collect {sp_expected!r}"
+        starter_texts: list[str] = []
+        boa._collect_speaking_starter_texts(ROOT / "src", starter_texts)
+        assert any("knock out demanding tasks" in t for t in starter_texts), "SPEAKING_STARTER_CARDS idioms must be collected"
+        assert any("morning person" in t for t in starter_texts), "SPEAKING_STARTER_CARDS scripts must be collected"
 
     with tempfile.TemporaryDirectory() as tmp:
         audio_root = Path(tmp) / "audio"
@@ -1175,6 +1246,609 @@ def test_v254_offline_audio_pack_and_server_tts() -> None:
     print("  [PASS] V25.4 build_offline_audio.py hash parity/manifest & local server offline /api/tts WAV synthesis")
 
 
+def test_v2551_speaking_qidx_validation() -> None:
+    """Ensure validate.py accepts optional non-negative int qIdx on speakingCard versions/idioms and rejects invalid ones."""
+    valid_card = {
+        "part": "Part 1 · Daily Routine",
+        "questions": ["Q1?", "Q2?", "Q3?"],
+        "versions": [
+            {"qIdx": 0, "tag": "Band 8.0 (Q1)", "text": "Q1 model."},
+            {"qIdx": 2, "tag": "Band 8.0 (Q3)", "text": "Q3 model."},
+        ],
+        "idioms": [
+            {"qIdx": 0, "phrase": "morning person", "meaning": "早起型"},
+            {"qIdx": 2, "phrase": "earlier night", "meaning": "早点睡"},
+        ],
+        "pronunciationTips": ["**Q1**：tip 1", "**Q3**：tip 3"],
+    }
+    errs_ok: list[str] = []
+    validate_mod._validate_speaking_card(valid_card, "speakingCard", errs_ok)
+    assert not errs_ok, f"Expected valid qIdx speakingCard, got errors: {errs_ok}"
+
+    bad_card = {
+        "part": "Part 1",
+        "versions": [{"qIdx": -1, "tag": "Bad", "text": "Model."}],
+        "idioms": [{"qIdx": "Q1", "phrase": "test", "meaning": "测试"}],
+    }
+    errs_bad: list[str] = []
+    validate_mod._validate_speaking_card(bad_card, "speakingCard", errs_bad)
+    assert any("versions[0].qIdx" in e for e in errs_bad), f"Expected negative version qIdx error, got {errs_bad}"
+    assert any("idioms[0].qIdx" in e for e in errs_bad), f"Expected string idiom qIdx error, got {errs_bad}"
+    print("  [PASS] V25.5.1 speakingCard versions[].qIdx & idioms[].qIdx schema validation")
+
+
+def test_v26_papers_validator() -> None:
+    """Verify validate_papers_dir catches duplicate MP3 MD5, footnote mismatch, spoiler/trivial optionsBox, paper wording, malformed SVG, multi/match & parenthesized answers."""
+    # 1. Real demo papers dir must pass cleanly with zero warnings
+    ok_demo, errs_demo, warns_demo, stats_demo = validate_mod.validate_papers_dir(ROOT / "dist" / "demo" / "papers")
+    assert ok_demo and not errs_demo and not warns_demo, f"Demo papers invalid: errs={errs_demo}, warns={warns_demo}"
+    assert stats_demo["packs"] >= 1 and stats_demo["questions"] >= 80
+
+    # 2. Real personal papers dir (if present) must pass in default mode and fail in strict_audio mode on documented corrupt-duplicate MP3
+    personal_papers = ROOT / "dist" / "personal" / "papers"
+    if personal_papers.is_dir():
+        ok_p, errs_p, warns_p, stats_p = validate_mod.validate_papers_dir(personal_papers, strict_audio=False)
+        assert ok_p and not errs_p, f"Personal papers invalid: {errs_p}"
+        assert stats_p["packs"] == 5 and stats_p["tests"] == 20 and stats_p["questions"] == 1600
+        assert any("ba8c9b8778a64ef2b5789d9605083972" in w for w in warns_p), f"Expected duplicate MP3 warning, got {warns_p}"
+        ok_strict, errs_strict, _, _ = validate_mod.validate_papers_dir(personal_papers, strict_audio=True)
+        assert not ok_strict and any("ba8c9b8778a64ef2b5789d9605083972" in e for e in errs_strict)
+
+    # 3. Synthetic broken paper pack must trigger every Track A guardrail
+    with tempfile.TemporaryDirectory() as tmp:
+        dist_base = Path(tmp) / "dist"
+        pdir = dist_base / "papers"
+        aud_dir = pdir / "audio" / "demo"
+        aud_dir.mkdir(parents=True, exist_ok=True)
+        dup_bytes = b"ID3" + (b"\x55" * 60_000)
+        (aud_dir / "p1.mp3").write_bytes(dup_bytes)
+        (aud_dir / "p2.mp3").write_bytes(dup_bytes)
+
+        broken_pack = {
+            "bookId": "demo_broken",
+            "tests": [
+                {
+                    "id": "BRK-01",
+                    "listening": {
+                        "parts": [
+                            {
+                                "partNum": 1,
+                                "audioRel": "papers/audio/demo/p1.mp3",
+                                "groups": [
+                                    {
+                                        "range": [1, 2],
+                                        "type": "multi",
+                                        "instruction": "Choose TWO letters, A-E, in boxes 1-2 on your answer sheet.",
+                                    }
+                                ],
+                            },
+                            {
+                                "partNum": 2,
+                                "audioRel": "papers/audio/demo/p2.mp3",
+                                "groups": [
+                                    {
+                                        "range": [3, 4],
+                                        "type": "match",
+                                        "instruction": "Label the map below.",
+                                        "chartSvg": "<svg viewBox='0 0 100 100'><rect></svg>",
+                                        "optionsBox": [
+                                            {"key": "A", "text": "Location A"},
+                                            {"key": "B", "text": "Location B"},
+                                        ],
+                                    }
+                                ],
+                            },
+                        ],
+                        "answers": {
+                            "1": ["A", "B"],
+                            "2": ["A", "B"],
+                            "3": ["A"],
+                            "4": ["A"],
+                        },
+                    },
+                    "reading": {
+                        "passages": [
+                            {
+                                "passageNum": 1,
+                                "paragraphs": [{"label": "A", "text": "A sample term* without glossary."}],
+                                "groups": [
+                                    {
+                                        "range": [1, 1],
+                                        "type": "gap",
+                                        "instruction": "Complete the note below.",
+                                        "body": "Use {{1}} here.",
+                                    }
+                                ],
+                            }
+                        ],
+                        "answers": {"1": ["string(s)"]},
+                    },
+                }
+            ],
+        }
+        (pdir / "demo_broken.js").write_text(
+            "window.__IELTS_PAPERS__ = window.__IELTS_PAPERS__ || {};\n"
+            + "window.__IELTS_PAPERS__['demo_broken'] = "
+            + json.dumps(broken_pack)
+            + ";\n",
+            encoding="utf-8",
+        )
+        ok_b, errs_b, _, _ = validate_mod.validate_papers_dir(pdir)
+        assert not ok_b, "Broken synthetic pack must fail validation"
+        joined = "\n".join(errs_b)
+        for needle in (
+            "Duplicate MP3 audio MD5",
+            "footnote marker mismatch",
+            "paper-and-pencil instruction wording",
+            "malformed inline SVG XML",
+            "map group must not contain optionsBox",
+            "trivial optionsBox",
+            "duplicated answer array",
+            "more than once",
+            "raw parenthetical syntax",
+        ):
+            assert needle in joined, f"Expected validator error containing {needle!r}, got:\n{joined}"
+
+    print("  [PASS] V26 validate_papers_dir: demo/personal packs, duplicate MP3 MD5, SVG, footnotes, optionsBox & answer syntax guards")
+
+
+def test_v258_pwa_sw_auth_persistence_and_san() -> None:
+    """Verify V25.8 /sw.js bypass/pass-through, persisted auth_secret across restarts, --rotate-auth-secret, /api/health & /api/pair, and X.509 SAN checks."""
+    # 1. CLI flag --rotate-auth-secret parses cleanly
+    parsed_args = srv_mod.build_arg_parser().parse_args(["--lan", "--rotate-auth-secret"])
+    assert parsed_args.lan is True and parsed_args.rotate_auth_secret is True
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        data_root = tmp_root / "data"
+        serve_dir = tmp_root / "dist" / "personal"
+        cert_dir = tmp_root / "isolated_certs"
+        serve_dir.mkdir(parents=True, exist_ok=True)
+        pdir = _create_temp_profile(
+            data_root,
+            "personal",
+            srs={"w:writing:v258_seed": [2, 20815, 1, 0, None, "n. 持久会话种子词", 1798200000]},
+        )
+        entry_path = serve_dir / "ielts-notes.html"
+        entry_path.write_text(
+            '<!DOCTYPE html><html><head><title>V25.8</title></head><body><script id="ielts-data-store" type="application/json">{"meta":{"profile":"personal"}}</script></body></html>',
+            encoding="utf-8",
+        )
+
+        # 2. Test isolation: custom serve_dir outside repo with default data_dir never touches repo data/.certs
+        isolated_fallback = srv_mod.resolve_certs_dir(
+            srv_mod.DEFAULT_DATA_DIR / "personal",
+            serve_dir,
+            srv_mod.DEFAULT_DATA_DIR,
+            cert_dir=None,
+        )
+        assert isolated_fallback == (serve_dir / ".certs").resolve(), (
+            f"Custom temp serve_dir must isolate certs from repo data/: got {isolated_fallback}"
+        )
+
+        # Verify APP_CACHE version changed from pre-V25.8 hash so existing iPhones auto-update /sw.js
+        st_entry = entry_path.stat()
+        legacy_ver = srv_mod.hashlib.sha256(
+            f"{entry_path.name}:{int(st_entry.st_mtime_ns)}:{int(st_entry.st_size)}".encode("utf-8")
+        ).hexdigest()[:8]
+        cur_ver, _sig = srv_mod.compute_app_cache_version(entry_path)
+        assert cur_ver != legacy_ver, "V25.8 APP_CACHE hash must differ from legacy V25 hash to force iOS SW update"
+
+        class SimLanHandler(srv_mod.RangeExamRequestHandler):
+            def _client_ip(self) -> str:
+                sim = (self.headers.get("X-Test-Peer-IP") or "").strip()
+                return sim if sim else super()._client_ip()
+
+            def _client_is_loopback(self) -> bool:
+                sim = (self.headers.get("X-Test-Peer-IP") or "").strip()
+                return srv_mod.is_loopback_ip(sim) if sim else super()._client_is_loopback()
+
+        def start_instance(*, pair_code: str, rotate_secret: bool = False):
+            port = srv_mod.find_free_port("127.0.0.1", 18940)
+            cfg = srv_mod.FolioServerConfig(
+                serve_dir=serve_dir,
+                entry_file="ielts-notes.html",
+                profile="personal",
+                data_dir=data_root,
+                host="127.0.0.1",
+                port=port,
+                lan_enabled=True,
+                pair_code=pair_code,
+                https_enabled=False,
+                lan_ip="192.168.1.10",
+                mdns_host="folio-v258.local",
+                cert_dir=cert_dir,
+                rotate_auth_secret=rotate_secret,
+            )
+
+            def hfactory(*h_args, **h_kwargs):
+                return SimLanHandler(*h_args, directory=str(serve_dir), **h_kwargs)
+
+            httpd = srv_mod.FolioHTTPServer(("127.0.0.1", port), hfactory, config=cfg)
+            thr = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+            thr.start()
+            return httpd, cfg, port
+
+        def req(port: int, method: str, path: str, *, headers: dict | None = None, body: str | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(method, path, body=body.encode("utf-8") if body is not None else None, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read()
+            hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            status = resp.status
+            conn.close()
+            return status, hdrs, data
+
+        lan_hdr = {"X-Test-Peer-IP": "192.168.1.77"}
+
+        # 3. Server instance #1: /sw.js bypass + pass-through & QR ?token= 302 cookie issuance
+        httpd1, cfg1, port1 = start_instance(pair_code="112233", rotate_secret=False)
+        try:
+            secret_file = cert_dir / srv_mod.AUTH_SECRET_FILENAME
+            assert secret_file.is_file(), f"Expected persisted secret file at {secret_file}"
+            secret_hex1 = secret_file.read_text(encoding="utf-8").strip()
+            assert re.fullmatch(r"[0-9a-f]{64}", secret_hex1), "auth_secret.key must be 64-hex (32 bytes)"
+
+            # 3a. Verify /sw.js iOS WebKit safety: stable APP_CACHE, dynamic APP_FINGERPRINT, zero fetch(request, { signal }),
+            #     ?token=/pair bypass, cache-first branch (no timeout when empty + Chinese recovery HTML; Promise.race + waitUntil when cached)
+            st, _hdrs, sw_raw = req(port1, "GET", "/sw.js")
+            assert st == 200
+            sw_js = sw_raw.decode("utf-8")
+            assert f'const SW_VERSION = "{srv_mod.SW_SCHEMA_VERSION}"' in sw_js
+            assert 'const APP_CACHE = "ielts-folio-app-v1"' in sw_js
+            assert f'const APP_FINGERPRINT = "{cur_ver}"' in sw_js
+            assert "fetch(request, { signal" not in sw_js, "Must NEVER pass { signal } to fetch(request) in /sw.js (iOS Safari TypeError)"
+            assert "ctrl.signal" not in sw_js, "Must NEVER pass AbortController signal to fetch(request) in /sw.js"
+            assert "url.searchParams.has('token')" in sw_js
+            assert "p === '/api/pair'" in sw_js
+            assert "p.startsWith('/pair')" in sw_js
+            assert sw_js.index("url.searchParams.has('token')") < sw_js.index("handleNavigationNetworkFirst(req, event)")
+            assert "isDirectPassThroughNavResponse" in sw_js
+            assert "netRes.type === 'opaqueredirect'" in sw_js or "res.type === 'opaqueredirect'" in sw_js
+            assert "res.status >= 300 && res.status < 400" in sw_js
+            assert "res.status === 401" in sw_js
+            assert "res.status === 429" in sw_js
+            assert "重新连接" in sw_js and "text/html; charset=utf-8" in sw_js
+            nav_idx = sw_js.index("async function handleNavigationNetworkFirst(request, event)")
+            nav_end = sw_js.index("async function handleDictCacheFirst")
+            nav_fn = sw_js[nav_idx:nav_end]
+            for needle in (
+                "if (!cached)",
+                "await fetch(request)",
+                "buildNavRecoveryHtmlResponse",
+                "event.waitUntil(",
+                "Promise.race([",
+                "storeNavigationHtml(",
+            ):
+                assert needle in nav_fn, f"handleNavigationNetworkFirst missing {needle!r}"
+            assert nav_fn.index("await appCache.match(") < nav_fn.index("fetch(request)"), "Must inspect cache BEFORE fetch"
+
+            # 3a-vm. Execute generated /sw.js inside Node VM (when node is available) simulating strict Safari WebKit rules
+            node_bin = shutil.which("node")
+            if node_bin:
+                sw_tmp_path = tmp_root / "sw_v258_check.js"
+                sw_tmp_path.write_text(sw_js, encoding="utf-8")
+                chk = subprocess.run([node_bin, "--check", str(sw_tmp_path)], capture_output=True, text=True, timeout=15)
+                assert chk.returncode == 0, f"node --check failed on /sw.js: {chk.stderr}"
+                vm_script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const swCode = fs.readFileSync(process.argv[1], 'utf8').replace('const NAV_TIMEOUT_MS = 2500;', 'const NAV_TIMEOUT_MS = 60;');
+const listeners = {};
+const cacheStore = new Map();
+const openCache = (name) => {
+  if (!cacheStore.has(name)) cacheStore.set(name, new Map());
+  const m = cacheStore.get(name);
+  return {
+    async put(k, v) { m.set(typeof k === 'string' ? k : k.url, v); },
+    async match(k) { return m.get(typeof k === 'string' ? k : k.url) || null; },
+    async keys() { return Array.from(m.keys()).map((u) => ({ url: 'https://host.local:8765' + u })); }
+  };
+};
+let mockFetchImpl = async () => { throw new Error('offline'); };
+class FakeResponse {
+  constructor(body, init = {}) {
+    this.body = body;
+    this.status = init.status !== undefined ? init.status : 200;
+    this.statusText = init.statusText || '';
+    this.type = init.type || 'basic';
+    this.ok = this.status >= 200 && this.status < 300;
+    const hdrMap = {};
+    for (const [k, v] of Object.entries(init.headers || {})) hdrMap[k.toLowerCase()] = v;
+    this.headers = { get: (k) => hdrMap[String(k).toLowerCase()] || null };
+  }
+  clone() { return this; }
+}
+const ctx = {
+  URL, Set, Map, Promise, Error, Object, Array, String, Number, Boolean, setTimeout, clearTimeout,
+  Response: FakeResponse,
+  Request: class FakeRequest { constructor(u, init = {}) { this.url = u; this.method = init.method || 'GET'; } },
+  caches: {
+    async open(n) { return openCache(n); },
+    async keys() { return Array.from(cacheStore.keys()); },
+    async delete(k) { cacheStore.delete(k); }
+  },
+  fetch: function(req, init) {
+    // Enforce Safari/WebKit invariant: navigate Request MUST NOT receive a 2nd init argument!
+    if (req && typeof req === 'object' && req.mode === 'navigate' && arguments.length > 1 && init !== undefined) {
+      throw new TypeError('Safari WebKit forbids 2nd init arg on navigate Request');
+    }
+    return mockFetchImpl(req, init);
+  },
+  self: {
+    location: { origin: 'https://host.local:8765' },
+    addEventListener(ev, fn) { listeners[ev] = fn; },
+    skipWaiting: async () => {},
+    clients: { claim: async () => {}, matchAll: async () => [] }
+  }
+};
+vm.createContext(ctx);
+vm.runInContext(swCode, ctx);
+(async () => {
+  const waitPromises = [];
+  const dispatch = (url, mode = 'navigate') => {
+    let responded = null;
+    const ev = {
+      request: { method: 'GET', url, mode, headers: { has: () => false, get: () => null } },
+      respondWith(p) { responded = p; },
+      waitUntil(p) { waitPromises.push(p); }
+    };
+    listeners.fetch(ev);
+    return responded;
+  };
+  // 1. Native bypass for ?token=, /api/pair, /pair*
+  for (const u of [
+    'https://host.local:8765/ielts-notes.html?token=112233',
+    'https://host.local:8765/?token=112233',
+    'https://host.local:8765/api/pair',
+    'https://host.local:8765/pair',
+    'https://host.local:8765/pair/code'
+  ]) {
+    if (dispatch(u) !== null) throw new Error('SW intercepted ' + u);
+  }
+  // 2. Cache-empty + network reject -> observable Chinese HTML recovery page (503 text/html + reload button)
+  mockFetchImpl = async () => { throw new Error('ECONNREFUSED simulated'); };
+  const rec = await dispatch('https://host.local:8765/ielts-notes.html');
+  if (rec.status !== 503) throw new Error('Expected 503 recovery, got ' + rec.status);
+  if (!String(rec.headers.get('content-type') || '').includes('text/html')) throw new Error('Recovery must be text/html');
+  if (!rec.body.includes('重新连接') || !rec.body.includes('ECONNREFUSED simulated')) throw new Error('Recovery missing reason or button');
+  const appBucket = cacheStore.get('ielts-folio-app-v1');
+  if (appBucket && appBucket.size > 0) throw new Error('Recovery/error must not populate APP_CACHE');
+
+  // 3. Cache-empty + opaqueredirect/302/401/429 -> direct passthrough, never cached
+  for (const [lbl, rObj] of [
+    ['opaqueredirect', new FakeResponse('', { status: 0, type: 'opaqueredirect' })],
+    ['302', new FakeResponse('', { status: 302 })],
+    ['401', new FakeResponse('gate', { status: 401, headers: { 'Content-Type': 'text/html' } })],
+    ['429', new FakeResponse('limit', { status: 429, headers: { 'Content-Type': 'text/html' } })]
+  ]) {
+    mockFetchImpl = async () => rObj;
+    const out = await dispatch('https://host.local:8765/ielts-notes.html');
+    if (out !== rObj) throw new Error('Cache-empty failed passthrough for ' + lbl);
+    if (appBucket && appBucket.size > 0) throw new Error('Non-200 cached on empty for ' + lbl);
+  }
+
+  // 4. Cache-empty + slow 200 HTML (> NAV_TIMEOUT_MS=60ms) -> MUST NOT timeout, caches atomically!
+  const htmlV1 = new FakeResponse('<html>v1</html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  mockFetchImpl = () => new Promise((resolve) => setTimeout(() => resolve(htmlV1), 120));
+  const outSlowEmpty = await dispatch('https://host.local:8765/ielts-notes.html');
+  if (outSlowEmpty !== htmlV1) throw new Error('Cache-empty must await slow fetch without 2.5s timeout');
+  if (cacheStore.get('ielts-folio-app-v1').get('/ielts-notes.html') !== htmlV1) throw new Error('htmlV1 not cached');
+
+  // 5. Cache-present + fast 401 / opaqueredirect -> returns live response AND preserves cached htmlV1!
+  const gate401 = new FakeResponse('gate', { status: 401, headers: { 'Content-Type': 'text/html' } });
+  mockFetchImpl = async () => gate401;
+  const out401 = await dispatch('https://host.local:8765/ielts-notes.html');
+  if (out401 !== gate401) throw new Error('Cache-present must pass through 401');
+  if (cacheStore.get('ielts-folio-app-v1').get('/ielts-notes.html') !== htmlV1) throw new Error('401 overwrote cache');
+
+  // 6. Cache-present + slow 200 HTML (> 60ms) -> Promise.race serves cached htmlV1 immediately AND waitUntil refreshes to htmlV2!
+  const htmlV2 = new FakeResponse('<html>v2</html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  mockFetchImpl = () => new Promise((resolve) => setTimeout(() => resolve(htmlV2), 120));
+  waitPromises.length = 0;
+  const outRace = await dispatch('https://host.local:8765/ielts-notes.html');
+  if (outRace !== htmlV1) throw new Error('Slow network with cache must serve cached htmlV1 on timeout');
+  if (waitPromises.length === 0) throw new Error('Background update must be registered via event.waitUntil');
+  await Promise.all(waitPromises);
+  if (cacheStore.get('ielts-folio-app-v1').get('/ielts-notes.html') !== htmlV2) throw new Error('Background update failed to refresh cache to htmlV2');
+
+  // 7. Cache-present + offline reject -> serves latest cached htmlV2 immediately
+  mockFetchImpl = async () => { throw new Error('offline'); };
+  const outOff = await dispatch('https://host.local:8765/ielts-notes.html');
+  if (outOff !== htmlV2) throw new Error('Offline fallback must serve htmlV2');
+
+  // 8. Activate preserves ielts-folio-app-v1 and prunes legacy ielts-folio-app-deadbeef
+  openCache('ielts-folio-app-deadbeef');
+  const actWait = [];
+  listeners.activate({ waitUntil(p) { actWait.push(p); } });
+  await Promise.all(actWait);
+  if (!cacheStore.has('ielts-folio-app-v1')) throw new Error('activate deleted stable APP_CACHE');
+  if (cacheStore.has('ielts-folio-app-deadbeef')) throw new Error('activate failed to prune legacy cache');
+  if (cacheStore.get('ielts-folio-app-v1').get('/ielts-notes.html') !== htmlV2) throw new Error('activate lost cached HTML');
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+                vm_res = subprocess.run([node_bin, "-e", vm_script, str(sw_tmp_path)], capture_output=True, text=True, timeout=15)
+                assert vm_res.returncode == 0, f"SW Node VM behavioral check failed: {vm_res.stderr}\n{vm_res.stdout}"
+
+            # 3b. QR scan ?token=112233 -> 302 + long-lived HttpOnly cookie (and Secure when HTTPS)
+            st, hdrs, _data = req(
+                port1,
+                "GET",
+                "/ielts-notes.html?token=112233",
+                headers={**lan_hdr, "X-Forwarded-Proto": "https"},
+            )
+            assert st == 302 and hdrs.get("location") == "/ielts-notes.html"
+            sc = hdrs.get("set-cookie", "")
+            for flag in ("folio_auth=", "Max-Age=2592000", "Path=/", "HttpOnly", "SameSite=Lax", "Secure"):
+                assert flag in sc, f"Missing cookie attribute {flag!r} in {sc!r}"
+            cookie1 = sc.split(";", 1)[0]
+
+            # 3c. Cookie from instance #1 works on /api/state
+            st, _hdrs, data = req(port1, "GET", "/api/state", headers={**lan_hdr, "Cookie": cookie1})
+            assert st == 200 and json.loads(data.decode("utf-8"))["ok"] is True
+        finally:
+            httpd1.shutdown()
+            httpd1.server_close()
+
+        # 4. Server instance #2 (restarted with DIFFERENT random pair code on same cert_dir):
+        #    persisted auth_secret.key MUST keep instance #1's cookie valid across restart!
+        httpd2, cfg2, port2 = start_instance(pair_code="445566", rotate_secret=False)
+        try:
+            assert cfg2._auth_secret == cfg1._auth_secret, "Persisted _auth_secret must survive server restart"
+            assert cfg2.auth_cookie_value == cfg1.auth_cookie_value, "Cookie value must remain valid across restarts"
+
+            # Unauthenticated /api/health returns minimal fields without leaking user data
+            st, _hdrs, data = req(port2, "GET", "/api/health", headers=lan_hdr)
+            h_unauth = json.loads(data.decode("utf-8"))
+            assert st == 200
+            assert set(h_unauth.keys()) == {"ok", "lanEnabled", "authRequired", "authenticated", "https", "port"}
+            assert h_unauth["ok"] is True and h_unauth["authRequired"] is True and h_unauth["authenticated"] is False
+            for forbidden in ("diskStats", "bakedHtmlStats", "pairCode", "notebookId", "profile", "qrSvg"):
+                assert forbidden not in h_unauth, f"Unauthenticated /api/health leaked {forbidden}"
+
+            # Instance #1 cookie STILL authenticates on instance #2 (/api/health, /api/state, /api/sync, HTML)
+            st, hdrs, data = req(port2, "GET", "/api/health", headers={**lan_hdr, "Cookie": cookie1})
+            h_auth = json.loads(data.decode("utf-8"))
+            assert st == 200 and h_auth["ok"] is True and h_auth["authenticated"] is True and h_auth["authRequired"] is True
+            assert "Max-Age=2592000" in hdrs.get("set-cookie", ""), "Authenticated LAN /api/health should refresh Max-Age cookie"
+
+            st, _hdrs, data = req(port2, "GET", "/api/state", headers={**lan_hdr, "Cookie": cookie1})
+            assert st == 200 and json.loads(data.decode("utf-8"))["ok"] is True
+
+            st, _hdrs, data = req(
+                port2,
+                "POST",
+                "/api/sync",
+                headers={
+                    **lan_hdr,
+                    "Cookie": cookie1,
+                    "Content-Type": "application/json",
+                    "Origin": f"http://127.0.0.1:{port2}",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+                body=json.dumps(
+                    {
+                        "delta": True,
+                        "meta": {
+                            "stateUpdatedAt": "2026-12-28T03:00:00Z",
+                            "srs": {"w:writing:after_restart": [2, 20816, 1, 0]},
+                        },
+                    }
+                ),
+            )
+            assert st == 200 and json.loads(data.decode("utf-8"))["ok"] is True
+        finally:
+            httpd2.shutdown()
+            httpd2.server_close()
+
+        # 5. Server instance #3 with rotate_auth_secret=True: old cookie MUST be invalidated & POST /api/pair {code} re-pairs cleanly
+        httpd3, cfg3, port3 = start_instance(pair_code="778899", rotate_secret=True)
+        try:
+            assert cfg3.auth_secret_rotated is True
+            assert cfg3._auth_secret != cfg1._auth_secret, "rotate_auth_secret=True must generate a brand-new secret"
+            assert cfg3.auth_cookie_value != cfg1.auth_cookie_value
+
+            # Old cookie is rejected everywhere
+            st, _hdrs, _data = req(port3, "GET", "/api/state", headers={**lan_hdr, "Cookie": cookie1})
+            assert st == 401, f"Rotated secret must reject old cookie on /api/state, got {st}"
+
+            st, _hdrs, data = req(port3, "GET", "/api/health", headers={**lan_hdr, "Cookie": cookie1})
+            h_rot = json.loads(data.decode("utf-8"))
+            assert st == 200 and h_rot["authenticated"] is False and h_rot["authRequired"] is True
+            assert "diskStats" not in h_rot and "pairCode" not in h_rot
+
+            # Wrong code via JSON {code} -> 401
+            st, _hdrs, data = req(
+                port3,
+                "POST",
+                "/api/pair",
+                headers={
+                    **lan_hdr,
+                    "Cookie": cookie1,
+                    "Content-Type": "application/json",
+                    "Origin": f"http://127.0.0.1:{port3}",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+                body=json.dumps({"code": "000000"}),
+            )
+            assert st == 401 and json.loads(data.decode("utf-8")).get("authRequired") is True
+
+            # Valid code via JSON {code} -> 200 + Set-Cookie (Max-Age=2592000) -> immediately unlocks /api/state & /api/health
+            st, hdrs, data = req(
+                port3,
+                "POST",
+                "/api/pair",
+                headers={
+                    **lan_hdr,
+                    "Cookie": cookie1,
+                    "Content-Type": "application/json",
+                    "Origin": f"http://127.0.0.1:{port3}",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+                body=json.dumps({"code": "778899"}),
+            )
+            pair_resp = json.loads(data.decode("utf-8"))
+            assert st == 200 and pair_resp.get("ok") is True and pair_resp.get("authenticated") is True
+            sc3 = hdrs.get("set-cookie", "")
+            for flag in ("folio_auth=", "Max-Age=2592000", "Path=/", "HttpOnly", "SameSite=Lax"):
+                assert flag in sc3, f"POST /api/pair missing cookie flag {flag!r} in {sc3!r}"
+            cookie3 = sc3.split(";", 1)[0]
+
+            st, _hdrs, data = req(port3, "GET", "/api/health", headers={**lan_hdr, "Cookie": cookie3})
+            assert st == 200 and json.loads(data.decode("utf-8"))["authenticated"] is True
+            st, _hdrs, data = req(port3, "GET", "/api/state", headers={**lan_hdr, "Cookie": cookie3})
+            assert st == 200 and json.loads(data.decode("utf-8"))["ok"] is True
+        finally:
+            httpd3.shutdown()
+            httpd3.server_close()
+
+        # 6. Leaf TLS cert SAN check on startup (verifies actual X.509 SANs even if server_san.json is stale)
+        openssl_exe = srv_mod.find_openssl_executable()
+        if openssl_exe is not None:
+            san_certs_dir = tmp_root / "san_certs"
+            c1 = srv_mod.ensure_local_https_certs(
+                pdir,
+                lan_ip="192.168.77.10",
+                mdns_host="folio-v258.local",
+                openssl_bin=openssl_exe,
+                certs_dir=san_certs_dir,
+            )
+            assert c1["ca_regenerated"] is True and c1["server_regenerated"] is True
+            sans1 = srv_mod._extract_cert_sans(openssl_exe, c1["server_crt"])
+            assert sans1 is not None and "folio-v258.local" in sans1[0] and "192.168.77.10" in sans1[1]
+
+            # Unchanged IP -> zero regeneration
+            c1_same = srv_mod.ensure_local_https_certs(
+                pdir,
+                lan_ip="192.168.77.10",
+                mdns_host="folio-v258.local",
+                openssl_bin=openssl_exe,
+                certs_dir=san_certs_dir,
+            )
+            assert c1_same["ca_regenerated"] is False and c1_same["server_regenerated"] is False
+
+            # Simulate stale server_san.json claiming new Wi-Fi IP is present while server.crt lacks it
+            new_wifi_ip = "10.88.77.66"
+            stale_meta = json.loads(c1["san_meta"].read_text(encoding="utf-8"))
+            stale_meta["ips"] = sorted(set(stale_meta["ips"]) | {new_wifi_ip})
+            c1["san_meta"].write_text(json.dumps(stale_meta), encoding="utf-8")
+
+            c2 = srv_mod.ensure_local_https_certs(
+                pdir,
+                lan_ip=new_wifi_ip,
+                mdns_host="folio-v258.local",
+                openssl_bin=openssl_exe,
+                certs_dir=san_certs_dir,
+            )
+            assert c2["ca_sha256"] == c1["ca_sha256"], "Root CA must be reused untouched on Wi-Fi IP switch"
+            assert c2["ca_regenerated"] is False and c2["server_regenerated"] is True
+            sans2 = srv_mod._extract_cert_sans(openssl_exe, c2["server_crt"])
+            assert sans2 is not None and new_wifi_ip in sans2[1]
+            assert srv_mod._verify_leaf_against_ca(openssl_exe, c2["ca_crt"], c2["server_crt"])
+
+    print("  [PASS] V25.8 PWA SW ?token=/401/3xx bypass, persisted auth_secret across restarts, --rotate-auth-secret, /api/pair {code}, /api/health & X.509 SAN check")
+
+
 def main() -> int:
     print("Running IELTS Folio Python regression checks...")
     test_py_compile()
@@ -1189,6 +1863,9 @@ def main() -> int:
     test_v24_daily_review_cap_validation_and_merge()
     test_v25_dynamic_sw_fingerprint()
     test_v254_offline_audio_pack_and_server_tts()
+    test_v2551_speaking_qidx_validation()
+    test_v26_papers_validator()
+    test_v258_pwa_sw_auth_persistence_and_san()
     print("ALL PYTHON REGRESSION CHECKS PASSED.")
     return 0
 

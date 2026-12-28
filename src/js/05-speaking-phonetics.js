@@ -1129,13 +1129,13 @@
       } else if (tok.junction) {
         const j = tok.junction;
         if (j.kind === 'assim-ty' || j.kind === 'assim-dy') {
-          parts.push(`<span class="sp-ph-assim" title="${_spEscHtml(j.title)}">‿<sub class="sp-ph-sub is-assim">${_spEscHtml(j.label)}</sub></span>`);
+          parts.push(`<span class="sp-ph-assim" title="${_spEscHtml(j.title)}">‿<sub class="sp-ph-sub is-assim">${_spEscHtml(j.label)}</sub></span><wbr>`);
         } else if (j.kind === 'glide-w' || j.kind === 'glide-j') {
-          parts.push(`<span class="sp-ph-link is-glide" title="${_spEscHtml(j.title)}">${_spEscHtml(j.symbol)}</span>`);
+          parts.push(`<span class="sp-ph-link is-glide" title="${_spEscHtml(j.title)}">${_spEscHtml(j.symbol)}</span><wbr>`);
         } else if (j.kind === 'rlink') {
-          parts.push(`<span class="sp-ph-link is-rlink" title="${_spEscHtml(j.title)}">‿</span>`);
+          parts.push(`<span class="sp-ph-link is-rlink" title="${_spEscHtml(j.title)}">‿</span><wbr>`);
         } else {
-          parts.push(`<span class="sp-ph-link" title="${_spEscHtml(j.title)}">‿</span>`);
+          parts.push(`<span class="sp-ph-link" title="${_spEscHtml(j.title)}">‿</span><wbr>`);
         }
       } else if (o.preserveShadowMarkup && tok.isSlash) {
         parts.push(_spEscHtml(tok.raw).replace(/\s*\/\s*/g, ' <span class="sp-slash">/</span> '));
@@ -1391,37 +1391,120 @@
     const o = opts || {};
     const accent = getActivePhoneticAccent(o);
 
+    const questions = typeof parseSpeakingQuestions === 'function'
+      ? parseSpeakingQuestions(card)
+      : (Array.isArray(card.questions) ? card.questions.filter(Boolean) : []);
+    const part = typeof detectSpeakingPart === 'function'
+      ? detectSpeakingPart(card)
+      : (questions.length > 1 ? 'P1' : 'P2');
+    const isMultiQ = typeof o.isMultiQ === 'boolean'
+      ? o.isMultiQ
+      : (part !== 'P2' && questions.length > 1);
+    const qi = isMultiQ
+      ? Math.min(Math.max(0, questions.length - 1), Math.max(0, Number(o.qIdx) || 0))
+      : 0;
+    const qLabel = o.qLabel || (isMultiQ ? `Q${qi + 1}` : '');
+
     // 1. Universal Legend Bar
     const legendHtml = renderSpeakingPhoneticLegendHtml({ accent, compact: false, includePause: true });
 
-    // 2. Key-word IPA Glossary extracted from card idioms + shadow/model scripts
+    // 2. Key-word IPA Glossary & Connected-Speech Demos strictly scoped to the active question
     const textPool = [];
-    if (Array.isArray(card.idioms)) {
-      card.idioms.forEach(it => { if (it && it.phrase) textPool.push(it.phrase); });
-    }
-    const shadowDemoTexts = [];
+    const matchedIdioms = typeof resolveSpeakingIdiomsForQuestion === 'function'
+      ? resolveSpeakingIdiomsForQuestion(card, qi).matched
+      : (Array.isArray(card.idioms) ? card.idioms : []);
+    matchedIdioms.forEach(it => { if (it && it.phrase) textPool.push(it.phrase); });
+
+    const stances = [];
     if (Array.isArray(card.shadowScripts)) {
-      card.shadowScripts.forEach(grp => {
-        if (grp && Array.isArray(grp.stances) && grp.stances[0]) {
-          const s0 = grp.stances[0];
-          const txt = s0.marked || s0.text || '';
-          if (txt) {
-            textPool.push(s0.text || txt);
-            if (shadowDemoTexts.length < 2) shadowDemoTexts.push({ label: s0.label || '跟读示范', text: txt, isShadow: true });
-          }
-        }
-      });
+      const targetGrp = card.shadowScripts.find(grp => grp && Number(grp.qIdx) === qi)
+        || (!isMultiQ ? card.shadowScripts[0] : null);
+      if (targetGrp && Array.isArray(targetGrp.stances) && targetGrp.stances.length) {
+        targetGrp.stances.forEach(st => {
+          if (st && (st.marked || st.text)) stances.push(st);
+        });
+      }
     }
-    if (Array.isArray(card.versions)) {
-      card.versions.forEach(v => {
-        if (v && v.text) {
-          textPool.push(v.text);
-          if (shadowDemoTexts.length < 2) {
-            // Take first 1–2 sentences for crisp connected-speech demonstration
-            const firstSentences = String(v.text).split(/(?<=[.!?])\s+/).slice(0, 2).join(' ');
-            shadowDemoTexts.push({ label: v.tag || '范答语流示范', text: firstSentences, isShadow: false });
-          }
+
+    const matchedVers = typeof resolveSpeakingVersionsForQuestion === 'function'
+      ? resolveSpeakingVersionsForQuestion(card, qi).matched
+      : (Array.isArray(card.versions) ? card.versions.filter(v => v && v.text) : []);
+
+    const makeStanceDemo = st => {
+      const txt = st.marked || st.text || '';
+      const rawLbl = st.label || '跟读示范';
+      const demoLbl = (qLabel && !new RegExp(`\\b${qLabel}\\b`, 'i').test(rawLbl))
+        ? `${qLabel} · ${rawLbl}`
+        : rawLbl;
+      return { label: demoLbl, text: txt, poolText: st.text || txt, isShadow: true };
+    };
+    const makeVerDemo = v => {
+      const sents = typeof splitSpeakingShadowSentences === 'function'
+        ? splitSpeakingShadowSentences(v.text)
+        : String(v.text).split(/(?<=[.!?])\s+/);
+      const firstSentences = sents.slice(0, 2).join(' ');
+      return {
+        label: v.tag || (qLabel ? `${qLabel} 范答语流示范` : '范答语流示范'),
+        text: firstSentences,
+        poolText: v.text,
+        isShadow: false
+      };
+    };
+
+    const rawStIdx = Number(o.shadowStanceIdx);
+    const totalShadowOpts = stances.length + matchedVers.length;
+    const clampedOptIdx = (!isNaN(rawStIdx) && rawStIdx >= 0 && rawStIdx < totalShadowOpts) ? Math.floor(rawStIdx) : 0;
+    const isBand8Selected = stances.length > 0 && clampedOptIdx >= stances.length;
+
+    const shadowDemoTexts = [];
+    const fallbackDemos = [];
+
+    if (isBand8Selected) {
+      // User selected a Band 8.0+ option in the shadowing stance bar: prioritize it first in demos & IPA glossary
+      const selVerIdx = clampedOptIdx - stances.length;
+      const orderedVers = [matchedVers[selVerIdx], ...matchedVers.filter((_, idx) => idx !== selVerIdx)];
+      orderedVers.forEach((v, idx) => {
+        const d = makeVerDemo(v);
+        textPool.push(d.poolText);
+        if (idx === 0 || shadowDemoTexts.length < 2) shadowDemoTexts.push(d);
+      });
+      if (stances.length) {
+        const s0 = makeStanceDemo(stances[0]);
+        if (shadowDemoTexts.length < 2) {
+          shadowDemoTexts.push(s0);
+          textPool.push(s0.poolText);
         }
+      }
+    } else {
+      if (stances.length) {
+        const activeStIdx = clampedOptIdx < stances.length ? clampedOptIdx : 0;
+        const activeDemo = makeStanceDemo(stances[activeStIdx]);
+        textPool.push(activeDemo.poolText);
+        shadowDemoTexts.push(activeDemo);
+        stances.forEach((st, idx) => {
+          if (idx === activeStIdx) return;
+          fallbackDemos.push(makeStanceDemo(st));
+        });
+      }
+      matchedVers.forEach(v => {
+        const d = makeVerDemo(v);
+        textPool.push(d.poolText);
+        if (shadowDemoTexts.length < 2) shadowDemoTexts.push(d);
+      });
+      while (shadowDemoTexts.length < 2 && fallbackDemos.length) {
+        const extra = fallbackDemos.shift();
+        shadowDemoTexts.push(extra);
+        textPool.push(extra.poolText);
+      }
+    }
+
+    const activeQText = (questions[qi] && String(questions[qi]).trim()) || '';
+    if (!textPool.length && activeQText) textPool.push(activeQText);
+    if (!shadowDemoTexts.length && activeQText) {
+      shadowDemoTexts.push({
+        label: qLabel ? `${qLabel} 考官原问语流` : '考官原问语流',
+        text: activeQText,
+        isShadow: false
       });
     }
 
@@ -1435,10 +1518,11 @@
         }).join('')}</div>`
       : '';
 
+    const qPrefix = qLabel ? `${_spEscHtml(qLabel)} ` : '';
     return [
       legendHtml,
-      glossaryHtml ? `<div class="sp-ph-sec"><div class="sp-ph-sec-title">🔤 重点词汇音标参考（点击单词发音）</div>${glossaryHtml}</div>` : '',
-      demoHtml ? `<div class="sp-ph-sec"><div class="sp-ph-sec-title">〰️ 语流连读与弱读示范</div>${demoHtml}</div>` : ''
+      glossaryHtml ? `<div class="sp-ph-sec"><div class="sp-ph-sec-title">🔤 ${qPrefix}重点词汇音标参考（点击单词发音）</div>${glossaryHtml}</div>` : '',
+      demoHtml ? `<div class="sp-ph-sec"><div class="sp-ph-sec-title">〰️ ${qPrefix}语流连读与弱读示范</div>${demoHtml}</div>` : ''
     ].filter(Boolean).join('');
   }
 

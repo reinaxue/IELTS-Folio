@@ -23,12 +23,12 @@ fi
 
 # Direct CLI pass-through when arguments are supplied (e.g. ./start_ielts_exam.sh --lan --https)
 if [[ $# -gt 0 ]]; then
-  echo "Launching IELTS Folio V23 Exam & Sync Server..."
+  echo "Launching IELTS Folio V25.8 Exam & Sync Server..."
   exec "$PY_EXE" "scripts/start_exam_server.py" "$@"
 fi
 
 echo "============================================================================"
-echo "  IELTS Folio V23 - Local, LAN & HTTPS/PWA Exam / Sync Server (macOS/Linux)"
+echo "  IELTS Folio V25.8 - Local, LAN & HTTPS/PWA Exam / Sync Server (macOS/Linux)"
 echo "============================================================================"
 echo "  [1] 本机安全模式 (127.0.0.1，默认)"
 echo "  [2] 局域网联机模式 (同 Wi-Fi/热点 HTTP 快速扫码)"

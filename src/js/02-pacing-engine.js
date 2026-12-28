@@ -3350,6 +3350,26 @@
     return '';
   }
 
+  let _dictBackfillSaveTimer = null;
+  let _dictBackfillCwDirty = false;
+  function _scheduleDictBackfillSave(cwChanged) {
+    if (cwChanged) _dictBackfillCwDirty = true;
+    const flushBackfill = () => {
+      _dictBackfillSaveTimer = null;
+      const hadCw = _dictBackfillCwDirty;
+      _dictBackfillCwDirty = false;
+      if (hadCw && typeof bumpPacksRev === 'function') bumpPacksRev();
+      else if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+      if (typeof saveLocalState === 'function') saveLocalState(hadCw ? {} : { srsOnly: true });
+    };
+    if (typeof setTimeout !== 'function') {
+      flushBackfill();
+      return;
+    }
+    if (_dictBackfillSaveTimer !== null) clearTimeout(_dictBackfillSaveTimer);
+    _dictBackfillSaveTimer = setTimeout(flushBackfill, 250);
+  }
+
   function resolveWordMeaningQuick(mod, word, opts) {
     const o = opts && typeof opts === 'object' ? opts : {};
     const m = PACING_MOD_ORDER.includes(mod) ? mod : 'listening';
@@ -3449,7 +3469,7 @@
                 if (typeof registerWordMeta === 'function') registerWordMeta(m, cleanW, rawDef);
               }
               if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
-              if (typeof saveLocalState === 'function') saveLocalState();
+              _scheduleDictBackfillSave(cwChanged);
             }
           })
           .catch(() => {});
@@ -3459,16 +3479,22 @@
     return '';
   }
 
-  function ensureMissedWordInCustomPack(mod, word, meaning, srcLabel) {
+  function ensureMissedWordInCustomPack(mod, word, meaning, srcLabel, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
     const m = PACING_MOD_ORDER.includes(mod) ? mod : 'listening';
     const cleanW = String(word || '').trim();
     if (!cleanW || typeof localState === 'undefined' || !localState) return false;
     const low = cleanW.toLowerCase();
-    const merged = typeof getMergedData === 'function' ? getMergedData() : { packs: [] };
-    const inBuiltInPack = (merged.packs || []).some(pk =>
-      pk && pk.module === m && !String(pk.id || '').endsWith('-CUSTOM') &&
-      Array.isArray(pk.items) && pk.items.some(it => it && String(it.w || '').trim().toLowerCase() === low)
-    );
+    let inBuiltInPack = false;
+    if (o.builtinWordsSet instanceof Set) {
+      inBuiltInPack = o.builtinWordsSet.has(low);
+    } else {
+      const merged = o.merged || (typeof getMergedData === 'function' ? getMergedData() : { packs: [] });
+      inBuiltInPack = (merged.packs || []).some(pk =>
+        pk && pk.module === m && !String(pk.id || '').endsWith('-CUSTOM') &&
+        Array.isArray(pk.items) && pk.items.some(it => it && String(it.w || '').trim().toLowerCase() === low)
+      );
+    }
     if (inBuiltInPack) return false;
 
     const cleanM = (!isPlaceholderWordMeaning(meaning) ? String(meaning).trim().slice(0, 220) : '') || '（待查释义）';
@@ -3501,7 +3527,10 @@
     if (!isPlaceholderWordMeaning(meaning) && typeof registerWordMeta === 'function') {
       registerWordMeta(m, cleanW, cleanM);
     }
-    if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+    if (!o.skipInvalidate) {
+      if (typeof bumpPacksRev === 'function') bumpPacksRev();
+      else if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+    }
     return true;
   }
 
@@ -3509,8 +3538,17 @@
     const m = PACING_MOD_ORDER.includes(mod) ? mod : 'listening';
     if (!Array.isArray(words) || !words.length) return 0;
     const merged = typeof getMergedData === 'function' ? getMergedData() : { srs: {}, packs: [] };
+    const builtinWordsSet = new Set();
+    (merged.packs || []).forEach(pk => {
+      if (!pk || pk.module !== m || String(pk.id || '').endsWith('-CUSTOM') || !Array.isArray(pk.items)) return;
+      for (let i = 0; i < pk.items.length; i++) {
+        const it = pk.items[i];
+        if (it && it.w) builtinWordsSet.add(String(it.w).trim().toLowerCase());
+      }
+    });
     const seen = new Set();
     let added = 0;
+    let customPackTouched = false;
 
     words.forEach(rawW => {
       const w = String(rawW || '').trim();
@@ -3520,10 +3558,12 @@
       seen.add(low);
 
       const resolvedMeaning = resolveWordMeaningQuick(m, w, { asyncBackfill: true, merged });
-      ensureMissedWordInCustomPack(m, w, resolvedMeaning, '考场错词收录');
+      if (ensureMissedWordInCustomPack(m, w, resolvedMeaning, '考场错词收录', { merged, builtinWordsSet, skipInvalidate: true })) {
+        customPackTouched = true;
+      }
 
       if (typeof setSrsRating === 'function') {
-        setSrsRating(m, w, resolvedMeaning, 1, false);
+        setSrsRating(m, w, resolvedMeaning, 1, false, undefined, undefined, { deferSave: true });
       } else {
         if (localState.srs === null || typeof localState.srs !== 'object') localState.srs = {};
         const today = getTodayIso();
@@ -3544,11 +3584,15 @@
           rec.m = resolvedMeaning;
         }
         localState.srs[key] = rec;
-        if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
-        if (typeof markDirty === 'function') markDirty();
       }
       added++;
     });
+
+    if (added > 0) {
+      if (customPackTouched && typeof bumpPacksRev === 'function') bumpPacksRev();
+      else if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
+      if (typeof markDirty === 'function') markDirty(customPackTouched ? {} : { srsOnly: true });
+    }
 
     return added;
   }

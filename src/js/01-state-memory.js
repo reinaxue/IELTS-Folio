@@ -298,6 +298,16 @@
   let _mergedCacheBaseMetaRef = null;
   let _mergedCacheLocalRef = null;
 
+  let _mergedPacksCache = null;
+  let _mergedPacksCacheRev = -1;
+  let _mergedPacksCacheBaseRef = null;
+  let _mergedPacksCacheBaseLen = -1;
+  let _mergedPacksCacheImpRef = null;
+  let _mergedPacksCacheImpLen = -1;
+  let _mergedPacksCacheDelSig = '';
+  let _mergedPacksCacheClrSig = '';
+  let _mergedPacksCacheCwSig = '';
+
   let _bakedSrsCacheRef = null;
   let _bakedSrsCacheTs = '';
   let _bakedSrsCacheExpanded = null;
@@ -334,6 +344,7 @@
   let _compressedImportedPacksRev = -1;
   let _compressedImportedPacksVal = null;
   let _hadLocalStorageOnBoot = false;
+  let _localStorageCorruptOnBoot = false;
   let _applyingRemoteStorage = false;
   let _idbMirrorTimer = null;
   let _idbMirrorPendingObj = null;
@@ -381,6 +392,8 @@
 
   function bumpPacksRev() {
     _packsRev++;
+    _mergedPacksCache = null;
+    _mergedPacksCacheRev = -1;
     invalidateMergedCache();
   }
 
@@ -442,6 +455,8 @@
     SPEAKING_STARTER_CHUNKS.forEach(it => registerWordMeta('speaking', it.w, it.m));
     invalidateBakedSrsCache();
     resetCompactedSrsCache();
+    _mergedPacksCache = null;
+    _mergedPacksCacheRev = -1;
   }
   rebuildPackMeaningIndex(baseData.packs);
 
@@ -1286,6 +1301,21 @@
     return pruned;
   }
 
+  function quarantineCorruptLocalState(rawStr) {
+    if (!rawStr || typeof rawStr !== 'string') return;
+    _localStorageCorruptOnBoot = true;
+    const bakKey = `${STORAGE_KEY}__corrupt_bak`;
+    const truncated = rawStr.slice(0, 262144);
+    try {
+      if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.setItem === 'function') {
+        sessionStorage.setItem(bakKey, truncated);
+      }
+    } catch (e) {}
+    try {
+      localStorage.setItem(bakKey, truncated);
+    } catch (e) {}
+  }
+
   (function loadPersistedLocalState() {
     try {
       const curRaw = localStorage.getItem(STORAGE_KEY);
@@ -1296,6 +1326,8 @@
           localState = parsed;
           invalidateMergedCache();
           if (pruneRedundantLocalSrs()) saveLocalState({ uiOnly: true, immediate: true });
+        } else if (curRaw && curRaw.trim()) {
+          quarantineCorruptLocalState(curRaw);
         }
         return;
       }
@@ -1313,6 +1345,9 @@
         if (legacyRaw) {
           const legacyLoc = parseLocalStateRaw(legacyRaw);
           const curLoc = parseLocalStateRaw(curRaw);
+          if (curRaw && curRaw.trim() && !curLoc) {
+            quarantineCorruptLocalState(curRaw);
+          }
           if (legacyLoc) {
             localState = curLoc ? mergeTwoLocalStates(legacyLoc, curLoc) : legacyLoc;
             localState.dirty = true;
@@ -1340,6 +1375,8 @@
         localState = parsed;
         invalidateMergedCache();
         if (pruneRedundantLocalSrs()) saveLocalState({ uiOnly: true, immediate: true });
+      } else if (curRaw && curRaw.trim()) {
+        quarantineCorruptLocalState(curRaw);
       }
     } catch (e) {}
   })();
@@ -1544,6 +1581,21 @@
   }
   if (typeof window !== 'undefined') window.flushPendingUiSave = flushPendingUiSave;
 
+  function safeRenderAfterRemoteMerge() {
+    const ae = typeof document !== 'undefined' ? document.activeElement : null;
+    const aeTag = ae && ae.tagName ? ae.tagName.toUpperCase() : '';
+    const isTyping = aeTag === 'INPUT' || aeTag === 'TEXTAREA' || aeTag === 'SELECT' || Boolean(ae && ae.isContentEditable);
+    const inExam = Boolean(
+      (typeof examState !== 'undefined' && examState && examState.active) ||
+      (typeof document !== 'undefined' && document.getElementById('cd-exam-overlay'))
+    );
+    if (!isTyping && !inExam && typeof renderAll === 'function') {
+      renderAll();
+    } else if (typeof renderSidebar === 'function') {
+      renderSidebar(getMergedData());
+    }
+  }
+
   function applyCrossTabStorageEvent(ev) {
     if (!ev || ev.key !== STORAGE_KEY || !ev.newValue || _applyingRemoteStorage) return;
     const remoteLoc = parseLocalStateRaw(ev.newValue);
@@ -1559,18 +1611,7 @@
       checkAndBumpPacksRevFromLocalState(localState);
       invalidateMergedCache();
       updateDirtyBadge();
-      const ae = typeof document !== 'undefined' ? document.activeElement : null;
-      const aeTag = ae && ae.tagName ? ae.tagName.toUpperCase() : '';
-      const isTyping = aeTag === 'INPUT' || aeTag === 'TEXTAREA' || aeTag === 'SELECT' || Boolean(ae && ae.isContentEditable);
-      const inExam = Boolean(
-        (typeof examState !== 'undefined' && examState && examState.active) ||
-        (typeof document !== 'undefined' && document.getElementById('cd-exam-overlay'))
-      );
-      if (!isTyping && !inExam && typeof renderAll === 'function') {
-        renderAll();
-      } else if (typeof renderSidebar === 'function') {
-        renderSidebar(getMergedData());
-      }
+      safeRenderAfterRemoteMerge();
     } catch (e) {
     } finally {
       _applyingRemoteStorage = false;
@@ -1591,12 +1632,13 @@
     if (btn) btn.classList.toggle('has-dirty', isDirty);
   }
 
-  function markDirty() {
+  function markDirty(opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
     const nowIso = getNowIso();
     localState.dirty = true;
     localState.stateUpdatedAt = nowIso;
     localState.lastMeaningfulEditAt = maxIsoTimestamp(localState.lastMeaningfulEditAt, nowIso);
-    saveLocalState({ meaningful: true });
+    saveLocalState({ ...o, meaningful: true });
     updateDirtyBadge();
   }
 
@@ -2283,7 +2325,7 @@
       curLog.vocabDone = (Number(curLog.vocabDone) || 0) + 1;
     }
     localState.dailyLog[today] = curLog;
-    markDirty();
+    markDirty({ srsOnly: Boolean(!flags.noteDone && !flags.examDone && !flags.examCompleted) });
   }
 
   function setDailyGoal(goal) {
@@ -2448,96 +2490,157 @@
       if (!kbMap.has(kid) && editedKbMap[kid]) upsertMergedKb(editedKbMap[kid], false);
     });
 
-    const deletedCustomSet = new Set(
-      (mergedState.deletedCustomWords || []).map(x => `${x.mod}|${String(x.w).trim().toLowerCase()}`)
-    );
+    checkAndBumpPacksRevFromLocalState(localState);
 
-    // Combine baseData.packs with any non-overlapping extra importedPacks (never shadow base packs!)
     const basePacks = Array.isArray(baseData.packs) ? baseData.packs : [];
-    const basePackIdSet = new Set(basePacks.map(p => p && p.id).filter(Boolean));
-    const extraImported = Array.isArray(localState.importedPacks)
-      ? localState.importedPacks.filter(p => p && p.id && !basePackIdSet.has(p.id))
-      : [];
-    const sourcePacks = [...basePacks, ...extraImported];
+    const impPacks = Array.isArray(localState.importedPacks) ? localState.importedPacks : null;
+    const rawDelCw = Array.isArray(mergedState.deletedCustomWords) ? mergedState.deletedCustomWords : [];
+    const rawClrPk = Array.isArray(mergedState.clearedCustomPackIds) ? mergedState.clearedCustomPackIds : [];
+    const rawCw = Array.isArray(localState.customWords) ? localState.customWords : [];
+    const delSig = rawDelCw.length
+      ? rawDelCw.map(x => `${x.mod}|${String(x.w || '').trim().toLowerCase()}`).join('\x1f')
+      : '';
+    const clrSig = rawClrPk.length ? rawClrPk.join('\x1f') : '';
+    const cwSig = rawCw.length
+      ? rawCw.map(cw => (cw ? `${cw.mod}|${cw.w}|${cw.m || ''}|${cw.tip || ''}|${cw.tier || ''}` : '')).join('\x1f')
+      : '';
 
-    const mergedPacks = [];
-    const emptiedCustomPackIds = new Set();
-    sourcePacks.forEach(p => {
-      if (!p) return;
-      let items = Array.isArray(p.items) ? p.items.map(it => ({ ...it })) : [];
-      if (String(p.id || '').endsWith('-CUSTOM')) {
-        const hadItems = items.length > 0;
-        items = items.filter(it => !deletedCustomSet.has(`${p.module}|${String(it.w || '').trim().toLowerCase()}`));
-        if (!items.length) {
-          if (hadItems && p.id) emptiedCustomPackIds.add(String(p.id));
-          return;
+    let mergedPacks;
+    let finalDeletedCustomWords;
+    let finalClearedCustomPackIds;
+    let builtinWordKeys;
+
+    if (
+      _mergedPacksCache !== null &&
+      _mergedPacksCacheRev === _packsRev &&
+      _mergedPacksCacheBaseRef === basePacks &&
+      _mergedPacksCacheBaseLen === basePacks.length &&
+      _mergedPacksCacheImpRef === impPacks &&
+      _mergedPacksCacheImpLen === (impPacks ? impPacks.length : -1) &&
+      _mergedPacksCacheDelSig === delSig &&
+      _mergedPacksCacheClrSig === clrSig &&
+      _mergedPacksCacheCwSig === cwSig
+    ) {
+      mergedPacks = _mergedPacksCache.mergedPacks;
+      finalDeletedCustomWords = _mergedPacksCache.finalDeletedCustomWords;
+      finalClearedCustomPackIds = _mergedPacksCache.finalClearedCustomPackIds;
+      builtinWordKeys = _mergedPacksCache.builtinWordKeys;
+    } else {
+      const deletedCustomSet = new Set(
+        rawDelCw.map(x => `${x.mod}|${String(x.w).trim().toLowerCase()}`)
+      );
+
+      // Combine baseData.packs with any non-overlapping extra importedPacks (never shadow base packs!)
+      const basePackIdSet = new Set(basePacks.map(p => p && p.id).filter(Boolean));
+      const extraImported = impPacks
+        ? impPacks.filter(p => p && p.id && !basePackIdSet.has(p.id))
+        : [];
+      const sourcePacks = [...basePacks, ...extraImported];
+
+      mergedPacks = [];
+      const emptiedCustomPackIds = new Set();
+      builtinWordKeys = new Set();
+      sourcePacks.forEach(p => {
+        if (!p) return;
+        const isCustomPk = String(p.id || '').endsWith('-CUSTOM');
+        let items = Array.isArray(p.items) ? p.items.map(it => ({ ...it })) : [];
+        if (isCustomPk) {
+          const hadItems = items.length > 0;
+          items = items.filter(it => !deletedCustomSet.has(`${p.module}|${String(it.w || '').trim().toLowerCase()}`));
+          if (!items.length) {
+            if (hadItems && p.id) emptiedCustomPackIds.add(String(p.id));
+            return;
+          }
+        } else {
+          const pMod = String(p.module || '').trim().toLowerCase();
+          if (pMod) {
+            for (let i = 0; i < items.length; i++) {
+              const it = items[i];
+              if (it && it.w) builtinWordKeys.add(`${pMod}|${String(it.w).trim().toLowerCase()}`);
+            }
+          }
         }
-      }
-      mergedPacks.push({ ...p, items });
-    });
-
-    const customByMod = {};
-    (localState.customWords || []).forEach(cw => {
-      if (!cw || !cw.mod || !cw.w) return;
-      if (deletedCustomSet.has(`${cw.mod}|${String(cw.w).trim().toLowerCase()}`)) return;
-      if (!customByMod[cw.mod]) customByMod[cw.mod] = [];
-      customByMod[cw.mod].push(cw);
-    });
-    Object.keys(customByMod).forEach(mod => {
-      const prefix = MODULE_PREFIX[mod] || 'W';
-      const customId = `PK-${prefix}-CUSTOM`;
-      let pack = mergedPacks.find(p => p.id === customId);
-      if (!pack) {
-        pack = {
-          id: customId,
-          module: mod,
-          tier: 'T1',
-          tierLabel: '个人极速录词',
-          part: '⚡ 自定义词袋',
-          title: '个人极速录词库（自定义）',
-          subtitle: '通过右上角「⚡ 录词」或智能导入收录的生词与高分搭配',
-          items: []
-        };
-        mergedPacks.unshift(pack);
-      }
-      customByMod[mod].forEach(cw => {
-        const item = {
-          w: cw.w,
-          m: cw.m,
-          k: cw.k || (cw.w.includes(' ') ? 'phrase' : 'word'),
-          t: cw.tier || 'T1',
-          f: cw.f || '',
-          src: cw.src || '极速录词',
-          tip: cw.tip || ''
-        };
-        registerWordMeta(mod, item.w, item.m);
-        const key = String(cw.w).trim().toLowerCase();
-        const existingIdx = pack.items.findIndex(it => String(it.w).trim().toLowerCase() === key);
-        if (existingIdx >= 0) pack.items[existingIdx] = item;
-        else pack.items.unshift(item);
+        mergedPacks.push({ ...p, items });
       });
-    });
 
-    // Strip any currently active items/packs from exported tombstones so re-adds never collide
-    const activeCustomWordKeys = new Set();
-    const activeCustomPackIds = new Set();
-    mergedPacks.forEach(p => {
-      if (p && String(p.id || '').endsWith('-CUSTOM') && Array.isArray(p.items) && p.items.length > 0) {
-        activeCustomPackIds.add(String(p.id));
-        p.items.forEach(it => {
-          if (it && it.w) activeCustomWordKeys.add(`${p.module}|${String(it.w).trim().toLowerCase()}`);
+      const customByMod = {};
+      rawCw.forEach(cw => {
+        if (!cw || !cw.mod || !cw.w) return;
+        if (deletedCustomSet.has(`${cw.mod}|${String(cw.w).trim().toLowerCase()}`)) return;
+        if (!customByMod[cw.mod]) customByMod[cw.mod] = [];
+        customByMod[cw.mod].push(cw);
+      });
+      Object.keys(customByMod).forEach(mod => {
+        const prefix = MODULE_PREFIX[mod] || 'W';
+        const customId = `PK-${prefix}-CUSTOM`;
+        let pack = mergedPacks.find(p => p.id === customId);
+        if (!pack) {
+          pack = {
+            id: customId,
+            module: mod,
+            tier: 'T1',
+            tierLabel: '个人极速录词',
+            part: '⚡ 自定义词袋',
+            title: '个人极速录词库（自定义）',
+            subtitle: '通过右上角「⚡ 录词」或智能导入收录的生词与高分搭配',
+            items: []
+          };
+          mergedPacks.unshift(pack);
+        }
+        customByMod[mod].forEach(cw => {
+          const item = {
+            w: cw.w,
+            m: cw.m,
+            k: cw.k || (cw.w.includes(' ') ? 'phrase' : 'word'),
+            t: cw.tier || 'T1',
+            f: cw.f || '',
+            src: cw.src || '极速录词',
+            tip: cw.tip || ''
+          };
+          registerWordMeta(mod, item.w, item.m);
+          const key = String(cw.w).trim().toLowerCase();
+          const existingIdx = pack.items.findIndex(it => String(it.w).trim().toLowerCase() === key);
+          if (existingIdx >= 0) pack.items[existingIdx] = item;
+          else pack.items.unshift(item);
         });
-      }
-    });
-    const finalDeletedCustomWords = (mergedState.deletedCustomWords || []).filter(
-      x => !activeCustomWordKeys.has(`${x.mod}|${String(x.w).trim().toLowerCase()}`)
-    );
-    const clearedPackUnion = new Set([
-      ...(mergedState.clearedCustomPackIds || []),
-      ...Array.from(emptiedCustomPackIds)
-    ]);
-    activeCustomPackIds.forEach(pid => clearedPackUnion.delete(pid));
-    const finalClearedCustomPackIds = Array.from(clearedPackUnion);
+      });
+
+      // Strip any currently active items/packs from exported tombstones so re-adds never collide
+      const activeCustomWordKeys = new Set();
+      const activeCustomPackIds = new Set();
+      mergedPacks.forEach(p => {
+        if (p && String(p.id || '').endsWith('-CUSTOM') && Array.isArray(p.items) && p.items.length > 0) {
+          activeCustomPackIds.add(String(p.id));
+          p.items.forEach(it => {
+            if (it && it.w) activeCustomWordKeys.add(`${p.module}|${String(it.w).trim().toLowerCase()}`);
+          });
+        }
+      });
+      finalDeletedCustomWords = rawDelCw.filter(
+        x => !activeCustomWordKeys.has(`${x.mod}|${String(x.w).trim().toLowerCase()}`)
+      );
+      const clearedPackUnion = new Set([
+        ...rawClrPk,
+        ...Array.from(emptiedCustomPackIds)
+      ]);
+      activeCustomPackIds.forEach(pid => clearedPackUnion.delete(pid));
+      finalClearedCustomPackIds = Array.from(clearedPackUnion);
+
+      _mergedPacksCache = {
+        mergedPacks,
+        finalDeletedCustomWords,
+        finalClearedCustomPackIds,
+        builtinWordKeys
+      };
+      _mergedPacksCacheRev = _packsRev;
+      _mergedPacksCacheBaseRef = basePacks;
+      _mergedPacksCacheBaseLen = basePacks.length;
+      _mergedPacksCacheImpRef = impPacks;
+      _mergedPacksCacheImpLen = impPacks ? impPacks.length : -1;
+      _mergedPacksCacheDelSig = delSig;
+      _mergedPacksCacheClrSig = clrSig;
+      _mergedPacksCacheCwSig = cwSig;
+    }
 
     const activeTipIds = new Set();
     mergedKb.forEach(k => {
@@ -2552,16 +2655,6 @@
     // (prevents F5 refresh from resurrecting deleted custom-word SRS from baked #ielts-data-store)
     let finalSrs = mergedState.srs;
     if (finalDeletedCustomWords.length > 0 && finalSrs && typeof finalSrs === 'object') {
-      const builtinWordKeys = new Set();
-      mergedPacks.forEach(p => {
-        if (!p || String(p.id || '').endsWith('-CUSTOM') || !Array.isArray(p.items)) return;
-        const pMod = String(p.module || '').trim().toLowerCase();
-        if (!pMod) return;
-        for (let i = 0; i < p.items.length; i++) {
-          const it = p.items[i];
-          if (it && it.w) builtinWordKeys.add(`${pMod}|${String(it.w).trim().toLowerCase()}`);
-        }
-      });
       let filteredSrs = null;
       for (let i = 0; i < finalDeletedCustomWords.length; i++) {
         const dc = finalDeletedCustomWords[i];
@@ -2695,6 +2788,7 @@
       cleanTypoStr = '';
     }
     const forceResetL1 = Boolean(ratingOpts && ratingOpts.forceResetL1);
+    const deferSave = Boolean(ratingOpts && ratingOpts.deferSave);
 
     // Track per-day credited vs untracked (e.g. exam/manual trackProgress=false) touches so:
     // (a) duplicate trainer clicks never inflate daily counters, and
@@ -2788,7 +2882,7 @@
     if (trackProgress) {
       if (alreadyCreditedToday) {
         // Duplicate click / re-rating of the same word today must NEVER inflate daily new/review counters
-        markDirty();
+        if (!deferSave) markDirty({ srsOnly: true });
       } else {
         const isOk = explicitCorrect !== undefined && explicitCorrect !== null ? Boolean(explicitCorrect) : (!softDemoted && nextLevel >= 2);
         const isNewCredit = prevLv === 0;
@@ -2818,7 +2912,7 @@
         };
         invalidateMergedCache();
       }
-      markDirty();
+      if (!deferSave) markDirty({ srsOnly: true });
     }
     return rec;
   }
@@ -4652,14 +4746,29 @@
 
   let _idbRecoveryAttempted = false;
   async function attemptIdbStateRecovery() {
-    if (_idbRecoveryAttempted || typeof indexedDB === 'undefined') return false;
+    if (_idbRecoveryAttempted) return false;
     _idbRecoveryAttempted = true;
+    const notifyCorruptFallback = () => {
+      if (_localStorageCorruptOnBoot && typeof showToast === 'function') {
+        showToast('检测到本地缓存损坏，已隔离至 __corrupt_bak 备份并回退内置快照；建议导入 JSON 备份恢复。');
+      }
+    };
+    if (typeof indexedDB === 'undefined') {
+      notifyCorruptFallback();
+      return false;
+    }
     try {
       const rec = await speakingAudioDb.loadStateBackup(STORAGE_KEY);
-      if (!rec || !rec.data) return false;
+      if (!rec || !rec.data) {
+        notifyCorruptFallback();
+        return false;
+      }
       const rawStr = typeof rec.data === 'string' ? rec.data : JSON.stringify(rec.data);
       const idbLoc = parseLocalStateRaw(rawStr);
-      if (!idbLoc) return false;
+      if (!idbLoc) {
+        notifyCorruptFallback();
+        return false;
+      }
       const idbTs = String(idbLoc.stateUpdatedAt || rec.updatedAt || '');
       const curTs = String((localState && localState.stateUpdatedAt) || '');
       const bakedTs = String((baseData && baseData.meta && (baseData.meta.stateUpdatedAt || baseData.meta.lastUpdated)) || '');
@@ -4671,9 +4780,14 @@
         (idbLoc.mockHistory && idbLoc.mockHistory.length > 0) ||
         idbLoc.studyPlan
       );
-      const shouldRecover = (!_hadLocalStorageOnBoot && hasData && (!bakedTs || !idbTs || idbTs >= bakedTs)) ||
-        (Boolean(idbTs) && (!curTs || idbTs > curTs));
-      if (!shouldRecover) return false;
+      const shouldRecover = (
+        ((_localStorageCorruptOnBoot || !_hadLocalStorageOnBoot) && hasData && (_localStorageCorruptOnBoot || !bakedTs || !idbTs || idbTs >= bakedTs)) ||
+        (Boolean(idbTs) && (!curTs || idbTs > curTs))
+      );
+      if (!shouldRecover) {
+        notifyCorruptFallback();
+        return false;
+      }
 
       _applyingRemoteStorage = true;
       try {
@@ -4686,12 +4800,17 @@
       }
       saveLocalState();
       updateDirtyBadge();
-      if (typeof renderAll === 'function') renderAll();
+      safeRenderAfterRemoteMerge();
       if (typeof showToast === 'function') {
-        showToast('已从 IndexedDB 镜像兜底自动恢复最新学习进度！');
+        showToast(
+          _localStorageCorruptOnBoot
+            ? '检测到本地缓存损坏（已隔离备份），已从 IndexedDB 镜像自动恢复最新学习进度！'
+            : '已从 IndexedDB 镜像兜底自动恢复最新学习进度！'
+        );
       }
       return true;
     } catch (e) {
+      notifyCorruptFallback();
       return false;
     }
   }
@@ -4929,13 +5048,13 @@
     const lanPillClone = clone.querySelector('#lan-sync-pill');
     if (lanPillClone) {
       lanPillClone.textContent = '💾 本地存储';
-      lanPillClone.classList.remove('is-synced', 'is-syncing', 'is-lan', 'is-error', 'is-offline-pending');
+      lanPillClone.classList.remove('is-synced', 'is-syncing', 'is-lan', 'is-error', 'is-offline-pending', 'is-auth-required');
     }
-    ['#lan-qr-svg', '#lan-ca-qr-svg', '#lan-pair-code-display', '#lan-url-text', '#lan-ip-url-text', '#lan-ca-url-text', '#lan-rebuild-blocked-box'].forEach(sel => {
+    ['#lan-qr-svg', '#lan-ca-qr-svg', '#lan-pair-code-display', '#lan-url-text', '#lan-ip-url-text', '#lan-ca-url-text', '#lan-rebuild-blocked-box', '#lan-pair-error'].forEach(sel => {
       const el = clone.querySelector(sel);
       if (el) el.innerHTML = '';
     });
-    ['#lan-progress-compare', '#lan-pwa-section', '#lan-ca-card', '#lan-qr-card', '#lan-ip-url-row', '#lan-server-actions', '#lan-advanced-details', '#lan-rebuild-blocked-box'].forEach(sel => {
+    ['#lan-progress-compare', '#lan-pair-section', '#lan-pwa-section', '#lan-ca-card', '#lan-qr-card', '#lan-ip-url-row', '#lan-server-actions', '#lan-advanced-details', '#lan-rebuild-blocked-box'].forEach(sel => {
       const el = clone.querySelector(sel);
       if (el) el.style.display = 'none';
     });
@@ -5684,6 +5803,8 @@
   const LAN_TOKEN_KEY = 'ielts_folio_lan_token_v1';
   const LAN_LAST_SYNC_KEY = 'ielts_folio_lan_last_sync_v1';
   const RECONNECT_PROBE_INTERVAL_MS = 15000;
+  const RECONNECT_DEBOUNCE_MS = 2500;
+  const HEALTH_PROBE_TIMEOUT_MS = 5000;
 
   const lanSyncState = {
     online: false,
@@ -5705,10 +5826,11 @@
     diskStats: null,
     bakedHtmlStats: null,
     lastRebuildBlockedError: '',
+    rateLimitRetryAfter: 0,
     etag: '',
     lastSyncedAt: '',
     lastContentUpdatedAt: '',
-    status: 'offline', // 'offline' | 'static-web' | 'synced' | 'syncing' | 'auth-required' | 'error'
+    status: (typeof location !== 'undefined' && location && location.protocol && location.protocol !== 'file:') ? 'offline' : 'local', // 'local' | 'offline' | 'static-web' | 'synced' | 'syncing' | 'auth_required' | 'error'
     pendingContentSync: false,
     hasUnsyncedLocal: false,
     rerunPushAfterFlight: false,
@@ -5930,7 +6052,17 @@
       localState && localState.lastMeaningfulEditAt,
       d && d.meta && d.meta.lastMeaningfulEditAt
     );
-    const hasUnsyncedLocal = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync);
+    const hasUnsyncedLocal = Boolean(
+      lanSyncState.hasUnsyncedLocal ||
+      lanSyncState.pendingContentSync ||
+      _dirtySrsKeys.size > 0 ||
+      _dirtyNoteMemoryKeys.size > 0 ||
+      _dirtyKbMemoryKeys.size > 0 ||
+      _dirtyDraftKeys.size > 0 ||
+      _dirtyMastered ||
+      _dirtyStudyPlan ||
+      _dirtyMockHistory
+    );
     return { srsCount, dailyDays, lastMeaningfulEditAt, hasUnsyncedLocal };
   }
 
@@ -6008,13 +6140,13 @@
     if (typeof document === 'undefined') return;
     const pill = document.getElementById('lan-sync-pill');
     if (!pill) return;
-    pill.classList.remove('is-synced', 'is-syncing', 'is-lan', 'is-error', 'is-offline-pending');
+    pill.classList.remove('is-synced', 'is-syncing', 'is-lan', 'is-error', 'is-offline-pending', 'is-auth-required');
     const hhmm = formatSyncClockHHMM(lanSyncState.lastSyncedAt);
 
     if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) {
       pill.textContent = '💾 本地存储';
       pill.title = lanSyncState.staticWeb
-        ? '当前为静态网页本地存储模式（进度保存在本机浏览器，点击可使用轻量同步包跨设备合并）'
+        ? '当前为静态网页本地存储模式（进度保存在本机浏览器，点击可重试连接或使用轻量同步包跨设备合并）'
         : '当前为离线本地存储模式（点击查看跨设备同步与轻量同步包）';
       return;
     }
@@ -6024,17 +6156,20 @@
       pill.title = '正在与电脑端实时双向同步学习进度';
       return;
     }
-    if (!lanSyncState.online) {
-      const hasPending = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync);
-      pill.classList.add('is-offline-pending');
-      pill.textContent = hasPending ? '🟠 离线待回传' : '🟠 离线学习中';
-      pill.title = '进度已安全存在本机缓存，连回 Wi-Fi/重启电脑服务后自动双向合并（点击查看或手动重连）';
+    if (lanSyncState.status === 'auth_required' || (lanSyncState.online && lanSyncState.authRequired && !lanSyncState.authenticated)) {
+      const hasPending = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || _dirtySrsKeys.size > 0);
+      pill.classList.add('is-auth-required');
+      pill.textContent = '🔒 需配对';
+      pill.title = hasPending
+        ? '电脑服务在线但需重新配对（本机有待回传进度已安全排队，点击输入 6 位配对码后将立即自动回传）'
+        : '电脑服务在线但需输入 6 位配对码完成联机（点击在应用内直接配对）';
       return;
     }
-    if (lanSyncState.authRequired && !lanSyncState.authenticated) {
-      pill.classList.add('is-error');
-      pill.textContent = '🔐 需输入配对码';
-      pill.title = '局域网服务在线，请点击输入 6 位配对码完成联机';
+    if (!lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local') {
+      const hasPending = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || _dirtySrsKeys.size > 0);
+      pill.classList.add('is-offline-pending');
+      pill.textContent = hasPending ? '🟠 离线待回传' : '🟠 离线学习中';
+      pill.title = '进度已安全存在本机缓存，连回 Wi-Fi/重启电脑服务后自动双向合并（点击立刻重连并同步）';
       return;
     }
     if (lanSyncState.status === 'error') {
@@ -6188,7 +6323,11 @@
     const aStageTot = Math.max(0, Number(pwaState.audioStageTotal) || 0);
     const hasAutoPack = typeof autoAudioStore !== 'undefined' && autoAudioStore && autoAudioStore.totalFiles > 0;
     const accCode = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
-    const accLabel = accCode === 'en-US' ? '美音' : '英音';
+    const audioCounts = (hasAutoPack && autoAudioStore.counts) ? autoAudioStore.counts : null;
+    const effAcc = (audioCounts && audioCounts[accCode] > 0)
+      ? accCode
+      : (['en-GB', 'en-US', 'en-AU'].find(a => audioCounts && audioCounts[a] > 0) || accCode);
+    const accLabel = effAcc === 'en-US' ? '美音' : (effAcc === 'en-AU' ? '澳音' : '英音');
     const audioStageReady = !pwaState.audioCaching && aStageTot > 0 && aCached >= aStageTot;
 
     if (audioCntEl) {
@@ -6302,31 +6441,47 @@
       return;
     }
 
-    const needAuth = Boolean(lanSyncState.online && lanSyncState.authRequired && !lanSyncState.authenticated);
-    if (pairSec) pairSec.style.display = needAuth ? 'block' : 'none';
+    const needAuth = Boolean(
+      lanSyncState.status === 'auth_required' ||
+      (lanSyncState.online && lanSyncState.authRequired && !lanSyncState.authenticated)
+    );
+    if (pairSec) {
+      pairSec.style.display = needAuth ? 'block' : 'none';
+      if (pairSec.classList && typeof pairSec.classList.toggle === 'function') {
+        pairSec.classList.toggle('lan-pair-section-active', needAuth);
+      }
+    }
+    const pairErrEl = document.getElementById('lan-pair-error');
+    if (pairErrEl && needAuth && lanSyncState.rateLimitRetryAfter > 0 && !pairErrEl.textContent) {
+      pairErrEl.style.display = 'block';
+      pairErrEl.textContent = `尝试次数过多，请约 ${lanSyncState.rateLimitRetryAfter} 秒后重新输入 6 位配对码`;
+    }
 
-    if (!lanSyncState.online) {
-      if (titleEl) {
-        titleEl.textContent = localStats.hasUnsyncedLocal
-          ? '🟠 离线待回传（学习进度已安全保存在本机）'
-          : '🟠 离线学习中（当前未连接电脑服务）';
-      }
+    if (needAuth) {
+      if (titleEl) titleEl.textContent = '🔒 电脑在线但需输入 6 位配对码';
       if (descEl) {
-        descEl.textContent = '网络已断开或电脑端服务已关闭（如 Ctrl+C）。你现在可以照常刷词、记笔记与模考，所有进度均安全存于本机缓存；连回 Wi-Fi 或电脑重启服务后会自动重连并双向无损合并。';
+        descEl.textContent = localStats.hasUnsyncedLocal
+          ? '已检测到电脑同步服务，本机未回传进度已安全保留在队列中。请在下方直接输入 6 位配对码，验证通过后将立即自动回传并双向同步（无需刷新页面）。'
+          : '已检测到电脑同步服务，但当前设备尚未配对或登录态已过期。请在下方输入电脑端显示的 6 位配对码即可恢复实时双向同步。';
       }
-    } else if (needAuth) {
-      if (titleEl) titleEl.textContent = '🔐 局域网同步服务在线 · 等待配对';
-      if (descEl) descEl.textContent = `已连接到电脑端（${lanSyncState.profile || 'personal'}），请输入 6 位数字配对码以解锁双向实时同步。`;
+    } else if (!lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local') {
+      if (titleEl) titleEl.textContent = '📡 暂未检测到电脑服务（点击重试或确认同一 Wi-Fi）';
+      if (descEl) {
+        descEl.textContent = localStats.hasUnsyncedLocal
+          ? '本机有待回传进度并已安全保存在离线缓存中；当电脑开启服务且处于同一 Wi-Fi 时，应用会在前台每 15 秒及切回时自动重连并回传，也可点击下方按钮立刻重试。'
+          : '当前未检测到电脑同步服务，你仍可照常刷词、记笔记与模考（进度安全存于本机）；电脑开启服务且在同一 Wi-Fi 后将自动重连并双向无损合并。';
+      }
     } else if (lanSyncState.lanEnabled) {
-      if (titleEl) titleEl.textContent = lanSyncState.isLoopback ? '🟢 局域网同步主机运行中' : '🟢 局域网实时同步已连接';
+      if (titleEl) titleEl.textContent = '✅ 已连接电脑实时同步';
       if (descEl) {
+        const hostLabel = lanSyncState.isLoopback ? '局域网主机运行中' : '局域网实时同步已连接';
         const protoLabel = lanSyncState.https ? 'HTTPS 安全联机' : 'HTTP 局域网联机';
-        descEl.textContent = `当前档案：${lanSyncState.profile || 'personal'} · ${protoLabel} · ${hhmm ? '最近同步 ' + hhmm : '实时自动同步已开启'} · 每次刷词与笔记改动自动落盘。`;
+        descEl.textContent = `${hostLabel} · 当前档案：${lanSyncState.profile || 'personal'} · ${protoLabel} · ${hhmm ? '最近同步 ' + hhmm : '实时自动同步已开启'} · 每次刷词与笔记改动自动落盘。`;
       }
     } else {
-      if (titleEl) titleEl.textContent = '🟢 本机实时同步已连接';
+      if (titleEl) titleEl.textContent = '✅ 已连接电脑实时同步';
       if (descEl) {
-        descEl.textContent = `当前档案：${lanSyncState.profile || 'personal'} · ${hhmm ? '最近同步 ' + hhmm : '实时自动同步已开启'} · 如需 iPhone / iPad 扫码直连与 PWA 断网秒开，请选启动菜单模式 [3]。`;
+        descEl.textContent = `本机实时同步已连接 · 当前档案：${lanSyncState.profile || 'personal'} · ${hhmm ? '最近同步 ' + hhmm : '实时自动同步已开启'} · 如需 iPhone / iPad 扫码直连与 PWA 断网秒开，请选启动菜单模式 [3]。`;
       }
     }
 
@@ -6334,9 +6489,9 @@
     if (syncNowBtn) {
       syncNowBtn.disabled = Boolean(lanSyncState.syncingNow);
       if (lanSyncState.syncingNow) {
-        syncNowBtn.textContent = '⏳ 正在双向同步…';
-      } else if (!lanSyncState.online) {
-        syncNowBtn.textContent = '🔄 尝试重连并双向同步（出门前 / 回家后点这里）';
+        syncNowBtn.textContent = '⏳ 正在探测并双向同步…';
+      } else if (!lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local') {
+        syncNowBtn.textContent = '🔄 立即重连并双向同步（点击重试）';
       } else {
         syncNowBtn.textContent = '🔄 立即双向同步（出门前 / 回家后点这里）';
       }
@@ -6440,6 +6595,7 @@
   }
 
   function openLanSyncModal(opts) {
+    const o = opts || {};
     refreshLanSyncModalUi();
     const modal = document.getElementById('lan-sync-modal');
     if (modal) modal.classList.add('open');
@@ -6447,10 +6603,30 @@
     if (pwaState.swActive) {
       postSwMessage({ type: 'GET_CACHE_STATUS' });
     }
-    if (isNetworkOriginAvailable() && !lanSyncState.staticWeb && lanSyncState.online && lanSyncState.authenticated) {
-      probeLanServer({ silentAuthPrompt: true, skipAutoPull: true });
+    const isNeedAuth = Boolean(
+      lanSyncState.status === 'auth_required' ||
+      (lanSyncState.online && lanSyncState.authRequired && !lanSyncState.authenticated)
+    );
+    if (isNetworkOriginAvailable() && !o.skipProbe) {
+      if (o.fromPillClick) {
+        if (isNeedAuth) {
+          probeLanServer({ silentAuthPrompt: true, skipAutoPull: true }).then(res => {
+            if (res && res.ok && lanSyncState.authenticated) {
+              probeAndReconnectLanServer({ force: true, alwaysPush: true, silent: false });
+            }
+          });
+        } else {
+          bidirectionalSyncNow({ allowRetryFromStatic: true, fromPillClick: true, quietIfStatic: true });
+        }
+      } else if (!lanSyncState.staticWeb) {
+        if (lanSyncState.online && lanSyncState.authenticated) {
+          probeLanServer({ silentAuthPrompt: true, skipAutoPull: true });
+        } else if (!lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local') {
+          probeAndReconnectLanServer({ force: true, silent: true });
+        }
+      }
     }
-    if (opts && opts.focusPair) {
+    if (o.focusPair || isNeedAuth) {
       setTimeout(() => {
         try {
           const inp = document.getElementById('lan-pair-code-input');
@@ -6689,24 +6865,43 @@
       setLastSyncedContentSig(nextSig);
     }
 
-    const ae = typeof document !== 'undefined' ? document.activeElement : null;
-    const aeTag = ae && ae.tagName ? ae.tagName.toUpperCase() : '';
-    const isTyping = aeTag === 'INPUT' || aeTag === 'TEXTAREA' || aeTag === 'SELECT' || Boolean(ae && ae.isContentEditable);
-    const inExam = Boolean(
-      (typeof examState !== 'undefined' && examState && examState.active) ||
-      (typeof document !== 'undefined' && document.getElementById('cd-exam-overlay'))
-    );
     const nextSrsCount = localState.srs ? Object.keys(localState.srs).length : 0;
-    if (!isTyping && !inExam && typeof renderAll === 'function') {
-      renderAll();
-    } else if (typeof renderSidebar === 'function') {
-      renderSidebar(getMergedData());
-    }
+    safeRenderAfterRemoteMerge();
     const mergedContent = Boolean(
       (Array.isArray(serverNotes) && serverNotes.length > 0) ||
       (Array.isArray(serverKnowledge) && serverKnowledge.length > 0)
     );
     return nextSrsCount !== prevSrsCount || srvTs > prevTs || mergedContent;
+  }
+
+  function isDocumentVisible() {
+    if (typeof document === 'undefined') return true;
+    if (document.hidden === true) return false;
+    if (document.visibilityState && document.visibilityState !== 'visible') return false;
+    return true;
+  }
+
+  async function fetchWithProbeTimeout(url, init, timeoutMs) {
+    const reqInit = { credentials: 'same-origin', ...(init || {}) };
+    if (typeof AbortController !== 'function' || !(timeoutMs > 0)) {
+      return fetch(url, reqInit);
+    }
+    const ctrl = new AbortController();
+    let timerId = null;
+    try {
+      timerId = setTimeout(() => {
+        try { ctrl.abort(); } catch (_e) {}
+      }, timeoutMs);
+    } catch (_e) {
+      timerId = null;
+    }
+    try {
+      return await fetch(url, { ...reqInit, signal: ctrl.signal });
+    } finally {
+      if (timerId !== null) {
+        try { clearTimeout(timerId); } catch (_e) {}
+      }
+    }
   }
 
   function stopLanReconnectProbe() {
@@ -6717,25 +6912,23 @@
   }
 
   function startLanReconnectProbe() {
-    if (!isNetworkOriginAvailable() || lanSyncState.staticWeb || lanSyncState.online) {
+    const isDisconnected = !lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local';
+    if (!isNetworkOriginAvailable() || lanSyncState.staticWeb || !isDisconnected) {
       stopLanReconnectProbe();
       return;
     }
-    if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') {
+    if (!isDocumentVisible()) {
       stopLanReconnectProbe();
       return;
     }
     if (lanSyncState.reconnectTimer !== null) return;
     lanSyncState.reconnectTimer = setInterval(() => {
-      if (!isNetworkOriginAvailable() || lanSyncState.staticWeb || lanSyncState.online) {
+      const stillDisconnected = !lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local';
+      if (!isNetworkOriginAvailable() || lanSyncState.staticWeb || !stillDisconnected || !isDocumentVisible()) {
         stopLanReconnectProbe();
         return;
       }
-      if (typeof document !== 'undefined' && document.visibilityState && document.visibilityState !== 'visible') {
-        stopLanReconnectProbe();
-        return;
-      }
-      reconnectAndBidirectionalSync({ silent: true, fromProbe: true });
+      probeAndReconnectLanServer({ silent: true, fromProbe: true });
     }, RECONNECT_PROBE_INTERVAL_MS);
   }
 
@@ -6756,12 +6949,38 @@
     }
   }
 
+  function markLanAuthRequired(opts) {
+    const o = opts || {};
+    stopLanReconnectProbe();
+    if (lanSyncState.syncTimer !== null) {
+      clearTimeout(lanSyncState.syncTimer);
+      lanSyncState.syncTimer = null;
+    }
+    // Clear stale localStorage token so subsequent probes never trip server 429 rate-limit
+    setStoredLanToken('');
+    lanSyncState.staticWeb = false;
+    lanSyncState.online = true;
+    lanSyncState.authRequired = true;
+    lanSyncState.authenticated = false;
+    lanSyncState.status = 'auth_required';
+    lanSyncState.rateLimitRetryAfter = Number(o.retryAfter) > 0 ? Number(o.retryAfter) : 0;
+    refreshLanSyncPillUi();
+    refreshLanSyncModalUi();
+    if (!o.silentAuthPrompt) {
+      openLanSyncModal({ focusPair: true, skipProbe: true });
+    }
+  }
+
+  let _lastReconnectAttemptAt = 0;
+  let _lastResumePullAt = 0;
+
   function markLanServerOffline() {
     if (lanSyncState.staticWeb) return;
     if (lanSyncState.syncTimer !== null) {
       clearTimeout(lanSyncState.syncTimer);
       lanSyncState.syncTimer = null;
     }
+    _lastReconnectAttemptAt = 0;
     lanSyncState.online = false;
     lanSyncState.status = 'offline';
     refreshLanSyncPillUi();
@@ -6785,7 +7004,7 @@
       reqUrl = `/api/state?${qs.toString()}`;
     }
     try {
-      const resp = await fetch(reqUrl, { method: 'GET', headers, cache: 'no-store' });
+      const resp = await fetch(reqUrl, { method: 'GET', credentials: 'same-origin', headers, cache: 'no-store' });
       if (resp.status === 304) {
         lanSyncState.lastSyncedAt = getNowIso();
         lanSyncState.status = 'synced';
@@ -6793,14 +7012,16 @@
         refreshLanSyncModalUi();
         return { ok: true, notModified: true };
       }
-      if (resp.status === 401) {
-        lanSyncState.authenticated = false;
-        lanSyncState.authRequired = true;
-        lanSyncState.status = 'auth-required';
-        refreshLanSyncPillUi();
-        refreshLanSyncModalUi();
-        if (!o.silentAuthPrompt) openLanSyncModal({ focusPair: true });
-        return { ok: false, unauthorized: true };
+      if (resp.status === 401 || resp.status === 429) {
+        let retryAfter = 0;
+        if (resp.status === 429) {
+          try {
+            const errJson = await resp.json();
+            retryAfter = Number(errJson && errJson.retryAfter) || 0;
+          } catch (_e) {}
+        }
+        markLanAuthRequired({ silentAuthPrompt: Boolean(o.silentAuthPrompt), retryAfter });
+        return { ok: false, unauthorized: true, authRequired: true, rateLimited: resp.status === 429 };
       }
       if (!resp.ok) {
         lanSyncState.status = 'error';
@@ -6877,7 +7098,7 @@
               if (needKbIds.length) cqs.set('kbIds', needKbIds.join(','));
               contentUrl = `/api/state?${cqs.toString()}`;
             }
-            const cResp = await fetch(contentUrl, { method: 'GET', headers: buildAuthHeaders(), cache: 'no-store' });
+            const cResp = await fetch(contentUrl, { method: 'GET', credentials: 'same-origin', headers: buildAuthHeaders(), cache: 'no-store' });
             if (cResp && cResp.ok) {
               const cData = await cResp.json();
               if (cData && cData.ok) {
@@ -6895,7 +7116,7 @@
           try {
             const cqs = new URLSearchParams({ includeContent: '1' });
             if (lanSyncState.lastContentUpdatedAt) cqs.set('since', lanSyncState.lastContentUpdatedAt);
-            const cResp = await fetch(`/api/state?${cqs.toString()}`, { method: 'GET', headers: buildAuthHeaders(), cache: 'no-store' });
+            const cResp = await fetch(`/api/state?${cqs.toString()}`, { method: 'GET', credentials: 'same-origin', headers: buildAuthHeaders(), cache: 'no-store' });
             if (cResp && cResp.ok) {
               const cData = await cResp.json();
               if (cData && cData.ok) {
@@ -6934,6 +7155,7 @@
         hadUnsynced ||
         needContentPush ||
         hadLocalDirty ||
+        _dirtySrsKeys.size > 0 ||
         localHasNewerMeaningful ||
         mergedHasMoreWords ||
         (prevLocalTs && (!srvTs || prevLocalTs > srvTs))
@@ -6951,7 +7173,7 @@
       refreshLanSyncModalUi();
 
       if (o.mergeAndPush && shouldPushBack) {
-        await pushServerSync({ force: true, includeContent: needContentPush });
+        await pushServerSync({ force: true, includeContent: needContentPush, silentAuthPrompt: Boolean(o.silentAuthPrompt) });
       }
       return { ok: true, data, shouldPushBack, needContentPush };
     } catch (e) {
@@ -6964,7 +7186,10 @@
     if (!isNetworkOriginAvailable() || lanSyncState.staticWeb || typeof fetch !== 'function' || !lanSyncState.online) {
       return { ok: false, offline: true, staticWeb: Boolean(lanSyncState.staticWeb) };
     }
-    if (lanSyncState.authRequired && !lanSyncState.authenticated) return { ok: false, unauthorized: true };
+    if (lanSyncState.status === 'auth_required' || (lanSyncState.authRequired && !lanSyncState.authenticated)) {
+      lanSyncState.hasUnsyncedLocal = true;
+      return { ok: false, unauthorized: true, authRequired: true };
+    }
     if (lanSyncState.inFlight) {
       lanSyncState.hasUnsyncedLocal = true;
       lanSyncState.rerunPushAfterFlight = true;
@@ -7006,19 +7231,26 @@
 
       const resp = await fetch('/api/sync', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: bodyStr
       });
-      if (resp.status === 401) {
-        lanSyncState.authenticated = false;
-        lanSyncState.authRequired = true;
-        lanSyncState.status = 'auth-required';
-        refreshLanSyncPillUi();
-        refreshLanSyncModalUi();
-        if (!o.silentAuthPrompt) openLanSyncModal({ focusPair: true });
-        return { ok: false, unauthorized: true };
+      if (resp.status === 401 || resp.status === 429) {
+        // NEVER discard local dirty edits on 401/429; keep them safely queued!
+        lanSyncState.hasUnsyncedLocal = true;
+        if (includeContent) lanSyncState.pendingContentSync = true;
+        let retryAfter = 0;
+        if (resp.status === 429) {
+          try {
+            const errJson = await resp.json();
+            retryAfter = Number(errJson && errJson.retryAfter) || 0;
+          } catch (_e) {}
+        }
+        markLanAuthRequired({ silentAuthPrompt: Boolean(o.silentAuthPrompt), retryAfter });
+        return { ok: false, unauthorized: true, authRequired: true, rateLimited: resp.status === 429 };
       }
       if (!resp.ok) {
+        lanSyncState.hasUnsyncedLocal = true;
         lanSyncState.status = 'error';
         refreshLanSyncPillUi();
         return { ok: false };
@@ -7072,6 +7304,7 @@
         refreshLanSyncModalUi();
         return { ok: true, data, delta: usedDelta };
       }
+      lanSyncState.hasUnsyncedLocal = true;
       lanSyncState.status = 'error';
       refreshLanSyncPillUi();
       return { ok: false };
@@ -7091,7 +7324,7 @@
   }
 
   function scheduleLanSyncPush(delayMs) {
-    if (lanSyncState.staticWeb || !lanSyncState.online || (lanSyncState.authRequired && !lanSyncState.authenticated)) return;
+    if (lanSyncState.staticWeb || !lanSyncState.online || lanSyncState.status === 'auth_required' || (lanSyncState.authRequired && !lanSyncState.authenticated)) return;
     if (lanSyncState.syncTimer !== null) clearTimeout(lanSyncState.syncTimer);
     const wait = (typeof delayMs === 'number' && isFinite(delayMs)) ? delayMs : 1500;
     lanSyncState.syncTimer = setTimeout(() => {
@@ -7102,16 +7335,19 @@
 
   function notifyLanSyncLocalChange(opts) {
     const o = opts || {};
-    const nextSig = computeLocalContentFingerprint();
-    const contentChanged = nextSig !== lanSyncState.lastContentSig;
-    if (contentChanged) {
-      lanSyncState.pendingContentSync = true;
+    let contentChanged = false;
+    if (!o.uiOnly && !o.srsOnly) {
+      const nextSig = computeLocalContentFingerprint();
+      contentChanged = nextSig !== lanSyncState.lastContentSig;
+      if (contentChanged) {
+        lanSyncState.pendingContentSync = true;
+      }
     }
     if (!o.uiOnly || contentChanged) {
       lanSyncState.hasUnsyncedLocal = true;
     }
     if (lanSyncState.staticWeb) return;
-    if (lanSyncState.online && lanSyncState.authenticated) {
+    if (lanSyncState.online && lanSyncState.authenticated && lanSyncState.status !== 'auth_required') {
       scheduleLanSyncPush(1500);
     } else if (isNetworkOriginAvailable()) {
       refreshLanSyncPillUi();
@@ -7157,6 +7393,7 @@
       try {
         fetch('/api/sync', {
           method: 'POST',
+          credentials: 'same-origin',
           keepalive: true,
           headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
           body
@@ -7168,34 +7405,47 @@
   }
 
   async function probeLanServer(opts) {
+    const o = opts || {};
     if (!isNetworkOriginAvailable() || typeof fetch !== 'function') {
+      stopLanReconnectProbe();
       lanSyncState.online = false;
-      lanSyncState.status = 'offline';
+      lanSyncState.status = isNetworkOriginAvailable() ? 'offline' : 'local';
       refreshLanSyncPillUi();
       refreshLanSyncModalUi();
-      return { ok: false, offline: true };
+      return { ok: false, offline: true, local: !isNetworkOriginAvailable() };
     }
-    if (lanSyncState.staticWeb) {
+    if (lanSyncState.staticWeb && !o.allowRetryFromStatic) {
       refreshLanSyncPillUi();
       refreshLanSyncModalUi();
       return { ok: false, staticWeb: true };
     }
-    const o = opts || {};
     try {
-      const resp = await fetch('/api/health', {
-        method: 'GET',
-        headers: buildAuthHeaders(),
-        cache: 'no-store'
-      });
+      const resp = await fetchWithProbeTimeout(
+        '/api/health',
+        { method: 'GET', headers: buildAuthHeaders(), cache: 'no-store' },
+        HEALTH_PROBE_TIMEOUT_MS
+      );
       const ct = (resp && resp.headers && typeof resp.headers.get === 'function')
         ? String(resp.headers.get('content-type') || '').toLowerCase()
         : '';
+      if (resp.status === 401 || resp.status === 429) {
+        let retryAfter = 0;
+        if (resp.status === 429) {
+          try {
+            const errJson = await resp.json();
+            retryAfter = Number(errJson && errJson.retryAfter) || 0;
+          } catch (_e) {}
+        }
+        markLanAuthRequired({ silentAuthPrompt: Boolean(o.silentAuthPrompt), retryAfter });
+        return { ok: false, unauthorized: true, authRequired: true, rateLimited: resp.status === 429, retryAfter };
+      }
       if (resp.status === 404 || resp.status === 405) {
         markLanStaticWeb();
         return { ok: false, staticWeb: true };
       }
       if (!resp.ok) {
-        if (ct && !ct.includes('json') && (ct.includes('text/html') || ct.includes('text/plain'))) {
+        // 5xx / transient gateway or SW offline responses MUST NEVER lock into staticWeb!
+        if (resp.status < 500 && ct && !ct.includes('json') && (ct.includes('text/html') || ct.includes('text/plain'))) {
           markLanStaticWeb();
           return { ok: false, staticWeb: true };
         }
@@ -7206,8 +7456,12 @@
       try {
         info = await resp.json();
       } catch (_jsonErr) {
-        markLanStaticWeb();
-        return { ok: false, staticWeb: true };
+        if (ct && !ct.includes('json') && ct.includes('text/html')) {
+          markLanStaticWeb();
+          return { ok: false, staticWeb: true };
+        }
+        markLanServerOffline();
+        return { ok: false, offline: true };
       }
       if (!info || typeof info !== 'object' || info.ok !== true) {
         if (ct && !ct.includes('json')) {
@@ -7242,6 +7496,7 @@
       }
 
       if (lanSyncState.authenticated) {
+        lanSyncState.rateLimitRetryAfter = 0;
         lanSyncState.status = 'synced';
         refreshLanSyncPillUi();
         refreshLanSyncModalUi();
@@ -7249,38 +7504,58 @@
           await pullServerState({ mergeAndPush: true, force: Boolean(o.forcePull), silentAuthPrompt: Boolean(o.silentAuthPrompt) });
         }
       } else if (lanSyncState.authRequired) {
-        lanSyncState.status = 'auth-required';
-        refreshLanSyncPillUi();
-        refreshLanSyncModalUi();
-        if (!o.silentAuthPrompt) {
-          openLanSyncModal({ focusPair: true });
-        }
+        markLanAuthRequired({ silentAuthPrompt: Boolean(o.silentAuthPrompt) });
+        return { ok: true, info, unauthorized: true, authRequired: true };
       }
       return { ok: true, info };
     } catch (e) {
+      if (o.allowRetryFromStatic && lanSyncState.staticWeb) {
+        lanSyncState.staticWeb = false;
+      }
       markLanServerOffline();
       return { ok: false, offline: true };
     }
   }
 
   let _reconnectInFlight = false;
-  async function reconnectAndBidirectionalSync(opts) {
-    if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) return { ok: false, offline: true, staticWeb: Boolean(lanSyncState.staticWeb) };
-    if (_reconnectInFlight) return { ok: false, busy: true };
+  async function probeAndReconnectLanServer(opts) {
     const o = opts || {};
+    if (!isNetworkOriginAvailable()) {
+      return { ok: false, offline: true, local: true };
+    }
+    if (lanSyncState.staticWeb && !o.allowRetryFromStatic) {
+      return { ok: false, offline: true, staticWeb: true };
+    }
+    if (_reconnectInFlight) return { ok: false, busy: true };
+    const now = Date.now();
+    if (!o.force && _lastReconnectAttemptAt > 0 && (now - _lastReconnectAttemptAt) < RECONNECT_DEBOUNCE_MS) {
+      return { ok: false, debounced: true };
+    }
+    _lastReconnectAttemptAt = now;
     _reconnectInFlight = true;
-    const wasOffline = !lanSyncState.online;
-    const hadPending = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || hasUnsyncedLocalContent());
+    const wasOffline = !lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local';
+    const hadPending = Boolean(
+      lanSyncState.hasUnsyncedLocal ||
+      lanSyncState.pendingContentSync ||
+      hasUnsyncedLocalContent() ||
+      _dirtySrsKeys.size > 0 ||
+      localState.dirty
+    );
     try {
       const probeRes = await probeLanServer({
         silentAuthPrompt: Boolean(o.silent),
-        skipAutoPull: true
+        skipAutoPull: true,
+        allowRetryFromStatic: Boolean(o.allowRetryFromStatic)
       });
+      if (probeRes && probeRes.unauthorized) {
+        return { ok: false, unauthorized: true, authRequired: true };
+      }
       if (!probeRes || !probeRes.ok) {
+        if (!lanSyncState.staticWeb && isDocumentVisible()) startLanReconnectProbe();
         return { ok: false, offline: true, staticWeb: Boolean(lanSyncState.staticWeb) };
       }
       if (lanSyncState.authRequired && !lanSyncState.authenticated) {
-        return { ok: false, unauthorized: true };
+        return { ok: false, unauthorized: true, authRequired: true };
       }
       const pullRes = await pullServerState({
         force: true,
@@ -7290,15 +7565,22 @@
       if (!pullRes || !pullRes.ok) {
         return pullRes || { ok: false };
       }
+      const needContentPush = Boolean(o.includeContent || lanSyncState.pendingContentSync || hasUnsyncedLocalContent());
       const needPush = Boolean(
         o.alwaysPush ||
         hadPending ||
+        needContentPush ||
         pullRes.shouldPushBack ||
         lanSyncState.hasUnsyncedLocal ||
-        lanSyncState.pendingContentSync
+        lanSyncState.pendingContentSync ||
+        _dirtySrsKeys.size > 0
       );
       if (needPush) {
-        const pushRes = await pushServerSync({ includeContent: true, force: true, silentAuthPrompt: Boolean(o.silent) });
+        const pushRes = await pushServerSync({
+          includeContent: needContentPush,
+          force: true,
+          silentAuthPrompt: Boolean(o.silent)
+        });
         if (!pushRes || !pushRes.ok) return pushRes || { ok: false };
       }
       if (wasOffline && (hadPending || !o.silent) && typeof showToast === 'function') {
@@ -7316,16 +7598,23 @@
     }
   }
 
-  async function bidirectionalSyncNow() {
-    if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) {
+  function reconnectAndBidirectionalSync(opts) {
+    return probeAndReconnectLanServer(opts);
+  }
+
+  async function bidirectionalSyncNow(opts) {
+    const o = opts || {};
+    if (!isNetworkOriginAvailable()) {
       if (typeof showToast === 'function') {
-        showToast(
-          lanSyncState.staticWeb
-            ? '当前为静态网页本地存储模式，请使用下方轻量同步包跨设备合并'
-            : '当前为离线本地文件模式，请使用下方轻量同步包跨设备合并'
-        );
+        showToast('当前为离线本地文件模式，请使用下方轻量同步包跨设备合并');
       }
-      return { ok: false, offline: true, staticWeb: Boolean(lanSyncState.staticWeb) };
+      return { ok: false, offline: true, local: true };
+    }
+    if (lanSyncState.staticWeb && !o.allowRetryFromStatic) {
+      if (typeof showToast === 'function') {
+        showToast('当前为静态网页本地存储模式，请使用下方轻量同步包跨设备合并');
+      }
+      return { ok: false, offline: true, staticWeb: true };
     }
     if (lanSyncState.syncingNow) return { ok: false, busy: true };
     lanSyncState.syncingNow = true;
@@ -7334,26 +7623,43 @@
     refreshLanSyncModalUi();
 
     try {
-      const probeRes = await probeLanServer({ silentAuthPrompt: false, skipAutoPull: true });
+      const probeRes = await probeLanServer({
+        silentAuthPrompt: false,
+        skipAutoPull: true,
+        allowRetryFromStatic: Boolean(o.allowRetryFromStatic)
+      });
+      if (probeRes && probeRes.unauthorized) {
+        return { ok: false, unauthorized: true, authRequired: true };
+      }
+      if (probeRes && probeRes.staticWeb) {
+        if (!o.quietIfStatic && typeof showToast === 'function') {
+          showToast('当前为静态网页本地存储模式，请使用下方轻量同步包跨设备合并');
+        }
+        return { ok: false, offline: true, staticWeb: true };
+      }
       if (!probeRes || !probeRes.ok) {
         if (typeof showToast === 'function') {
-          showToast('暂未连上电脑同步服务：进度已安全存在本机缓存，连回 Wi-Fi / 重启电脑服务后自动双向合并');
+          showToast('暂未检测到电脑服务：进度已安全存在本机缓存，确认同一 Wi-Fi 后点击重试或等待自动重连');
         }
         return { ok: false, offline: true };
       }
       if (lanSyncState.authRequired && !lanSyncState.authenticated) {
-        return { ok: false, unauthorized: true };
+        return { ok: false, unauthorized: true, authRequired: true };
       }
 
       const pullRes = await pullServerState({ force: true, mergeAndPush: false });
       if (!pullRes || !pullRes.ok) {
-        if (typeof showToast === 'function') showToast('双向同步拉取未完成，请稍后重试');
+        if (!pullRes || !pullRes.unauthorized) {
+          if (typeof showToast === 'function') showToast('双向同步拉取未完成，请稍后重试');
+        }
         return pullRes || { ok: false };
       }
 
       const pushRes = await pushServerSync({ includeContent: true, force: true });
       if (!pushRes || !pushRes.ok) {
-        if (typeof showToast === 'function') showToast('双向同步推送未完成，本地进度已安全保留');
+        if (!pushRes || !pushRes.unauthorized) {
+          if (typeof showToast === 'function') showToast('双向同步推送未完成，本地进度已安全保留');
+        }
         return pushRes || { ok: false };
       }
 
@@ -7377,30 +7683,158 @@
     }
   }
 
+  let _pairInFlight = false;
   async function verifyLanPairCode(rawCode) {
     const code = String(rawCode || '').trim();
     const errEl = document.getElementById('lan-pair-error');
+    const submitBtn = document.getElementById('btn-lan-pair-submit');
+    const inpEl = document.getElementById('lan-pair-code-input');
     if (errEl) { errEl.style.display = 'none'; errEl.textContent = ''; }
     if (!code) {
       if (errEl) { errEl.style.display = 'block'; errEl.textContent = '请输入 6 位数字配对码'; }
       return false;
     }
-    setStoredLanToken(code);
-    const res = await probeLanServer({ silentAuthPrompt: true, forcePull: true });
-    if (res && res.ok && lanSyncState.authenticated) {
-      if (typeof showToast === 'function') showToast('配对成功！已开启跨设备实时双向同步');
+    if (!isNetworkOriginAvailable() || typeof fetch !== 'function') {
+      if (errEl) { errEl.style.display = 'block'; errEl.textContent = '当前为本地文件模式，无需配对'; }
+      return false;
+    }
+    if (_pairInFlight) return false;
+    _pairInFlight = true;
+    const prevBtnText = submitBtn ? submitBtn.textContent : '';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = '验证中…';
+    }
+    try {
+      const resp = await fetch('/api/pair', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, token: code })
+      });
+      let data = null;
+      try { data = await resp.json(); } catch (_e) { data = null; }
+
+      if (resp.status === 429) {
+        const waitSec = Number(data && data.retryAfter) || 30;
+        lanSyncState.rateLimitRetryAfter = waitSec;
+        if (errEl) {
+          errEl.style.display = 'block';
+          errEl.textContent = `尝试次数过多，请 ${waitSec} 秒后重试`;
+        }
+        refreshLanSyncPillUi();
+        refreshLanSyncModalUi();
+        return false;
+      }
+      if (!resp.ok || (data && data.ok === false)) {
+        if (errEl) {
+          errEl.style.display = 'block';
+          errEl.textContent = (data && data.error)
+            ? String(data.error)
+            : '配对码不正确，请核对电脑端显示的 6 位配对码';
+        }
+        refreshLanSyncPillUi();
+        refreshLanSyncModalUi();
+        return false;
+      }
+
+      // Pairing succeeded! Server set persistent HttpOnly folio_auth cookie.
+      // Clear any stale localStorage pair token and flush all queued dirty edits immediately (zero reload!).
+      setStoredLanToken('');
+      if (inpEl) inpEl.value = '';
+      if (lanSyncState.syncTimer !== null) {
+        clearTimeout(lanSyncState.syncTimer);
+        lanSyncState.syncTimer = null;
+      }
+      stopLanReconnectProbe();
+      lanSyncState.staticWeb = false;
+      lanSyncState.online = true;
+      lanSyncState.authenticated = true;
+      lanSyncState.rateLimitRetryAfter = 0;
+      lanSyncState.status = 'syncing';
+      refreshLanSyncPillUi();
+      refreshLanSyncModalUi();
+
+      const hadDirtyLocal = Boolean(
+        lanSyncState.hasUnsyncedLocal ||
+        lanSyncState.pendingContentSync ||
+        hasUnsyncedLocalContent() ||
+        _dirtySrsKeys.size > 0 ||
+        _dirtyNoteMemoryKeys.size > 0 ||
+        _dirtyKbMemoryKeys.size > 0 ||
+        _dirtyDraftKeys.size > 0 ||
+        _dirtyMastered ||
+        _dirtyStudyPlan ||
+        _dirtyMockHistory ||
+        localState.dirty
+      );
+      const needContentPush = Boolean(lanSyncState.pendingContentSync || hasUnsyncedLocalContent());
+
+      const pullRes = await pullServerState({ force: true, mergeAndPush: false, silentAuthPrompt: true });
+      if (pullRes && pullRes.unauthorized) {
+        if (errEl) {
+          errEl.style.display = 'block';
+          errEl.textContent = '配对码已验证，但登录 Cookie 未生效，请检查浏览器 Cookie 设置后重试';
+        }
+        return false;
+      }
+
+      if (
+        hadDirtyLocal ||
+        needContentPush ||
+        (pullRes && pullRes.shouldPushBack) ||
+        lanSyncState.hasUnsyncedLocal ||
+        lanSyncState.pendingContentSync ||
+        _dirtySrsKeys.size > 0
+      ) {
+        const pushRes = await pushServerSync({
+          includeContent: Boolean(needContentPush || lanSyncState.pendingContentSync || hasUnsyncedLocalContent()),
+          force: true,
+          silentAuthPrompt: true
+        });
+        if (pushRes && pushRes.unauthorized) {
+          if (errEl) {
+            errEl.style.display = 'block';
+            errEl.textContent = '配对登录态未保持，请重试输入 6 位配对码';
+          }
+          return false;
+        }
+      }
+
+      if (lanSyncState.online && lanSyncState.authenticated) {
+        await probeLanServer({ silentAuthPrompt: true, skipAutoPull: true });
+        if (lanSyncState.online && lanSyncState.authenticated) {
+          lanSyncState.status = 'synced';
+        }
+        if (pwaState.swActive) {
+          requestSwAppCacheRefresh();
+        }
+      }
+      if (typeof showToast === 'function') {
+        showToast(
+          hadDirtyLocal
+            ? '配对成功！已立即回传本地排队进度并同步最新数据'
+            : '配对成功！已开启跨设备实时双向同步'
+        );
+      }
       refreshLanSyncPillUi();
       refreshLanSyncModalUi();
       return true;
+    } catch (e) {
+      if (errEl) {
+        errEl.style.display = 'block';
+        errEl.textContent = '暂未连上电脑服务，请确认手机与电脑在同一 Wi-Fi 后重试';
+      }
+      refreshLanSyncPillUi();
+      refreshLanSyncModalUi();
+      return false;
+    } finally {
+      _pairInFlight = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = prevBtnText || '配对并立即同步';
+      }
     }
-    setStoredLanToken('');
-    if (errEl) {
-      errEl.style.display = 'block';
-      errEl.textContent = '配对码无效或服务端不可达，请核对电脑端显示的 6 位配对码';
-    }
-    refreshLanSyncPillUi();
-    refreshLanSyncModalUi();
-    return false;
   }
 
   async function triggerServerRebuild(opts) {
@@ -7415,15 +7849,13 @@
       const reqBody = o.force ? JSON.stringify({ force: true }) : '{}';
       const resp = await fetch('/api/rebuild', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: buildAuthHeaders({ 'Content-Type': 'application/json' }),
         body: reqBody
       });
-      if (resp.status === 401) {
-        lanSyncState.authenticated = false;
-        lanSyncState.authRequired = true;
-        refreshLanSyncPillUi();
-        refreshLanSyncModalUi();
-        return { ok: false, unauthorized: true };
+      if (resp.status === 401 || resp.status === 429) {
+        markLanAuthRequired({ silentAuthPrompt: false });
+        return { ok: false, unauthorized: true, authRequired: true };
       }
       let data = null;
       try { data = await resp.json(); } catch (e) { data = null; }
@@ -7897,6 +8329,9 @@
     _lanSyncInited = true;
 
     if (!isNetworkOriginAvailable()) {
+      stopLanReconnectProbe();
+      lanSyncState.online = false;
+      lanSyncState.status = 'local';
       refreshLanSyncPillUi();
       return;
     }
@@ -7940,21 +8375,49 @@
 
     refreshLanSyncPillUi();
 
+    const handleAppResumeTrigger = (triggerName, opts) => {
+      if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) return;
+      if (!isDocumentVisible()) {
+        stopLanReconnectProbe();
+        return;
+      }
+      const disconnected = !lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local';
+      if (disconnected) {
+        probeAndReconnectLanServer({ silent: !(opts && opts.loud), trigger: triggerName }).then(res => {
+          if (!res || (!res.ok && !res.staticWeb && !res.unauthorized && !res.debounced && !res.busy)) {
+            startLanReconnectProbe();
+          }
+        });
+      } else if (lanSyncState.online && lanSyncState.authenticated && lanSyncState.status !== 'auth_required') {
+        const now = Date.now();
+        if (_lastResumePullAt > 0 && (now - _lastResumePullAt) < RECONNECT_DEBOUNCE_MS) return;
+        _lastResumePullAt = now;
+        pullServerState({ silentAuthPrompt: true }).then(() => {
+          if (
+            lanSyncState.online &&
+            lanSyncState.authenticated &&
+            lanSyncState.status !== 'auth_required' &&
+            (lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || _dirtySrsKeys.size > 0)
+          ) {
+            pushServerSync({
+              includeContent: Boolean(lanSyncState.pendingContentSync || hasUnsyncedLocalContent()),
+              silentAuthPrompt: true
+            });
+          }
+        });
+      } else if (
+        lanSyncState.status === 'auth_required' &&
+        (triggerName === 'online' || triggerName === 'visibilitychange' || triggerName === 'pageshow')
+      ) {
+        probeAndReconnectLanServer({ silent: true, trigger: triggerName });
+      }
+    };
+
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', () => {
         if (lanSyncState.staticWeb) return;
-        if (document.visibilityState === 'visible') {
-          if (lanSyncState.online && lanSyncState.authenticated) {
-            pullServerState().then(() => {
-              if (lanSyncState.online && lanSyncState.authenticated && (lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync)) {
-                pushServerSync({ includeContent: lanSyncState.pendingContentSync });
-              }
-            });
-          } else if (!lanSyncState.online) {
-            reconnectAndBidirectionalSync({ silent: true, fromVisibility: true }).then(res => {
-              if (!res || (!res.ok && !res.staticWeb)) startLanReconnectProbe();
-            });
-          }
+        if (isDocumentVisible()) {
+          handleAppResumeTrigger('visibilitychange');
         } else {
           stopLanReconnectProbe();
         }
@@ -7962,15 +8425,25 @@
     }
 
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pageshow', () => {
+        handleAppResumeTrigger('pageshow');
+      });
+      window.addEventListener('focus', () => {
+        handleAppResumeTrigger('focus');
+      });
       window.addEventListener('online', () => {
         if (lanSyncState.staticWeb) return;
-        reconnectAndBidirectionalSync({ silent: false, fromOnlineEvent: true });
+        _lastReconnectAttemptAt = 0;
+        handleAppResumeTrigger('online', { loud: true });
       });
       window.addEventListener('offline', () => {
         if (lanSyncState.staticWeb) return;
         markLanServerOffline();
       });
-      window.addEventListener('pagehide', flushLanSyncOnPageHide);
+      window.addEventListener('pagehide', () => {
+        stopLanReconnectProbe();
+        flushLanSyncOnPageHide();
+      });
     }
 
     // Probe server first so static-web hosts (e.g. GitHub Pages) skip /sw.js, /manifest.webmanifest & /icon-180.png cleanly
@@ -7993,6 +8466,7 @@
     window.initLanSyncClient = initLanSyncClient;
     window.initPwaClient = initPwaClient;
     window.bidirectionalSyncNow = bidirectionalSyncNow;
+    window.probeAndReconnectLanServer = probeAndReconnectLanServer;
     window.reconnectAndBidirectionalSync = reconnectAndBidirectionalSync;
     window.triggerPreCacheAllDict = triggerPreCacheAllDict;
     window.triggerPreCacheAllPapers = triggerPreCacheAllPapers;
@@ -8013,6 +8487,7 @@
       buildDeltaPayload: buildDeltaServerSyncPayload,
       flushPageHide: flushLanSyncOnPageHide,
       probe: probeLanServer,
+      probeAndReconnect: probeAndReconnectLanServer,
       pull: pullServerState,
       push: pushServerSync,
       syncNow: bidirectionalSyncNow,
@@ -8020,6 +8495,7 @@
       rebuild: triggerServerRebuild,
       verifyPairCode: verifyLanPairCode,
       openModal: openLanSyncModal,
-      closeModal: closeLanSyncModal
+      closeModal: closeLanSyncModal,
+      resetDebounce: () => { _lastReconnectAttemptAt = 0; _lastResumePullAt = 0; }
     };
   }

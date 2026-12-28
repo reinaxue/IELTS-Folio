@@ -19,9 +19,7 @@
 
   function confirmActionSafe(message, opts, onConfirmed) {
     if (typeof window !== 'undefined' && typeof window.showConfirmDialog === 'function') {
-      Promise.resolve(window.showConfirmDialog(message, opts || {})).then(ok => {
-        if (ok && typeof onConfirmed === 'function') onConfirmed();
-      });
+      window.showConfirmDialog(message, { ...(opts && typeof opts === 'object' ? opts : {}), onConfirm: onConfirmed });
       return;
     }
     if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
@@ -285,6 +283,20 @@
     `;
   }
 
+  function highlightReadingTermsSafe(rawText, terms) {
+    const escaped = escapeHtml(rawText);
+    if (!Array.isArray(terms) || !terms.length) return escaped;
+    const sorted = Array.from(new Set(
+      terms.map(t => String(t || '').trim()).filter(Boolean)
+    )).sort((a, b) => b.length - a.length);
+    if (!sorted.length) return escaped;
+    const pattern = sorted
+      .map(t => escapeHtml(t).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('|');
+    if (!pattern) return escaped;
+    return escaped.replace(new RegExp(`(${pattern})`, 'gi'), '<mark class="ra-kw-mark">$1</mark>');
+  }
+
   function buildReadingAnatomyHtml(n) {
     const ra = n.readingAnatomy || null;
     if (!ra) return '';
@@ -292,17 +304,6 @@
     const qTypeText = ra.questionType || '';
     const hasParagraphDrill = Array.isArray(ra.paragraphSentences) && ra.paragraphSentences.length && Array.isArray(ra.subQuestions) && ra.subQuestions.length;
     const stmtLabel = getReadingAnatomyStmtLabel(n, ra);
-
-    function highlightParagraphText(text, terms) {
-      let html = escapeHtml(text);
-      if (!terms || !terms.length) return html;
-      const sorted = [...terms].filter(Boolean).sort((a, b) => b.length - a.length);
-      sorted.forEach(term => {
-        const escTerm = escapeHtml(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        html = html.replace(new RegExp(`(${escTerm})`, 'gi'), '<mark class="ra-kw-mark">$1</mark>');
-      });
-      return html;
-    }
 
     if (hasParagraphDrill) {
       if (n && n.id) _lazyReadingAnatomyNotes.set(String(n.id), n);
@@ -324,7 +325,7 @@
               ${ra.paragraphSentences.map(ps => {
                 const isT = firstTargets.has(ps.id);
                 const cls = isT ? 'is-target' : 'is-dim';
-                const inner = isT ? highlightParagraphText(ps.text, firstTerms) : escapeHtml(ps.text);
+                const inner = isT ? highlightReadingTermsSafe(ps.text, firstTerms) : escapeHtml(ps.text);
                 return `<span class="ra-psent ${cls}" data-psent-id="${escapeHtml(ps.id)}" data-raw-text="${escapeHtml(ps.text)}"><span class="ra-psent-num">${escapeHtml(ps.num)}</span><span class="ra-psent-text">${inner}</span></span> `;
               }).join('')}
             </div>
@@ -519,7 +520,7 @@
           <div class="idiom-grid">
             ${sc.idioms.map(id => `
               <div class="idiom-item">
-                <div><span class="idiom-phrase">${escapeHtml(id.phrase)}</span> <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(id.phrase)}" title="查牛津离线词典">📖</button><span class="idiom-meaning">${escapeHtml(id.meaning)}</span></div>
+                <div>${typeof id.qIdx === 'number' ? `<span class="sp-idiom-qtag">Q${id.qIdx + 1}</span>` : ''}<span class="idiom-phrase">${escapeHtml(id.phrase)}</span> <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(id.phrase)}" title="查牛津离线词典">📖</button><span class="idiom-meaning">${escapeHtml(id.meaning)}</span></div>
                 ${id.example ? `<div class="idiom-ex">${escapeHtml(id.example)}</div>` : ''}
               </div>
             `).join('')}
@@ -1257,7 +1258,7 @@
           </div>
         `;
         }).join('')
-      : `<div style="font-size:12.5px;color:var(--ink-faint);padding:4px 2px;">${allTips.length ? '当前筛选条件下无匹配便签（点击上方「全部标签」或关闭「仅看置顶」查看全部）。' : '支持 ==高亮表达==、~~避坑错例~~、`高分词块`、**加粗**；也可用右上角「💡 笔记」或 Alt+N 在任意页面随时记录。'}</div>`;
+      : `<div style="font-size:12.5px;color:var(--ink-faint);padding:4px 2px;">${allTips.length ? '当前筛选条件下无匹配便签（点击上方「全部标签」或关闭「仅看置顶」查看全部）。' : '支持 ==高亮表达==、~~避坑错例~~、`高分词块`、**加粗**；也可用顶栏「+ 录入 ▾ → 💡 随手记笔记」或 Alt+N 在任意页面随时记录。'}</div>`;
 
     const tipsBarHtml = inMergeMode
       ? `
@@ -1310,7 +1311,7 @@
         </div>
         <div class="empty-state" style="padding:26px 18px;">
           <h3>${allCards.length ? '当前筛选条件下无匹配专题卡' : '本科暂无专题笔记或知识卡片'}</h3>
-          <p>${allCards.length ? '可重置筛选查看本科全部专题卡，或直接新建一张专题笔记卡。' : '点击「+ 📝 新建专题卡」自由记录 Markdown 笔记/法则/表格，或用「📥 导入」粘贴 AI 提炼结果。'}</p>
+          <p>${allCards.length ? '可重置筛选查看本科全部专题卡，或直接新建一张专题笔记卡。' : '点击下方「+ 📝 新建专题笔记卡」自由记录 Markdown 笔记/法则/表格，或用「📥 智能导入」粘贴 AI 提炼结果。'}</p>
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary btn-sm" id="btn-empty-kb-card">+ 📝 新建专题笔记卡</button>
             <button type="button" class="btn btn-sm" id="btn-empty-paste">📥 智能导入</button>
@@ -1563,7 +1564,7 @@
       btn.addEventListener('click', () => {
         const id = btn.dataset.kbDelete;
         confirmActionSafe(
-          `确认删除知识卡片 ${id} 吗？（导出最新 HTML 后将永久固化删除）`,
+          `确认删除知识卡片 ${id} 吗？（联机模式将自动同步落盘；纯离线模式请点「💾 保存离线本」永久固化）`,
           { title: '删除知识卡片', confirmText: '确认删除', danger: true },
           () => {
             if (typeof deleteKbCard === 'function') deleteKbCard(id);
@@ -1704,17 +1705,6 @@
       const allBtn = wrap.querySelector('[data-qtab-all]');
       const qPanels = wrap.querySelectorAll('[data-qpanel]');
 
-      function markTerms(rawText, terms) {
-        let html = escapeHtml(rawText);
-        if (!terms || !terms.length) return html;
-        const sorted = [...terms].filter(Boolean).sort((a, b) => b.length - a.length);
-        sorted.forEach(term => {
-          const esc = escapeHtml(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          html = html.replace(new RegExp(`(${esc})`, 'gi'), '<mark class="ra-kw-mark">$1</mark>');
-        });
-        return html;
-      }
-
       qTabs.forEach(tab => {
         tab.addEventListener('click', () => {
           const qid = tab.dataset.qtab;
@@ -1736,7 +1726,7 @@
               sp.classList.toggle('is-target', isT);
               sp.classList.toggle('is-dim', !isT);
               const txtEl = sp.querySelector('.ra-psent-text');
-              if (txtEl) txtEl.innerHTML = isT ? markTerms(sp.dataset.rawText || '', terms) : escapeHtml(sp.dataset.rawText || '');
+              if (txtEl) txtEl.innerHTML = isT ? highlightReadingTermsSafe(sp.dataset.rawText || '', terms) : escapeHtml(sp.dataset.rawText || '');
             });
           }
         });
@@ -2256,7 +2246,7 @@
           <h3>${modNotesAll.length ? '当前筛选条件下无匹配笔记' : '该模块暂无练习笔记'}</h3>
           <p>${modNotesAll.length
             ? '可点击上方「重置筛选」查看全部笔记，或清空搜索关键词。'
-            : '可直接开启「🎓 考场连刷」（内置官方起步模考题），或打开「🤖 AI 提示词工坊」一键复制提示词让 AI 生成标准内容入库。'}</p>
+            : '可直接点击下方「🎓 开启 CD-IELTS 仿真模考」（内置官方起步模考题），或打开「🤖 AI 提示词工坊」一键复制提示词让 AI 生成标准内容入库。'}</p>
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
             <button type="button" class="btn btn-primary btn-sm" id="btn-empty-exam">🎓 开启 CD-IELTS 仿真模考</button>
             <button type="button" class="btn btn-sm" id="btn-empty-prompt-studio">🤖 AI 提示词工坊</button>
@@ -2565,7 +2555,7 @@
           e.stopPropagation();
           const id = btn.dataset.deleteId;
           confirmActionSafe(
-            `确认删除笔记 ${id} 吗？（将同步隐藏该笔记，导出最新 HTML 后永久固化）`,
+            `确认删除笔记 ${id} 吗？（将同步隐藏该笔记；联机模式自动落盘，纯离线模式请点「💾 保存离线本」永久固化）`,
             { title: '删除笔记', confirmText: '确认删除', danger: true },
             () => {
               if (!localState.deletedNoteIds.includes(id)) localState.deletedNoteIds.push(id);

@@ -11242,4 +11242,2745 @@ function loadV10Harness(opts = {}) {
   }
 }
 
+// ============================================================================
+// 35. V25.5.1: Speaking Multi-Question Study Drawer Isolation (Q1/Q2/Q3)
+//     Band 8.0+ Models, Idioms, Pronunciation Guide (/IPA/ + Connected Speech + Tips)
+//     and Left-Side Topic Phrases
+// ============================================================================
+{
+  const allOrderedJsFiles = () => fs.readdirSync(JS_DIR).filter(f => /^\d{2}-.+\.js$/.test(f)).sort();
+  const mkEl = (id = '', tag = 'DIV') => {
+    const cls = new Set();
+    return {
+      id, tagName: tag.toUpperCase(), style: { setProperty() {} }, dataset: {},
+      value: '', textContent: '', innerHTML: '', hidden: false, children: [], parentNode: null, isConnected: true,
+      classList: {
+        add(...ks) { ks.forEach(k => cls.add(k)); },
+        remove(...ks) { ks.forEach(k => cls.delete(k)); },
+        toggle(k, f) { const on = f === undefined ? !cls.has(k) : Boolean(f); if (on) cls.add(k); else cls.delete(k); return on; },
+        contains: k => cls.has(k)
+      },
+      setAttribute() {}, getAttribute: () => null, removeAttribute() {},
+      addEventListener() {}, removeEventListener() {},
+      appendChild(ch) { return ch; }, removeChild(ch) { return ch; },
+      querySelector: () => null, querySelectorAll: () => [], closest: () => null, focus() {}, scrollIntoView() {}
+    };
+  };
+  const bodyEl = mkEl('body', 'BODY');
+  const dataStore = mkEl('ielts-data-store', 'SCRIPT');
+  dataStore.textContent = JSON.stringify({
+    meta: { version: '3.0', profile: 'demo', notebookId: 'v2551-nb', lastUpdated: '2026-12-27', srs: {}, dailyLog: {}, studyPlan: {}, noteMemory: {}, kbMemory: {}, mockHistory: [], uiMemory: {} },
+    modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+    notes: [],
+    knowledge: [],
+    packs: [{ id: 'PK-S-01', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'Core', items: [{ w: 'unwind', m: 'v. 放松', k: 'word', t: 'T1' }] }]
+  });
+  const storageMap = new Map();
+  const sandbox = {
+    console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+    Uint8Array, Float32Array, Int16Array, parseInt, parseFloat, isNaN, isFinite,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+    requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+    performance: { now: () => Date.now() },
+    URL: { createObjectURL: () => 'blob:v2551', revokeObjectURL: () => {} }, URLSearchParams,
+    SpeechSynthesisUtterance: class { constructor(t) { this.text = t; } },
+    speechSynthesis: { getVoices: () => [{ name: 'UK', lang: 'en-GB', localService: true }], speak() {}, cancel() {} },
+    innerWidth: 1440, innerHeight: 900,
+    location: { protocol: 'file:', search: '', href: 'file:///v2551.html', hash: '' },
+    history: { replaceState() {} }, addEventListener: () => {}, removeEventListener: () => {},
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    localStorage: { getItem: k => (storageMap.has(k) ? storageMap.get(k) : null), setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
+    navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+    window: null,
+    document: {
+      hidden: false, readyState: 'complete', documentElement: mkEl('html', 'HTML'), head: mkEl('head', 'HEAD'), body: bodyEl,
+      getElementById: id => (id === 'ielts-data-store' ? dataStore : (id === 'ielts-prompt-spec' ? { textContent: '{"version":"3.0","base":{},"templates":[]}' } : (id === 'cd-exam-overlay' ? null : mkEl(id, 'DIV')))),
+      querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, removeEventListener: () => {}, createElement: tag => mkEl('', tag)
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(`(function(){
+    ${allOrderedJsFiles().map(readJs).join('\n;\n')}
+    globalThis.__Q = {
+      trainerState, SPEAKING_STARTER_CARDS, getMergedData,
+      extractSpeakingItemQuestionIndices,
+      resolveSpeakingVersionsForQuestion,
+      resolveSpeakingIdiomsForQuestion,
+      resolveSpeakingPronunciationTipsForQuestion,
+      getSpeakingShadowOptions,
+      renderSpeakingStudySectionHtml,
+      renderSpeakingPronunciationGuideHtml,
+      renderSpeakingTrainer,
+      drawSpeakingPhrases,
+      analyzeSpeakingLocalCheck
+    };
+  })();`, ctx);
+  const q = sandbox.__Q;
+
+  // 35a. All 6 multi-Q starter cards must provide complete Q1, Q2, Q3 models, idioms & tips
+  const multiStarterIds = ['S-STARTER-P1', 'S-STARTER-P3', 'S-STARTER-P1B', 'S-STARTER-P3B', 'S-STARTER-P1C', 'S-STARTER-P3C'];
+  multiStarterIds.forEach(sid => {
+    const card = q.SPEAKING_STARTER_CARDS.find(c => c.id === sid);
+    assert.ok(card, `Starter ${sid} must exist`);
+    for (let qi = 0; qi < 3; qi++) {
+      const vr = q.resolveSpeakingVersionsForQuestion(card, qi);
+      const ir = q.resolveSpeakingIdiomsForQuestion(card, qi);
+      const pr = q.resolveSpeakingPronunciationTipsForQuestion(card, qi);
+      assert.equal(vr.matched.length, 1, `${sid} Q${qi + 1} must resolve exactly 1 Band 8.0+ version`);
+      assert.ok(vr.matched[0].tag.includes(`Q${qi + 1}`), `${sid} Q${qi + 1} version tag must match Q${qi + 1}`);
+      assert.ok(ir.matched.length >= 3, `${sid} Q${qi + 1} must resolve >=3 dedicated idioms`);
+      assert.ok(ir.matched.every(x => x.qIdx === qi), `${sid} Q${qi + 1} idioms must only belong to qIdx=${qi}`);
+      assert.ok(pr.matched.length >= 1, `${sid} Q${qi + 1} must resolve >=1 pronunciation tip`);
+    }
+  });
+
+  // 35b. S-STARTER-P1 on Q3: ALL three right-side tabs + left topic phrases strictly show Q3, NEVER Q1
+  {
+    const p1 = q.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P1');
+    const q3ModelsHtml = q.renderSpeakingStudySectionHtml(p1, 'models', '', { qIdx: 2, slotKey: 'S-STARTER-P1#Q3', qLabel: 'Q3' });
+    assert.ok(q3ModelsHtml.includes('Band 8.0 (Q3)') && q3ModelsHtml.includes('earlier night'), 'Q3 models tab must show Q3 Band 8.0+ answer');
+    assert.ok(!q3ModelsHtml.includes('Band 8.0 (Q1)') && !q3ModelsHtml.includes('morning person'), 'Q3 models tab must NEVER leak Q1 answer');
+
+    const q3IdiomsHtml = q.renderSpeakingStudySectionHtml(p1, 'idioms', '', { qIdx: 2, slotKey: 'S-STARTER-P1#Q3', qLabel: 'Q3' });
+    assert.ok(q3IdiomsHtml.includes('get an earlier night') && q3IdiomsHtml.includes('cut back on screen time'), 'Q3 idioms tab must show Q3 idioms');
+    assert.ok(!q3IdiomsHtml.includes('a morning person') && !q3IdiomsHtml.includes('knock out demanding tasks'), 'Q3 idioms tab must NEVER leak Q1 idioms');
+
+    const q3PrHtml = q.renderSpeakingStudySectionHtml(p1, 'pr', '', { qIdx: 2, slotKey: 'S-STARTER-P1#Q3', qLabel: 'Q3', shadowStanceIdx: 0 });
+    assert.ok(q3PrHtml.includes('Q3 重点词汇音标参考') && q3PrHtml.includes('Q3 语流连读与弱读示范'), 'Q3 pronunciation tab must label Q3 sections');
+    assert.ok(q3PrHtml.includes('想早睡早起 (A)') && q3PrHtml.includes('Band 8.0 (Q3)'), 'Q3 pronunciation tab must demo Q3 active stance & Q3 Band 8.0');
+    assert.ok(!q3PrHtml.includes('早起派 (A)') && !q3PrHtml.includes('晚间放松 (A)'), 'Q3 pronunciation tab must NEVER demo Q1 or Q2 shadow scripts');
+    assert.ok(q3PrHtml.includes('earlier') && !q3PrHtml.includes('morning / fresh / focus'), 'Q3 pronunciation tips must show Q3 tip, NOT Q1 tip');
+
+    // Switching stance to B on Q3 updates pronunciation demo to Q3 stance B
+    const q3PrStanceBHtml = q.renderSpeakingPronunciationGuideHtml(p1, { qIdx: 2, shadowStanceIdx: 1 });
+    assert.ok(q3PrStanceBHtml.includes('目前挺满意 (B)'), 'Q3 pronunciation guide must follow active stance B');
+
+    // Full Speaking Studio render on Q3 wires drawer title, tab badge count, panel & left topic phrases
+    const d = q.getMergedData();
+    q.trainerState.speaking.mode = 'studio';
+    q.trainerState.speaking.cardIdx = 0;
+    q.trainerState.speaking.activeCardId = p1.id;
+    q.trainerState.speaking.qIdx = 2;
+    q.trainerState.speaking.phraseSource = 'topic';
+    q.trainerState.speaking.studyTab = 'models';
+    q.trainerState.speaking.studyDrawerOpen = true;
+    const studioQ3Html = q.renderSpeakingTrainer(d);
+    assert.ok(studioQ3Html.includes('考后学习与精评 · Q3'), 'Studio drawer summary must show active Q3 badge');
+    assert.ok(studioQ3Html.includes('地道表达 (4)'), 'Studio idioms tab badge must reflect Q3 idiom count (4), not total 12');
+    assert.ok(studioQ3Html.includes('Band 8.0 (Q3)') && !studioQ3Html.includes('Band 8.0 (Q1)'), 'Studio models panel on Q3 must render only Q3');
+    assert.ok(q.trainerState.speaking.activePhrases.some(p => p.w === 'get an earlier night'), 'Left topic phrases on Q3 must switch to Q3 idioms');
+    assert.ok(!q.trainerState.speaking.activePhrases.some(p => p.w === 'a morning person'), 'Left topic phrases on Q3 must NOT retain Q1 idioms');
+
+    // analyzeSpeakingLocalCheck on Q3 picks Q3 pronunciation checklist
+    const diagQ3 = q.analyzeSpeakingLocalCheck({ card: p1, part: 'P1', slotKey: 'S-STARTER-P1#Q3', qIdx: 2, transcript: 'Yes I would like to go to bed earlier.', durationSec: 25 });
+    assert.ok(diagQ3.prChecklist.some(t => t.includes('Q3')), 'Local precheck on Q3 must include Q3 pronunciation tip');
+    assert.ok(!diagQ3.prChecklist.some(t => t.includes('Q1')), 'Local precheck on Q3 must exclude Q1 pronunciation tip');
+  }
+
+  // 35c. Legacy flat-idiom / partial-shadow multi-Q card (S-010 style: 4 Qs, Q1-Q4 versions, shadowScripts Q1-Q2 only)
+  {
+    const legacyCard = {
+      id: 'S-LEG-10', part: 'Part 1 · Outer Space & Stars', timeLimitSec: 30,
+      title: 'Outer Space and Stars',
+      questions: [
+        'Have you ever learnt about outer space and stars?',
+        'Do you like science fiction movies? Why?',
+        'Do you want to know more about outer space?',
+        'Do you want to go into outer space in the future?'
+      ],
+      versions: [
+        { tag: 'Band 7.5–8.0 参考 (Q1)', text: 'Yes, mainly through documentaries that spark your curiosity.', note: '亮点：`spark your curiosity`' },
+        { tag: 'Band 7.5–8.0 参考 (Q2)', text: 'Yes, good sci-fi films feel thought-provoking and mysterious.', note: '亮点：`thought-provoking`' },
+        { tag: 'Band 7.5–8.0 参考 (Q3)', text: 'Definitely, learning about black holes gives me a wider perspective on the universe.', note: '亮点：`gives me a wider perspective`' },
+        { tag: 'Band 7.5–8.0 参考 (Q4)', text: 'It sounds exciting in theory, but in reality astronauts face intense physical demands.', note: '亮点：`in theory, but in reality`' }
+      ],
+      idioms: [
+        { phrase: 'spark your curiosity', meaning: '激发好奇心' },
+        { phrase: 'thought-provoking', meaning: '发人深省的' },
+        { phrase: 'give someone a wider perspective', meaning: '让人视野更开阔' },
+        { phrase: 'in theory, but in reality', meaning: '理论上……但现实中……' }
+      ],
+      pronunciationTips: [
+        '注意 `documentaries` 重音在第三音节，`astronauts` 重音在第一音节。',
+        '表达转折时在 `though / but` 前略停半拍，用降升调增强自然口语感。'
+      ],
+      shadowScripts: [
+        { qIdx: 0, stances: [{ label: 'Q1 跟读 (A)', text: 'I learned about stars at school.', marked: 'I learned about *stars* at school.' }] },
+        { qIdx: 1, stances: [{ label: 'Q2 跟读 (A)', text: 'I enjoy sci-fi movies with strong plots.', marked: 'I enjoy *sci-fi* movies.' }] }
+      ]
+    };
+
+    // On Q3: ONLY Q3 version, Q3-matched idiom promoted & Q1/Q2/Q4 tucked in collapsed details, Q3 version in pronunciation demo (NOT Q1 shadow!)
+    const legM3 = q.renderSpeakingStudySectionHtml(legacyCard, 'models', '', { qIdx: 2, slotKey: 'S-LEG-10#Q3' });
+    assert.ok(legM3.includes('(Q3)') && legM3.includes('black holes'), 'Legacy multi-Q models tab on Q3 must render Q3');
+    assert.ok(!legM3.includes('(Q1)') && !legM3.includes('(Q2)') && !legM3.includes('(Q4)'), 'Legacy multi-Q models tab on Q3 must NOT show Q1/Q2/Q4');
+
+    const legI3Res = q.resolveSpeakingIdiomsForQuestion(legacyCard, 2);
+    assert.deepEqual(plain(legI3Res.matched.map(x => x.phrase)), ['give someone a wider perspective'], 'Legacy flat idioms on Q3 must match stemmed Q3 idiom');
+    assert.equal(legI3Res.otherQIdioms.length, 3, 'Other 3 idioms must separate into otherQIdioms');
+    const legI3Html = q.renderSpeakingStudySectionHtml(legacyCard, 'idioms', '', { qIdx: 2, slotKey: 'S-LEG-10#Q3' });
+    assert.ok(legI3Html.includes('give someone a wider perspective') && legI3Html.includes('class="sp-study-other-details"'), 'Legacy Q3 idioms must separate sibling Q idioms into collapsed details');
+
+    const legP3Html = q.renderSpeakingStudySectionHtml(legacyCard, 'pr', '', { qIdx: 2, slotKey: 'S-LEG-10#Q3' });
+    assert.ok(legP3Html.includes('Band 7.5–8.0 参考 (Q3)') && legP3Html.includes('perspective'), 'Legacy Q3 pronunciation tab must demo Q3 version & Q3 IPA');
+    assert.ok(!legP3Html.includes('Q1 跟读 (A)') && !legP3Html.includes('documentaries'), 'Legacy Q3 pronunciation tab must NOT leak Q1 shadow script or Q1-only tip');
+    assert.ok(legP3Html.includes('表达转折时'), 'General intonation tip must remain visible on Q3');
+  }
+
+  // 35d. Edge case: custom multi-Q card with ONLY Q1 content must NOT leak Q1 onto Q3
+  {
+    const q1OnlyCard = {
+      id: 'S-Q1-ONLY', part: 'Part 1 · Custom', timeLimitSec: 30,
+      title: 'Custom Q1 Only',
+      questions: ['Do you like mornings?', 'What do you eat for breakfast?', 'Would you change your sleep schedule?'],
+      versions: [{ tag: 'Band 8.0 (Q1)', text: 'Mornings are my most productive window.' }],
+      idioms: [{ qIdx: 0, phrase: 'morning person', meaning: '早起型' }],
+      pronunciationTips: ['**Q1**：重读 `productive`。'],
+      shadowScripts: [{ qIdx: 0, stances: [{ label: '早起 (A)', text: 'I wake up early.' }] }]
+    };
+    const mQ3 = q.renderSpeakingStudySectionHtml(q1OnlyCard, 'models', '', { qIdx: 2, slotKey: 'S-Q1-ONLY#Q3' });
+    assert.ok(mQ3.includes('Q3 暂无内置 Band 8.0+ 范答') && mQ3.includes('data-sp-jump-q="0"'), 'Q1-only card on Q3 must render isolated empty state & jump-to-Q1 chip');
+    assert.ok(!mQ3.includes('most productive window'), 'Q1-only card on Q3 must NEVER display Q1 model text');
+
+    const pQ3 = q.renderSpeakingStudySectionHtml(q1OnlyCard, 'pr', '', { qIdx: 2, slotKey: 'S-Q1-ONLY#Q3' });
+    assert.ok(pQ3.includes('Q3 考官原问语流') && pQ3.includes('schedule'), 'Q1-only card on Q3 pronunciation must fall back to Q3 examiner question');
+    assert.ok(!pQ3.includes('早起 (A)') && !pQ3.includes('productive'), 'Q1-only card on Q3 pronunciation must NEVER leak Q1 shadow or Q1 version');
+  }
+
+  // 35e. Part 2 Cue Card stays single-question (no Q1/Q2/Q3 filtering noise)
+  {
+    const p2 = q.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P2');
+    const p2M = q.renderSpeakingStudySectionHtml(p2, 'models', '');
+    const p2I = q.renderSpeakingStudySectionHtml(p2, 'idioms', '');
+    const p2P = q.renderSpeakingStudySectionHtml(p2, 'pr', '');
+    assert.ok(p2M.includes('from scratch') && p2I.includes('a steep learning curve') && p2P.includes('做饭案例 (A)'), 'Part 2 Cue Card must continue rendering full models, idioms & pronunciation guide');
+    assert.ok(!p2P.includes('Q1 重点词汇'), 'Part 2 Cue Card must NOT prefix Q1 labels');
+  }
+
+  // 35f. Regression hardening: chained Q labels, general tips on Q3, phrase-level tip scoping,
+  //      irregular/bigram/distinctive idiom pinning, Band 8.0 shadowStanceIdx priority & Q1-only pack fallback state
+  {
+    // Chained Q labels & explicit qIdx precedence
+    assert.deepEqual(plain(q.extractSpeakingItemQuestionIndices('Q1/Q2：注意缩略', 4)), [0, 1], 'Q1/Q2：must parse both Q1 and Q2');
+    assert.deepEqual(plain(q.extractSpeakingItemQuestionIndices('Q1、Q2：注意缩略', 4)), [0, 1], 'Q1、Q2：must parse both Q1 and Q2');
+    assert.deepEqual(plain(q.extractSpeakingItemQuestionIndices('Q1. 注意重音', 4)), [0], 'Q1. must parse Q1');
+    assert.deepEqual(plain(q.extractSpeakingItemQuestionIndices('**Q1**：与 Q2 对比着读', 4)), [0], 'Leading **Q1**：header must take precedence over body mention of Q2');
+    assert.deepEqual(plain(q.extractSpeakingItemQuestionIndices({ qIdx: 2, tag: 'Band 8.0 (承接 Q1)' }, 4)), [2], 'Explicit numeric qIdx must override Q1 mention in tag');
+
+    // S-STARTER-P3 general discourse tip must NOT be dropped on Q3
+    const p3 = q.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P3');
+    const p3TipsQ3 = q.resolveSpeakingPronunciationTipsForQuestion(p3, 2).matched;
+    assert.ok(p3TipsQ3.some(t => t.includes('That said') && t.includes('However')), 'S-STARTER-P3 Q3 must keep general discourse-marker tip');
+    assert.ok(p3TipsQ3.some(t => t.includes('Q3')), 'S-STARTER-P3 Q3 must include Q3-specific tip');
+
+    // Selecting Band 8.0+ stance tab (index 2 after 2 stances) must prioritize Band 8.0+ FIRST in pronunciation guide
+    const p1 = q.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P1');
+    const b8FirstHtml = q.renderSpeakingPronunciationGuideHtml(p1, { qIdx: 2, shadowStanceIdx: 2 });
+    const b8Pos = b8FirstHtml.indexOf('Band 8.0 (Q3)');
+    const stAPos = b8FirstHtml.indexOf('想早睡早起 (A)');
+    assert.ok(b8Pos > 0 && (stAPos < 0 || b8Pos < stAPos), 'Selecting Band 8.0 stance (idx 2) must place Band 8.0 demo ahead of stance A');
+
+    // Legacy multi-Q: phrase-tip isolation, general contraction tip retention, bigram/distinctive/irregular idiom pinning & no exact-vs-80 leak
+    const hardCard = {
+      id: 'S-HARD-LEGACY', part: 'Part 3 · Travel & Media', timeLimitSec: 55,
+      title: 'Travel & Media',
+      questions: [
+        'Why do people ignore advice?',
+        'Where do young people travel?',
+        'Do you like watching live games?',
+        'How do people plan holidays?'
+      ],
+      versions: [
+        { tag: 'Band 8.0 (Q1)', text: 'People often want reassurance instead of logic, and they kept their habits until they felt the impact.' },
+        { tag: 'Band 8.0 (Q2)', text: 'Young travellers love photogenic destinations that are easy to share and maintain public order.' },
+        { tag: 'Band 8.0 (Q3)', text: 'Watching live games makes sense of the crowd energy, whereas a quiet show feels calmer.' },
+        { tag: 'Band 8.0 (Q4)', text: 'Planning builds legal awareness and helps people make wise sense when choosing games to play.' }
+      ],
+      idioms: [
+        { phrase: 'seek reassurance', meaning: '寻求心理安慰' },
+        { phrase: 'photogenic spots', meaning: '出片打卡地' },
+        { phrase: 'keep public order', meaning: '维护公共秩序' },
+        { phrase: 'build legal awareness', meaning: '建立法律意识' },
+        { phrase: 'make sense of', meaning: '理解……' },
+        { phrase: 'feel the impact', meaning: '感受到影响' }
+      ],
+      pronunciationTips: [
+        '使用 `I\'d rather`、`I\'m not` 等自然缩略，让口语更流畅。',
+        '`live games` 中 `live` 读 /laɪv/（现场直播的），注意不要误读成动词 /lɪv/。'
+      ]
+    };
+    // Q1 gets seek reassurance + irregular feel->felt, NOT photogenic/public order/legal awareness
+    const hI0 = plain(q.resolveSpeakingIdiomsForQuestion(hardCard, 0).matched.map(x => x.phrase));
+    assert.ok(hI0.includes('seek reassurance') && hI0.includes('feel the impact'), 'Q1 must match distinctive seek reassurance & irregular feel/felt');
+    assert.ok(!hI0.includes('photogenic spots') && !hI0.includes('keep public order') && !hI0.includes('build legal awareness'), 'Q1 must NOT leak Q2/Q4 idioms');
+    // Q2 gets photogenic spots + keep public order (bigram)
+    const hI1 = plain(q.resolveSpeakingIdiomsForQuestion(hardCard, 1).matched.map(x => x.phrase));
+    assert.ok(hI1.includes('photogenic spots') && hI1.includes('keep public order'), 'Q2 must match photogenic spots & keep public order');
+    assert.ok(!hI1.includes('seek reassurance') && !hI1.includes('build legal awareness'), 'Q2 must NOT leak Q1/Q4 idioms');
+    // Q3 gets exact `make sense of`, Q4 must NOT falsely co-match `make sense of` via bag-of-words `make ... sense`!
+    const hI2 = plain(q.resolveSpeakingIdiomsForQuestion(hardCard, 2).matched.map(x => x.phrase));
+    const hI3 = plain(q.resolveSpeakingIdiomsForQuestion(hardCard, 3).matched.map(x => x.phrase));
+    assert.ok(hI2.includes('make sense of') && !hI3.includes('make sense of'), 'Exact phrase hit in Q3 must NOT falsely co-match scattered bag-of-words in Q4');
+    assert.ok(hI3.includes('build legal awareness'), 'Q4 must match build legal awareness via contiguous bigram');
+    // General contraction tip stays on ALL 4 Qs; `live games` ONLY on Q3 (NOT Q4 which only has `games`)
+    for (let qi = 0; qi < 4; qi++) {
+      const tips = q.resolveSpeakingPronunciationTipsForQuestion(hardCard, qi).matched;
+      assert.ok(tips.some(t => t.includes("I'd rather")), `General contraction tip must stay visible on Q${qi + 1}`);
+      if (qi === 2) assert.ok(tips.some(t => t.includes('live games')), 'live games tip must show on Q3');
+      else assert.ok(!tips.some(t => t.includes('live games')), `live games tip must NOT leak onto Q${qi + 1}`);
+    }
+
+    // Q1-only custom card switching to Q3 with keepUsedPhrases: pack fallback must record _phrasesQIdx=2 & preserve usedPhrases
+    const q1Only2 = {
+      id: 'S-Q1-PACK-FB', part: 'Part 1 · Custom', timeLimitSec: 30,
+      title: 'Q1 Only Pack Fallback',
+      questions: ['Q1?', 'Q2?', 'Q3?'],
+      versions: [{ tag: 'Band 8.0 (Q1)', text: 'Q1 only.' }],
+      idioms: [{ qIdx: 0, phrase: 'morning person', meaning: '早起型' }]
+    };
+    const d2 = q.getMergedData();
+    q.trainerState.speaking.phraseSource = 'topic';
+    q.trainerState.speaking.qIdx = 2;
+    q.trainerState.speaking.usedPhrases = new Set(['morning person']);
+    q.drawSpeakingPhrases(d2, q1Only2, { keepUsedPhrases: true });
+    assert.equal(q.trainerState.speaking._phrasesQIdx, 2, 'Pack fallback in drawSpeakingPhrases must stamp _phrasesQIdx');
+    assert.ok(q.trainerState.speaking.usedPhrases.has('morning person'), 'Pack fallback with keepUsedPhrases must preserve usedPhrases');
+  }
+
+  console.log('  [PASS] V25.5.1 (Group 35): Speaking Multi-Question Study Drawer Isolation (Q1/Q2/Q3 Band 8.0+ models, idioms, /IPA/ + connected-speech + tips, legacy flat-idiom inference, Q1-only guard & left topic phrases)');
+}
+
+// =========================================================================
+// V25.6 (Group 36): Speaking Phrase Relevance, Distinct Headings,
+// Anti-Stickiness & 9 Starter Cards Naturalness + 100% Verbatim Idioms
+// =========================================================================
+{
+  const allOrderedJsFiles = () => fs.readdirSync(JS_DIR).filter(f => /^\d{2}-.+\.js$/.test(f)).sort();
+  const mkEl = (id, tag = 'DIV') => {
+    const cls = new Set();
+    const listeners = {};
+    return {
+      id, tagName: tag, style: { setProperty() {} }, dataset: {}, value: '', textContent: '', innerHTML: '', open: false, hidden: false,
+      classList: { add: (...a) => a.forEach(x => cls.add(x)), remove: (...a) => a.forEach(x => cls.delete(x)), toggle: (x, f) => (f === undefined ? (cls.has(x) ? cls.delete(x) : cls.add(x)) : (f ? cls.add(x) : cls.delete(x))), contains: x => cls.has(x) },
+      addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+      removeEventListener() {},
+      __fire(ev, arg) { (listeners[ev] || []).forEach(fn => fn(arg || { target: this, preventDefault() {}, stopPropagation() {} })); },
+      setAttribute() {}, getAttribute: () => null, removeAttribute() {},
+      appendChild(ch) { return ch; }, removeChild(ch) { return ch; },
+      querySelector: () => null, querySelectorAll: () => [], closest: () => null, focus() {}, scrollIntoView() {}
+    };
+  };
+  const bodyEl = mkEl('body', 'BODY');
+  const dataStore = mkEl('ielts-data-store', 'SCRIPT');
+  dataStore.textContent = JSON.stringify({
+    meta: { version: '3.0', profile: 'demo', notebookId: 'v256-nb', lastUpdated: '2026-12-27', srs: {}, dailyLog: {}, studyPlan: {}, noteMemory: {}, kbMemory: {}, mockHistory: [], uiMemory: {} },
+    modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+    notes: [],
+    knowledge: [],
+    packs: [
+      {
+        id: 'PK-S-04', module: 'speaking', tier: 'T1', part: 'Part 4', title: '冲 7.0 必稳基本盘 · Part 4',
+        items: [
+          { w: 'convenient', m: 'adj. 方便的', k: 'word', t: 'T1' },
+          { w: 'appreciate', m: 'vt. 欣赏；感激', k: 'word', t: 'T1' },
+          { w: 'museum', m: 'n. 博物馆', k: 'word', t: 'T1' },
+          { w: 'sculpture', m: 'n. 雕塑', k: 'word', t: 'T1' },
+          { w: 'routine', m: 'n. 惯例；日常作息', k: 'word', t: 'T1', tip: '日常作息与日程安排高频词' },
+          { w: 'stay up late', m: '熬夜', k: 'phrase', t: 'T1', tip: '谈睡眠与早睡早起' },
+          { w: 'unwind', m: 'v. 放松；舒缓压力', k: 'word', t: 'T1', tip: '下班或忙碌后放松精力' }
+        ]
+      },
+      {
+        id: 'PK-S-39', module: 'speaking', tier: 'T1', part: '生活场景 · 晚间就寝', title: '晚间放松与早睡作息',
+        items: [
+          { w: 'early night', m: '早睡一晚', k: 'phrase', t: 'T1', tip: '改善熬夜作息' },
+          { w: 'screen time', m: '刷屏时间', k: 'phrase', t: 'T1', tip: '睡前少看手机' }
+        ]
+      }
+    ]
+  });
+  const storageMap = new Map();
+  const sandbox = {
+    console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+    Uint8Array, Float32Array, Int16Array, parseInt, parseFloat, isNaN, isFinite,
+    setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+    requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+    performance: { now: () => Date.now() },
+    URL: { createObjectURL: () => 'blob:v256', revokeObjectURL: () => {} }, URLSearchParams,
+    SpeechSynthesisUtterance: class { constructor(t) { this.text = t; } },
+    speechSynthesis: { getVoices: () => [{ name: 'UK', lang: 'en-GB', localService: true }], speak() {}, cancel() {} },
+    innerWidth: 1440, innerHeight: 900,
+    location: { protocol: 'file:', search: '', href: 'file:///v256.html', hash: '' },
+    history: { replaceState() {} }, addEventListener: () => {}, removeEventListener: () => {},
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    localStorage: { getItem: k => (storageMap.has(k) ? storageMap.get(k) : null), setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
+    navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+    window: null,
+    document: {
+      hidden: false, readyState: 'complete', documentElement: mkEl('html', 'HTML'), head: mkEl('head', 'HEAD'), body: bodyEl,
+      getElementById: id => (id === 'ielts-data-store' ? dataStore : (id === 'ielts-prompt-spec' ? { textContent: '{"version":"3.0","base":{},"templates":[]}' } : (id === 'cd-exam-overlay' ? null : mkEl(id, 'DIV')))),
+      querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}, removeEventListener: () => {}, createElement: tag => mkEl('', tag)
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(`(function(){
+    ${allOrderedJsFiles().map(readJs).join('\n;\n')}
+    globalThis.__P = {
+      trainerState, SPEAKING_STARTER_CARDS, getMergedData,
+      buildSpeakingActiveContextProfile,
+      scoreSpeakingChunkRelevance,
+      drawSpeakingPhrases,
+      renderSpeakingTrainer,
+      renderSpeakingStudioStageHtml,
+      handoffSpeakingFlashToStudio,
+      launchDueReviewForModule,
+      saveViewSnapshot,
+      restoreViewSnapshot,
+      setSrsRating,
+      VIEW_SNAP_KEY
+    };
+  })();`, ctx);
+  const p = sandbox.__P;
+  const st = p.trainerState.speaking;
+  const p1 = p.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P1');
+  const p2 = p.SPEAKING_STARTER_CARDS.find(c => c.id === 'S-STARTER-P2');
+
+  // 36a. Distinct phrase box headings: topic (with Q3), pack, due
+  {
+    const d = p.getMergedData();
+    st.mode = 'studio';
+    st.cardIdx = 0;
+    st.activeCardId = p1.id;
+    st.qIdx = 2;
+    st.phraseSource = 'topic';
+    p.drawSpeakingPhrases(d, p1);
+    const topicHtml = p.renderSpeakingTrainer(d);
+    assert.ok(topicHtml.includes('🎯 本题可用词块 (Q3)'), 'Topic mode on Q3 must render 🎯 本题可用词块 (Q3)');
+    assert.ok(!topicHtml.includes('📦 SRS词库跨题迁移'), 'Topic mode must NOT render pack heading');
+
+    st.phraseSource = 'pack';
+    st._phraseSourceExplicit = true;
+    p.drawSpeakingPhrases(d, p1);
+    const packHtml = p.renderSpeakingTrainer(d);
+    assert.ok(packHtml.includes('📦 SRS词库跨题迁移'), 'Pack mode must render 📦 SRS词库跨题迁移');
+    assert.ok(!packHtml.includes('🎯 本题可用词块'), 'Pack mode must NEVER falsely render 🎯 本题可用词块');
+
+    st.phraseSource = 'due';
+    p.drawSpeakingPhrases(d, p1);
+    const dueHtml = p.renderSpeakingTrainer(d);
+    assert.ok(dueHtml.includes('🔄 待复习词块挑战'), 'Due mode must render 🔄 待复习词块挑战');
+    assert.ok(!dueHtml.includes('🎯 本题可用词块'), 'Due mode must NEVER falsely render 🎯 本题可用词块');
+
+    // Part 2 cue card topic heading omits (Q1)
+    st.cardIdx = 1;
+    st.activeCardId = p2.id;
+    st.qIdx = 0;
+    st.phraseSource = 'topic';
+    p.drawSpeakingPhrases(d, p2);
+    const p2TopicHtml = p.renderSpeakingTrainer(d);
+    assert.ok(p2TopicHtml.includes('🎯 本题可用词块（') && !p2TopicHtml.includes('🎯 本题可用词块 (Q1)'), 'Part 2 topic heading must omit (Q1)');
+  }
+
+  // 36b. Relevance scorer & topic/Q relevance ranking in 'pack', 'due', and 'topic' padding + Q-switch redraw
+  {
+    const profQ3 = p.buildSpeakingActiveContextProfile(p1, 2, 0);
+    const sRoutine = p.scoreSpeakingChunkRelevance({ w: 'routine', m: '日常作息', tip: '作息安排' }, profQ3);
+    const sStayUp = p.scoreSpeakingChunkRelevance({ w: 'stay up late', m: '熬夜', tip: '睡眠' }, profQ3);
+    const sMuseum = p.scoreSpeakingChunkRelevance({ w: 'museum', m: '博物馆', tip: '' }, profQ3);
+    const sConvenient = p.scoreSpeakingChunkRelevance({ w: 'convenient', m: '方便的', tip: '' }, profQ3);
+    assert.ok(sRoutine > sMuseum && sStayUp > sConvenient, `Daily Routine Q3 must rank routine(${sRoutine})/stay up late(${sStayUp}) above museum(${sMuseum})/convenient(${sConvenient})`);
+
+    const d = p.getMergedData();
+    st.cardIdx = 0;
+    st.activeCardId = p1.id;
+    st.qIdx = 2;
+    st.packId = 'PK-S-04';
+    st.manualSourceLock = true;
+    st.phraseSource = 'pack';
+    p.drawSpeakingPhrases(d, p1);
+    const drawnPackWords = st.activePhrases.map(x => x.w);
+    assert.ok(drawnPackWords.includes('routine') && drawnPackWords.includes('stay up late'), `SRS pack draw on Q3 must surface topic-relevant words, got ${drawnPackWords}`);
+
+    // Q-switch redraw in pack mode updates _phrasesQIdx & preserves usedPhrases
+    st.usedPhrases = new Set(['routine']);
+    st.qIdx = 0;
+    p.renderSpeakingTrainer(d);
+    assert.equal(st._phrasesQIdx, 0, 'Switching Q in pack mode must redraw & update _phrasesQIdx');
+    assert.ok(st.usedPhrases.has('routine'), 'Q-switch redraw in pack mode must preserve usedPhrases');
+
+    // Due mode boosts topic-relevant due words ahead of unrelated due words while preserving isDueSrs=true
+    p.setSrsRating('speaking', 'sculpture', '雕塑', 1, false);
+    p.setSrsRating('speaking', 'museum', '博物馆', 1, false);
+    p.setSrsRating('speaking', 'stay up late', '熬夜', 1, false);
+    st.qIdx = 2;
+    st.phraseSource = 'due';
+    p.drawSpeakingPhrases(p.getMergedData(), p1);
+    assert.equal(st.activePhrases[0].w, 'stay up late', 'Due mode on Q3 must float topic-relevant due phrase to front');
+    assert.ok(st.activePhrases.every(x => x.isDueSrs === true), 'Due mode must preserve isDueSrs=true');
+
+    // Topic mode padding (<4 idioms) uses relevance-scored SRS items rather than blind index 0 ('convenient')
+    const sparseCard = {
+      id: 'S-SPARSE-Q', part: 'Part 1 · Daily Routine', timeLimitSec: 30,
+      title: 'Sleep & Schedule',
+      questions: ['Would you like to change your sleep schedule?'],
+      versions: [{ qIdx: 0, tag: 'Band 8.0', text: 'I really need to stop staying up late and fix my daily routine.' }],
+      idioms: [{ qIdx: 0, phrase: 'fix my sleep', meaning: '调整睡眠' }]
+    };
+    st.phraseSource = 'topic';
+    st.qIdx = 0;
+    p.drawSpeakingPhrases(p.getMergedData(), sparseCard);
+    assert.equal(st._phrasesSourceActual, 'topic');
+    assert.equal(st.activePhrases.length, 4);
+    assert.ok(st.activePhrases.some(x => x.w === 'stay up late' || x.w === 'routine'), 'Topic padding must select relevance-scored SRS chunks over unrelated index-0 words');
+  }
+
+  // 36c. Anti-stickiness: topic rotate stays in topic, flash handoff doesn't poison viewSnap, stale V25.5 pack snap self-heals, launchDueReviewForModule doesn't clobber studio phraseSource
+  {
+    const d = p.getMergedData();
+    st.cardIdx = 0;
+    st.activeCardId = p1.id;
+    st.qIdx = 2;
+    st.phraseSource = 'topic';
+    st._phraseSourceExplicit = false;
+    p.drawSpeakingPhrases(d, p1);
+    p.drawSpeakingPhrases(d, p1, { rotate: true });
+    assert.equal(st.phraseSource, 'topic', 'Rotate on 4-idiom Q must NOT silently flip phraseSource to pack');
+    assert.equal(st._phrasesSourceActual, 'topic');
+    assert.equal(st._lastDrawNoMoreTopic, true, 'Rotate on <=4 topic idioms must flag _lastDrawNoMoreTopic');
+
+    // Rotate on 6-idiom Part 2 card rotates within the 6 idioms cleanly
+    st.cardIdx = 1;
+    st.activeCardId = p2.id;
+    st.qIdx = 0;
+    p.drawSpeakingPhrases(d, p2);
+    const batch1 = st.activePhrases.map(x => x.w);
+    p.drawSpeakingPhrases(d, p2, { rotate: true });
+    const batch2 = st.activePhrases.map(x => x.w);
+    assert.equal(st._phrasesSourceActual, 'topic', 'Part 2 rotate must remain in topic mode');
+    assert.equal(st._lastDrawNoMoreTopic, false, 'Part 2 with 6 idioms must rotate rather than exhausting');
+    assert.notDeepEqual(batch2, batch1, 'Part 2 rotate must surface the remaining unseen topic idioms');
+
+    // Flash handoff sets _isFlashHandoff & does NOT persist sticky 'pack' into saveViewSnapshot
+    st.flashSource = 'pack';
+    st.flashItems = [{ w: 'routine', m: '作息' }, { w: 'unwind', m: '放松' }];
+    p.handoffSpeakingFlashToStudio(d);
+    assert.equal(st._isFlashHandoff, true);
+    assert.equal(st.phraseSource, 'pack');
+    const snap = p.saveViewSnapshot();
+    assert.equal(snap.trainers.speaking.phraseSource, 'topic', 'Flash handoff must NOT persist sticky phraseSource=pack into viewSnap');
+    assert.equal(snap.trainers.speaking.phraseSourceExplicit, false);
+
+    // Legacy V25.5 viewSnap with non-explicit phraseSource:'pack' self-heals to 'topic' on restore
+    const staleSnap = { version: 1, savedAt: new Date().toISOString(), mod: 'speaking', view: 'train', trainers: { speaking: { mode: 'studio', cardIdx: 0, qIdx: 2, phraseSource: 'pack' } } };
+    p.restoreViewSnapshot(staleSnap, d);
+    assert.equal(st.phraseSource, 'topic', 'Stale V25.5 viewSnap without phraseSourceExplicit must self-heal to topic');
+    const explicitSnap = { version: 1, savedAt: new Date().toISOString(), mod: 'speaking', view: 'train', trainers: { speaking: { mode: 'studio', cardIdx: 0, qIdx: 2, phraseSource: 'pack', phraseSourceExplicit: true } } };
+    p.restoreViewSnapshot(explicitSnap, d);
+    assert.equal(st.phraseSource, 'pack', 'Explicit user-selected pack mode must be honored on F5 restore');
+
+    // launchDueReviewForModule opens flash due queue without clobbering studio phraseSource
+    st.phraseSource = 'topic';
+    st._phraseSourceExplicit = false;
+    p.launchDueReviewForModule('speaking', { openLobby: false });
+    assert.equal(st.mode, 'flash');
+    assert.equal(st.flashSource, 'due');
+    assert.equal(st.phraseSource, 'topic', 'launchDueReviewForModule must NOT clobber studio phraseSource to due');
+  }
+
+  // 36d. All 9 SPEAKING_STARTER_CARDS naturalness & 100% verbatim per-Q idiom alignment
+  {
+    const bannedOpeners = ["yes, i'd like to", 'yes, i do', "i'd like to talk about", 'in my opinion', 'nowadays', 'furthermore', 'moreover', 'every coin has two sides'];
+    assert.equal(p.SPEAKING_STARTER_CARDS.length, 9);
+    let totalIdioms = 0;
+    p.SPEAKING_STARTER_CARDS.forEach(c => {
+      const isP2 = !Array.isArray(c.questions);
+      const qs = isP2 ? [c.cueCardTitle || c.prompt] : c.questions;
+      qs.forEach((_qText, qi) => {
+        const vers = (c.versions || []).filter(v => v.qIdx === qi);
+        const ids = (c.idioms || []).filter(x => x.qIdx === qi);
+        const sh = (c.shadowScripts || []).find(g => g.qIdx === qi);
+        const stances = (sh && Array.isArray(sh.stances)) ? sh.stances : [];
+        assert.equal(vers.length, 1, `${c.id} Q${qi + 1} must have 1 Band 8.0 version with explicit qIdx`);
+        assert.equal(stances.length, 2, `${c.id} Q${qi + 1} must have 2 natural shadow stances`);
+        assert.equal(ids.length, isP2 ? 6 : 4, `${c.id} Q${qi + 1} must have ${isP2 ? 6 : 4} explicit qIdx idioms`);
+        const combined = [...vers.map(v => v.text), ...stances.map(s => s.text)].join(' ').toLowerCase();
+        stances.forEach(s => {
+          assert.ok(!s.marked.includes('**'), `${c.id} Q${qi + 1} [${s.label}] must use single *word* stress, not **word**`);
+          assert.ok(s.marked.includes('*') && s.marked.includes('/'), `${c.id} Q${qi + 1} [${s.label}] must include *stress* and / pause markers`);
+          const tl = s.text.toLowerCase();
+          bannedOpeners.forEach(b => assert.ok(!tl.includes(b), `${c.id} Q${qi + 1} [${s.label}] must not contain robotic phrase "${b}"`));
+          (s.cloze || []).forEach(cw => {
+            assert.ok(/^[a-z]{3,}$/.test(cw), `${c.id} Q${qi + 1} [${s.label}] cloze "${cw}" must be single lowercase word`);
+            assert.ok(new RegExp(`\\b${cw}\\b`).test(tl), `${c.id} Q${qi + 1} [${s.label}] cloze "${cw}" must appear verbatim in text`);
+          });
+        });
+        ids.forEach(id => {
+          totalIdioms++;
+          assert.ok(combined.includes(id.phrase.toLowerCase()), `${c.id} Q${qi + 1} idiom "${id.phrase}" must appear verbatim in Q scripts`);
+        });
+      });
+    });
+    assert.equal(totalIdioms, 90, 'All 9 starter cards must total 90 verbatim-aligned idioms (6×12 + 3×6)');
+  }
+
+  console.log('  [PASS] V25.6 (Group 36): Speaking Phrase Relevance Scorer, Distinct Headings (topic/pack/due), Anti-Stickiness & 9 Starter Cards (42 Shadow Stances + 90/90 Verbatim Idioms)');
+}
+
+// ============================================================================
+// 37. V25.6 (Group 37): CD-IELTS Listening Audio Race Guard, Book+Test+Part
+//     Disambiguated Folder Matching, Strict/Practice Missing-Audio Banner UX,
+//     Listening Map Split-Pane (.cd-map-split) + Pill Choices + Topbar Fit
+// ============================================================================
+{
+  const allOrderedJsFiles = () => fs.readdirSync(JS_DIR).filter(f => /^\d{2}-.+\.js$/.test(f)).sort();
+  const makeGroup37Env = () => {
+    const elements = new Map();
+    const toasts = [];
+    const timers = [];
+    let nextTimerId = 1;
+    let blobSeq = 0;
+
+    const mkEl = (id = '', tag = 'DIV') => {
+      const listeners = new Map();
+      const attrs = new Map();
+      const cls = new Set();
+      let innerHtmlVal = '';
+      let srcVal = '';
+      const el = {
+        id,
+        tagName: String(tag || 'DIV').toUpperCase(),
+        nodeType: 1,
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        children: [],
+        childNodes: [],
+        files: [],
+        paused: true,
+        currentTime: 0,
+        duration: 180,
+        volume: 1,
+        muted: false,
+        playbackRate: 1,
+        error: null,
+        _srcSetLog: [],
+        _removeAttrLog: [],
+        _loadCalls: 0,
+        _clickCalls: 0,
+        _playHandlers: [],
+        get src() { return srcVal; },
+        set src(v) {
+          srcVal = String(v == null ? '' : v);
+          el._srcSetLog.push(srcVal);
+          // Simulate browser behavior: assigning src = '' fires async error if onerror is still attached!
+          if (srcVal === '' && typeof el.onerror === 'function') {
+            const cb = el.onerror;
+            Promise.resolve().then(() => cb());
+          }
+        },
+        classList: {
+          add: (...a) => a.forEach(x => cls.add(x)),
+          remove: (...a) => a.forEach(x => cls.delete(x)),
+          toggle: (x, f) => { if (f === undefined) { if (cls.has(x)) cls.delete(x); else cls.add(x); } else if (f) cls.add(x); else cls.delete(x); },
+          contains: x => cls.has(x)
+        },
+        get innerHTML() { return innerHtmlVal; },
+        set innerHTML(v) { innerHtmlVal = String(v || ''); },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: k => (attrs.has(k) ? attrs.get(k) : null),
+        removeAttribute: k => {
+          attrs.delete(k);
+          el._removeAttrLog.push(k);
+          if (k === 'src') srcVal = '';
+        },
+        appendChild: ch => {
+          if (ch) {
+            el.children.push(ch);
+            el.childNodes.push(ch);
+            if (ch.id) elements.set(ch.id, ch);
+          }
+          return ch;
+        },
+        remove: () => { if (el.id) elements.delete(el.id); },
+        addEventListener: (ev, fn) => {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        removeEventListener: (ev, fn) => {
+          if (listeners.has(ev)) listeners.set(ev, listeners.get(ev).filter(f => f !== fn));
+        },
+        dispatchEvent: ev => {
+          const list = listeners.get(ev && ev.type) || [];
+          list.forEach(fn => fn(ev));
+          return true;
+        },
+        __fire: (evName, payload = {}) => {
+          const list = listeners.get(evName) || [];
+          list.forEach(fn => fn({ type: evName, target: el, preventDefault() {}, stopPropagation() {}, ...payload }));
+        },
+        click: () => {
+          el._clickCalls++;
+          el.__fire('click', {});
+        },
+        focus: () => {},
+        pause: () => { el.paused = true; },
+        load: () => { el._loadCalls++; },
+        play: () => {
+          el.paused = false;
+          if (el._nextPlayPromise) {
+            const p = el._nextPlayPromise;
+            el._nextPlayPromise = null;
+            return p;
+          }
+          return Promise.resolve();
+        },
+        closest: () => null,
+        querySelector: sel => {
+          if (sel && sel.startsWith('#')) return elements.get(sel.slice(1)) || null;
+          return null;
+        },
+        querySelectorAll: () => []
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const bodyEl = mkEl('body', 'BODY');
+    const dataStore = mkEl('ielts-data-store', 'SCRIPT');
+    dataStore.textContent = JSON.stringify({
+      meta: {
+        version: '3.0', profile: 'personal', notebookId: 'v256-g37-nb', lastUpdated: '2026-12-27',
+        stateUpdatedAt: '2026-12-27T01:00:00Z',
+        srs: {}, dailyLog: {}, studyPlan: {}, noteMemory: {}, kbMemory: {}, mockHistory: [], uiMemory: {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: []
+    });
+    bodyEl.appendChild(dataStore);
+
+    const errBoxEl = mkEl('cd-audio-error-box', 'DIV');
+    const topMountBtn = mkEl('cd-top-mount-audio', 'BUTTON');
+    const topAudioInp = mkEl('cd-top-audio-input', 'INPUT');
+    const audioStartBtn = mkEl('cd-btn-audio-start', 'BUTTON');
+    const partTab1 = mkEl('cd-part-tab-1', 'BUTTON');
+    partTab1.dataset.cdPart = '1';
+
+    const sandbox = {
+      console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.push({ id, fn, ms, cleared: false });
+        return id;
+      },
+      clearTimeout: id => {
+        const t = timers.find(x => x.id === id);
+        if (t) t.cleared = true;
+      },
+      setInterval: () => 0,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      URL: {
+        createObjectURL: f => `blob:g37/${++blobSeq}/${encodeURIComponent((f && (f.webkitRelativePath || f.name)) || 'f')}`,
+        revokeObjectURL: () => {}
+      },
+      URLSearchParams,
+      SpeechSynthesisUtterance: class { constructor(t) { this.text = t; } },
+      speechSynthesis: { getVoices: () => [], speak: () => {}, cancel: () => {} },
+      innerWidth: 1366, innerHeight: 768,
+      location: { protocol: 'file:', search: '', href: 'file:///ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false, readyState: 'complete',
+        documentElement: mkEl('html', 'HTML'),
+        head: mkEl('head', 'HEAD'),
+        body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return dataStore;
+          if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+          if (elements.has(id)) return elements.get(id);
+          if (id === 'cd-exam-overlay' || id === 'cd-hl-menu' || id === 'cd-note-popover') return null;
+          return mkEl(id, 'DIV');
+        },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        createElement: tag => {
+          const el = mkEl('', tag);
+          const origQ = el.querySelector.bind(el);
+          const origQA = el.querySelectorAll.bind(el);
+          el.querySelector = sel => {
+            if (el.id === 'cd-exam-overlay') {
+              if (sel === '#cd-audio-error-box') return errBoxEl;
+              if (sel === '#cd-top-mount-audio') return topMountBtn;
+              if (sel === '#cd-top-audio-input') return topAudioInp;
+              if (sel === '#cd-btn-audio-start') return audioStartBtn;
+            }
+            return origQ(sel);
+          };
+          el.querySelectorAll = sel => {
+            if (el.id === 'cd-exam-overlay' && sel === '[data-cd-part]') return [partTab1];
+            return origQA(sel);
+          };
+          return el;
+        }
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(`(function(){
+      ${allOrderedJsFiles().map(readJs).join('\n;\n')}
+      const __origToast = showToast;
+      showToast = function (m) { globalThis.__G37_TOASTS.push(String(m || '')); return __origToast.apply(this, arguments); };
+    })();`, ctx);
+    sandbox.__G37_TOASTS = toasts;
+    return {
+      cd: sandbox.__CD_IELTS_TEST_API__,
+      win: sandbox,
+      elements,
+      toasts,
+      timers,
+      errBoxEl,
+      topMountBtn,
+      topAudioInp,
+      partTab1
+    };
+  };
+
+  const makeListenTest = (bookId, testNum, opts = {}) => ({
+    id: `${bookId.toUpperCase()}-T${testNum}`,
+    bookId,
+    year: 2024,
+    testNum,
+    title: `Cambridge IELTS ${bookId.replace(/\D+/g, '')} · Test ${testNum}`,
+    listening: {
+      totalTimeSec: 1800,
+      reviewTimeSec: 120,
+      parts: [1, 2].map(pNum => ({
+        partNum: pNum,
+        title: `Part ${pNum} · Questions ${(pNum - 1) * 10 + 1}–${pNum * 10}`,
+        audioRel: opts.noAudioRel ? '' : `papers/audio/${bookId}/t${testNum}_p${pNum}.mp3`,
+        transcript: opts.withTranscript ? `Transcript for ${bookId} test ${testNum} part ${pNum}.` : '',
+        groups: [{
+          range: [(pNum - 1) * 10 + 1, (pNum - 1) * 10 + 2],
+          type: 'gap',
+          wordLimit: 'ONE WORD AND/OR A NUMBER',
+          maxWords: 1,
+          instruction: 'Complete the notes below.',
+          body: `- Answer: {{${(pNum - 1) * 10 + 1}}}`
+        }]
+      })),
+      answers: { '1': ['green'], '2': ['club'], '11': ['park'], '12': ['north'] }
+    }
+  });
+
+  // 37a. Stale-error & race guard across Test 1 -> Test 3 switch AND Part 1 -> Part 2 switch
+  {
+    const env = makeGroup37Env();
+    const { cd, elements, errBoxEl, timers, partTab1 } = env;
+    cd.clearMountedAudio();
+
+    const cam18T1 = makeListenTest('cam18', 1, { withTranscript: false });
+    const cam18T3 = makeListenTest('cam18', 3, { withTranscript: false });
+
+    // Open Test 1 and start playback with a pending play() rejection + pending onended auto-next timer
+    cd.openCdExamSession(cam18T1, 'listening', 'exam');
+    const st1 = cd.getAudioDebugState();
+    const au = st1.audioEl;
+    assert.ok(au, 'Listening session must initialize cdState.audioEl');
+
+    let rejectT1Play = null;
+    au._nextPlayPromise = new Promise((_res, rej) => { rejectT1Play = rej; });
+    cd.playListeningPart(0);
+    const seqAfterT1 = cd.getAudioDebugState().audioLoadSeq;
+    const staleOnErrorT1 = au.onerror;
+    const staleOnEndedT1 = au.onended;
+    assert.equal(typeof staleOnErrorT1, 'function', 'Test 1 play must bind au.onerror');
+    assert.equal(au.src, 'papers/audio/cam18/t1_p1.mp3');
+
+    // Simulate Test 1 onended scheduling the 800ms auto-next-part timer right before user switches to Test 3
+    staleOnEndedT1();
+    const pendingNextTimer = timers.find(t => t.ms === 800 && !t.cleared);
+    assert.ok(pendingNextTimer, 'Test 1 onended in exam mode must schedule 800ms autoNextPartTimer');
+
+    // Switch immediately from Test 1 -> Test 3!
+    au._srcSetLog.length = 0;
+    au._removeAttrLog.length = 0;
+    cd.openCdExamSession(cam18T3, 'listening', 'exam');
+    await new Promise(r => setImmediate(r));
+
+    const st3 = cd.getAudioDebugState();
+    assert.ok(st3.audioLoadSeq > seqAfterT1, 'Switching to Test 3 must bump monotonic audioLoadSeq');
+    assert.equal(au.onerror, null, 'Switching to Test 3 must detach previous Test 1 au.onerror');
+    assert.ok(au._removeAttrLog.includes('src'), 'resetListeningAudioEl must use removeAttribute("src") instead of src=""');
+    assert.ok(!au._srcSetLog.includes(''), 'resetListeningAudioEl must NOT assign src="" (which triggers async error event)');
+    assert.equal(pendingNextTimer.cleared, true, 'Switching to Test 3 must cancel Test 1 pending autoNextPartTimer');
+    assert.equal(st3.session.audioErrorMsg, '', 'Fresh Test 3 session must start with zero error message');
+    assert.equal(st3.session.audioErrorInfo, null, 'Fresh Test 3 session must start with null audioErrorInfo');
+
+    // Fire BOTH the captured stale Test 1 onerror AND Test 1's delayed play() rejection AFTER Test 3 opened
+    staleOnErrorT1();
+    rejectT1Play(Object.assign(new Error('NotAllowed'), { name: 'NotAllowedError' }));
+    await new Promise(r => setImmediate(r));
+
+    assert.equal(st3.session.audioErrorMsg, '', 'Stale Test 1 onerror/play rejection must NEVER pollute Test 3 audioErrorMsg');
+    assert.equal(st3.session.audioErrorInfo, null, 'Stale Test 1 onerror/play rejection must NEVER pollute Test 3 audioErrorInfo');
+    assert.ok(!errBoxEl.innerHTML.includes('t1_p1.mp3'), 'Test 3 error banner must NEVER display stale t1_p1.mp3');
+
+    // Now actually click Play on Test 3 and trigger Test 3's OWN load failure -> MUST show t3_p1.mp3, NEVER t1_p1.mp3
+    cd.playListeningPart(0);
+    assert.equal(st3.session.listenPhase, 'playing');
+    au.onerror();
+    assert.equal(st3.session.listenPhase, 'ready', 'Missing audio failure must revert listenPhase to ready so Play stays usable');
+    assert.ok(st3.session.audioErrorMsg.includes('t3_p1.mp3'), `Test 3 error must reference t3_p1.mp3, got: ${st3.session.audioErrorMsg}`);
+    assert.ok(!st3.session.audioErrorMsg.includes('t1_p1.mp3'), 'Test 3 error must NEVER mention t1_p1.mp3');
+    assert.ok(errBoxEl.innerHTML.includes('t3_p1.mp3') && errBoxEl.innerHTML.includes('papers/audio/cam18/t3_p1.mp3'), 'Error banner HTML must show exact current filename & relPath');
+
+    // Switching from Part 1 -> Part 2 clears stale Part 1 error banner and bumps audioLoadSeq
+    const seqBeforePartSwitch = cd.getAudioDebugState().audioLoadSeq;
+    partTab1.click();
+    const st3Part2 = cd.getAudioDebugState();
+    assert.equal(st3Part2.session.partIdx, 1, 'Clicking Part 2 tab must switch to partIdx 1');
+    assert.ok(st3Part2.audioLoadSeq > seqBeforePartSwitch, 'Switching parts must bump audioLoadSeq');
+    assert.equal(st3Part2.session.audioErrorMsg, '', 'Switching to Part 2 must clear stale Part 1 error');
+    assert.equal(st3Part2.session.audioErrorInfo, null);
+
+    // Render-level stale guard: even if audioErrorInfo had wrong testId or partIdx, buildListeningAudioErrorModel returns null
+    st3Part2.session.audioErrorInfo = { kind: 'missing', testId: 'CAM18-T1', partIdx: 1, expectedFile: 't1_p2.mp3' };
+    assert.equal(cd.buildListeningAudioErrorModel(st3Part2.session), null, 'Render-level stale guard must suppress mismatched testId error');
+    st3Part2.session.audioErrorInfo = { kind: 'missing', testId: 'CAM18-T3', partIdx: 0, expectedFile: 't3_p1.mp3' };
+    assert.equal(cd.buildListeningAudioErrorModel(st3Part2.session), null, 'Render-level stale guard must suppress mismatched partIdx error');
+    cd.closeExamOverlay();
+  }
+
+  // 37b. Book+Test+Part disambiguated folder matching & in-session reuse across tests/parts
+  {
+    const env = makeGroup37Env();
+    const { cd } = env;
+    cd.clearMountedAudio();
+
+    const cases = [
+      ['papers/audio/cam18/t3_p1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['c18_t3_p1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['cambridge18/t3_p1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['Cambridge 18/Test 3/Part 1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['Cambridge IELTS 18/Test 3/Section 1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['C18 Audio/t3_p1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['C18 Audio 2/Test 3/Part 1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['C18T3P1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['18-3-1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['18_3_1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['Cambridge 18/Test 3/01.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['Test 3/Part 1.mp3', { bookId: '*', testNum: 3, partNum: 1 }],
+      ['t3_p1.mp3', { bookId: '*', testNum: 3, partNum: 1 }],
+      ['剑18/Test 3/Part 1.mp3', { bookId: 'cam18', testNum: 3, partNum: 1 }],
+      ['cam19/t3_p1.mp3', { bookId: 'cam19', testNum: 3, partNum: 1 }],
+      ['cam20/t3_p1.mp3', { bookId: 'cam20', testNum: 3, partNum: 1 }],
+      ['cam21/t3_p1.mp3', { bookId: 'cam21', testNum: 3, partNum: 1 }],
+      ['cam18/t1_p1.mp3', { bookId: 'cam18', testNum: 1, partNum: 1 }]
+    ];
+    cases.forEach(([pathStr, expected]) => {
+      const got = cd.matchAudioFileToKey(pathStr);
+      assert.deepEqual(plain(got), expected, `matchAudioFileToKey("${pathStr}") mismatch`);
+    });
+
+    // Negative / non-matching cases
+    ['2026-03-01.mp3', 'readme.txt', 'C18 Audio 2/Test 3/notes.mp3', 'cam18.js'].forEach(bad => {
+      assert.equal(cd.matchAudioFileToKey(bad), null, `matchAudioFileToKey("${bad}") must return null`);
+    });
+
+    // Mount parent folder with C18 T1 P1, C18 T3 P1, C18 T3 P2, C19 T3 P1 -> strict book & test isolation
+    const added = cd.handleAudioFolderFiles([
+      { name: 't1_p1.mp3', webkitRelativePath: 'papers/c18/t1_p1.mp3' },
+      { name: 't3_p1.mp3', webkitRelativePath: 'papers/c18/t3_p1.mp3' },
+      { name: 't3_p2.mp3', webkitRelativePath: 'papers/c18/t3_p2.mp3' },
+      { name: 't3_p1.mp3', webkitRelativePath: 'papers/c19/t3_p1.mp3' }
+    ]);
+    assert.equal(added, 4);
+
+    const c18t1 = makeListenTest('cam18', 1);
+    const c18t2 = makeListenTest('cam18', 2);
+    const c18t3 = makeListenTest('cam18', 3);
+    const c19t3 = makeListenTest('cam19', 3);
+    const c20t3 = makeListenTest('cam20', 3);
+
+    const r18_3_1 = cd.resolvePartAudioSrc(c18t3, c18t3.listening.parts[0]);
+    const r18_3_2 = cd.resolvePartAudioSrc(c18t3, c18t3.listening.parts[1]);
+    const r18_1_1 = cd.resolvePartAudioSrc(c18t1, c18t1.listening.parts[0]);
+    const r19_3_1 = cd.resolvePartAudioSrc(c19t3, c19t3.listening.parts[0]);
+    const r20_3_1 = cd.resolvePartAudioSrc(c20t3, c20t3.listening.parts[0]);
+    const r18_2_1 = cd.resolvePartAudioSrc(c18t2, c18t2.listening.parts[0]);
+
+    assert.equal(r18_3_1.mounted, true);
+    assert.ok(r18_3_1.src.includes('c18%2Ft3_p1.mp3'), `Cam18 T3 P1 must match c18/t3_p1.mp3, got ${r18_3_1.src}`);
+    assert.equal(r18_3_2.mounted, true);
+    assert.ok(r18_3_2.src.includes('c18%2Ft3_p2.mp3'));
+    assert.equal(r18_1_1.mounted, true);
+    assert.ok(r18_1_1.src.includes('c18%2Ft1_p1.mp3'));
+    assert.notEqual(r18_1_1.src, r18_3_1.src, 'Test 1 audio must NEVER match Test 3');
+    assert.equal(r19_3_1.mounted, true);
+    assert.ok(r19_3_1.src.includes('c19%2Ft3_p1.mp3'));
+    assert.notEqual(r19_3_1.src, r18_3_1.src, 'Cam 19 audio must NEVER match Cam 18');
+    assert.equal(r20_3_1.mounted, false, 'Unmounted Cam 20 must NOT falsely match Cam 18/19 mounted audio');
+    assert.equal(r18_2_1.mounted, false, 'Unmounted Cam 18 Test 2 must NOT falsely match Test 1 or Test 3');
+
+    // Mounting unlabeled folder with preferredBookId='cam20' scopes it to cam20 without polluting cam21
+    cd.handleAudioFolderFiles([{ name: 't3_p1.mp3', webkitRelativePath: 'MyAudio/t3_p1.mp3' }], { preferredBookId: 'cam20' });
+    const c21t3 = makeListenTest('cam21', 3);
+    assert.equal(cd.resolvePartAudioSrc(c20t3, c20t3.listening.parts[0]).mounted, true, 'preferredBookId cam20 must mount unlabeled t3_p1.mp3');
+    assert.equal(cd.resolvePartAudioSrc(c21t3, c21t3.listening.parts[0]).mounted, false, 'preferredBookId cam20 must NOT pollute cam21');
+
+    // In-session persistence across Test 1 -> Test 3 switches
+    cd.openCdExamSession(c18t1, 'listening', 'exam');
+    cd.openCdExamSession(c18t3, 'listening', 'exam');
+    assert.equal(cd.getAudioDebugState().mountedCount, 5, 'Mounted folder map must persist across Test 1 -> Test 3 switch');
+    assert.equal(cd.resolvePartAudioSrc(c18t3, c18t3.listening.parts[0]).mounted, true);
+    cd.closeExamOverlay();
+    cd.clearMountedAudio();
+  }
+
+  // 37c. Strict-mode vs practice-mode warning banner copy & inline 1-click mount CTA
+  {
+    const env = makeGroup37Env();
+    const { cd, elements, errBoxEl, topAudioInp } = env;
+    cd.clearMountedAudio();
+
+    // (1) Strict exam mode WITHOUT transcript (Cam 18 Test 3): no nonexistent TTS hint, has inline mount CTA
+    const c18t3NoTr = makeListenTest('cam18', 3, { withTranscript: false });
+    cd.openCdExamSession(c18t3NoTr, 'listening', 'exam');
+    cd.playListeningPart(0);
+    cd.getAudioDebugState().audioEl.onerror();
+    const examNoTrHtml = errBoxEl.innerHTML;
+    assert.ok(examNoTrHtml.includes('t3_p1.mp3'), 'Strict mode banner must show exact expected filename t3_p1.mp3');
+    assert.ok(examNoTrHtml.includes('papers/audio/cam18/t3_p1.mp3'), 'Strict mode banner must show relative path');
+    assert.ok(examNoTrHtml.includes('data-cd-err-action="mount"') && examNoTrHtml.includes('📁 挂载音频文件夹'), 'Strict mode banner must include inline 1-click mount button');
+    assert.ok(!examNoTrHtml.includes('TTS 朗读'), 'Strict mode banner must NEVER reference nonexistent TTS 朗读 button');
+    assert.ok(!examNoTrHtml.includes('switch-practice-tts'), 'Strict mode without transcript must NOT offer switch-practice-tts');
+
+    // Clicking inline mount CTA delegates to #cd-top-audio-input.click()
+    const beforeClicks = topAudioInp._clickCalls;
+    errBoxEl.__fire('click', { target: { closest: sel => (sel === '[data-cd-err-action]' ? { dataset: { cdErrAction: 'mount' } } : null) } });
+    assert.equal(topAudioInp._clickCalls, beforeClicks + 1, 'Inline mount CTA must invoke the top-bar folder picker');
+
+    // Selecting matching folder clears error banner and marks Part 1 mounted
+    topAudioInp.files = [{ name: 't3_p1.mp3', webkitRelativePath: 'Cambridge 18/t3_p1.mp3' }];
+    topAudioInp.__fire('change', {});
+    assert.equal(cd.getAudioDebugState().session.audioErrorMsg, '', 'Mounting matching folder must clear stale audio error banner');
+    assert.ok(elements.get('cd-exam-overlay').innerHTML.includes('✓ 已挂载: t3_p1.mp3'), 'Header must reflect mounted audio immediately');
+    cd.clearMountedAudio();
+
+    // (2) Strict exam mode WITH transcript (Cam 20 Test 3): offers subtle switch-practice-tts, still zero fake TTS button ref
+    const c20t3Tr = makeListenTest('cam20', 3, { withTranscript: true });
+    cd.openCdExamSession(c20t3Tr, 'listening', 'exam');
+    cd.playListeningPart(0);
+    cd.getAudioDebugState().audioEl.onerror();
+    const examTrHtml = errBoxEl.innerHTML;
+    assert.ok(examTrHtml.includes('t3_p1.mp3') && examTrHtml.includes('data-cd-err-action="mount"'));
+    assert.ok(examTrHtml.includes('data-cd-err-action="switch-practice-tts"') && examTrHtml.includes('切练习模式用 TTS 试听'), 'Strict mode with transcript should offer subtle switch-practice-tts button');
+    assert.ok(!examTrHtml.includes('或使用「🔊 TTS 朗读」'), 'Strict mode must never show old misleading TTS banner copy');
+
+    // (3) Practice mode WITH transcript: shows inline mount CTA AND inline '🔊 用 TTS 朗读本 Part' quick button
+    cd.openCdExamSession(c20t3Tr, 'listening', 'practice');
+    cd.playListeningPart(0);
+    cd.getAudioDebugState().audioEl.onerror();
+    const pracTrHtml = errBoxEl.innerHTML;
+    assert.ok(pracTrHtml.includes('t3_p1.mp3') && pracTrHtml.includes('data-cd-err-action="mount"'));
+    assert.ok(pracTrHtml.includes('data-cd-err-action="tts"') && pracTrHtml.includes('🔊 用 TTS 朗读本 Part'), 'Practice mode with transcript must show inline TTS quick button');
+
+    // (4) Practice mode WITHOUT transcript: shows inline mount CTA, NO broken TTS quick button
+    cd.openCdExamSession(c18t3NoTr, 'listening', 'practice');
+    cd.playListeningPart(0);
+    cd.getAudioDebugState().audioEl.onerror();
+    const pracNoTrHtml = errBoxEl.innerHTML;
+    assert.ok(pracNoTrHtml.includes('t3_p1.mp3') && pracNoTrHtml.includes('data-cd-err-action="mount"'));
+    assert.ok(!pracNoTrHtml.includes('data-cd-err-action="tts"'), 'Practice mode without transcript must NOT show broken TTS button');
+    cd.closeExamOverlay();
+  }
+
+  // 37d. Official CD-IELTS Listening Map/Plan/Diagram Split-Pane (.cd-map-split),
+  //      One-Click Letter Pills, Trivial A..I Legend Suppression & Topbar Non-Clipping CSS
+  {
+    const env = makeGroup37Env();
+    const { cd } = env;
+
+    const trivialBoxes = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'].map(k => ({ key: k, text: k }));
+    const descriptiveBoxes = [
+      { key: 'A', text: 'size' },
+      { key: 'B', text: 'escape' },
+      { key: 'C', text: 'age' }
+    ];
+    assert.equal(cd.isTrivialOptionsBox(trivialBoxes), true, 'A/A..I/I identity optionsBox must be detected as trivial');
+    assert.equal(cd.isTrivialOptionsBox([]), true);
+    assert.equal(cd.isTrivialOptionsBox(descriptiveBoxes), false, 'Descriptive optionsBox must NOT be suppressed');
+
+    const mapGroupTrivial = {
+      range: [15, 20],
+      type: 'match',
+      instruction: 'Label the map below. Write the correct letter, A–I, next to Questions 15–20.',
+      chartSvg: '<svg viewBox="0 0 640 430"><text x="320" y="28">Melby Coal Mine</text></svg>',
+      optionsBox: trivialBoxes,
+      items: [
+        { q: 15, prompt: 'Exhibition' },
+        { q: 16, prompt: 'Café' },
+        { q: 17, prompt: 'Picnic area' },
+        { q: 18, prompt: 'Playground' },
+        { q: 19, prompt: 'Gift shop' },
+        { q: 20, prompt: 'Toilet block' }
+      ]
+    };
+    const mockListenSession = {
+      module: 'listening',
+      mode: 'exam',
+      activeQ: 15,
+      answers: { '15': 'C' },
+      checkedGroups: {},
+      sectionData: {
+        parts: [{ partNum: 2, groups: [mapGroupTrivial] }],
+        answers: { '15': ['C'], '16': ['E'], '17': ['A'], '18': ['H'], '19': ['F'], '20': ['I'] }
+      }
+    };
+
+    const mapHtml = cd.renderQuestionGroup(mapGroupTrivial, 'L1_2', mockListenSession);
+    assert.ok(mapHtml.includes('class="cd-qgroup cd-qgroup-map"'), 'Listening visual group must add cd-qgroup-map class');
+    assert.ok(mapHtml.includes('class="cd-map-split"') && mapHtml.includes('class="cd-map-left"') && mapHtml.includes('class="cd-map-right"'), 'Listening map group must render official side-by-side .cd-map-split layout');
+    assert.ok(mapHtml.includes('cd-map-splitter') && mapHtml.includes('aria-orientation="vertical"'), 'Listening map group must include resizable center split divider');
+    assert.ok(!mapHtml.includes('class="cd-opt-box"'), 'Trivial A A .. I I legend box MUST be suppressed');
+    assert.ok(mapHtml.includes('class="cd-radio-matrix is-compact"') && mapHtml.includes('class="cd-rm-cell is-selected"'), 'Map questions (<=10 options) must render IDP compact Radio Matrix Grid with selected state');
+    assert.ok(mapHtml.includes('type="radio" class="cd-rm-radio" name="cd_q_15" data-cd-q="15" value="C" checked'), 'Selected matrix cell must bind standard data-cd-q radio input synced with answers');
+    assert.ok(!mapHtml.includes('<select class="cd-match-select"'), 'Map with 9 options must use Radio Matrix Grid rather than <select>');
+
+    // Verify grading compatibility with radio matrix answers
+    const graded = cd.gradeObjectiveModule('listening', mockListenSession.sectionData, { '15': 'C', '16': 'E', '17': 'A', '18': 'H', '19': 'F', '20': 'I' });
+    assert.equal(graded.rawScore, 6, 'Radio matrix answers must grade 6/6 accurately');
+
+    // Descriptive optionsBox in a visual Listening group preserves .cd-opt-box inside .cd-map-right
+    const mapGroupDesc = { ...mapGroupTrivial, optionsBox: descriptiveBoxes };
+    const descHtml = cd.renderQuestionGroup(mapGroupDesc, 'L2_1', mockListenSession);
+    assert.ok(descHtml.includes('class="cd-map-split"') && descHtml.includes('class="cd-opt-box"'), 'Descriptive optionsBox must remain rendered inside .cd-map-right');
+    assert.ok(descHtml.includes('escape'), 'Descriptive option text must appear in legend box');
+
+    // >10 options falls back cleanly to <select class="cd-match-select">
+    const manyOpts = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K'].map(k => ({ key: k, text: k }));
+    const manyHtml = cd.renderQuestionGroup({ ...mapGroupTrivial, optionsBox: manyOpts }, 'L1_3', mockListenSession);
+    assert.ok(manyHtml.includes('class="cd-map-split"') && manyHtml.includes('<select class="cd-match-select"'), 'Map with >10 options must fall back to <select>');
+
+    // Reading visual group must NOT nest .cd-map-split inside Reading's own right pane
+    const readVisualHtml = cd.renderQuestionGroup(mapGroupTrivial, 'R0_0', { ...mockListenSession, module: 'reading' });
+    assert.ok(!readVisualHtml.includes('class="cd-map-split"') && readVisualHtml.includes('class="cd-chart-wrap"'), 'Reading visual groups must keep .cd-chart-wrap instead of nested .cd-map-split');
+
+    // Verify v5-cdielts.css defines resizable map split, sticky left, max-height, high-contrast radio matrix, responsive stack, topbar fit, and 0 undefined vars
+    const cdCss = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v5-cdielts.css'), 'utf8');
+    assert.ok(cdCss.includes('.cd-map-split') && cdCss.includes('.cd-map-splitter'), 'CSS must define resizable .cd-map-split & .cd-map-splitter');
+    assert.ok(cdCss.includes('.cd-map-left') && cdCss.includes('position: sticky'), 'CSS must make .cd-map-left sticky');
+    assert.ok(cdCss.includes('max-height: max(260px, calc(100dvh - 290px))'), 'CSS must constrain map SVG height for 1280x720 zero-scroll fit');
+    assert.ok(cdCss.includes('.cd-rm-cell.is-selected') && cdCss.includes('.cd-rm-radio:checked') && cdCss.includes('var(--cd-accent-fg)'), 'CSS must style high-contrast Radio Matrix across all 3 contrast themes');
+    assert.ok(cdCss.includes('@media (max-width: 959px)'), 'CSS must stack .cd-map-split vertically below 960px');
+    assert.ok(cdCss.includes('@media (max-width: 1400px) and (min-width: 769px)'), 'CSS must tighten .cd-topbar for 1280px-1366px to prevent right-edge Exit clipping');
+    assert.ok(cdCss.includes('.cd-audio-err-btn.is-primary'), 'CSS must style inline missing-audio CTA buttons');
+    for (const badVar of ['--surface', '--paper-soft', '--accent-soft']) {
+      assert.ok(!cdCss.includes(badVar), `v5-cdielts.css must not contain undefined CSS var ${badVar}`);
+    }
+  }
+
+  console.log('  [PASS] V25.6 (Group 37): CD-IELTS Audio Stale/Race Guard, Disambiguated Folder Matching, Strict/Practice Error Banner CTA, Map Split-Pane & Topbar Fit');
+}
+
+// =========================================================================
+// GROUP 38: V26 IDP IELTS on Computer (Inspera) Full Parity & Craftsmanship
+// Covers U-P0-1..3, U-P1-1..7 & #405 UX/Engine Ergonomics
+// =========================================================================
+{
+  const allOrderedJsFiles = () => fs.readdirSync(JS_DIR).filter(f => /^\d{2}-.+\.js$/.test(f)).sort();
+  const makeGroup38Env = () => {
+    const elements = new Map();
+    const keydownListeners = [];
+    const revokedUrls = [];
+    let objUrlCounter = 1;
+
+    const mkEl = (id, tag = 'DIV') => {
+      const attrs = {};
+      const clsSet = new Set();
+      const listeners = {};
+      const el = {
+        id: id || '',
+        tagName: tag.toUpperCase(),
+        nodeType: 1,
+        style: {},
+        dataset: {},
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        checked: false,
+        disabled: false,
+        tabIndex: 0,
+        _listeners: listeners,
+        classList: {
+          add: (...cs) => cs.forEach(c => c && clsSet.add(c)),
+          remove: (...cs) => cs.forEach(c => clsSet.delete(c)),
+          toggle: (c, force) => {
+            const on = force === undefined ? !clsSet.has(c) : Boolean(force);
+            if (on) clsSet.add(c); else clsSet.delete(c);
+            return on;
+          },
+          contains: c => clsSet.has(c)
+        },
+        setAttribute: (k, v) => {
+          attrs[k] = String(v);
+          if (k === 'id') { el.id = String(v); elements.set(el.id, el); }
+        },
+        getAttribute: k => (k in attrs ? attrs[k] : null),
+        removeAttribute: k => { delete attrs[k]; },
+        addEventListener: (ev, fn) => {
+          if (!listeners[ev]) listeners[ev] = [];
+          listeners[ev].push(fn);
+        },
+        removeEventListener: (ev, fn) => {
+          if (!listeners[ev]) return;
+          listeners[ev] = listeners[ev].filter(f => f !== fn);
+        },
+        __fire: (ev, evtObj) => {
+          const list = (listeners[ev] || []).slice();
+          list.forEach(fn => fn(evtObj || {}));
+        },
+        appendChild: child => {
+          if (child && child.id) elements.set(child.id, child);
+          return child;
+        },
+        remove: () => { if (el.id) elements.delete(el.id); },
+        closest: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 600 })
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const bodyEl = mkEl('body', 'BODY');
+    const dataStore = mkEl('ielts-data-store', 'SCRIPT');
+    dataStore.textContent = JSON.stringify({
+      meta: {
+        version: '3.0', profile: 'personal', notebookId: 'v26-g38-nb', lastUpdated: '2026-12-27',
+        stateUpdatedAt: '2026-12-27T01:00:00Z',
+        srs: {}, dailyLog: {}, studyPlan: {}, noteMemory: {}, kbMemory: {}, mockHistory: [], uiMemory: {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: []
+    });
+    bodyEl.appendChild(dataStore);
+
+    const sandbox = {
+      console, setTimeout, clearTimeout,
+      setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      Date, Math, JSON, Object, Array, String, Number, Boolean, Set, Map, RegExp, Promise, Error,
+      URLSearchParams,
+      SpeechSynthesisUtterance: class { constructor(t) { this.text = t; } },
+      speechSynthesis: { getVoices: () => [], speak: () => {}, cancel: () => {} },
+      innerWidth: 1280, innerHeight: 720,
+      URL: {
+        createObjectURL: () => `blob:g38/${objUrlCounter++}`,
+        revokeObjectURL: u => { revokedUrls.push(u); }
+      },
+      Event: function Event(type) { this.type = type; },
+      location: { protocol: 'file:', search: '', href: 'file:///ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: (ev, fn) => { if (ev === 'keydown') keydownListeners.push(fn); },
+      removeEventListener: (ev, fn) => {
+        if (ev === 'keydown') {
+          const i = keydownListeners.indexOf(fn);
+          if (i >= 0) keydownListeners.splice(i, 1);
+        }
+      },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false, readyState: 'complete',
+        documentElement: mkEl('html', 'HTML'),
+        head: mkEl('head', 'HEAD'),
+        body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return dataStore;
+          if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+          if (elements.has(id)) return elements.get(id);
+          if (id === 'cd-exam-overlay' || id === 'cd-hl-menu' || id === 'cd-note-popover') return null;
+          return mkEl(id, 'DIV');
+        },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(`(function(){
+      ${allOrderedJsFiles().map(readJs).join('\n;\n')}
+    })();`, ctx);
+    return { cd: sandbox.__CD_IELTS_TEST_API__, win: sandbox, elements, mkEl, keydownListeners, revokedUrls };
+  };
+
+  // 38a. U-P0-1: Highlight + F5 SVG persistence (.cd-map-visual, .cd-chart-wrap & .cd-flow-arrow)
+  {
+    const { cd, mkEl } = makeGroup38Env();
+    const svgPayload = '<svg viewBox="0 0 640 420"><rect width="640" height="420"/><text x="20" y="30">Melby Coal Mine</text></svg>';
+    const mapTest = {
+      id: 'G38-MAP', bookId: 'cam21', year: 2026, testNum: 2, title: 'Cambridge IELTS 21 · Test 2',
+      listening: {
+        totalTimeSec: 1800, reviewTimeSec: 120,
+        parts: [
+          { partNum: 1, title: 'Part 1', groups: [{ range: [1, 10], type: 'gap', body: '- Name: {{1}}' }] },
+          {
+            partNum: 2, title: 'Part 2',
+            groups: [{
+              range: [15, 20], type: 'match',
+              instruction: 'Label the map below. Choose A–I.',
+              chartSvg: svgPayload,
+              optionsBox: ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I'].map(k => ({ key: k, text: k })),
+              items: [{ q: 15, prompt: 'Exhibition' }, { q: 16, prompt: 'Café' }]
+            }]
+          }
+        ],
+        answers: { '1': ['Lee'], '15': ['C'], '16': ['E'] }
+      }
+    };
+    // Simulate cached HTML containing both a user highlight AND an SVG map that sanitizePaneHtml strips
+    const rawCachedPane = `<section class="cd-qgroup cd-qgroup-map" data-cd-group-key="L1_0"><div class="cd-map-visual" data-cd-visual-slot="L1_0">${svgPayload}</div><p><mark class="cd-hl" data-hl-id="h1">Melby</mark></p><div class="cd-flow-arrow"><svg viewBox="0 0 24 22"><line x1="12" y1="1" x2="12" y2="15"/></svg></div></section>`;
+    const bounded = cd.buildBoundedPaneHtmlCache({ 'LQ-P2': rawCachedPane });
+    assert.ok(bounded['LQ-P2'] && bounded['LQ-P2'].includes('cd-hl'), 'buildBoundedPaneHtmlCache must preserve user highlights');
+    assert.ok(bounded['LQ-P2'].includes('data-cd-visual-slot="L1_0"'), 'Sanitizer must retain data-cd-visual-slot anchor');
+    assert.ok(!bounded['LQ-P2'].includes('<svg'), 'Sanitizer must still strip untrusted SVG from cached HTML for XSS safety');
+
+    // Rehydration injects authoritative SVG map AND flowchart arrow SVG right back into the rendered DOM
+    cd.openCdExamSession(mapTest, 'listening', 'exam', null, { partIdx: 1, paneHtmlCache: bounded, _skipReloadPause: true });
+    const mockSlot = mkEl('', 'DIV');
+    mockSlot.dataset.cdVisualSlot = 'L1_0';
+    mockSlot.innerHTML = '';
+    const mockArrow = mkEl('', 'DIV');
+    mockArrow.innerHTML = '';
+    const mockOv = {
+      querySelectorAll: sel => {
+        if (sel === '[data-cd-visual-slot]') return [mockSlot];
+        if (sel === '.cd-flow-arrow') return [mockArrow];
+        return [];
+      }
+    };
+    const count = cd.rehydrateVisualSlotsFromSession(mockOv, cd.getAudioDebugState().session);
+    assert.equal(count, 2, 'rehydrateVisualSlotsFromSession must restore both SVG map and flowchart arrow');
+    assert.ok(mockSlot.innerHTML.includes('Melby Coal Mine') && mockSlot.innerHTML.includes('<svg'), 'SVG map must survive highlight + F5 reload');
+    assert.ok(mockArrow.innerHTML.includes('<svg') && mockArrow.innerHTML.includes('polygon'), 'Flowchart arrow SVG must survive highlight + F5 reload');
+    cd.closeExamOverlay();
+  }
+
+  // 38b. U-P0-2: checkIeltsWordLimit (postcodes, phone, spoken numbers, dates) + strict exam silence + paren normalization
+  {
+    const { cd } = makeGroup38Env();
+    const okCases = [
+      ['DW30 7YZ', 'ONE WORD AND/OR A NUMBER'],
+      ['GR4 8KT', 'ONE WORD AND/OR A NUMBER'],
+      ['0412 665 903', 'ONE WORD AND/OR A NUMBER'],
+      ['(020) 79460958', 'ONE WORD AND/OR A NUMBER'],
+      ['thirty five', 'ONE WORD AND/OR A NUMBER'],
+      ['three thirty', 'ONE WORD AND/OR A NUMBER'],
+      ['two hundred and fifty', 'ONE WORD AND/OR A NUMBER'],
+      ['a hundred', 'ONE WORD AND/OR A NUMBER'],
+      ['a thousand', 'ONE WORD AND/OR A NUMBER'],
+      ['sixty-seven fifty', 'ONE WORD AND/OR A NUMBER'],
+      ['eleven am', 'ONE WORD AND/OR A NUMBER'],
+      ['the 13th of January', 'ONE WORD AND/OR A NUMBER'],
+      ['(the) 13(th) (of) January', 'ONE WORD AND/OR A NUMBER'],
+      ['24(th) April', 'ONE WORD AND/OR A NUMBER'],
+      ['(the) 6(th) (of) April', 'ONE WORD AND/OR A NUMBER']
+    ];
+    for (const [val, lim] of okCases) {
+      const r = cd.checkIeltsWordLimit(val, lim);
+      assert.equal(r.over, false, `checkIeltsWordLimit("${val}", "${lim}") must NOT false-positive (got: ${r.reason})`);
+    }
+    assert.equal(cd.checkIeltsWordLimit('two extra words', 'ONE WORD AND/OR A NUMBER').over, true, 'Genuine 3-word overflow must still be flagged');
+    assert.equal(cd.checkIeltsWordLimit('the 13th of January', 'ONE WORD ONLY').over, true, 'Date expression must still fail ONE WORD ONLY');
+
+    // Paren-optional normalization & grading parity
+    assert.equal(cd.normalizeIeltsAnswer('string(s)'), 'strings');
+    assert.equal(cd.normalizeIeltsAnswer('(Sumatran) orangutan'), 'sumatran orangutan');
+    assert.equal(cd.normalizeIeltsAnswer('11 (am)'), '11 am');
+    assert.ok(cd.expandOfficialKeyVariants(['string(s)']).has('strings') && cd.expandOfficialKeyVariants(['string(s)']).has('string'));
+
+    // Strict exam mode MUST NOT leak live word-limit warnings; practice mode MUST show them
+    const gapGroup = { range: [1, 1], type: 'gap', wordLimit: 'ONE WORD ONLY', maxWords: 1, body: '- Place: {{1}}' };
+    const strictHtml = cd.renderQuestionGroup(gapGroup, 'L0_0', { module: 'listening', mode: 'exam', activeQ: 1, answers: { '1': 'very long overflow' }, checkedGroups: {}, sectionData: { answers: { '1': ['park'] } } });
+    assert.ok(!strictHtml.includes('is-over'), 'Strict exam mode must NEVER apply is-over warning class');
+    assert.ok(strictHtml.includes('data-cd-wl-tip="1" style="display:none"></span>'), 'Strict exam mode must NEVER leak live word-limit error text');
+    assert.ok(strictHtml.includes('tabindex="1"') && strictHtml.includes('placeholder="1"'), 'Gap input must render ascending numeric tabindex and centered question number placeholder');
+
+    const practiceHtml = cd.renderQuestionGroup(gapGroup, 'L0_0', { module: 'listening', mode: 'practice', activeQ: 1, answers: { '1': 'very long overflow' }, checkedGroups: {}, sectionData: { answers: { '1': ['park'] } } });
+    assert.ok(practiceHtml.includes('is-over') && practiceHtml.includes('display:inline-flex'), 'Practice mode must still show helpful live word-limit warning');
+  }
+
+  // 38c. U-P0-3, U-P1-1 & U-P1-7: Single-row IDP bottom bar, activeQ auto-sync, Topbar (Settings, Hide, Volume gating, countdown, safe Esc)
+  {
+    const { cd, win, elements, keydownListeners, revokedUrls } = makeGroup38Env();
+    const multiPartTest = {
+      id: 'G38-FULL', bookId: 'cam21', year: 2026, testNum: 4, title: 'Cambridge IELTS 21 · Test 4',
+      listening: {
+        totalTimeSec: 1800, reviewTimeSec: 120,
+        parts: [
+          { partNum: 1, title: 'Part 1', audioRel: 'papers/audio/cam21/t4_p1.mp3', groups: [{ range: [1, 10], type: 'gap', body: '{{1}} {{10}}' }] },
+          {
+            partNum: 2, title: 'Part 2', audioRel: 'papers/audio/cam21/t4_p2.mp3',
+            transcript: 'Welcome to the Business Exhibition.',
+            audioIssue: { kind: 'corrupt-duplicate', duplicateOf: 'papers/audio/cam21/t3_p1.mp3', message: 'Duplicate corrupted track cam21/t4_p2.mp3 detected' },
+            groups: [{ range: [11, 20], type: 'gap', body: '{{11}} {{20}}' }]
+          },
+          { partNum: 3, title: 'Part 3', audioRel: 'papers/audio/cam21/t4_p3.mp3', groups: [{ range: [21, 30], type: 'gap', body: '{{21}} {{30}}' }] },
+          { partNum: 4, title: 'Part 4', audioRel: 'papers/audio/cam21/t4_p4.mp3', groups: [{ range: [31, 40], type: 'gap', body: '{{31}} {{40}}' }] }
+        ],
+        answers: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [String(i + 1), ['ans']]))
+      },
+      reading: {
+        totalTimeSec: 3600,
+        passages: [
+          { passageNum: 1, title: 'Passage 1', paragraphs: [{ label: 'A', text: 'Alpha' }], groups: [{ range: [1, 13], type: 'gap', body: '{{1}}' }] },
+          { passageNum: 2, title: 'Passage 2', paragraphs: [{ label: 'A', text: 'Beta' }], groups: [{ range: [14, 26], type: 'gap', body: '{{14}}' }] },
+          { passageNum: 3, title: 'Passage 3', paragraphs: [{ label: 'A', text: 'Gamma' }], groups: [{ range: [27, 40], type: 'gap', body: '{{27}}' }] }
+        ],
+        answers: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [String(i + 1), ['ans']]))
+      },
+      writing: {
+        totalTimeSec: 3600,
+        task1: { title: 'Task 1', minWords: 150, recommendedMin: 20, prompt: 'Summarise the chart.', band7Hints: ['Do not leak in exam mode'] },
+        task2: { title: 'Task 2', minWords: 250, recommendedMin: 40, prompt: 'Discuss both views.', band7Hints: ['Hidden in exam mode'] }
+      }
+    };
+
+    // (1) Open Listening at partIdx=1 (Part 2): activeQ must auto-calibrate from 1 -> 11, Volume visible, corrupt t4_p2 warning visible, body scroll locked & loading toast dismissed
+    const toastEl = elements.get('toast') || win.document.getElementById('toast');
+    toastEl.classList.add('show');
+    cd.openCdExamSession(multiPartTest, 'listening', 'exam', null, { partIdx: 1, activeQ: 1, _skipReloadPause: true });
+    assert.equal(win.document.body.classList.contains('cd-exam-open'), true, 'openCdExamSession must lock outer body scroll via body.cd-exam-open');
+    assert.equal(toastEl.classList.contains('show'), false, 'openCdExamSession must dismiss lingering loading toast after rendering overlay');
+    const lSess = cd.getAudioDebugState().session;
+    assert.equal(lSess.activeQ, 11, 'U-P1-7: activeQ must auto-calibrate to Part 2 first question (11)');
+    const lHtml = elements.get('cd-exam-overlay').innerHTML;
+    assert.ok(lHtml.includes('cd-master-vol-btn'), 'U-P1-1: Volume control MUST appear in Listening');
+    assert.ok(lHtml.includes('id="cd-btn-settings"') && lHtml.includes('Black on White') && lHtml.includes('White on Black') && lHtml.includes('Yellow on Black'), 'U-P1-1: Settings popover must contain all 3 IDP contrast themes');
+    assert.ok(lHtml.includes('Regular') && lHtml.includes('Large') && lHtml.includes('Extra Large'), 'U-P1-1: Settings popover must contain all 3 IDP text sizes');
+    assert.ok(lHtml.includes('id="cd-btn-hide"') && lHtml.includes('id="cd-hide-screen"') && lHtml.includes('Resume test'), 'U-P1-1: Topbar must include Hide privacy cover & Resume test button');
+    assert.ok(lHtml.includes('cd-bottombar-idp') && lHtml.includes('cd-bot-single-row'), 'U-P0-3: Bottom bar must use single-row IDP Part-grouped container');
+    assert.ok(lHtml.includes('data-cd-navq="11"') && lHtml.includes('data-cd-navq="20"') && !lHtml.includes('data-cd-navq="1"') && !lHtml.includes('data-cd-navq="40"'), 'U-P0-3: Only active Part 2 (11–20) expands question buttons; other parts collapse to clickable pills');
+    assert.ok(lHtml.includes('data-cd-part-count="0">0/10</span>') && lHtml.includes('data-cd-part-count="3">0/10</span>'), 'U-P0-3: Collapsed parts must show answered/total pills');
+    assert.ok(lHtml.includes('Duplicate corrupted track cam21/t4_p2.mp3 detected') && lHtml.includes('switch-practice-tts'), 'U-P1-7: Corrupted cam21/t4_p2.mp3 must show explicit warning banner offering practice TTS');
+
+    // Playing corrupted cam21/t4_p2.mp3 must be blocked and remain in 'ready'
+    cd.playListeningPart(1);
+    assert.equal(lSess.listenPhase, 'ready', 'Corrupt duplicate cam21/t4_p2.mp3 must refuse to enter playing phase');
+
+    // Safe Esc closes Settings & Hide without ever exiting active exam!
+    lSess.settingsOpen = true;
+    lSess.hideScreenOpen = true;
+    keydownListeners.forEach(fn => fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} }));
+    assert.equal(lSess.hideScreenOpen, false, 'First Esc must close Hide cover');
+    assert.ok(cd.getAudioDebugState().session === lSess, 'Esc must NEVER exit an active exam');
+    keydownListeners.forEach(fn => fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} }));
+    assert.equal(lSess.settingsOpen, false, 'Second Esc must close Settings popover');
+    assert.ok(cd.getAudioDebugState().session === lSess, 'Esc on closed popovers must STILL never exit active exam');
+
+    // (2) Reading: Volume MUST be hidden; timer shows XX minutes remaining + amber at 10m + red at 5m; splitter has aria-orientation="vertical"
+    // Also inject a dummy speakingUrl on lSess to verify openCdExamSession revokes previous session ObjectURLs
+    lSess.speakingUrls = { P1: 'blob:g38/prev-speaking' };
+    cd.openCdExamSession(multiPartTest, 'reading', 'exam', null, { remainSec: 3540, _skipReloadPause: true });
+    assert.ok(revokedUrls.includes('blob:g38/prev-speaking'), 'Switching sessions must revoke previous session speaking ObjectURLs');
+    const rHtml = elements.get('cd-exam-overlay').innerHTML;
+    assert.ok(!rHtml.includes('cd-master-vol-btn'), 'U-P1-1: Volume control MUST be hidden in Reading');
+    assert.ok(rHtml.includes('role="separator" aria-orientation="vertical"'), 'Reading splitter must expose aria-orientation="vertical"');
+
+    // (3) Writing strict exam mode: Volume hidden, zero scaffolds/Band 7 hints/duplicate Task buttons/green progress bar, crisp IDP gray banner & Words: N
+    cd.openCdExamSession(multiPartTest, 'writing', 'exam', null, { _skipReloadPause: true });
+    const wExamHtml = elements.get('cd-exam-overlay').innerHTML;
+    assert.ok(!wExamHtml.includes('cd-master-vol-btn'), 'U-P1-1: Volume control MUST be hidden in Writing');
+    assert.ok(!wExamHtml.includes('cd-scaffold-box') && !wExamHtml.includes('Do not leak in exam mode') && !wExamHtml.includes('cd-hint-chip'), 'U-P1-4: Strict exam Writing must unconditionally hide scaffolds & phrase chips');
+    assert.ok(!wExamHtml.includes('cd-wc-progress-track') && !wExamHtml.includes('data-cd-wtask="task1">Task 1'), 'U-P1-4: Strict exam Writing must hide green progress bar and left-column duplicate Task switcher');
+    assert.ok(wExamHtml.includes('cd-w-idp-banner') && wExamHtml.includes('Write at least 150 words.') && wExamHtml.includes('Words: 0'), 'U-P1-4: Strict exam Writing must render IDP gray instruction banner and Words: N counter');
+    assert.ok(wExamHtml.includes('role="separator" aria-orientation="vertical"'), 'Writing splitter must expose aria-orientation="vertical"');
+
+    // Accurate IDP word counter (hyphenated = 1 word, formatted numbers = 1 word, standalone dashes = 0)
+    assert.equal(cd.cdWords('well-known state-of-the-art 20-year-old'), 3, 'Hyphenated words must count as 1 word each');
+    assert.equal(cd.cdWords("don't 1,000 3.5% — ..."), 3, 'Contractions & formatted numbers = 1 word; standalone punctuation = 0');
+    cd.closeExamOverlay();
+    assert.equal(win.document.body.classList.contains('cd-exam-open'), false, 'closeExamOverlay must unlock outer body scroll');
+
+    // WCAG AAA contrast tokens on White on Black theme + outer scroll lock CSS
+    const cdCss = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v5-cdielts.css'), 'utf8');
+    const blackBlock = cdCss.slice(cdCss.indexOf('[data-cd-contrast="black"]'), cdCss.indexOf('[data-cd-contrast="yellow"]'));
+    assert.ok(blackBlock.includes('--cd-accent: #60a5fa') && blackBlock.includes('--cd-accent-fg: #000000'), 'White-on-Black theme must use WCAG AAA #60a5fa / #000000 accent pair');
+    assert.ok(cdCss.includes('body.cd-exam-open') && cdCss.includes('overflow: hidden'), 'CSS must lock outer body scroll when exam overlay is open');
+  }
+
+  // 38d. U-P1-2 & U-P1-3: Trivial optionsBox, Summary Drag-Drop, Matching Headings, Flowcharts, *italic*, & zero listener leak across Part switches
+  {
+    const { cd, elements } = makeGroup38Env();
+
+    // Trivial optionsBox variants
+    assert.equal(cd.isTrivialOptionsBox([{ key: 'A', text: 'A' }, { key: 'B', text: 'B' }]), true);
+    assert.equal(cd.isTrivialOptionsBox([{ key: 'A', text: 'Section A' }, { key: 'B', text: 'Section B' }]), true);
+    assert.equal(cd.isTrivialOptionsBox([{ key: 'A', text: 'Paragraph A' }, { key: 'B', text: 'Paragraph B' }]), true);
+    assert.equal(cd.isTrivialOptionsBox([{ key: 'A', text: 'Location A' }, { key: 'B', text: 'Location B' }]), true);
+    assert.equal(cd.isTrivialOptionsBox([{ key: 'A', text: 'appeal' }, { key: 'B', text: 'determined' }]), false);
+
+    // *italic* parsing (incl. accented, quoted) without corrupting footnote asterisks
+    assert.equal(cd.cdFormatInlineMd('Read *The World of Sugar* and *Les Misérables* now.'), 'Read <em>The World of Sugar</em> and <em>Les Misérables</em> now.');
+    assert.equal(cd.cdFormatInlineMd('"*Rhinella marina*" and (*all*)'), '&quot;<em>Rhinella marina</em>&quot; and (<em>all</em>)');
+    assert.equal(cd.cdFormatInlineMd('an amphitheatre* and cherubs*'), 'an amphitheatre* and cherubs*', 'Footnote asterisks must NOT be turned into <em>');
+
+    // Summary-with-Word-Box + Matching Headings + Flowchart rendering
+    const sumGroup = {
+      range: [27, 29], type: 'gap',
+      instruction: 'Complete the summary using the list of words, A–D, below.',
+      body: 'She showed strong {{27}} and {{28}} in *mathematics* with {{29}}.',
+      optionsBox: [
+        { key: 'A', text: 'appeal' },
+        { key: 'B', text: 'determined' },
+        { key: 'C', text: 'curiosity' },
+        { key: 'D', text: 'intent' }
+      ]
+    };
+    const headGroup = {
+      range: [14, 15], type: 'match',
+      instruction: 'Choose the correct heading for each paragraph from the list of headings below.',
+      optionsBox: [
+        { key: 'i', text: 'Early discoveries' },
+        { key: 'ii', text: 'Modern applications' }
+      ],
+      items: [{ q: 14, prompt: 'Paragraph A' }, { q: 15, prompt: 'Paragraph B' }]
+    };
+    const flowGapGroup = {
+      range: [8, 9], type: 'gap', flowChart: true, flowTitle: 'Biogas Process',
+      flowSteps: ['Add {{8}} to digester', 'Collect {{9}} for homes']
+    };
+    const flowMatchGroup = {
+      range: [26, 27], type: 'match', flowChart: true, flowTitle: 'Mouse Experiment',
+      optionsBox: [{ key: 'A', text: 'size' }, { key: 'B', text: 'escape' }],
+      items: [{ q: 26, prompt: 'Choose mice of same __________.' }, { q: 27, prompt: 'Prevent __________.' }]
+    };
+
+    const sessMock = { module: 'reading', mode: 'exam', activeQ: 27, answers: { '27': 'C', '14': 'i', '26': 'A' }, checkedGroups: {}, sectionData: {} };
+    const sumHtml = cd.renderQuestionGroup(sumGroup, 'R2_0', sessMock);
+    assert.ok(sumHtml.includes('data-cd-dd-slot="27"') && sumHtml.includes('curiosity') && sumHtml.includes('cd-dd-chip is-used'), 'U-P1-3(a): Summary-with-Word-Box renders filled word in slot and grays out used tile');
+    assert.ok(sumHtml.includes('<em>mathematics</em>'), 'U-P1-3(d): Summary body parses *italic* cleanly');
+    assert.ok(!sumHtml.includes('<input type="text"'), 'Summary-with-Word-Box must render drag/click slots instead of raw letter inputs');
+
+    const headHtml = cd.renderQuestionGroup(headGroup, 'R1_0', sessMock);
+    assert.ok(headHtml.includes('List of Headings') && headHtml.includes('is-heading-slot') && headHtml.includes('Early discoveries') && headHtml.includes('cd-dd-chip is-heading is-used'), 'U-P1-3(b): Matching Headings renders drag/click slots & grays out used heading');
+
+    const fgHtml = cd.renderQuestionGroup(flowGapGroup, 'R0_1', sessMock);
+    assert.ok(fgHtml.includes('class="cd-flowchart"') && fgHtml.includes('Biogas Process') && fgHtml.includes('cd-flow-box') && fgHtml.includes('cd-flow-arrow'), 'U-P1-3(d): Gap flow-chart renders .cd-flowchart boxes & arrows');
+
+    const fmHtml = cd.renderQuestionGroup(flowMatchGroup, 'L2_1', { ...sessMock, module: 'listening' });
+    assert.ok(fmHtml.includes('class="cd-flow-split"') && fmHtml.includes('class="cd-flowchart"') && fmHtml.includes('data-cd-dd-slot="26"') && fmHtml.includes('size'), 'U-P1-3(d): Match flow-chart renders .cd-flowchart with drag/click inline slots');
+
+    // Verify ZERO listener stacking on #cd-exam-overlay across repeated open/re-renders!
+    const ddTest = {
+      id: 'G38-DD', bookId: 'cam19', year: 2024, testNum: 2, title: 'C19 T2',
+      reading: {
+        totalTimeSec: 3600,
+        passages: [
+          { passageNum: 1, title: 'P1', paragraphs: [{ label: 'A', text: 'A' }], groups: [headGroup] },
+          { passageNum: 2, title: 'P2', paragraphs: [{ label: 'A', text: 'A' }], groups: [sumGroup] }
+        ],
+        answers: { '14': ['i'], '15': ['ii'], '27': ['C'], '28': ['A'], '29': ['B'] }
+      }
+    };
+    cd.openCdExamSession(ddTest, 'reading', 'exam', null, { partIdx: 0, _skipReloadPause: true });
+    cd.openCdExamSession(ddTest, 'reading', 'exam', null, { partIdx: 1, _skipReloadPause: true });
+    cd.openCdExamSession(ddTest, 'reading', 'exam', null, { partIdx: 1, _skipReloadPause: true });
+    const ov = elements.get('cd-exam-overlay');
+    // Overlay must have ONLY 2 click listeners (settings outside-click + dd delegation), NEVER 6 stacked!
+    assert.equal((ov._listeners.click || []).length, 2, 'bindExamOverlayEvents must clean up previous overlay click listeners (zero stacking across re-renders)');
+    assert.equal((ov._listeners.drop || []).length, 1, 'bindExamOverlayEvents must have exactly 1 drop listener (zero stacking)');
+
+    // Test 2-click placement: click slot 28 -> click chip A -> places A in 28 & advances to 29; click filled slot 28 -> click chip D -> replaces with D; click filled slot 28 twice -> clears
+    const mkEvt = (closestFn) => ({ target: { closest: closestFn }, stopPropagation() {}, preventDefault() {} });
+    // Step 1: click empty slot 28
+    ov.__fire('click', mkEvt(sel => sel === '[data-cd-dd-slot]' ? { dataset: { cdGroup: 'R1_0', cdDdSlot: '28' } } : null));
+    // Step 2: click chip A -> places A into 28!
+    ov.__fire('click', mkEvt(sel => sel === '[data-cd-dd-chip]' ? { dataset: { cdGroup: 'R1_0', cdDdChip: 'A' } } : null));
+    const sLive = cd.getAudioDebugState().session;
+    assert.equal(sLive.answers['28'], 'A', '2-click slot->tile must place letter key A into Q28');
+    // Step 3: click filled slot 28 (arms slot 28), then click chip D -> replaces Q28 with D!
+    ov.__fire('click', mkEvt(sel => sel === '[data-cd-dd-slot]' ? { dataset: { cdGroup: 'R1_0', cdDdSlot: '28' } } : null));
+    ov.__fire('click', mkEvt(sel => sel === '[data-cd-dd-chip]' ? { dataset: { cdGroup: 'R1_0', cdDdChip: 'D' } } : null));
+    assert.equal(sLive.answers['28'], 'D', 'Clicking filled slot then another tile must cleanly replace Q28 with D');
+    // Step 4: click filled slot 28 (arms slot 28), then click slot 27 (empty) -> moves D from 28 to 27!
+    ov.__fire('click', mkEvt(sel => sel === '[data-cd-dd-slot]' ? { dataset: { cdGroup: 'R1_0', cdDdSlot: '28' } } : null));
+    ov.__fire('click', mkEvt(sel => sel === '[data-cd-dd-slot]' ? { dataset: { cdGroup: 'R1_0', cdDdSlot: '27' } } : null));
+    assert.equal(sLive.answers['27'], 'D', 'Clicking filled slot then another slot must cleanly move/swap tile to Q27');
+    assert.equal(sLive.answers['28'], '', 'Source slot Q28 must be cleared after moving to empty Q27');
+    // Step 5: click filled slot 27 twice -> returns tile to bank!
+    ov.__fire('click', mkEvt(sel => sel === '[data-cd-dd-slot]' ? { dataset: { cdGroup: 'R1_0', cdDdSlot: '27' } } : null));
+    ov.__fire('click', mkEvt(sel => sel === '[data-cd-dd-slot]' ? { dataset: { cdGroup: 'R1_0', cdDdSlot: '27' } } : null));
+    assert.equal(sLive.answers['27'], '', 'Clicking already-armed filled slot must return tile cleanly to bank');
+    cd.closeExamOverlay();
+    assert.equal((ov._listeners.click || []).length, 0, 'closeExamOverlay must remove all tracked overlay listeners');
+  }
+
+  console.log('  [PASS] V26 (Group 38): IDP IELTS on Computer (Inspera) Full Parity — SVG F5 Persistence, Zero-FP Word Limits, Single-Row Bottom Bar, Settings/Hide/Volume Gating, 2-Click Drag-Drop, Radio Matrix, Flowcharts, Strict Writing & Zero Listener/URL Leaks');
+}
+
+// =========================================================================
+// GROUP 39: V26.1 Whole-App UX & Exam->Review->SRS Loop (#412 + #416 Item #1)
+// =========================================================================
+{
+  const allOrderedJsFiles = () => fs.readdirSync(JS_DIR).filter(f => /^\d{2}-.+\.js$/.test(f)).sort();
+
+  const makeGroup39Env = (opts = {}) => {
+    const elements = new Map();
+    const storageMap = new Map();
+    const sessionStorageMap = new Map();
+    const keydownListeners = [];
+    const toasts = [];
+    let lsWrites = 0;
+
+    if (opts.rawCorruptStorageKey) {
+      storageMap.set(opts.rawCorruptStorageKey, '{corrupt_json_truncated...');
+    }
+
+    const mkEl = (id = '', tag = 'DIV') => {
+      const attrs = {};
+      const clsSet = new Set();
+      const listeners = {};
+      const children = [];
+      const el = {
+        id: id || '',
+        tagName: String(tag || 'DIV').toUpperCase(),
+        nodeType: 1,
+        style: {},
+        dataset: {},
+        innerHTML: '',
+        textContent: '',
+        value: '',
+        checked: false,
+        disabled: false,
+        hidden: false,
+        tabIndex: 0,
+        children,
+        childNodes: children,
+        _listeners: listeners,
+        classList: {
+          add: (...cs) => cs.forEach(c => c && clsSet.add(c)),
+          remove: (...cs) => cs.forEach(c => clsSet.delete(c)),
+          toggle: (c, force) => {
+            const on = force === undefined ? !clsSet.has(c) : Boolean(force);
+            if (on) clsSet.add(c); else clsSet.delete(c);
+            return on;
+          },
+          contains: c => clsSet.has(c)
+        },
+        setAttribute: (k, v) => {
+          attrs[k] = String(v);
+          if (k === 'id') { el.id = String(v); elements.set(el.id, el); }
+        },
+        getAttribute: k => (k in attrs ? attrs[k] : null),
+        removeAttribute: k => { delete attrs[k]; },
+        addEventListener: (ev, fn) => {
+          if (!listeners[ev]) listeners[ev] = [];
+          listeners[ev].push(fn);
+        },
+        removeEventListener: (ev, fn) => {
+          if (!listeners[ev]) return;
+          listeners[ev] = listeners[ev].filter(f => f !== fn);
+        },
+        __fire: (ev, evtObj) => {
+          const list = (listeners[ev] || []).slice();
+          list.forEach(fn => fn({ type: ev, target: el, preventDefault() {}, stopPropagation() {}, ...(evtObj || {}) }));
+        },
+        appendChild: child => {
+          if (child) {
+            children.push(child);
+            if (child.id) elements.set(child.id, child);
+          }
+          return child;
+        },
+        contains: node => node === el || children.includes(node),
+        focus: () => {},
+        remove: () => { if (el.id) elements.delete(el.id); },
+        closest: () => null,
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: () => [],
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 600 })
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const bodyEl = mkEl('body', 'BODY');
+    const dataStore = mkEl('ielts-data-store', 'SCRIPT');
+    const extraNotes = Array.isArray(opts.notes) ? opts.notes : [];
+    const extraPacks = Array.isArray(opts.packs) ? opts.packs : [
+      { id: 'PK-R-1', module: 'reading', title: 'Reading Core 1', tier: 'T1', items: [{ w: 'innovation', m: '创新' }, { w: 'unrelated_due', m: '无关逾期词' }] }
+    ];
+    dataStore.textContent = JSON.stringify({
+      meta: {
+        version: '3.0', profile: 'personal', notebookId: 'v261-g39-nb', lastUpdated: '2026-12-27',
+        stateUpdatedAt: '2026-12-27T01:00:00Z',
+        srs: opts.srs || {},
+        dailyLog: {},
+        studyPlan: opts.studyPlan || { currentScores: { reading: 6.0, listening: 6.5, writing: null, speaking: null } },
+        noteMemory: {}, kbMemory: {}, mockHistory: opts.mockHistory || [], uiMemory: {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: extraNotes,
+      knowledge: [],
+      packs: extraPacks
+    });
+    bodyEl.appendChild(dataStore);
+
+    const sandbox = {
+      console, setTimeout, clearTimeout,
+      setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      Date, Math, JSON, Object, Array, String, Number, Boolean, Set, Map, RegExp, Promise, Error,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder,
+      parseInt, parseFloat, isNaN, isFinite,
+      URLSearchParams,
+      SpeechSynthesisUtterance: class { constructor(t) { this.text = t; } },
+      speechSynthesis: { getVoices: () => [], speak: () => {}, cancel: () => {} },
+      innerWidth: 1280, innerHeight: 720,
+      URL: { createObjectURL: () => 'blob:g39/1', revokeObjectURL: () => {} },
+      Event: function Event(type) { this.type = type; },
+      location: { protocol: 'file:', search: '', href: 'file:///ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener: (ev, fn) => { if (ev === 'keydown') keydownListeners.push(fn); },
+      removeEventListener: (ev, fn) => {
+        if (ev === 'keydown') {
+          const i = keydownListeners.indexOf(fn);
+          if (i >= 0) keydownListeners.splice(i, 1);
+        }
+      },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => { lsWrites++; storageMap.set(k, String(v)); },
+        removeItem: k => { storageMap.delete(k); }
+      },
+      sessionStorage: {
+        getItem: k => (sessionStorageMap.has(k) ? sessionStorageMap.get(k) : null),
+        setItem: (k, v) => { sessionStorageMap.set(k, String(v)); },
+        removeItem: k => { sessionStorageMap.delete(k); }
+      },
+      navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+      window: null,
+      document: {
+        hidden: false, readyState: 'complete',
+        documentElement: mkEl('html', 'HTML'),
+        head: mkEl('head', 'HEAD'),
+        body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return dataStore;
+          if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+          if (elements.has(id)) return elements.get(id);
+          if (id === 'cd-exam-overlay' || id === 'cd-hl-menu' || id === 'cd-note-popover') return null;
+          return mkEl(id, 'DIV');
+        },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: sel => {
+          if (sel === '.modal-backdrop.open') {
+            return Array.from(elements.values()).filter(e => e.classList.contains('modal-backdrop') && e.classList.contains('open'));
+          }
+          return [];
+        },
+        addEventListener: (ev, fn) => { if (ev === 'keydown') keydownListeners.push(fn); },
+        removeEventListener: (ev, fn) => {
+          if (ev === 'keydown') {
+            const i = keydownListeners.indexOf(fn);
+            if (i >= 0) keydownListeners.splice(i, 1);
+          }
+        },
+        createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(`(function(){
+      ${allOrderedJsFiles().map(readJs).join('\n;\n')}
+      const __origToast = showToast;
+      showToast = function (m) { globalThis.__G39_TOASTS.push(String(m || '')); return __origToast.apply(this, arguments); };
+      globalThis.__G39__ = {
+        getMergedData, setSrsRating, addMissedWordsToSrs,
+        highlightReadingTermsSafe,
+        trainerState, localState, STORAGE_KEY,
+        setMockModule: () => { currentModule = 'mock'; },
+        openModalByRef: (el) => { el.classList.add('open'); if (window.folioFocusTrap) window.folioFocusTrap.activate(el); },
+        bumpCustomWord: () => {
+          if (!localState.customWords.reading) localState.customWords.reading = [];
+          localState.customWords.reading.push({ w: 'fresh_custom_word', m: '新词' });
+          if (typeof bumpPacksRev === 'function') bumpPacksRev();
+          else invalidateMergedCache();
+        }
+      };
+    })();`, ctx);
+    sandbox.__G39_TOASTS = toasts;
+    return {
+      g39: sandbox.__G39__,
+      cd: sandbox.__CD_IELTS_TEST_API__,
+      win: sandbox,
+      elements,
+      mkEl,
+      storageMap,
+      sessionStorageMap,
+      keydownListeners,
+      toasts,
+      getLsWrites: () => lsWrites,
+      resetLsWrites: () => { lsWrites = 0; }
+    };
+  };
+
+  // 39a. #412 Regressions: mergedPacks cache reuse, batched addMissedWordsToSrs, safe <mark> highlighter, stacked-modal Esc & corrupt localStorage quarantine
+  {
+    // (1) Corrupt localStorage quarantine into __corrupt_bak
+    const corruptKey = 'ielts_folio_state_v2_personal_v261-g39-nb';
+    const envCorrupt = makeGroup39Env({ rawCorruptStorageKey: corruptKey });
+    const bakKey = `${envCorrupt.g39.STORAGE_KEY}__corrupt_bak`;
+    const quarantined = envCorrupt.sessionStorageMap.get(bakKey) || envCorrupt.storageMap.get(bakKey) || '';
+    assert.ok(quarantined.includes('corrupt_json_truncated'), '#412: Corrupt unparseable STORAGE_KEY must be quarantined into __corrupt_bak');
+
+    // (2) getMergedData() mergedPacks cache reuse on SRS taps + invalidation on pack mutation
+    const env = makeGroup39Env();
+    const { g39, elements, mkEl, keydownListeners, getLsWrites, resetLsWrites } = env;
+    const d1 = g39.getMergedData();
+    const pkRef1 = d1.packs[0];
+    g39.setSrsRating('reading', 'innovation', 2);
+    const d2 = g39.getMergedData();
+    assert.strictEqual(d2.packs[0], pkRef1, '#412: SRS tap must reuse cached mergedPacks reference without deep-cloning 7,076 items');
+    g39.bumpCustomWord();
+    const d3 = g39.getMergedData();
+    assert.notStrictEqual(d3.packs, d2.packs, '#412: Custom pack/word mutation must invalidate mergedPacks cache');
+
+    // (3) Batched addMissedWordsToSrs: 10 words -> <= 1 localStorage.setItem write
+    resetLsWrites();
+    const tenWords = ['alleviate', 'catalyst', 'disparity', 'ephemeral', 'foster', 'governance', 'hierarchy', 'mitigate', 'paradigm', 'resilience'];
+    const addedCnt = g39.addMissedWordsToSrs('reading', tenWords);
+    assert.equal(addedCnt, 10, '#412: addMissedWordsToSrs must add all 10 missed words');
+    assert.ok(getLsWrites() <= 1, `#412: Batched addMissedWordsToSrs for 10 words must perform <=1 localStorage.setItem write (got ${getLsWrites()})`);
+
+    // (4) Safe <mark> highlighting on HTML tag/attribute terms & overlapping substrings
+    const safeHtml = g39.highlightReadingTermsSafe(
+      'The class will mark raw ra kw and classical landmarks cleanly.',
+      ['class', 'mark', 'ra', 'kw', 'classical', 'landmarks']
+    );
+    assert.ok(!safeHtml.includes('<mark <mark') && !safeHtml.includes('cl<mark'), '#412: highlightReadingTermsSafe must never corrupt <mark class="ra-kw-mark"> HTML attributes');
+    assert.ok(safeHtml.includes('<mark class="ra-kw-mark">class</mark>') && safeHtml.includes('<mark class="ra-kw-mark">mark</mark>') && safeHtml.includes('<mark class="ra-kw-mark">classical</mark>'), '#412: highlightReadingTermsSafe must highlight exact terms & longer overlapping substrings cleanly');
+
+    // (5) Stacked-modal Esc pops ONLY topmost modal (not both simultaneously!)
+    const modalA = mkEl('settings-modal', 'DIV');
+    modalA.classList.add('modal-backdrop');
+    const modalB = mkEl('lan-sync-modal', 'DIV');
+    modalB.classList.add('modal-backdrop');
+    g39.openModalByRef(modalA);
+    g39.openModalByRef(modalB);
+    assert.equal(modalA.classList.contains('open'), true);
+    assert.equal(modalB.classList.contains('open'), true);
+    const escEvt = { key: 'Escape', preventDefault() {}, stopPropagation() {} };
+    keydownListeners.forEach(fn => fn(escEvt));
+    assert.equal(modalB.classList.contains('open'), false, '#412: First Esc must close topmost stacked modal (modalB)');
+    assert.equal(modalA.classList.contains('open'), true, '#412: First Esc must leave underlying modal (modalA) open');
+  }
+
+  // 39b. #416 Item #1: Summary-with-Word-Box vocab resolution, clickable saved history report, context review toggle, Reading wrong-words drill, score delta & notes search
+  {
+    const manySpeakingNotes = Array.from({ length: 25 }, (_, i) => ({
+      id: `S-${String(i + 1).padStart(3, '0')}`,
+      module: 'speaking',
+      title: i === 23 ? 'Unique Astronomy Telescope Topic' : `Speaking Topic ${i + 1}`,
+      prompt: `Prompt ${i + 1}`,
+      speakingCard: { part: 'Part 2', cuePoints: ['point 1'] }
+    }));
+    const env = makeGroup39Env({
+      notes: manySpeakingNotes,
+      studyPlan: { currentScores: { reading: 6.0, listening: 6.5, writing: null, speaking: null } },
+      srs: { 'reading::unrelated_due': { level: 1, nextReview: '2020-01-01', reviews: 1 } }
+    });
+    const { cd, g39, elements } = env;
+
+    // (1) Summary-with-Word-Box vocab resolution: H -> "H · military innovation" & extracted into missedWords; Headings NOT polluting missedWords
+    const summaryTest = {
+      id: 'C17-T1', bookId: 'cam17', year: 2022, testNum: 1, title: 'Cambridge IELTS 17 · Test 1',
+      reading: {
+        totalTimeSec: 3600,
+        passages: [
+          {
+            passageNum: 1, title: 'Passage 1',
+            paragraphs: [{ label: 'A', text: 'Urban history text.' }],
+            groups: [{
+              range: [1, 2], type: 'match',
+              instruction: 'Choose the correct heading for each paragraph from the list of headings below.',
+              optionsBox: [
+                { key: 'i', text: 'A long sentence describing early urban development.' },
+                { key: 'ii', text: 'Another full sentence heading.' }
+              ],
+              items: [{ q: 1, prompt: 'Paragraph A' }, { q: 2, prompt: 'Paragraph B' }]
+            }]
+          },
+          {
+            passageNum: 2, title: 'Passage 2',
+            paragraphs: [{ label: 'A', text: 'Military innovation and large reward.' }],
+            groups: [{
+              range: [27, 29], type: 'gap',
+              instruction: 'Complete the summary using the list of phrases, A–H, below.',
+              body: 'A key factor was {{27}}, offering a {{28}} and {{29}}.',
+              optionsBox: [
+                { key: 'A', text: 'large reward' },
+                { key: 'B', text: 'modest fame' },
+                { key: 'H', text: 'military innovation' }
+              ]
+            }]
+          }
+        ],
+        answers: { '1': ['i'], '2': ['ii'], '27': ['H'], '28': ['A'], '29': ['B'] }
+      }
+    };
+    const graded = cd.gradeObjectiveModule('reading', summaryTest.reading, { '1': 'ii', '2': 'ii', '27': 'A', '28': 'A', '29': '' });
+    assert.equal(graded.rawScore, 2, 'Q2 and Q28 are right');
+    const row27 = graded.rows.find(r => r.q === 27);
+    const row29 = graded.rows.find(r => r.q === 29);
+    const row1 = graded.rows.find(r => r.q === 1);
+    assert.equal(row27.expectedDisplay, 'H · military innovation', '#416: Summary-with-Word-Box must resolve letter key H to vocab display');
+    assert.equal(row27.userDisplay, 'A · large reward', '#416: User choice letter must also resolve to vocab display');
+    assert.equal(row27.vocabTerm, 'military innovation', '#416: vocabTerm must hold real vocab text');
+    assert.ok(graded.missedWords.includes('military innovation') && graded.missedWords.includes('modest fame'), '#416: Missed Summary-with-Word-Box vocab words must flow into missedWords for SRS');
+    assert.ok(!graded.missedWords.some(w => w.includes('long sentence')), '#416: Full-sentence Matching Headings must NOT pollute SRS missedWords');
+    assert.ok(row1.expectedDisplay.includes('A long sentence'), '#416: Matching Headings still shows readable heading text in report');
+
+    // (2) Open report directly from saved mockHistory (clickable history replay) + verify score delta + context review toggle!
+    const savedRec = {
+      id: 'MOCK-G39-1',
+      testId: 'C17-T1',
+      testTitle: 'Cambridge IELTS 17 · Test 1',
+      bookId: 'cam17',
+      year: 2022,
+      module: 'reading',
+      mode: 'exam',
+      date: '2026-12-27',
+      rawScore: 2,
+      totalQuestions: 5,
+      band: 6.5,
+      durationSec: 1200,
+      answers: { '1': 'ii', '2': 'ii', '27': 'A', '28': 'A', '29': '' },
+      missedWords: ['military innovation', 'modest fame'],
+      syncedToPlan: false
+    };
+    // Seed __IELTS_PAPERS__ cache so openSavedHistoryReport resolves cam17 without network
+    env.win.__IELTS_PAPERS__ = { cam17: { bookId: 'cam17', tests: [summaryTest] } };
+    const fakeIndex = [{ bookId: 'cam17', bookLabel: 'Cambridge 17', year: 2022, scriptFile: 'papers/cam17.js', tests: [{ id: 'C17-T1', testNum: 1 }] }];
+    await cd.openSavedHistoryReport(savedRec, fakeIndex);
+    const ov = elements.get('cd-exam-overlay');
+    assert.ok(ov && ov.innerHTML.includes('历史模考报告重开') && ov.innerHTML.includes('H · military innovation'), '#416: Re-opening saved mockHistory record must render full report with resolved optionsBox vocab');
+    assert.ok(ov.innerHTML.includes('Reading 6.0 → 5.0'), '#416: Sync score CTA must display exact computed score delta (Reading 6.0 → 5.0 for 2/5)');
+    assert.equal(cd.getScoreSyncDeltaLabel(cd.getAudioDebugState().session, 6.5), 'Reading 6.0 → 6.5', '#416: getScoreSyncDeltaLabel must format exact upward delta (Reading 6.0 → 6.5)');
+    assert.ok(ov.innerHTML.includes('id="cd-rep-toggle-context"') && ov.innerHTML.includes('🔍 回看原卷上下文'), '#416: Report must include post-exam Context Review toggle button');
+
+    // Legacy saved history record WITHOUT answers (only missedItems) must also open cleanly without crashing
+    const legacyRec = {
+      id: 'MOCK-G39-LEGACY',
+      testId: 'UNKNOWN-TEST',
+      testTitle: 'Legacy Mock',
+      bookId: 'unknown',
+      module: 'reading',
+      mode: 'exam',
+      date: '2026-11-01',
+      rawScore: 34,
+      totalQuestions: 40,
+      band: 7.5,
+      missedWords: ['catalyst'],
+      missedItems: [{ q: 12, partNum: 1, user: 'cat', expected: 'catalyst', type: 'gap' }]
+    };
+    await cd.openSavedHistoryReport(legacyRec, fakeIndex);
+    assert.ok(ov.innerHTML.includes('34 / 40') && ov.innerHTML.includes('Band 7.5') && ov.innerHTML.includes('catalyst'), '#416: Legacy history records without answers must still open cleanly with preserved score and missed items');
+
+    // Re-open full C17-T1 report and verify Post-Exam Context Review toggle (read-only passage + ✅/❌ badges + back to report)
+    await cd.openSavedHistoryReport(savedRec, fakeIndex);
+    const sess = cd.getAudioDebugState().session;
+    sess.reportContextReview = true;
+    sess.partIdx = 1; // Passage 2 with Summary-with-Word-Box
+    // Trigger re-render via openSavedHistoryReport-compatible path or toggle
+    sess.paneHtmlCache['R-P2'] = '<h2 class="cd-passage-title">Passage 2</h2><p><mark class="cd-hl" data-hl-id="h1">Military innovation</mark></p>';
+    cd.openCdExamSession(summaryTest, 'reading', 'exam', null, {
+      submitted: true,
+      answers: savedRec.answers,
+      paneHtmlCache: sess.paneHtmlCache,
+      partIdx: 1,
+      _skipReloadPause: true
+    });
+    const sess2 = cd.getAudioDebugState().session;
+    sess2.reportContextReview = true;
+    // Simulate switching to context review & rendering
+    const repCtxHtml = cd.renderQuestionGroup(summaryTest.reading.passages[1].groups[0], 'R1_0', sess2);
+    assert.ok(repCtxHtml.includes('✗ H · military innovation') && repCtxHtml.includes('cd-instant-fb ok'), '#416: Context review must show ✅/❌ answer badges with resolved word-box text');
+
+    // (3) Targeted Reading Wrong-Words Drill: drills ONLY exact missed words, NOT unrelated overdue SRS words!
+    const drillCnt = cd.launchReadingWrongWordsDrill(['military innovation', 'modest fame'], { 'military innovation': 'A · large reward' });
+    assert.equal(drillCnt, 2, '#416: launchReadingWrongWordsDrill must load exact count of missed reading words');
+    const rSt = g39.trainerState.reading;
+    assert.equal(rSt.mode, 'vocab');
+    assert.equal(rSt.source, 'due');
+    assert.equal(rSt.dueChunkIdx, 0);
+    assert.equal(rSt._pendingLobby, false);
+    assert.deepEqual(plain(rSt.items.map(x => x.w)), ['military innovation', 'modest fame'], '#416: Reading wrong-words drill must contain ONLY exact missed words (zero unrelated overdue pollution)');
+    assert.ok(rSt.items[0].tip.includes('A · large reward'), '#416: Reading wrong-words drill must carry user wrong-answer tip');
+
+    // (4) Personal Notes Exam Tab search & expand (25 speaking notes + starters -> default 18 + expand button; search finds #24 past slice(0,18)!)
+    const notesTabDefault = cd.renderPersonalNotesExamTabHtml();
+    assert.ok(notesTabDefault.includes('id="cd-notes-exam-search"') && notesTabDefault.includes('data-cd-notes-expand="speaking"') && notesTabDefault.includes('▼ 展开全部'), '#416: Notes exam tab must show expand button when >18 notes exist instead of silent truncation');
+    assert.ok(!notesTabDefault.includes('Unique Astronomy Telescope Topic'), 'Before expand/search, item #24 is collapsed');
+
+    // Simulate searching for item #24 via lobby state
+    cd.closeExamOverlay();
+    const lobbyDiv = env.mkEl('mock-lobby-g39', 'DIV');
+    let searchInpEl = null;
+    const origCreate = env.win.document.createElement;
+    // Paint lobby in notes tab and verify search input finds item #24 directly
+    const searchHtmlWithQuery = (() => {
+      const fakeSec = env.mkEl('cd-notes-exam-sections', 'DIV');
+      const fakeInp = env.mkEl('cd-notes-exam-search', 'INPUT');
+      fakeInp.value = 'Astronomy';
+      lobbyDiv.querySelector = sel => {
+        if (sel === '#cd-notes-exam-search') return fakeInp;
+        if (sel === '#cd-notes-exam-sections') return fakeSec;
+        return null;
+      };
+      // Render with query set via renderCdIeltsExamHall + input event
+      g39.setMockModule();
+      env.win.__IELTS_PAPER_INDEX__ = fakeIndex;
+      cd.renderCdIeltsExamHall(lobbyDiv, { tab: 'notes' });
+      return { fakeInp, fakeSec };
+    })();
+    await new Promise(r => setImmediate(r));
+    searchHtmlWithQuery.fakeInp.__fire('input', {});
+    assert.ok(searchHtmlWithQuery.fakeSec.innerHTML.includes('Unique Astronomy Telescope Topic') && searchHtmlWithQuery.fakeSec.innerHTML.includes('S-024'), '#416: Notes exam search must surface matching notes past index 18');
+  }
+
+  console.log('  [PASS] V26.1 (Group 39): Whole-App UX & Exam->Review->SRS Loop (#412 Perf/Highlight/Esc/Corrupt-Guard + #416 Clickable History, Word-Box Vocab SRS, Context Review, Targeted Reading Drill, Score Delta & Notes Search)');
+}
+
+// =========================================================================
+// GROUP 40: V25.8 iOS Home Screen Standalone PWA Reconnect, 401 Auth-Required
+//           Distinction, In-App POST /api/pair & file:// Zero-Probe Guard
+// =========================================================================
+{
+  const makeGroup40Env = (opts = {}) => {
+    let fakeNow = opts.startNow || Date.parse('2026-12-28T10:00:00Z');
+    const storageMap = new Map(Object.entries(opts.initialStorage || {}));
+    const elements = new Map();
+    const intervals = new Map();
+    let nextIntervalId = 1;
+    const winListeners = new Map();
+    const docListeners = new Map();
+    const fetchLog = [];
+    let reloadCalls = 0;
+
+    const mkEl = (id, tag = 'DIV') => {
+      const classes = new Set();
+      const listeners = new Map();
+      const attrs = {};
+      const el = {
+        id,
+        tagName: tag.toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        disabled: false,
+        focused: false,
+        classList: {
+          add: (...cs) => cs.forEach(c => classes.add(c)),
+          remove: (...cs) => cs.forEach(c => classes.delete(c)),
+          toggle: (c, f) => {
+            const on = f === undefined ? !classes.has(c) : Boolean(f);
+            if (on) classes.add(c); else classes.delete(c);
+            return on;
+          },
+          contains: c => classes.has(c),
+          list: () => Array.from(classes)
+        },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: k => (k in attrs ? attrs[k] : null),
+        addEventListener: (ev, fn) => {
+          if (!listeners.has(ev)) listeners.set(ev, []);
+          listeners.get(ev).push(fn);
+        },
+        __fire: (ev, evtObj) => {
+          (listeners.get(ev) || []).forEach(fn => fn({ type: ev, target: el, preventDefault() {}, stopPropagation() {}, ...(evtObj || {}) }));
+        },
+        focus: () => { el.focused = true; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        appendChild: c => c
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const getOrMkEl = (id, tag = 'DIV') => (elements.has(id) ? elements.get(id) : mkEl(id, tag));
+    const dataStore = mkEl('ielts-data-store', 'SCRIPT');
+    dataStore.textContent = JSON.stringify({
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: 'v258-g40-nb',
+        lastUpdated: '2026-12-28',
+        stateUpdatedAt: '2026-12-28T01:00:00Z',
+        srs: {},
+        dailyLog: {},
+        studyPlan: {},
+        noteMemory: {},
+        kbMemory: {},
+        mockHistory: [],
+        uiMemory: {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: []
+    });
+
+    const FakeDate = class extends Date {
+      constructor(...args) {
+        if (args.length === 0) super(fakeNow);
+        else super(...args);
+      }
+      static now() { return fakeNow; }
+    };
+
+    const docObj = {
+      hidden: Boolean(opts.hidden),
+      visibilityState: opts.hidden ? 'hidden' : 'visible',
+      readyState: 'complete',
+      documentElement: mkEl('html', 'HTML'),
+      head: mkEl('head', 'HEAD'),
+      body: mkEl('body', 'BODY'),
+      getElementById: id => {
+        if (id === 'ielts-data-store') return dataStore;
+        if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+        return getOrMkEl(id, id === 'lan-pair-code-input' ? 'INPUT' : 'DIV');
+      },
+      querySelector: sel => (sel && sel.startsWith('#') ? getOrMkEl(sel.slice(1)) : null),
+      querySelectorAll: () => [],
+      createElement: tag => mkEl('', tag),
+      addEventListener: (ev, fn) => {
+        if (!docListeners.has(ev)) docListeners.set(ev, []);
+        docListeners.get(ev).push(fn);
+      }
+    };
+
+    const fetchFn = async (url, init = {}) => {
+      fetchLog.push({ url, init });
+      if (typeof opts.fetchImpl === 'function') {
+        return opts.fetchImpl(url, init);
+      }
+      throw new Error('ECONNREFUSED');
+    };
+
+    const sandbox = {
+      console,
+      Date: FakeDate,
+      Math, JSON, Object, Array, String, Number, Boolean, Set, Map, RegExp, Promise, Error,
+      URLSearchParams,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: (fn, ms) => {
+        if (ms <= 50 && typeof fn === 'function') fn();
+        return 1;
+      },
+      clearTimeout: () => {},
+      setInterval: (fn, ms) => {
+        const id = nextIntervalId++;
+        intervals.set(id, { fn, ms });
+        return id;
+      },
+      clearInterval: id => { intervals.delete(id); },
+      fetch: fetchFn,
+      isSecureContext: opts.protocol === 'https:',
+      location: {
+        protocol: opts.protocol || 'https:',
+        pathname: '/ielts-notes.html',
+        search: '',
+        hash: '',
+        href: (opts.protocol || 'https:') === 'file:' ? 'file:///ielts-notes.html' : 'https://folio-pc.local:8765/ielts-notes.html',
+        reload: () => { reloadCalls++; }
+      },
+      history: { replaceState() {} },
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => { storageMap.set(k, String(v)); },
+        removeItem: k => { storageMap.delete(k); }
+      },
+      navigator: {
+        onLine: true,
+        clipboard: { writeText: async () => {} }
+      },
+      addEventListener: (ev, fn) => {
+        if (!winListeners.has(ev)) winListeners.set(ev, []);
+        winListeners.get(ev).push(fn);
+      },
+      document: docObj,
+      window: null,
+      showToast: msg => {
+        const t = getOrMkEl('toast', 'DIV');
+        t.textContent = String(msg || '');
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const ctx = vm.createContext(sandbox);
+    vm.runInContext(`(function(){
+      ${readJs('00-constants.js')}
+      ${readJs('00-word-families.js')}
+      ${readJs('01-state-memory.js')}
+      globalThis.__G40__ = {
+        lanSync: window.__IELTS_LAN_SYNC__,
+        lanSyncState,
+        initLanSyncClient,
+        probeLanServer,
+        probeAndReconnectLanServer,
+        bidirectionalSyncNow,
+        verifyLanPairCode,
+        openLanSyncModal,
+        pushServerSync,
+        pullServerState,
+        setSrsRating,
+        srsKey,
+        LAN_TOKEN_KEY
+      };
+    })();`, ctx);
+
+    const drain = async (ticks = 6) => {
+      for (let i = 0; i < ticks; i++) {
+        await new Promise(r => setImmediate(r));
+      }
+    };
+
+    return {
+      v: sandbox.__G40__,
+      doc: docObj,
+      getOrMkEl,
+      intervals,
+      fetchLog,
+      storageMap,
+      winListeners,
+      docListeners,
+      advanceMs: ms => { fakeNow += ms; },
+      fireWin: (ev, evtObj) => (winListeners.get(ev) || []).forEach(fn => fn(evtObj || { type: ev })),
+      fireDoc: (ev, evtObj) => (docListeners.get(ev) || []).forEach(fn => fn(evtObj || { type: ev })),
+      getReloadCalls: () => reloadCalls,
+      drain
+    };
+  };
+
+  // 40a. Booting offline from SW cache (https://) -> PC server comes online ->
+  //      visibilitychange / pageshow / focus (debounced >=2s) / 15s timer / pill click detect PC & auto-push queued local edits!
+  {
+    let serverMode = 'offline'; // 'offline' | '503html' | 'online'
+    const syncedPayloads = [];
+    let serverMeta = {
+      version: '3.0',
+      profile: 'personal',
+      stateUpdatedAt: '2026-12-28T01:00:00Z',
+      lastMeaningfulEditAt: '',
+      srs: {},
+      dailyLog: {}
+    };
+
+    const env = makeGroup40Env({
+      protocol: 'https:',
+      fetchImpl: async (url, init = {}) => {
+        if (serverMode === 'offline') throw new Error('ECONNREFUSED');
+        if (serverMode === '503html') {
+          return {
+            ok: false,
+            status: 503,
+            headers: { get: k => (String(k).toLowerCase() === 'content-type' ? 'text/html' : '') },
+            text: async () => '<html>503 Offline</html>'
+          };
+        }
+        if (url === '/api/health') {
+          assert.equal(init.credentials, 'same-origin', '/api/health must pass credentials: same-origin');
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              https: true,
+              lanEnabled: true,
+              isLoopback: false,
+              authRequired: true,
+              authenticated: true,
+              profile: 'personal',
+              port: 8765,
+              diskStats: { srsCount: Object.keys(serverMeta.srs || {}).length, dailyDays: 0, lastMeaningfulEditAt: serverMeta.lastMeaningfulEditAt }
+            })
+          };
+        }
+        if (url.startsWith('/api/state')) {
+          assert.equal(init.credentials, 'same-origin', '/api/state must pass credentials: same-origin');
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              etag: `e-${syncedPayloads.length}`,
+              stateUpdatedAt: serverMeta.stateUpdatedAt,
+              lastMeaningfulEditAt: serverMeta.lastMeaningfulEditAt,
+              srsCount: Object.keys(serverMeta.srs || {}).length,
+              dailyDays: 0,
+              meta: serverMeta,
+              customWords: []
+            })
+          };
+        }
+        if (url === '/api/sync') {
+          assert.equal(init.credentials, 'same-origin', '/api/sync must pass credentials: same-origin');
+          const parsed = JSON.parse(init.body || '{}');
+          syncedPayloads.push(parsed);
+          serverMeta = {
+            ...serverMeta,
+            ...(parsed.meta || {}),
+            srs: { ...(serverMeta.srs || {}), ...((parsed.meta && parsed.meta.srs) || {}) }
+          };
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              etag: `e-${syncedPayloads.length}`,
+              syncedAt: '2026-12-28T10:05:00Z',
+              lastMeaningfulEditAt: serverMeta.lastMeaningfulEditAt || '',
+              srsCount: Object.keys(serverMeta.srs || {}).length,
+              dailyDays: Object.keys(serverMeta.dailyLog || {}).length
+            })
+          };
+        }
+        return { ok: false, status: 404, headers: { get: () => 'text/html' }, json: async () => ({ ok: false }) };
+      }
+    });
+
+    const pill = env.getOrMkEl('lan-sync-pill', 'BUTTON');
+    const modalTitle = env.getOrMkEl('lan-sync-status-title', 'DIV');
+    env.v.initLanSyncClient();
+    await env.drain();
+
+    // Booted offline from SW cache -> offline status, clear diagnostic, 15s reconnect probe timer active!
+    assert.equal(env.v.lanSync.getState().online, false);
+    assert.equal(env.v.lanSync.getState().status, 'offline');
+    assert.equal(env.v.lanSync.getState().staticWeb, false);
+    assert.ok(modalTitle.textContent.includes('暂未检测到电脑服务'), `Offline modal must show clear diagnostic, got: ${modalTitle.textContent}`);
+    assert.equal(env.intervals.size, 1, 'Offline boot while visible must start 15s background reconnect timer');
+    const timerRec = Array.from(env.intervals.values())[0];
+    assert.equal(timerRec.ms, 15000, 'Reconnect probe interval must be 15s');
+
+    // Study a word offline -> queued locally
+    env.v.setSrsRating('listening', 'ubiquitous', 'adj. 无处不在的', 3, true, true);
+    assert.equal(env.v.lanSync.getState().hasUnsyncedLocal, true);
+    assert.equal(pill.textContent, '🟠 离线待回传');
+
+    // Backgrounding PWA (document.hidden = true) must pause timer to save battery
+    env.doc.hidden = true;
+    env.doc.visibilityState = 'hidden';
+    env.fireDoc('visibilitychange');
+    assert.equal(env.intervals.size, 0, 'Backgrounded PWA (document.hidden=true) must stop 15s reconnect timer');
+
+    // Returning to foreground fires visibilitychange + pageshow + focus burst -> debounced (>= 2s, only 1 probe!)
+    env.doc.hidden = false;
+    env.doc.visibilityState = 'visible';
+    const healthCountBeforeBurst = env.fetchLog.filter(x => x.url === '/api/health').length;
+    env.fireDoc('visibilitychange');
+    env.fireWin('pageshow');
+    env.fireWin('focus');
+    await env.drain();
+    const healthCountAfterBurst = env.fetchLog.filter(x => x.url === '/api/health').length;
+    assert.equal(healthCountAfterBurst - healthCountBeforeBurst, 1, 'Rapid visibilitychange+pageshow+focus burst must debounce to 1 probe');
+    assert.equal(env.intervals.size, 1, 'Reconnect timer must restart when still offline in foreground');
+
+    // PC server comes online while iPhone PWA is open -> 15s timer automatically detects PC & pushes queued word!
+    serverMode = 'online';
+    env.advanceMs(15000);
+    const activeTimer = Array.from(env.intervals.values())[0];
+    activeTimer.fn();
+    await env.drain(8);
+
+    assert.equal(env.v.lanSync.getState().online, true, '15s probe timer must detect PC coming online');
+    assert.equal(env.v.lanSync.getState().status, 'synced');
+    assert.equal(env.v.lanSync.getState().hasUnsyncedLocal, false, 'Queued offline edit must clear after auto-push');
+    assert.equal(env.intervals.size, 0, '15s reconnect timer must auto-stop once connected');
+    assert.ok(syncedPayloads.length >= 1, '15s reconnect probe must push queued offline edits to /api/sync');
+    assert.ok(serverMeta.srs[env.v.srsKey('listening', 'ubiquitous')], 'Server must receive offline word ubiquitous');
+    assert.match(pill.textContent, /^🟢 已实时同步/);
+    assert.equal(modalTitle.textContent, '✅ 已连接电脑实时同步');
+
+    // Transient 503 HTML from SW/proxy must mark offline (NEVER staticWeb!) and visibilitychange must recover!
+    serverMode = '503html';
+    await env.v.probeLanServer();
+    assert.equal(env.v.lanSync.getState().staticWeb, false, 'HTTP 503 HTML must NEVER permanently lock into staticWeb');
+    assert.equal(env.v.lanSync.getState().status, 'offline');
+    env.v.setSrsRating('reading', 'ephemeral', 'adj. 短暂的', 3, true, true);
+    serverMode = 'online';
+    env.advanceMs(3000);
+    env.fireDoc('visibilitychange');
+    await env.drain(8);
+    assert.equal(env.v.lanSync.getState().online, true);
+    assert.ok(serverMeta.srs[env.v.srsKey('reading', 'ephemeral')], 'visibilitychange reconnect must auto-push ephemeral');
+
+    // Clicking #lan-sync-pill while offline/local must IMMEDIATELY probe & bidirectional-sync queued edits!
+    serverMode = 'offline';
+    env.fireWin('offline');
+    env.v.lanSyncState.status = 'local';
+    env.v.setSrsRating('writing', 'resilient', 'adj. 有韧性的', 3, true, true);
+    serverMode = 'online';
+    env.v.openLanSyncModal({ fromPillClick: true });
+    await env.drain(8);
+    assert.equal(env.v.lanSync.getState().online, true, 'Clicking #lan-sync-pill in local/offline state must immediately reconnect');
+    assert.ok(serverMeta.srs[env.v.srsKey('writing', 'resilient')], 'Clicking #lan-sync-pill must push queued edit resilient');
+  }
+
+  // 40b. HTTP 401 -> auth_required (NOT offline!), preserves pending dirty edits, clears stale token,
+  //      and in-app POST /api/pair (credentials: 'same-origin', { code }) immediately pushes pending edits w/ 0 reload!
+  {
+    let authedCookie = true;
+    const pairRequests = [];
+    const syncedPayloads = [];
+    let serverMeta = {
+      version: '3.0',
+      profile: 'personal',
+      stateUpdatedAt: '2026-12-28T01:00:00Z',
+      lastMeaningfulEditAt: '',
+      srs: {},
+      dailyLog: {}
+    };
+
+    const env = makeGroup40Env({
+      protocol: 'https:',
+      initialStorage: { ielts_folio_lan_token_v1: 'stale-old-code' },
+      fetchImpl: async (url, init = {}) => {
+        if (url === '/api/health') {
+          if (!authedCookie) {
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => 'application/json' },
+              json: async () => ({
+                ok: true,
+                lanEnabled: true,
+                authRequired: true,
+                authenticated: false,
+                https: true,
+                port: 8765
+              })
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              lanEnabled: true,
+              isLoopback: false,
+              authRequired: true,
+              authenticated: true,
+              profile: 'personal',
+              https: true,
+              port: 8765,
+              diskStats: { srsCount: Object.keys(serverMeta.srs || {}).length, dailyDays: 0, lastMeaningfulEditAt: serverMeta.lastMeaningfulEditAt }
+            })
+          };
+        }
+        if (url === '/api/pair') {
+          const parsed = JSON.parse(init.body || '{}');
+          pairRequests.push({ init, body: parsed });
+          if (parsed.code === '654321') {
+            authedCookie = true;
+            return {
+              ok: true,
+              status: 200,
+              headers: { get: () => 'application/json' },
+              json: async () => ({ ok: true, authenticated: true, redirect: '/ielts-notes.html' })
+            };
+          }
+          return {
+            ok: false,
+            status: 401,
+            headers: { get: () => 'application/json' },
+            json: async () => ({ ok: false, error: '配对码不正确', authRequired: true })
+          };
+        }
+        if (url.startsWith('/api/state')) {
+          if (!authedCookie) {
+            return { ok: false, status: 401, headers: { get: () => 'application/json' }, json: async () => ({ ok: false, authRequired: true }) };
+          }
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              etag: `auth-e-${syncedPayloads.length}`,
+              stateUpdatedAt: serverMeta.stateUpdatedAt,
+              lastMeaningfulEditAt: serverMeta.lastMeaningfulEditAt,
+              srsCount: Object.keys(serverMeta.srs || {}).length,
+              dailyDays: 0,
+              meta: serverMeta,
+              customWords: []
+            })
+          };
+        }
+        if (url === '/api/sync') {
+          if (!authedCookie) {
+            return { ok: false, status: 401, headers: { get: () => 'application/json' }, json: async () => ({ ok: false, authRequired: true }) };
+          }
+          const parsed = JSON.parse(init.body || '{}');
+          syncedPayloads.push(parsed);
+          serverMeta = {
+            ...serverMeta,
+            ...(parsed.meta || {}),
+            srs: { ...(serverMeta.srs || {}), ...((parsed.meta && parsed.meta.srs) || {}) }
+          };
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: () => 'application/json' },
+            json: async () => ({
+              ok: true,
+              etag: `auth-e-${syncedPayloads.length}`,
+              syncedAt: '2026-12-28T10:10:00Z',
+              lastMeaningfulEditAt: serverMeta.lastMeaningfulEditAt || '',
+              srsCount: Object.keys(serverMeta.srs || {}).length,
+              dailyDays: Object.keys(serverMeta.dailyLog || {}).length
+            })
+          };
+        }
+        return { ok: false, status: 404, headers: { get: () => 'text/html' }, json: async () => ({ ok: false }) };
+      }
+    });
+
+    const pill = env.getOrMkEl('lan-sync-pill', 'BUTTON');
+    const modalTitle = env.getOrMkEl('lan-sync-status-title', 'DIV');
+    const pairSec = env.getOrMkEl('lan-pair-section', 'DIV');
+    const pairErr = env.getOrMkEl('lan-pair-error', 'DIV');
+    env.v.initLanSyncClient();
+    await env.drain();
+    assert.equal(env.v.lanSync.getState().status, 'synced');
+
+    // Server secret rotated -> cookie invalidated -> user makes a dirty edit and push hits 401!
+    authedCookie = false;
+    env.v.setSrsRating('reading', 'mitigate', 'v. 缓解', 3, true, true);
+    const kMit = env.v.srsKey('reading', 'mitigate');
+    const push401 = await env.v.pushServerSync({ force: true, silentAuthPrompt: true });
+    assert.equal(push401.ok, false);
+    assert.equal(push401.unauthorized, true);
+    assert.equal(env.v.lanSync.getState().status, 'auth_required', 'HTTP 401 must set explicit status = auth_required (NOT offline)');
+    assert.equal(env.v.lanSync.getState().online, true, 'HTTP 401 means server IS online, not offline');
+    assert.equal(pill.textContent, '🔒 需配对', `401 pill must show 🔒 需配对, got: ${pill.textContent}`);
+    assert.equal(pill.classList.contains('is-auth-required'), true, '401 pill must use amber .is-auth-required class');
+    assert.equal(modalTitle.textContent, '🔒 电脑在线但需输入 6 位配对码');
+    assert.equal(pairSec.style.display, 'block', 'Inline 6-digit pairing section must be visible in auth_required state');
+    assert.equal(env.v.lanSync.getState().hasUnsyncedLocal, true, '401 must NEVER discard pending dirty flag');
+    assert.ok(env.v.lanSync.getDirtySrsKeys().includes(kMit), '401 must preserve _dirtySrsKeys for queued word');
+    assert.equal(env.storageMap.has(env.v.LAN_TOKEN_KEY), false, '401 must clear stale LAN_TOKEN_KEY to avoid 429 rate-limit lockout');
+
+    // Wrong 6-digit code via in-app /api/pair -> shows error, stays auth_required, keeps dirty edits safe
+    const badOk = await env.v.verifyLanPairCode('000000');
+    assert.equal(badOk, false);
+    assert.equal(pairRequests.length, 1);
+    assert.equal(pairRequests[0].init.method, 'POST');
+    assert.equal(pairRequests[0].init.credentials, 'same-origin');
+    assert.equal(pairRequests[0].body.code, '000000');
+    assert.equal(pairErr.style.display, 'block');
+    assert.equal(env.v.lanSync.getState().status, 'auth_required');
+    assert.ok(env.v.lanSync.getDirtySrsKeys().includes(kMit), 'Failed pair attempt must preserve queued dirty edit');
+
+    // Correct 6-digit code via in-app POST /api/pair -> IMMEDIATELY pushes queued dirty edits & pulls state with ZERO page reload!
+    const goodOk = await env.v.verifyLanPairCode('654321');
+    assert.equal(goodOk, true, 'Valid 6-digit code must succeed via POST /api/pair');
+    assert.equal(pairRequests.length, 2);
+    assert.equal(pairRequests[1].init.credentials, 'same-origin');
+    assert.equal(pairRequests[1].body.code, '654321');
+    assert.equal(env.getReloadCalls(), 0, 'In-app pairing must sync with ZERO page reload');
+    assert.equal(syncedPayloads.length, 1, 'Pairing 200 OK must immediately flush queued local edit to /api/sync');
+    assert.ok(serverMeta.srs[kMit], 'Flushed /api/sync payload must contain preserved dirty word mitigate');
+    assert.equal(env.v.lanSync.getState().status, 'synced');
+    assert.equal(env.v.lanSync.getState().authenticated, true);
+    assert.equal(env.v.lanSync.getState().hasUnsyncedLocal, false);
+    assert.equal(env.v.lanSync.getDirtySrsKeys().length, 0);
+    assert.equal(pairSec.style.display, 'none', 'Pairing input section must hide once paired & synced');
+    assert.equal(modalTitle.textContent, '✅ 已连接电脑实时同步');
+    assert.match(pill.textContent, /^🟢 已实时同步/);
+  }
+
+  // 40c. file:// origin NEVER runs background network probes, fetch calls, or reconnect timers
+  {
+    const envFile = makeGroup40Env({
+      protocol: 'file:',
+      fetchImpl: async () => { throw new Error('file:// must NEVER call fetch'); }
+    });
+    const pill = envFile.getOrMkEl('lan-sync-pill', 'BUTTON');
+    const modalTitle = envFile.getOrMkEl('lan-sync-status-title', 'DIV');
+    envFile.v.initLanSyncClient();
+    await envFile.v.probeLanServer();
+    await envFile.v.probeAndReconnectLanServer({ force: true });
+    await envFile.v.bidirectionalSyncNow({ allowRetryFromStatic: true });
+    envFile.v.openLanSyncModal({ fromPillClick: true });
+    envFile.v.setSrsRating('speaking', 'eloquent', 'adj. 雄辩的', 3, true, true);
+    await envFile.drain();
+
+    assert.equal(envFile.fetchLog.length, 0, 'file:// origin must NEVER issue any network fetch probes');
+    assert.equal(envFile.intervals.size, 0, 'file:// origin must NEVER start background reconnect timers');
+    assert.equal(envFile.v.lanSync.getState().status, 'local', 'file:// status must stay local');
+    assert.equal(pill.textContent, '💾 本地存储');
+    assert.ok(modalTitle.textContent.includes('本地存储'));
+  }
+
+  // 40d. Copy-truthfulness regressions (#432/#434):
+  //      effective PWA audio accent label (en-AU & fallback to built en-GB) + CD-IELTS exit-modal draft warning accuracy + firewall/Help/Lobby copy
+  {
+    // (1) PWA offline audio effective-accent label resolves against autoAudioStore.counts (never mislabels fallback en-GB as 美音 or en-AU as 英音)
+    let mockAcc = 'en-US';
+    const mockAutoStore = { totalFiles: 100, counts: { 'en-GB': 100, 'en-US': 0, 'en-AU': 0 } };
+    const envAcc = makeGroup40Env({ protocol: 'https:' });
+    const ctxAcc = vm.createContext({
+      console, Date, Math, JSON, Object, Array, String, Number, Boolean, Set, Map, RegExp, Promise, Error, URLSearchParams,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+      isSecureContext: true,
+      location: { protocol: 'https:', pathname: '/ielts-notes.html', search: '', hash: '', href: 'https://folio-pc.local:8765/ielts-notes.html' },
+      history: { replaceState() {} },
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      navigator: { onLine: true },
+      document: envAcc.doc,
+      getTtsAccent: () => mockAcc,
+      autoAudioStore: mockAutoStore
+    });
+    ctxAcc.window = ctxAcc;
+    ctxAcc.globalThis = ctxAcc;
+    vm.runInContext(`(function(){
+      ${readJs('00-constants.js')}
+      ${readJs('00-word-families.js')}
+      ${readJs('01-state-memory.js')}
+      pwaState.swActive = true;
+      pwaState.secureContext = true;
+      pwaState.audioCachedCount = 42;
+      pwaState.audioStageTotal = 100;
+      globalThis.__refreshPwa = refreshPwaModalSectionUi;
+    })();`, ctxAcc);
+    const audioCntEl = envAcc.getOrMkEl('lan-pwa-audio-count', 'SPAN');
+    const audioBtnEl = envAcc.getOrMkEl('btn-pwa-cache-audio', 'BUTTON');
+    ctxAcc.__refreshPwa();
+    assert.ok(audioCntEl.textContent.includes('英音') && !audioCntEl.textContent.includes('美音'), `When only en-GB audio exists, en-US selection must report effective fallback 英音, got: ${audioCntEl.textContent}`);
+    assert.ok(audioBtnEl.textContent.includes('英音'), `Button must also show effective fallback 英音, got: ${audioBtnEl.textContent}`);
+    mockAcc = 'en-AU';
+    mockAutoStore.counts['en-AU'] = 50;
+    ctxAcc.__refreshPwa();
+    assert.ok(audioCntEl.textContent.includes('澳音') && audioBtnEl.textContent.includes('澳音'), `When en-AU audio exists and en-AU is selected, label must report 澳音, got: ${audioCntEl.textContent}`);
+
+    // (2) CD-IELTS openExitConfirmModal accurately distinguishes Cambridge Writing (cleared!) vs personal-note Writing (auto-saved!)
+    const cdSrc = readJs('10-cdielts-exam.js');
+    assert.ok(cdSrc.includes('全科禁用 Ctrl+F · 全阶段隐藏脚手架'), '#434: Lobby strict banner must accurately state 全科禁用 Ctrl+F · 全阶段隐藏脚手架');
+    assert.ok(cdSrc.includes('Hide / 遮屏') && cdSrc.includes('⚙ Settings / 设置'), '#434: CD-IELTS Help modal must cover Hide / 遮屏 (Esc) and ⚙ Settings / 设置 + splitters');
+    const tplSrc = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+    assert.ok(tplSrc.includes('UDP 5353 (mDNS)') && tplSrc.includes('专用/公用网络'), '#434: LAN QR firewall hint must include UDP 5353 (mDNS) and 专用/公用网络');
+
+    const exitDlg = { innerHTML: '', querySelector: () => null };
+    const exitBd = { style: { display: 'none' } };
+    const exitElems = new Map([['cd-confirm-backdrop', exitBd], ['cd-confirm-dialog', exitDlg]]);
+    const mkDummy = id => {
+      const d = { id: id || '', style: {}, dataset: {}, value: '', textContent: '', innerHTML: '', classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, setAttribute() {}, getAttribute: () => '', removeAttribute() {}, addEventListener() {}, removeEventListener() {}, appendChild(c) { return c; }, remove() {}, focus() {}, contains: () => false, closest: () => null, querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 600 }) };
+      if (id) exitElems.set(id, d);
+      return d;
+    };
+    const exitEnv = {
+      console, Date, Math, JSON, Object, Array, String, Number, Boolean, Set, Map, RegExp, Promise, Error, URLSearchParams,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      innerWidth: 1280, innerHeight: 720,
+      URL: { createObjectURL: () => 'blob:g40/1', revokeObjectURL: () => {} },
+      SpeechSynthesisUtterance: class { constructor(t) { this.text = t; } },
+      speechSynthesis: { getVoices: () => [], speak: () => {}, cancel: () => {} },
+      location: { protocol: 'file:', search: '', href: 'file:///ielts-notes.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener() {}, removeEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      navigator: { onLine: true, clipboard: { writeText: async () => {} } },
+      document: {
+        hidden: false, readyState: 'complete',
+        documentElement: mkDummy('html'),
+        head: mkDummy('head'),
+        body: mkDummy('body'),
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify({ meta: { version: '3.0', profile: 'demo', srs: {}, dailyLog: {}, studyPlan: {}, noteMemory: {}, kbMemory: {}, mockHistory: [], uiMemory: {} }, modules: { writing: {}, speaking: {}, listening: {}, reading: {} }, notes: [], knowledge: [], packs: [] }) };
+          if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+          if (exitElems.has(id)) return exitElems.get(id);
+          if (id === 'cd-exam-overlay' || id === 'cd-hl-menu' || id === 'cd-note-popover') return null;
+          return mkDummy(id);
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener() {}, removeEventListener() {},
+        createElement: () => mkDummy('')
+      }
+    };
+    exitEnv.window = exitEnv;
+    exitEnv.globalThis = exitEnv;
+    const orderedJs = fs.readdirSync(JS_DIR).filter(f => f.endsWith('.js')).sort();
+    vm.runInContext(`(function(){ ${orderedJs.map(readJs).join('\n;\n')} })();`, vm.createContext(exitEnv));
+    const cdApi = exitEnv.__CD_IELTS_TEST_API__;
+    // Cambridge Writing paper (!isNoteExam) -> MUST warn that unsubmitted Writing drafts WILL BE CLEARED!
+    cdApi.openCdExamSession(
+      { id: 'C20-T1', bookId: 'cam20', title: 'Cambridge 20 T1', writing: { totalTimeSec: 3600, tasks: [{ taskNum: 1, prompt: 'Chart', minWords: 150 }] } },
+      'writing', 'exam', null, { _skipReloadPause: true }
+    );
+    cdApi.openExitConfirmModal();
+    assert.ok(exitDlg.innerHTML.includes('含真卷写作草稿与客观题填答') && exitDlg.innerHTML.includes('将被清空'), `Cambridge Writing exit modal must warn drafts will be cleared, got: ${exitDlg.innerHTML}`);
+    // Personal-note Writing exam (isNoteExam: true) -> accurately states note writing draft is auto-saved!
+    cdApi.openCdExamSession(
+      { id: 'NOTE-W-1', isNoteExam: true, title: 'Note Writing', writing: { totalTimeSec: 2400, tasks: [{ taskNum: 1, prompt: 'Essay', minWords: 250 }] } },
+      'writing', 'exam', null, { _skipReloadPause: true }
+    );
+    cdApi.openExitConfirmModal();
+    assert.ok(exitDlg.innerHTML.includes('个人笔记写作草稿已自动暂存'), `Personal-note Writing exit modal must confirm note draft auto-saved, got: ${exitDlg.innerHTML}`);
+  }
+
+  console.log('  [PASS] V25.8 (Group 40): iOS Home Screen PWA Auto-Reconnect (visibilitychange/pageshow/focus debounce + 15s foreground timer + pill click), 401 auth_required vs offline distinction + In-App POST /api/pair immediate dirty flush, file:// zero-probe guard & Copy Truthfulness');
+}
+
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

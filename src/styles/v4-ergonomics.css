@@ -1821,8 +1821,8 @@ body.is-trainer-focus .tp-panel .tp-grid {
 .tp-item.is-peeked .tp-mean:not(.tp-prompt-cn){margin-top:auto;display:block;min-height:32px;padding:6px 10px;border-radius:6px;background:var(--paper);border:1px solid var(--accent-border);cursor:pointer;transition:border-color .15s}
 .tp-item.is-peeked .tp-mean:not(.tp-prompt-cn):hover{border-color:var(--accent)}
 @media (max-width:640px){.tp-grid{grid-template-columns:1fr;padding-right:0}}
-.phrase-chip-top{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;min-width:0}
-.phrase-chip-top .phrase-chip-en{flex:1 1 auto;min-width:0;overflow-wrap:anywhere}
+.phrase-chip-top{display:flex;align-items:flex-start;justify-content:space-between;gap:6px;width:100%;min-width:0}
+.phrase-chip-top .phrase-chip-en{flex:1 1 auto;min-width:0;word-break:normal;overflow-wrap:break-word;hyphens:none}
 .phrase-chip-tts{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border-radius:99px;border:1px solid var(--line);background:var(--subtle);color:var(--ink-muted);font-size:12px;line-height:1;cursor:pointer;flex-shrink:0;transition:border-color .14s ease,background-color .14s ease,color .14s ease}
 .phrase-chip-tts:hover,.phrase-chip-tts:focus-visible{border-color:var(--accent-border);background:var(--accent-bg);color:var(--accent-deep);outline:none}
 .tp-tts{min-width:30px;min-height:30px;padding:3px 8px;justify-content:center;font-size:12.5px;flex-shrink:0}
@@ -2699,10 +2699,18 @@ body.is-trainer-focus .tp-panel .tp-grid {
   color: var(--clay);
 }
 #lan-sync-pill.is-offline-pending,
-.lan-sync-pill.is-offline-pending {
+.lan-sync-pill.is-offline-pending,
+#lan-sync-pill.is-auth-required,
+.lan-sync-pill.is-auth-required {
   background: var(--ochre-bg);
   border-color: var(--ochre-border);
   color: var(--ochre);
+}
+.lan-pair-section-active {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ochre-border);
+  background: var(--ochre-bg);
 }
 [data-sidebar="mini"] #lan-sync-pill .tool-label,
 [data-sidebar="mini"] .lan-sync-pill .tool-label,

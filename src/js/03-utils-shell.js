@@ -3554,6 +3554,8 @@
       includeStarters: false,
       packId: null,
       phraseSource: 'topic',
+      _phraseSourceExplicit: false,
+      _isFlashHandoff: false,
       activePhrases: [],
       usedPhrases: new Set(),
       manualUsedPhrases: new Set(),
@@ -3753,7 +3755,8 @@
           includeStarters: Boolean(sSt.includeStarters),
           packId: sSt.packId || null,
           manualSourceLock: Boolean(sSt.manualSourceLock),
-          phraseSource: sSt.phraseSource || 'topic',
+          phraseSource: sSt._isFlashHandoff ? 'topic' : (sSt.phraseSource || 'topic'),
+          phraseSourceExplicit: Boolean(!sSt._isFlashHandoff && sSt._phraseSourceExplicit),
           showPhraseCn: sSt.showPhraseCn !== false,
           practiceMode: sSt.practiceMode || 'shadow',
           shadowStanceIdx: Number(sSt.shadowStanceIdx) || 0,
@@ -4009,6 +4012,10 @@
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
     const confirmEl = document.getElementById('folio-confirm-modal');
     if (confirmEl && confirmEl.classList && confirmEl.classList.contains('open')) return confirmEl;
+    for (let i = _modalFocusStack.length - 1; i >= 0; i--) {
+      const m = _modalFocusStack[i] && _modalFocusStack[i].modalEl;
+      if (m && m.classList && m.classList.contains('open')) return m;
+    }
     const openList = Array.from(document.querySelectorAll('.modal-backdrop.open'));
     return openList.length ? openList[openList.length - 1] : null;
   }
@@ -4046,9 +4053,14 @@
     const idx = _modalFocusStack.findIndex(x => x.modalEl === modalEl);
     if (idx < 0) return;
     const entry = _modalFocusStack.splice(idx, 1)[0];
-    const stillOpen = getTopOpenModal();
-    if (stillOpen) return;
     const target = entry && entry.returnEl;
+    const stillOpen = getTopOpenModal();
+    if (stillOpen) {
+      if (target && typeof stillOpen.contains === 'function' && stillOpen.contains(target) && typeof target.focus === 'function') {
+        try { target.focus(); } catch (e) {}
+      }
+      return;
+    }
     if (target && typeof target.focus === 'function' && (target.isConnected !== false)) {
       try { target.focus(); } catch (e) {}
     }
@@ -4108,7 +4120,11 @@
     const o = typeof opts === 'function' ? { onConfirm: opts } : ((opts && typeof opts === 'object') ? opts : {});
     const msg = String(message || '');
     const modal = typeof document !== 'undefined' ? document.getElementById('folio-confirm-modal') : null;
-    if (!modal) {
+    const okBtn = typeof document !== 'undefined' ? document.getElementById('btn-folio-confirm-ok') : null;
+    const hasInteractiveModal = Boolean(
+      modal && okBtn && typeof modal.contains === 'function' && modal.contains(okBtn)
+    );
+    if (!hasInteractiveModal) {
       const ok = (typeof window !== 'undefined' && typeof window.confirm === 'function') ? Boolean(window.confirm(msg)) : true;
       try {
         if (ok && typeof o.onConfirm === 'function') o.onConfirm();
@@ -4121,13 +4137,12 @@
     }
     const titleEl = document.getElementById('folio-confirm-title');
     const msgEl = document.getElementById('folio-confirm-message');
-    const okBtn = document.getElementById('btn-folio-confirm-ok');
     const cancelBtn = document.getElementById('btn-folio-confirm-cancel');
     const closeBtn = document.getElementById('btn-close-folio-confirm');
     if (titleEl) titleEl.textContent = o.title || '确认操作';
     if (msgEl) msgEl.textContent = msg;
     if (okBtn) {
-      okBtn.textContent = o.confirmText || '确认';
+      okBtn.textContent = o.confirmText || o.okText || '确认';
       if (okBtn.classList) {
         okBtn.classList.toggle('btn-danger', Boolean(o.danger));
         okBtn.classList.toggle('btn-primary', !o.danger);
@@ -4194,6 +4209,7 @@
     }
 
     if (e.key === 'Escape') {
+      if (e.__folioEscHandled) return;
       const confirmModalEl = document.getElementById('folio-confirm-modal');
       if (confirmModalEl && confirmModalEl.classList.contains('open')) {
         e.preventDefault();
@@ -4201,40 +4217,46 @@
         closeConfirmDialog(false);
         return;
       }
-      let handled = false;
       if (quickEntryMenu && quickEntryMenu.classList.contains('open')) {
+        e.preventDefault();
+        e.__folioEscHandled = true;
         closeQuickEntryMenu();
-        handled = true;
+        return;
       }
       if (accentPopoverMenu && accentPopoverMenu.classList.contains('open')) {
-        closeAccentPopover();
-        handled = true;
-      }
-      if (settingsModal && settingsModal.classList.contains('open')) {
-        closeSettingsModal();
-        handled = true;
-      }
-      if (audioDiagModal && audioDiagModal.classList.contains('open')) {
-        closeAudioDiagModal();
-        handled = true;
-      }
-      const lanModalEl = document.getElementById('lan-sync-modal');
-      if (lanModalEl && lanModalEl.classList.contains('open') && typeof closeLanSyncModal === 'function') {
-        closeLanSyncModal();
-        handled = true;
-      }
-      const impModalEl = document.getElementById('import-mode-modal');
-      if (impModalEl && impModalEl.classList.contains('open') && typeof closeImportModeModal === 'function') {
-        closeImportModeModal();
-        handled = true;
-      }
-      const planModalEl = document.getElementById('study-plan-modal');
-      if (planModalEl && planModalEl.classList.contains('open') && typeof closeStudyPlanModal === 'function') {
-        closeStudyPlanModal();
-        handled = true;
-      }
-      if (handled) {
+        e.preventDefault();
         e.__folioEscHandled = true;
+        closeAccentPopover();
+        return;
+      }
+      const hlPop = document.getElementById('hl-popover');
+      if (hlPop && hlPop.style && hlPop.style.display && hlPop.style.display !== 'none' && typeof hideHighlightPopover === 'function') {
+        e.preventDefault();
+        e.__folioEscHandled = true;
+        hideHighlightPopover();
+        return;
+      }
+      const topModal = getTopOpenModal();
+      if (topModal) {
+        e.preventDefault();
+        e.__folioEscHandled = true;
+        const mid = topModal.id || '';
+        if (mid === 'cmdp-modal' && typeof closeCommandPalette === 'function') closeCommandPalette(true);
+        else if (mid === 'audio-diag-modal' && typeof closeAudioDiagModal === 'function') closeAudioDiagModal();
+        else if (mid === 'settings-modal' && typeof closeSettingsModal === 'function') closeSettingsModal();
+        else if (mid === 'lan-sync-modal' && typeof closeLanSyncModal === 'function') closeLanSyncModal();
+        else if (mid === 'import-mode-modal' && typeof closeImportModeModal === 'function') closeImportModeModal();
+        else if (mid === 'study-plan-modal' && typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
+        else if (mid === 'paste-modal' && typeof closePasteModal === 'function') closePasteModal();
+        else if (mid === 'add-modal' && typeof closeAddModal === 'function') closeAddModal();
+        else if (mid === 'quick-word-modal' && typeof closeQuickWordModal === 'function') closeQuickWordModal();
+        else if (mid === 'quick-note-modal' && typeof closeQuickNoteModal === 'function') closeQuickNoteModal();
+        else if (mid === 'speaking-feedback-modal' && typeof closeSpeakingFeedbackModal === 'function') closeSpeakingFeedbackModal();
+        else {
+          topModal.classList.remove('open');
+          _onModalClosedFocus(topModal);
+        }
+        return;
       }
       return;
     }
@@ -5268,7 +5290,7 @@
     if (lanSyncPill) {
       lanSyncPill.addEventListener('click', () => {
         closeMobileMenu();
-        if (typeof openLanSyncModal === 'function') openLanSyncModal();
+        if (typeof openLanSyncModal === 'function') openLanSyncModal({ fromPillClick: true });
       });
     }
     if (btnCloseLan) btnCloseLan.addEventListener('click', () => { if (typeof closeLanSyncModal === 'function') closeLanSyncModal(); });
@@ -5310,7 +5332,7 @@
     if (btnLanSyncNow) {
       btnLanSyncNow.addEventListener('click', () => {
         if (typeof bidirectionalSyncNow === 'function') {
-          bidirectionalSyncNow();
+          bidirectionalSyncNow({ allowRetryFromStatic: true });
         } else if (typeof pullServerState === 'function') {
           pullServerState({ force: true, mergeAndPush: false }).then(res => {
             if (res && res.ok && typeof pushServerSync === 'function') {

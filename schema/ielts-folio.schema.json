@@ -454,7 +454,9 @@
             "type": "object",
             "properties": {
               "part": { "type": "string" },
+              "cueCardTitle": { "type": "string" },
               "timeLimitSec": { "type": "integer", "minimum": 0 },
+              "questions": { "type": "array", "items": { "type": "string" } },
               "cuePoints": { "type": "array", "items": { "type": "string" } },
               "versions": {
                 "type": "array",
@@ -462,6 +464,7 @@
                   "type": "object",
                   "required": ["text"],
                   "properties": {
+                    "qIdx": { "type": "integer", "minimum": 0 },
                     "tag": { "type": "string" },
                     "text": { "type": "string" },
                     "note": { "type": "string" }
@@ -474,6 +477,7 @@
                   "type": "object",
                   "required": ["phrase", "meaning"],
                   "properties": {
+                    "qIdx": { "type": "integer", "minimum": 0 },
                     "phrase": { "type": "string" },
                     "meaning": { "type": "string" },
                     "example": { "type": "string" }
@@ -481,6 +485,7 @@
                 }
               },
               "pronunciationTips": { "type": "array", "items": { "type": "string" } },
+              "shadowScripts": { "type": "array" },
               "examinerFeedback": { "$ref": "#/$defs/examinerFeedback" }
             }
           },

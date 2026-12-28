@@ -38,42 +38,105 @@
         ],
         "versions": [
           {
-            "tag": "版本 A · Band 8.0（自然叙事开篇与感官画面）",
-            "text": "If I had to pick one spot, it would definitely be a tiny glasshouse tucked away in the corner of our local botanical garden. I stumbled upon it a couple of years ago while trying to escape the midday heat. Unlike the busy main lawn, it's slightly off the beaten track, so you mostly just hear the rustling of leaves and the gentle trickle of a small fountain.",
-            "note": "用 `tucked away`、`stumbled upon` 和 `off the beaten track` 瞬间立住画面感；缩略形式 `it's` 与自然节奏兼顾流利度与地道口语语域。"
+            "qIdx": 0,
+            "tag": "版本 A · Band 8.0（植物园玻璃温室 · 完整叙事）",
+            "text": "If I had to pick one spot, it'd definitely be a tiny glasshouse tucked away in the back corner of our local botanical garden. I actually stumbled upon it a couple of years ago while ducking out of a sudden summer downpour. Because it's slightly off the beaten track, most weekend crowds stay out on the main lawn, so inside you mostly just hear the rustling of leaves and the soft trickle of a little stone fountain. I usually pop over on Sunday mornings with a paperback and a flask of coffee. Honestly, after a hectic week glued to screens, stepping into that leafy sanctuary feels like a real breath of fresh air. I always end up losing track of time there, and by the time I head home, I've properly recharged my batteries for the week ahead.",
+            "note": "整段贯穿地道口语叙事：`tucked away`、`stumbled upon`、`off the beaten track` 立住画面，`pop over`、`glued to screens`、`a breath of fresh air`、`recharged my batteries` 毫无书面腔。"
           },
           {
-            "tag": "版本 B · Band 8.5（情绪共鸣与高分收尾）",
-            "text": "I usually pop over on Sunday mornings with a paperback and a flask of coffee. Honestly, after a hectic week glued to screens, stepping into that leafy space feels like a real breath of fresh air. I often completely lose track of time there, and by the time I head home, I've properly recharged my batteries for the week ahead.",
-            "note": "`pop over`、`glued to screens`、`a breath of fresh air`、`recharge my batteries` 均为考官高度认可的自然高频口语词块，毫无书面腔。"
+            "qIdx": 0,
+            "tag": "版本 B · Band 8.5（备选素材 · 河畔独立小书店）",
+            "text": "Honestly, my go-to sanctuary is a cosy independent bookshop just a stone's throw from the river. A friend dragged me there one rainy afternoon last autumn, and I've been hooked ever since. It's miles away from the hustle and bustle of the shopping district, with warm wooden shelves, the faint smell of freshly ground coffee, and a strict no-phone-calls vibe that everyone naturally respects. Whenever work gets overwhelming, I'll slip in for an hour on Saturday morning, grab a window seat, and browse travel essays without checking my messages. What really draws me to it is how effortlessly it helps me switch off. It's not fancy at all, yet sitting in that unhurried atmosphere clears my head faster than anything else.",
+            "note": "`go-to sanctuary`、`a stone's throw from`、`hustle and bustle`、`switch off` 与 `clears my head` 流畅衔接，可横向串题「放松去处 / 喜欢的商店 / 周末习惯」。"
           }
         ],
         "idioms": [
           {
+            "qIdx": 0,
+            "phrase": "tucked away",
+            "meaning": "隐匿在角落里、藏在幽静处",
+            "example": "It's a tiny glasshouse tucked away in the back corner of the botanical garden."
+          },
+          {
+            "qIdx": 0,
+            "phrase": "stumble upon",
+            "meaning": "偶然发现、不经意间撞见",
+            "example": "I stumbled upon it two years ago while escaping a sudden summer downpour."
+          },
+          {
+            "qIdx": 0,
             "phrase": "off the beaten track",
-            "meaning": "人迹罕至的、偏僻清静的（远离喧嚣景点）",
-            "example": "It's slightly off the beaten track, which keeps the weekend crowds away."
+            "meaning": "人迹罕至的、小众清静的（远离游客潮）",
+            "example": "Because it's slightly off the beaten track, most weekend crowds stay on the main lawn."
           },
           {
+            "qIdx": 0,
             "phrase": "a breath of fresh air",
-            "meaning": "令人耳目一新的事物、清爽解腻的喘息感",
-            "example": "Spending an hour among trees feels like a breath of fresh air after office work."
+            "meaning": "令人耳目一新的事物、清爽喘息感",
+            "example": "Stepping into that leafy space feels like a real breath of fresh air after office work."
           },
           {
+            "qIdx": 0,
             "phrase": "lose track of time",
             "meaning": "忘记时间、沉浸其中浑然不觉",
-            "example": "Once I get absorbed in a novel there, I completely lose track of time."
+            "example": "I totally lose track of time there whenever I bring a good paperback."
           },
           {
+            "qIdx": 0,
             "phrase": "recharge my batteries",
             "meaning": "恢复精力、给自己“充充电”",
-            "example": "Even thirty quiet minutes there is enough to recharge my batteries."
+            "example": "By the time I head home, I've properly recharged my batteries for the week ahead."
+          },
+          {
+            "qIdx": 0,
+            "phrase": "hustle and bustle",
+            "meaning": "城市的喧嚣与忙碌",
+            "example": "It's miles away from the hustle and bustle of the main shopping district."
+          },
+          {
+            "qIdx": 0,
+            "phrase": "switch off",
+            "meaning": "从工作压力中抽离、彻底放松放空",
+            "example": "What really draws me to it is how easily it helps me switch off."
           }
         ],
         "pronunciationTips": [
-          "**意群断句（Chunking）**：在 `If I had to pick one spot / it would definitely be...` 处自然微停，给大脑留出构思时间，替代生硬的 `err / um`。",
-          "**连读与失去爆破**：`tucked away` 连读为 `tuck-taway`；`breath of fresh air` 中 `of` 弱读为 `/əv/` 并与 `fresh air` 连成顺畅气流。",
-          "**情绪重音（Sentence Stress）**：重读对比词 ==hectic== 与 ==leafy==、==properly==，用语调起伏自然传达放松感。"
+          "**意群断句（Chunking）**：在 `If I had to pick one spot / it'd definitely be...` 处自然换气微停，用节奏感替代卡顿的 `err / um`。",
+          "**自然连读与弱读**：`tucked away` 连读顺滑；`a breath of fresh air` 中 `of` 弱读为 `/əv/` 并连向 `fresh air`；`switch off` 自然连读。",
+          "**对比重音（Sentence Stress）**：重读 `hectic` 与 `leafy`、`properly` 及 `hustle and bustle`，用高低起伏自然传达松弛感。"
+        ],
+        "shadowScripts": [
+          {
+            "qIdx": 0,
+            "stances": [
+              {
+                "label": "植物园温室 (A)",
+                "band": "7.0–7.5",
+                "text": "Honestly, if I had to pick one quiet spot, it'd definitely be a tiny glasshouse tucked away at the back of our local botanical garden. I stumbled upon it two years ago when I was ducking out of a heavy summer rain. Unlike the busy main lawn, it's slightly off the beaten track, so you barely hear any city traffic—just the rustling of leaves and a gentle little fountain. I usually pop over on Sunday mornings with a paperback and a flask of coffee. After a hectic week glued to screens, stepping into that green space feels like a breath of fresh air. I totally lose track of time there, and when I finally head home, I've properly recharged my batteries for Monday.",
+                "marked": "Honestly, if I had to pick one *quiet* spot, / it'd definitely be a tiny *glasshouse* / tucked away at the back of our local botanical *garden*. / I stumbled upon it two *years* ago / when I was ducking out of a heavy summer *rain*. / Unlike the busy main *lawn*, / it's slightly off the beaten *track*, / so you barely hear any city *traffic*— / just the rustling of *leaves* / and a gentle little *fountain*. / I usually pop over on Sunday *mornings* / with a paperback and a flask of *coffee*. / After a *hectic* week glued to screens, / stepping into that green *space* feels like a breath of fresh *air*. / I totally lose track of *time* there, / and when I finally head *home*, / I've properly recharged my *batteries* for Monday.",
+                "cn": "说实话，如果只选一个安静去处，那绝对是我们当地植物园角落里藏着的一座小玻璃温室。两年前一场夏季大雨把我逼进去避雨，我就这样偶遇了它。和热闹的主草坪不同，它有点隐蔽清静，几乎听不见城市车流声，只有树叶沙沙作响和小喷泉的潺潺水声。我常在周日早晨带本平装书和一壶咖啡溜达过去。忙得焦头烂额、盯了一周屏幕后，走进那片绿意就像呼吸到一口新鲜空气。我在那儿常常浑然忘时，等回家时早就满血复活、准备好迎接周一了。",
+                "cloze": [
+                  "glasshouse",
+                  "hectic",
+                  "rustling",
+                  "batteries"
+                ]
+              },
+              {
+                "label": "河畔独立书店 (B)",
+                "band": "7.0–7.5",
+                "text": "If I'm being honest, my favourite place to unwind is a tiny independent bookshop tucked down a quiet side street near the river. I first found it by chance last autumn while looking for a calm corner to read. It's completely away from the hustle and bustle of downtown, with warm wooden shelves and the soft smell of coffee drifting from the counter. I'll usually pop in for an hour on Saturday mornings, grab a seat by the window, and put my phone on silent. What I really love about it is how easily it helps me switch off. Even thirty quiet minutes there clears my head and leaves me feeling grounded again.",
+                "marked": "If I'm being *honest*, / my favourite place to *unwind* / is a tiny independent *bookshop* / tucked down a quiet side street near the *river*. / I first found it by *chance* last autumn / while looking for a *calm* corner to read. / It's completely away from the *hustle* and bustle of downtown, / with warm wooden *shelves* / and the soft smell of *coffee* drifting from the counter. / I'll usually *pop* in for an hour on Saturday *mornings*, / grab a seat by the *window*, / and put my phone on *silent*. / What I really *love* about it / is how easily it helps me switch *off*. / Even thirty quiet *minutes* there / clears my *head* and leaves me feeling *grounded* again.",
+                "cn": "坦白说，我最喜欢的放松角落是河边一条安静小巷里的独立小书店。去年秋天我找清静地方看书时偶然发现了它。那里彻底远离市中心的喧嚣忙碌，满屋暖色木书架，柜台还飘来淡淡的咖啡香。我常在周六早上顺路待上一小时，找个窗边位子，把手机调成静音。我最爱它的一点是它能让我特别轻松地从忙碌中抽离出来。就算只待上半小时，也能帮我理清思绪、重新找回踏实感。",
+                "cloze": [
+                  "unwind",
+                  "bookshop",
+                  "hustle",
+                  "grounded"
+                ]
+              }
+            ]
+          }
         ]
       },
       "extensions": [
@@ -126,36 +189,93 @@
         ],
         "versions": [
           {
+            "qIdx": 0,
             "tag": "版本 A · Band 8.0（辩证思辨结构，推荐）",
-            "text": "By and large, I'd say they fall short, especially in densely populated downtown areas. Rapid urban growth is a bit of a double-edged sword—it brings convenience and jobs, sure, but that often comes at the expense of tranquil green spaces. Even large parks can feel overcrowded on weekends.",
-            "note": "开篇 `By and large, I'd say they fall short` 自然委婉；`double-edged sword` 与 `comes at the expense of` 完美支撑 Part 3 的抽象分析。"
+            "text": "By and large, I'd say most big cities still fall short, especially in densely packed downtown districts. Rapid commercial growth is a bit of a double-edged sword—it brings jobs and convenience, sure, yet it almost always comes at the expense of tranquil green space. Even large city parks can get pretty noisy and overcrowded on weekends. That said, some planners are starting to strike a healthier balance by carving out pocket parks and pedestrian-only zones between office blocks.",
+            "note": "开篇 `By and large, I'd say... fall short` 分寸感十足；`double-edged sword`、`comes at the expense of`、`strike a healthier balance` 支撑自然流畅的 Part 3 辩证口语。"
           },
           {
-            "tag": "版本 B · Band 8.5（进阶对比与解决方案收尾）",
-            "text": "That said, some forward-thinking cities are starting to strike a healthier balance by introducing pocket parks, pedestrian-only zones, and quiet community libraries. You don't necessarily need huge tracts of land—sometimes just a few tree-lined courtyards tucked between office blocks can make a world of difference to residents' mental well-being.",
-            "note": "用 `That said` 引出转折让步，举出 `pocket parks` 和 `pedestrian-only zones` 具象例证，收尾 `make a world of difference` 极具说服力。"
+            "qIdx": 0,
+            "tag": "版本 B · Band 8.5（心理健康视角与微空间解法）",
+            "text": "If I'm being honest, probably not enough—at least not within easy walking distance of where most people live and work. Being surrounded by constant traffic and concrete quietly takes a toll on people's mental well-being. The good news is you don't necessarily need huge plots of empty land to fix that. Turning neglected corners into shaded pocket parks, quiet community libraries, or car-free courtyards can make a world of difference to how liveable a city actually feels.",
+            "note": "`takes a toll on`、`mental well-being`、`pocket parks` 与 `make a world of difference` 均自然融入口语语流，观点立体而接地气。"
           }
         ],
         "idioms": [
           {
+            "qIdx": 0,
+            "phrase": "fall short",
+            "meaning": "仍显不足、未达到理想水平",
+            "example": "By and large, I'd say most big cities still fall short when it comes to quiet spaces."
+          },
+          {
+            "qIdx": 0,
             "phrase": "a double-edged sword",
             "meaning": "双刃剑（利弊并存的事物）",
-            "example": "High-density urban development is a double-edged sword for city dwellers."
+            "example": "Fast urban growth is a bit of a double-edged sword for city dwellers."
           },
           {
+            "qIdx": 0,
             "phrase": "come at the expense of",
             "meaning": "以牺牲……为代价",
-            "example": "Commercial expansion often comes at the expense of quiet neighbourhood parks."
+            "example": "Rapid commercial expansion often comes at the expense of tranquil green spaces."
           },
           {
-            "phrase": "strike a healthy balance",
-            "meaning": "找到良性平衡点",
-            "example": "Urban planners need to strike a healthy balance between commerce and liveability."
+            "qIdx": 0,
+            "phrase": "strike a healthier balance",
+            "meaning": "找到更健康的平衡点",
+            "example": "City planners are starting to strike a healthier balance between offices and green areas."
+          },
+          {
+            "qIdx": 0,
+            "phrase": "pocket parks",
+            "meaning": "口袋公园（见缝插针的街角小绿地）",
+            "example": "Adding shaded pocket parks between office blocks gives workers a quick midday escape."
+          },
+          {
+            "qIdx": 0,
+            "phrase": "make a world of difference",
+            "meaning": "带来天壤之别的改善",
+            "example": "Even a few car-free courtyards can make a world of difference to mental well-being."
           }
         ],
         "pronunciationTips": [
-          "**对比重音**：读 “it brings ==convenience==, sure, but that often comes at the ==expense== of tranquil green spaces” 时，用升调读 `sure` 暗示紧接着有转折。",
-          "**用自然思考词替代沉默**：遇到抽象追问可用 `By and large...` / `That's an interesting point—off the top of my head...` 流畅衔接。"
+          "**让步转折语调**：读 `it brings convenience and jobs, sure, but that often comes at the expense of...` 时，`sure` 读微升调暗示紧接着有转折，随后重读 `expense`。",
+          "**自然起手短语**：用 `By and large`、`To be fair` 或 `If I'm being honest` 顺滑开篇，语速略轻快，随后在核心词 `fall short`、`double-edged sword` 处放稳重音。",
+          "**词群连读与尾音**：`pocket parks` 中 `t` 轻微失去爆破；`world of difference` 中 `of` 弱读为 `/əv/`，连贯吐字不生硬。"
+        ],
+        "shadowScripts": [
+          {
+            "qIdx": 0,
+            "stances": [
+              {
+                "label": "总体仍偏少 (A)",
+                "band": "7.0–7.5",
+                "text": "Honestly, I'd say most big cities still fall short, especially right in the downtown area. Fast urban growth is a bit of a double-edged sword—it brings convenience and jobs, sure, but that often comes at the expense of quiet green spaces. Even big parks feel packed on weekends, so it's tough to find a truly calm spot to decompress.",
+                "marked": "Honestly, I'd say most big *cities* still fall *short*, / especially right in the *downtown* area. / Fast urban *growth* is a bit of a double-edged *sword*— / it brings convenience and *jobs*, sure, / but that often comes at the *expense* of quiet green *spaces*. / Even big *parks* feel packed on *weekends*, / so it's tough to find a truly *calm* spot to *decompress*.",
+                "cn": "说实话，我觉得大多数大城市在这方面还是不够，尤其是市中心地带。城市飞速扩张有点像把双刃剑——确实带来了便利和工作机会，但往往是以牺牲安静的绿地为代价的。就连大公园一到周末也人满为患，想找个真正清静的地方喘口气并不容易。",
+                "cloze": [
+                  "short",
+                  "sword",
+                  "expense",
+                  "decompress"
+                ]
+              },
+              {
+                "label": "正在微空间改善 (B)",
+                "band": "7.0–7.5",
+                "text": "To be fair, it really depends on the city—older districts can feel cramped, yet plenty of planners are trying to strike a healthier balance. Instead of waiting for massive parks, they're adding little pocket parks and car-free courtyards right between office blocks. Those small quiet corners might not look huge, but they make a world of difference to residents' mental well-being.",
+                "marked": "To be *fair*, / it really depends on the *city*— / older districts can feel *cramped*, / yet plenty of planners are trying to strike a healthier *balance*. / Instead of waiting for *massive* parks, / they're adding little pocket *parks* and car-free *courtyards* / right between office *blocks*. / Those small quiet *corners* might not look *huge*, / but they make a *world* of difference to residents' mental *well-being*.",
+                "cn": "公平地说，这挺看具体城市的——老城区确实偏拥挤，但不少规划师正努力寻找更健康的平衡点。他们不再一味等建大公园，而是在写字楼之间穿插口袋公园和无车小院。这些安静的小角落看着不大，但对居民的心理健康却能带来天壤之别的改善。",
+                "cloze": [
+                  "cramped",
+                  "balance",
+                  "courtyards",
+                  "difference"
+                ]
+              }
+            ]
+          }
         ]
       },
       "extensions": [

@@ -1654,8 +1654,8 @@
         id: 'cmd-cdielts-hall',
         icon: '🖥️',
         title: '进入统一考场 · 剑雅真卷 / 笔记抽测 (CD-IELTS)',
-        meta: 'Inspera 1:1 仿真分屏机考 · 剑雅真题库 & 个人笔记抽测 · 考后归档闭环',
-        keywords: 'cd-ielts cdielts mock exam cambridge hall 考场 真卷 剑雅 机考 模考 大厅 笔记抽测',
+        meta: 'Inspera 1:1 仿真分屏机考 · 剑雅真题库 & 个人笔记抽测 · 考后归档闭环（Alt+5）',
+        keywords: 'cd-ielts cdielts mock exam cambridge hall 考场 真卷 剑雅 机考 模考 大厅 笔记抽测 alt+5',
         featured: true,
         run: () => {
           if (typeof openCdIeltsExamHall === 'function') openCdIeltsExamHall({});

@@ -13,14 +13,17 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime
+import hashlib
 import json
 from pathlib import Path
 import re
 import sys
 from typing import Any
+import xml.etree.ElementTree as ET
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT_DIR / "data"
+DIST_DIR = ROOT_DIR / "dist"
 SCHEMA_PATH = ROOT_DIR / "schema" / "ielts-folio.schema.json"
 
 PROFILES = ("demo", "personal")
@@ -143,6 +146,7 @@ def _validate_versions(versions: Any, ctx: str, errors: list[str]) -> None:
             continue
         if not _is_non_empty_str(item.get("text")):
             errors.append(f"{vctx}.text: required non-empty string")
+        _check_optional_nonneg_int(item, "qIdx", vctx, errors)
         _check_optional_str(item, "tag", vctx, errors)
         _check_optional_str(item, "note", vctx, errors)
 
@@ -176,6 +180,7 @@ def _validate_speaking_card(card: Any, ctx: str, errors: list[str]) -> None:
                     errors.append(f"{ictx}.phrase: required non-empty string")
                 if not _is_non_empty_str(item.get("meaning")):
                     errors.append(f"{ictx}.meaning: required non-empty string")
+                _check_optional_nonneg_int(item, "qIdx", ictx, errors)
                 _check_optional_str(item, "example", ictx, errors)
     if "pronunciationTips" in card:
         _check_str_list(card["pronunciationTips"], f"{ctx}.pronunciationTips", errors)
@@ -1403,6 +1408,257 @@ def validate_profile(
     return len(all_errors) == 0, all_errors, stats
 
 
+_PAPER_JSON_RE = re.compile(r"window\.__IELTS_PAPERS__\[[^\]]+\]\s*=\s*(\{[\s\S]*\})\s*;?\s*$")
+_TRIVIAL_OPT_RE = re.compile(r"^(?:paragraph|section|location|part|area)\s+([A-Z])$", re.IGNORECASE)
+_PAPER_PENCIL_RE = re.compile(
+    r"(?:on your answer sheet|in boxes\s+\d+|write the correct (?:letter|number)|write your answers in boxes)",
+    re.IGNORECASE,
+)
+_EXT_URL_RE = re.compile(r"https?://[^\s\"'<>`]+", re.IGNORECASE)
+_BODY_FOOTNOTE_MARK_RE = re.compile(r"(?:[A-Za-z][A-Za-z'\u2019-]*|\"[A-Za-z][A-Za-z'\u2019-]*\")(\*{1,3})(?=$|[\s,.;:!?)\u2019'\u201d\"])")
+_FOOTNOTE_LINE_RE = re.compile(r"^\s*(\*{1,3})\s*[A-Za-z]")
+
+
+def _parse_paper_pack_js(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        return None, f"Failed to read {path}: {exc}"
+    m = _PAPER_JSON_RE.search(raw)
+    if not m:
+        return None, f"{path.name}: missing window.__IELTS_PAPERS__[...] = {{...}} wrapper"
+    try:
+        data = json.loads(m.group(1))
+    except json.JSONDecodeError as exc:
+        return None, f"{path.name}: invalid JSON payload (line {exc.lineno}, col {exc.colno}): {exc.msg}"
+    if not isinstance(data, dict):
+        return None, f"{path.name}: root paper pack must be a JSON object"
+    return data, None
+
+
+def _check_svg_wellformed(svg_str: str, ctx: str, errors: list[str]) -> None:
+    s = (svg_str or "").strip()
+    if not s:
+        return
+    try:
+        root = ET.fromstring(s)
+    except ET.ParseError as exc:
+        errors.append(f"{ctx}: malformed inline SVG XML ({exc})")
+        return
+    tag = root.tag.split("}")[-1].lower()
+    if tag != "svg":
+        errors.append(f"{ctx}: expected <svg> root element, got <{tag}>")
+        return
+    if not root.attrib.get("viewBox"):
+        errors.append(f"{ctx}: <svg> missing viewBox attribute")
+
+
+def validate_papers_dir(
+    papers_dir: Path,
+    *,
+    strict_audio: bool = False,
+) -> tuple[bool, list[str], list[str], dict[str, int]]:
+    """Validate CD-IELTS paper packs (*.js) and referenced audio MP3 integrity under a papers/ directory."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    stats = {"packs": 0, "tests": 0, "questions": 0, "svgs": 0, "audio_files": 0}
+
+    if not papers_dir.is_dir():
+        return True, errors, warnings, stats
+
+    pack_files: list[Path] = []
+    for pattern in ("cam*.js", "demo*.js"):
+        for fp in sorted(papers_dir.glob(pattern)):
+            if fp.is_file() and fp not in pack_files:
+                pack_files.append(fp)
+
+    if not pack_files:
+        return True, errors, warnings, stats
+
+    audio_md5_map: dict[str, list[tuple[str, dict[str, Any] | None]]] = {}
+    dist_base = papers_dir.parent
+
+    for fp in pack_files:
+        raw_txt = fp.read_text(encoding="utf-8-sig")
+        if "\u542c\u5199" in raw_txt:
+            errors.append(f"{fp.name}: contains forbidden Chinese dictation term")
+        for u in _EXT_URL_RE.findall(raw_txt):
+            if not u.lower().startswith("http://www.w3.org/2000/svg"):
+                errors.append(f"{fp.name}: forbidden external URL {u!r}")
+                break
+
+        book, perr = _parse_paper_pack_js(fp)
+        if perr or book is None:
+            errors.append(perr or f"{fp.name}: failed to parse")
+            continue
+
+        stats["packs"] += 1
+        tests = book.get("tests")
+        if not isinstance(tests, list) or not tests:
+            errors.append(f"{fp.name}: tests must be a non-empty list")
+            continue
+
+        is_cam = fp.stem.lower().startswith("cam")
+
+        for t in tests:
+            if not isinstance(t, dict):
+                errors.append(f"{fp.name}: test entry must be an object")
+                continue
+            tid = str(t.get("id") or "?")
+            stats["tests"] += 1
+
+            for mod, pkey in (("listening", "parts"), ("reading", "passages")):
+                sec = t.get(mod) or {}
+                items_list = sec.get(pkey) or []
+                ans_map = sec.get("answers") or {}
+                expected_qs: set[int] = set()
+
+                for p_idx, part in enumerate(items_list):
+                    pnum = part.get("partNum" if mod == "listening" else "passageNum") or (p_idx + 1)
+                    pctx = f"{fp.name} {tid} {mod[0].upper()}-P{pnum}"
+
+                    # Audio check (Listening)
+                    if mod == "listening":
+                        audio_rel = str(part.get("audioRel") or "").strip()
+                        audio_issue = part.get("audioIssue") if isinstance(part.get("audioIssue"), dict) else None
+                        if audio_rel:
+                            audio_path = dist_base / audio_rel
+                            if not audio_path.is_file():
+                                errors.append(f"{pctx}: missing audioRel file '{audio_rel}'")
+                            else:
+                                size = audio_path.stat().st_size
+                                if size < 50_000:
+                                    errors.append(f"{pctx}: audio file '{audio_rel}' unexpectedly small ({size} bytes)")
+                                else:
+                                    digest = hashlib.md5(audio_path.read_bytes()).hexdigest()
+                                    stats["audio_files"] += 1
+                                    audio_md5_map.setdefault(digest, []).append((f"{pctx} ({audio_rel})", audio_issue))
+
+                    # Reading footnote consistency check
+                    if mod == "reading":
+                        paras = part.get("paragraphs") or []
+                        body_star_levels: set[int] = set()
+                        fn_star_levels: set[int] = set()
+                        for pa in paras:
+                            txt = str(pa.get("text") or "")
+                            is_fn_para = (not str(pa.get("label") or "").strip()) and bool(_FOOTNOTE_LINE_RE.match(txt))
+                            if is_fn_para:
+                                for ln in txt.splitlines():
+                                    fm = _FOOTNOTE_LINE_RE.match(ln)
+                                    if fm:
+                                        fn_star_levels.add(len(fm.group(1)))
+                            else:
+                                for bm in _BODY_FOOTNOTE_MARK_RE.finditer(txt):
+                                    body_star_levels.add(len(bm.group(1)))
+                        if body_star_levels != fn_star_levels:
+                            errors.append(
+                                f"{pctx}: footnote marker mismatch (body={sorted(body_star_levels)}, footnotes={sorted(fn_star_levels)})"
+                            )
+
+                    # Groups check
+                    for g_idx, g in enumerate(part.get("groups") or []):
+                        gctx = f"{pctx}-G{g_idx + 1}"
+                        rng = g.get("range") or []
+                        if len(rng) == 2 and isinstance(rng[0], int) and isinstance(rng[1], int) and rng[0] <= rng[1]:
+                            for q in range(rng[0], rng[1] + 1):
+                                if q in expected_qs:
+                                    errors.append(f"{gctx}: duplicate question number Q{q}")
+                                expected_qs.add(q)
+                        else:
+                            errors.append(f"{gctx}: invalid range {rng!r}")
+
+                        inst = str(g.get("instruction") or "")
+                        if _PAPER_PENCIL_RE.search(inst):
+                            errors.append(f"{gctx}: paper-and-pencil instruction wording remaining: {inst!r}")
+
+                        svg_raw = str(g.get("chartSvg") or g.get("mapSvg") or g.get("diagramSvg") or "").strip()
+                        if svg_raw:
+                            stats["svgs"] += 1
+                            _check_svg_wellformed(svg_raw, gctx, errors)
+
+                        ob = g.get("optionsBox") or []
+                        if ob:
+                            if svg_raw and "map" in inst.lower():
+                                errors.append(f"{gctx}: map group must not contain optionsBox (use optionKeys instead)")
+                            all_triv = all(
+                                (
+                                    str(o.get("text") or "").strip().upper() == str(o.get("key") or "").strip().upper()
+                                    or bool(
+                                        _TRIVIAL_OPT_RE.match(str(o.get("text") or "").strip())
+                                        and _TRIVIAL_OPT_RE.match(str(o.get("text") or "").strip()).group(1).upper()
+                                        == str(o.get("key") or "").strip().upper()
+                                    )
+                                )
+                                for o in ob
+                                if isinstance(o, dict)
+                            )
+                            if all_triv:
+                                errors.append(f"{gctx}: trivial optionsBox must be replaced with optionKeys")
+                            body_str = str(g.get("body") or "")
+                            if any(ln.strip().startswith("|") and ln.strip().endswith("|") for ln in body_str.splitlines()):
+                                errors.append(f"{gctx}: optionsBox duplicates an embedded Markdown table in body")
+
+                        gtype = g.get("type")
+                        if gtype == "multi" and len(rng) == 2:
+                            for q in range(rng[0], rng[1] + 1):
+                                aval = ans_map.get(str(q))
+                                if isinstance(aval, list) and len(aval) > 1:
+                                    errors.append(f"{gctx}: multi-choice Q{q} has duplicated answer array {aval!r}")
+                        elif gtype == "match" and len(rng) == 2:
+                            vals = [
+                                (ans_map.get(str(q)) or [""])[0]
+                                for q in range(rng[0], rng[1] + 1)
+                            ]
+                            if len(vals) != len(set(vals)) and "more than once" not in inst.lower():
+                                errors.append(f"{gctx}: match answers repeat {vals!r} but instruction omits 'more than once'")
+
+                # Contiguous 1..N question and answer coverage
+                if expected_qs:
+                    max_q = max(expected_qs)
+                    req_total = 40 if is_cam else max_q
+                    missing_q = [q for q in range(1, req_total + 1) if q not in expected_qs]
+                    if missing_q:
+                        errors.append(f"{fp.name} {tid} {mod}: missing question numbers {missing_q[:10]}")
+                    missing_ans = [q for q in range(1, req_total + 1) if str(q) not in ans_map or not ans_map.get(str(q))]
+                    if missing_ans:
+                        errors.append(f"{fp.name} {tid} {mod}: missing answer keys for Q{missing_ans[:10]}")
+                    for q in sorted(expected_qs):
+                        aval = ans_map.get(str(q))
+                        if isinstance(aval, list):
+                            for entry in aval:
+                                if isinstance(entry, str) and ("(" in entry or ")" in entry):
+                                    errors.append(
+                                        f"{fp.name} {tid} {mod} Q{q}: answer variant {entry!r} uses raw parenthetical syntax; expand to explicit clean variants"
+                                    )
+                    stats["questions"] += len(expected_qs)
+
+            # Writing Task 1 SVG check
+            w_sec = t.get("writing") or {}
+            w_t1 = w_sec.get("task1") or {}
+            if isinstance(w_t1, dict) and str(w_t1.get("chartSvg") or "").strip():
+                stats["svgs"] += 1
+                _check_svg_wellformed(str(w_t1["chartSvg"]), f"{fp.name} {tid} W-T1", errors)
+
+    # Duplicate MP3 MD5 check across all audio files in this papers_dir
+    for digest, entries in sorted(audio_md5_map.items()):
+        if len(entries) <= 1:
+            continue
+        labels = [e[0] for e in entries]
+        documented = any(
+            isinstance(e[1], dict)
+            and e[1].get("kind") == "corrupt-duplicate"
+            and str(e[1].get("md5") or "").lower() == digest.lower()
+            for e in entries
+        )
+        msg = f"Duplicate MP3 audio MD5={digest}: {' == '.join(labels)}"
+        if documented and not strict_audio:
+            warnings.append(f"{msg} (documented audioIssue; user must supply authentic replacement MP3)")
+        else:
+            errors.append(msg)
+
+    return len(errors) == 0, errors, warnings, stats
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Validate IELTS Folio data profiles against schema/ielts-folio.schema.json."
@@ -1417,7 +1673,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--all",
         action="store_true",
         dest="validate_all",
-        help="Validate all available profiles (demo and personal if present).",
+        help="Validate all available profiles (demo and personal if present) and paper packs.",
+    )
+    parser.add_argument(
+        "--papers",
+        action="store_true",
+        dest="validate_papers",
+        help="Also validate CD-IELTS paper packs and audio integrity in dist/<profile>/papers/.",
+    )
+    parser.add_argument(
+        "--strict-audio",
+        action="store_true",
+        dest="strict_audio",
+        help="Treat documented corrupt-duplicate MP3 audio warnings as validation errors.",
     )
     return parser
 
@@ -1461,6 +1729,29 @@ def main(argv: list[str] | None = None) -> int:
             )
             for err in errors:
                 print(f"  - {err}", file=sys.stderr)
+
+        if args.validate_all or args.validate_papers:
+            pdir = DIST_DIR / profile / "papers"
+            if pdir.is_dir():
+                pok, perrs, pwarns, pstats = validate_papers_dir(pdir, strict_audio=args.strict_audio)
+                for w in pwarns:
+                    print(f"[WARN] papers '{profile}': {w}", file=sys.stderr)
+                if pok:
+                    print(
+                        f"[OK] papers '{profile}': "
+                        f"{pstats['packs']} packs, {pstats['tests']} tests, "
+                        f"{pstats['questions']} questions, {pstats['svgs']} SVGs, "
+                        f"{pstats['audio_files']} audio files valid"
+                        + (f" ({len(pwarns)} warning(s))." if pwarns else ".")
+                    )
+                else:
+                    had_error = True
+                    print(
+                        f"[FAIL] papers '{profile}': found {len(perrs)} validation error(s):",
+                        file=sys.stderr,
+                    )
+                    for err in perrs:
+                        print(f"  - {err}", file=sys.stderr)
 
     return 1 if had_error else 0
 

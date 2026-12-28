@@ -389,8 +389,11 @@
       ].filter(Boolean).join(' ');
       const newAlreadyMet = cp.mandatoryNew === 0 || cp.newTouchedToday >= cp.mandatoryNew;
       const prioritizeDueCta = Boolean(cp.dueMod > 0 && (newAlreadyMet || cp.isPass2Consolidation));
+      const dueSz = (typeof getModDueChunkMeta === 'function' && typeof trainerState !== 'undefined' && trainerState && trainerState[m])
+        ? getModDueChunkMeta(m, trainerState[m]).chunkSize
+        : 8;
       const smartMainBtnHtml = prioritizeDueCta
-        ? `<button type="button" class="btn btn-accent-soft btn-sm" data-cp-jump-due="${m}" title="直接进入本科急需复习队列（每块 8 词${bufCnt > 0 ? `；另有 ${bufCnt} 词 L3+ 温和缓冲不挤占预算` : ''}），完成后即可打卡">${bufCnt > 0 ? `🔁 复 ${cp.dueMod} 词` : `🔁 完成 ${cp.dueMod} 词复习`}</button>`
+        ? `<button type="button" class="btn btn-accent-soft btn-sm" data-cp-jump-due="${m}" title="直接进入本科急需复习队列（每块 ${dueSz} 词${bufCnt > 0 ? `；另有 ${bufCnt} 词 L3+ 温和缓冲不挤占预算` : ''}），完成后即可打卡">${bufCnt > 0 ? `🔁 复 ${cp.dueMod} 词` : `🔁 完成 ${cp.dueMod} 词复习`}</button>`
         : `<button type="button" class="btn btn-accent-soft btn-sm" data-cp-jump-train="${m}" title="${cp.dueMod > 0 ? `先完成 ${cp.dueMod} 词到期温习，再推进本组新词` : '直达本组专项训练'}">${cp.dueMod > 0 ? `▶ 复 ${cp.dueMod} + 训练` : (cp.activePartLabel ? '▶ 本组训练' : '▶ 专项训练')}</button>`;
       const examBtnHtml = `<button type="button" class="btn btn-sm cl-exam-btn" data-cp-jump-exam="${m}" title="${hasRealExam ? '进入 CD-IELTS 统一考场（支持剑雅真卷模考与个人笔记抽测）' : '进入 CD-IELTS 仿真考场'}">🖥️ 考场</button>`;
 
@@ -568,7 +571,7 @@
       <div id="capability-stage-strip" class="cap-stage-strip">
         <div class="cap-stage-head">
           <strong class="cap-stage-title">🧭 四科当前能力阶段（自动感知 · 可按科微调）</strong>
-          <span class="cap-stage-sub">决定考场提示脚手架与模考穿插频率：基础积累（带框架）→ 巩固提速（轻提示）→ 考前冲刺（全真无提示）</span>
+          <span class="cap-stage-sub">决定精练模式脚手架详略与模考穿插频率：基础积累（详框架）→ 巩固提速（轻提示）→ 考前冲刺（高频全真连考；全真考场统一无提示）</span>
         </div>
         <div class="cap-stage-grid">
           ${['listening', 'reading', 'writing', 'speaking'].map(m => {
@@ -1077,13 +1080,16 @@
     if (typeof setTrainerReturnTarget === 'function') {
       setTrainerReturnTarget(returnTo);
     }
+    const getDueSz = m => (typeof getModDueChunkMeta === 'function' && typeof trainerState !== 'undefined' && trainerState && trainerState[m])
+      ? getModDueChunkMeta(m, trainerState[m]).chunkSize
+      : 8;
     if (targetMod === 'listening' && typeof trainerState !== 'undefined' && trainerState.listening) {
       trainerState.listening.source = 'due';
       trainerState.listening.manualSourceLock = true;
       if (typeof initListeningQueue === 'function') initListeningQueue(freshData);
       if (openLobby && typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('listening');
       navigateTo('listening', 'train', { skipLobby: !openLobby });
-      showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 8 词），完成后可一键续刷今日新词`);
+      showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('listening')} 词），完成后可一键续刷今日新词`);
       return true;
     }
     if (targetMod === 'reading' && typeof trainerState !== 'undefined' && trainerState.reading) {
@@ -1093,7 +1099,7 @@
       if (typeof initReadingVocab === 'function') initReadingVocab(freshData);
       if (openLobby && typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('reading');
       navigateTo('reading', 'train', { skipLobby: !openLobby });
-      showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 8 词），完成后可一键续刷今日新词`);
+      showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('reading')} 词），完成后可一键续刷今日新词`);
       return true;
     }
     if (targetMod === 'writing' && typeof trainerState !== 'undefined' && trainerState.writing) {
@@ -1103,19 +1109,17 @@
       if (typeof initWritingCollocations === 'function') initWritingCollocations(freshData);
       if (openLobby && typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('writing');
       navigateTo('writing', 'train', { skipLobby: !openLobby });
-      showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 8 词），完成后可一键续刷今日新词`);
+      showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('writing')} 词），完成后可一键续刷今日新词`);
       return true;
     }
     if (targetMod === 'speaking' && typeof trainerState !== 'undefined' && trainerState.speaking) {
       trainerState.speaking.mode = 'flash';
       trainerState.speaking.flashSource = 'due';
-      trainerState.speaking.phraseSource = 'due';
       trainerState.speaking.manualSourceLock = true;
       if (typeof initSpeakingFlashQueue === 'function') initSpeakingFlashQueue(freshData);
-      if (typeof drawSpeakingPhrases === 'function') drawSpeakingPhrases(freshData);
       if (openLobby && typeof openTrainerReadyLobby === 'function') openTrainerReadyLobby('speaking');
       navigateTo('speaking', 'train', { skipLobby: !openLobby });
-      showToast(o.toastMsg || `已进入${modCn}极速词块待复习队列（${reqCnt} 词 · 每块 8 词），完成后可一键续刷今日新词`);
+      showToast(o.toastMsg || `已进入${modCn}极速词块待复习队列（${reqCnt} 词 · 每块 ${getDueSz('speaking')} 词），完成后可一键续刷今日新词`);
       return true;
     }
     jumpToModuleCheckpoint(targetMod, 'train', { openLobby, returnTo });
@@ -1232,8 +1236,9 @@
 
     const kbdTips = `
       <span><span class="kbd-key">Ctrl+K</span>全局快查</span>
+      <span><span class="kbd-key">Alt+D</span>离线词典</span>
       <span><span class="kbd-key">Alt+N</span>随手记笔记</span>
-      <span><span class="kbd-key">Alt+0~4</span>快速切科</span>
+      <span><span class="kbd-key">Alt+0~5</span>切科/考场</span>
       <span><span class="kbd-key">[</span>收起/展开侧栏</span>
       <span><span class="kbd-key">Esc</span>训练中暂停/退出</span>
     `;
@@ -1611,8 +1616,19 @@
     container.querySelectorAll('[data-jump-note-mod]').forEach(row => {
       row.addEventListener('click', e => {
         if (e.target.closest('button')) return;
+        const targetMod = row.dataset.jumpNoteMod;
         const targetId = row.dataset.jumpNoteId;
-        navigateTo(row.dataset.jumpNoteMod, 'notes');
+        if (typeof jumpToNoteById === 'function') {
+          jumpToNoteById(targetMod, targetId);
+          return;
+        }
+        if (typeof compactMode !== 'undefined' && compactMode && typeof expandedCompactIds !== 'undefined' && expandedCompactIds) {
+          expandedCompactIds.add(targetId);
+        }
+        if (typeof ensureNoteVisibleInList === 'function') {
+          ensureNoteVisibleInList(targetId);
+        }
+        navigateTo(targetMod, 'notes');
         const cards = document.querySelectorAll('.note-card');
         for (let ci = 0; ci < cards.length; ci++) {
           if (cards[ci].dataset.id === targetId) {

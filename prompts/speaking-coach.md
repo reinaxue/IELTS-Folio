@@ -14,14 +14,14 @@
 
 - **（a）必填核心字段**：`笔记:title,prompt,speakingCard.versions[].text；评语:summary+fc/lr/gra/pr`
 - **（b）自动补全机械字段**（可省略或占位，入库自动顺延）：`id(S-xxx)`、`module`、`date`、`tags`
-- **（c）可选与考场字段**：`speakingCard.{part,timeLimitSec,cueCardTitle,questions[],cuePoints[],idioms[],pronunciationTips[]}`、`examinerFeedback.{overall,fc,lr,gra,pr,summary,strengths[],improvements[],upgradedAnswer}`、`attempt`、`diagnosis[]`、`knowledge[]`
+- **（c）可选与考场字段**：`speakingCard.{part,timeLimitSec,cueCardTitle,questions[],cuePoints[],idioms[],pronunciationTips[],shadowScripts[]}`、`examinerFeedback.{overall,fc,lr,gra,pr,summary,strengths[],improvements[],upgradedAnswer}`、`attempt`、`diagnosis[]`、`knowledge[]`
 - **（d）开放扩展字段**：支持 followUpQuestions 等安全扩展字段，展示于「AI 扩展字段」抽屉。
 - **（e）回答风格约束**：仅输出 1 个 UTF-8 JSON 代码块（```json ... ```），双引号，零寒暄/注释/尾逗号/外部网址。
 
 ### 🎯 适用子场景（在页面「AI 提示词工坊」中可一键切换）
 
-- **Part 2 题卡独白（150-210词）**：part:"Part 2 · Cue Card"，4 条 cuePoints + 2 版 150-210 词自然范答 + idioms + pronunciationTips。
-- **Part 1 / Part 3 问答辩证**：每版 45-85 词，用自然口语衔接(Honestly,/That said,)，杜绝作文模板腔。
+- **Part 2 题卡独白（150-210词）**：part:"Part 2 · Cue Card"，4 条 cuePoints + 2 版 150-210 词自然叙事范答（禁 I'd like to talk about）+ 4-6 条 qIdx:0 且在范答中真实出现的 idioms + pronunciationTips（可选附 Band 7.0-7.5 shadowScripts）。
+- **Part 1 / Part 3 问答辩证**：填 speakingCard.questions[]；每问配 45-85 词自然口语范答(带 qIdx 与 (Q1)/(Q2)/(Q3)，禁 Yes, I'd like to / In my opinion / Nowadays)+ 每问 3-4 条带 qIdx 且在正文真实出现的 idioms + 按问 **Q1**：发音提示（可选附 shadowScripts）。
 - **第三方考官批改 JSON（FC/LR/GRA/PR）**：仅输出 examinerFeedback 纯对象（无需 notes[] 外壳，含 source,overall,fc,lr,gra,pr,summary,strengths[],improvements[],upgradedAnswer）供考场或智能导入弹窗直接导入。
 
 ---
@@ -38,10 +38,11 @@
 6. 额外安全字段可放 note.extra 或自定义键，导入后自动保留。
 
 【口语规则】
-1. 100% 自然口语：禁用 Furthermore/Moreover/every coin has two sides 等书面腔；自然用缩略(I'm/I'd)与口语标记。
-2. Part 1/3 建议填 speakingCard.questions[] 结构化单题数组（支持全真盲听步进）；Part 2 填 cueCardTitle + 4 条 cuePoints。
-3. versions[].text、idioms[] 与 examinerFeedback.upgradedAnswer 纯文本；cuePoints[]/versions[].note/pronunciationTips[] 支持富文本。
-4. 第三方评语 Schema(examinerFeedback)：可内嵌 note，也可单独输出纯 JSON 对象直接粘贴至口语考场导入弹窗。
+1. 100% 自然考场口语（杜绝教材/模板腔）：禁用 Furthermore/Moreover/every coin has two sides 等书面连词，亦禁用 Yes, I'd like to.../Yes, I do.../I'd like to talk about.../In my opinion.../Nowadays... 等生硬背诵起手；自然用缩略(I'm/I'd/it's/don't/I've)、口语话语标记(Honestly,/To be fair,/Yeah, definitely —/The thing is,/That said,)与日常短语动词。
+2. 按问隔离 + 词块必同步：Part 1/3 多问卡必填 speakingCard.questions[]，每问 Q1..QN 配专属 versions[]（标 `(Q1)`/`(Q2)`/`(Q3)` 且带整数 `qIdx`）与 **3-4 条带整数 `qIdx` 的 idioms[]**（Part 2 配 4-6 条 `qIdx:0`）；**每条 idioms[].phrase 必须原词或自然变形真实出现在该问的 versions[].text 或 shadowScripts 正文中**（严禁脱离正文的孤立词块）；pronunciationTips[] 以 `**Q1**：` 按问标注，仅引用该问正文实有词；Part 2 填 cueCardTitle + 4 条 cuePoints。
+3. 可选跟读稿(shadowScripts)：如需输出 Band 7.0-7.5 跟读稿（每问双立场），须同样保持真实聊天口吻与自然中文 cn；marked 用 `/` 标自然换气、单星号 `*word*`（忌 `**word**`）标重读词，cloze 填 3-5 个正文中原样出现的单个小写词。
+4. versions[].text、idioms[] 与 examinerFeedback.upgradedAnswer 纯文本；cuePoints[]/versions[].note/pronunciationTips[] 支持富文本。
+5. 第三方评语 Schema(examinerFeedback)：可内嵌 note，也可单独输出纯 JSON 对象直接粘贴至口语考场导入弹窗。
 
 ### 富文本与纯文本字段边界
 - 富文本(==高光== ~~避坑~~ `代码` **加粗**)仅用于:writingVersions[].note、diagnosis[].text、extensions[].val、speakingCard.{cuePoints[],versions[].note,pronunciationTips[]}、listeningCard.dictationItems[].{phoneticTip,trap}、readingAnatomy.{relations[].detail,logicSummary,steps[].text}、knowledge[].{body,rows[][],items[]}（note.body 额外支持 ### 小标题与 - 列表）、packs[].items[].tip。其余英文范文/题干/原文/blanks/idioms/packs.w,m,f,src 为纯文本。
@@ -69,20 +70,22 @@
         ],
         "versions": [
           {
+            "qIdx": 0,
             "tag": "Band 8.0",
-            "text": "Natural spoken English.",
-            "note": "==词块=="
+            "text": "Honestly, walking by the river helps me wind down after work.",
+            "note": "==wind down=="
           }
         ],
         "idioms": [
           {
+            "qIdx": 0,
             "phrase": "wind down",
-            "meaning": "放松",
-            "example": "Walk to wind down."
+            "meaning": "放松平静下来",
+            "example": "I go for a quick walk to wind down after work."
           }
         ],
         "pronunciationTips": [
-          "`kind of` 弱读连音"
+          "`wind down` 顺滑连读"
         ]
       },
       "examinerFeedback": {
@@ -154,11 +157,13 @@
         ],
         "versions": [
           {
+            "qIdx": 0,
             "tag": "版本 1 · Band 8.0 辩证自然",
             "text": "To a large extent, yes. When everyone's working remotely, you lose those spontaneous five-minute chats by the coffee machine, which is actually where most real rapport is built. Every conversation turns into a scheduled calendar invite, so interactions can feel a bit transactional. That said, if a team makes an effort to meet up in person every few weeks, they can still stay pretty tight-knit.",
             "note": "用 ==spontaneous five-minute chats== 与 ==feel a bit transactional== 精准描摹职场真实感受，`That said,` 自然收束辩证结构。"
           },
           {
+            "qIdx": 0,
             "tag": "版本 2 · Band 8.5 分层深度",
             "text": "I'd say it's a double-edged sword, though newcomers definitely feel the pinch. For colleagues who already know each other well, working remotely barely makes a dent in their bond. For someone just starting out, however, it's tough to read the room or pick up on office culture purely through a webcam.",
             "note": "拆分为 `existing colleagues` vs `newcomers` 分层论证，配合 ==feel the pinch==、==read the room== 展现母语级 LR。"
@@ -166,16 +171,25 @@
         ],
         "idioms": [
           {
+            "qIdx": 0,
             "phrase": "build rapport",
             "meaning": "建立融洽默契与信任",
             "example": "A quick coffee chat can do wonders for building rapport with a new teammate."
           },
           {
+            "qIdx": 0,
+            "phrase": "feel the pinch",
+            "meaning": "切实感受到压力或不便",
+            "example": "Newcomers really feel the pinch when nobody works in the office."
+          },
+          {
+            "qIdx": 0,
             "phrase": "read the room",
             "meaning": "察言观色、感知现场氛围",
             "example": "It's much harder to read the room during a muted video call."
           },
           {
+            "qIdx": 0,
             "phrase": "tight-knit",
             "meaning": "关系紧密团结的",
             "example": "Even across time zones, we've stayed a tight-knit team."
