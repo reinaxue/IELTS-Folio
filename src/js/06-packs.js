@@ -236,6 +236,7 @@
               <span class="kind-pill ${isPhrase ? 'k-phrase' : ''}">${isPhrase ? '词组' : '单词'}</span>
               ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(it.w)}" title="播放当前口音发音（优先匹配挂载本地音频目录）">🔊 朗读</button>` : ''}
               <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>
+              ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(it.w, { compact: true }) : ''}
               ${isCustomPack ? `<button type="button" class="card-icon-btn btn-danger-ghost" data-del-custom-w="${escapeHtml(it.w)}" title="从自定义词袋永久移除（支持已固化词条）">删除</button>` : ''}
             </div>
             ${metaParts.length ? `<div class="pack-sub-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}
@@ -490,6 +491,7 @@
           <button type="button" class="mode-pill ${ui.hideMeaning ? 'active' : ''}" id="btn-toggle-mask">
             ${ui.hideMeaning ? '👁 显释义' : '🙈 隐释义'}
           </button>
+          <button type="button" class="btn btn-sm pack-vl-browser-btn" id="btn-pack-visual-browser" title="浏览易混词与形近词场景图解图鉴（默认优先本库词条）">🎨 辨析图鉴</button>
           <button type="button" class="btn btn-sm" id="btn-pack-quick-add">⚡ 极速录词</button>
         </div>
       </div>
@@ -651,7 +653,7 @@
     if (packItemsCard) packItemsCard.addEventListener('click', e => {
       const row = e.target && e.target.closest && e.target.closest('.pack-item-row');
       if (!row) return;
-      if (e.target.closest('button, a, input, select, textarea, summary, details, [data-open-dict], [data-speak], [data-speak-sentence], [data-speak-text], [data-wf-more], .wf-strip, .srs-btn, [data-pack-srs], [data-action], [data-del-custom-w], .pack-meaning-text.is-masked')) return;
+      if (e.target.closest('button, a, input, select, textarea, summary, details, [data-open-dict], [data-open-visual-lex], [data-speak], [data-speak-sentence], [data-speak-text], [data-wf-more], .wf-strip, .srs-btn, [data-pack-srs], [data-action], [data-del-custom-w], .pack-meaning-text.is-masked')) return;
       if (window.getSelection && window.getSelection().toString().trim().length > 0) return;
       const w = row.dataset.packWord || '';
       if (!w) return;
@@ -856,6 +858,17 @@
         maskBtn.classList.toggle('active', ui.hideMeaning);
         maskBtn.textContent = ui.hideMeaning ? '👁 显释义' : '🙈 隐释义';
         refreshPackDynamicRegion(mod);
+      });
+    }
+
+    const vlBrowserBtn = document.getElementById('btn-pack-visual-browser');
+    if (vlBrowserBtn) {
+      vlBrowserBtn.addEventListener('click', () => {
+        if (typeof openVisualLexiconBrowser === 'function') {
+          openVisualLexiconBrowser({ onlyMyVocab: true });
+        } else if (typeof openCommandPalette === 'function') {
+          openCommandPalette('', { scope: 'visuals', onlyMyVocab: true });
+        }
       });
     }
 

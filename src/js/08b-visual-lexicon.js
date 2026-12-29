@@ -84,13 +84,38 @@
     writing: 'write', wrote: 'write', written: 'write', writes: 'write'
   };
 
+  const VL_BROWSER_FILTERS = [
+    { id: 'all', label: '全部' },
+    { id: 'lookalike', label: '形近·象形词' },
+    { id: 'curve', label: '趋势曲线' },
+    { id: 'scale', label: '程度尺度' },
+    { id: 'space', label: '空间方位' },
+    { id: 'flow', label: '流程因果' },
+    { id: 'scene', label: '场景图解' },
+    { id: 'matrix', label: '搭配矩阵' }
+  ];
+
+  const VL_BROWSER_PAGE_STEP = 36;
+
   const vlState = {
     lexicon: null,
     promise: null,
     failed: false,
     svgUid: 0,
     modalOpen: false,
-    modalPrevFocus: null
+    modalMode: 'single', // 'single' | 'browser'
+    modalPrevFocus: null,
+    statsCacheLex: null,
+    statsCacheVal: null,
+    browser: {
+      query: '',
+      filter: 'all',
+      onlyMyVocab: false,
+      activeGroupId: '',
+      activeWord: '',
+      pageLimit: VL_BROWSER_PAGE_STEP
+    },
+    browserInputTimer: null
   };
 
   function vlEscXml(str) {
@@ -189,53 +214,157 @@
     return segs.map(s => (s.hl ? `<mark class="vl-hl-char">${vlEscXml(s.text)}</mark>` : vlEscXml(s.text))).join('');
   }
 
+  function vlTokenizeWrappable(str, maxWidth, fontSize, isBold) {
+    const s = String(str == null ? '' : str).replace(/\s+/g, ' ').trim();
+    if (!s) return [];
+    const rawWords = s.split(' ');
+    const tokens = [];
+    for (let i = 0; i < rawWords.length; i++) {
+      const tok = rawWords[i];
+      if (!tok) continue;
+      if (vlEstimateTextWidth(tok, fontSize, isBold) <= maxWidth || !/[\/\-]/.test(tok)) {
+        tokens.push({ text: tok, joinSpace: i > 0 });
+      } else {
+        const parts = tok.split(/([\/\-])/);
+        let firstFrag = true;
+        for (let pi = 0; pi < parts.length; pi++) {
+          let frag = parts[pi];
+          if (!frag) continue;
+          if (pi + 1 < parts.length && (parts[pi + 1] === '/' || parts[pi + 1] === '-')) {
+            frag += parts[pi + 1];
+            pi++;
+          }
+          tokens.push({ text: frag, joinSpace: i > 0 && firstFrag });
+          firstFrag = false;
+        }
+      }
+    }
+    return tokens;
+  }
+
+  function vlWrapWordLayout(str, maxWidth, reqSize, isBold, maxLines) {
+    const s = String(str == null ? '' : str).replace(/\s+/g, ' ').trim();
+    const baseFs = Math.max(12, Number(reqSize) || 12);
+    const limit = maxWidth ? Math.max(18, Number(maxWidth)) : 9999;
+    const capLines = Math.max(1, Number(maxLines) || 1);
+    if (!s) return { lines: [''], fontSize: baseFs, lineHeight: Math.round(baseFs * 1.18) };
+
+    if (vlEstimateTextWidth(s, baseFs, isBold) <= limit) {
+      return { lines: [s], fontSize: baseFs, lineHeight: Math.round(baseFs * 1.18) };
+    }
+
+    const fs = Math.max(12, Math.min(baseFs, 12));
+    if (vlEstimateTextWidth(s, fs, isBold) <= limit) {
+      return { lines: [s], fontSize: fs, lineHeight: 14 };
+    }
+
+    if (capLines <= 1) {
+      return { lines: [vlFitText(s, limit, fs, isBold)], fontSize: fs, lineHeight: 14 };
+    }
+
+    const tokens = vlTokenizeWrappable(s, limit, fs, isBold);
+    if (tokens.length <= 1) {
+      return { lines: [vlFitText(s, limit, fs, isBold)], fontSize: fs, lineHeight: 14 };
+    }
+
+    const lines = [];
+    let cur = '';
+    for (let i = 0; i < tokens.length; i++) {
+      const tk = tokens[i];
+      const sep = (cur && tk.joinSpace) ? ' ' : '';
+      const cand = cur + sep + tk.text;
+      if (!cur || vlEstimateTextWidth(cand, fs, isBold) <= limit) {
+        cur = cand;
+      } else if (lines.length + 1 < capLines) {
+        lines.push(cur);
+        cur = tk.text;
+      } else {
+        let tail = cur + sep + tk.text;
+        for (let j = i + 1; j < tokens.length; j++) {
+          tail += (tokens[j].joinSpace ? ' ' : '') + tokens[j].text;
+        }
+        cur = vlEstimateTextWidth(tail, fs, isBold) <= limit ? tail : vlFitText(tail, limit, fs, isBold);
+        break;
+      }
+    }
+    if (cur) lines.push(cur);
+    return { lines, fontSize: fs, lineHeight: 14 };
+  }
+
+  function vlBuildHlMask(segs, wordLen) {
+    if (!segs) return null;
+    const mask = new Array(wordLen);
+    let pos = 0;
+    for (let si = 0; si < segs.length; si++) {
+      const seg = segs[si];
+      for (let ci = 0; ci < seg.text.length && pos < wordLen; ci++) {
+        mask[pos++] = Boolean(seg.hl);
+      }
+    }
+    return mask;
+  }
+
+  function vlRenderLineWithHl(lineText, startPos, hlMask, hlFill) {
+    if (!hlMask) return vlEscXml(lineText);
+    let out = '';
+    let buf = '';
+    let curHl = false;
+    const flush = () => {
+      if (!buf) return;
+      out += curHl
+        ? `<tspan fill="${hlFill}" font-weight="900" text-decoration="underline">${vlEscXml(buf)}</tspan>`
+        : vlEscXml(buf);
+      buf = '';
+    };
+    for (let i = 0; i < lineText.length; i++) {
+      const ch = lineText[i];
+      const isEll = ch === '…' && (startPos + i >= hlMask.length);
+      const flag = !isEll && Boolean(hlMask[startPos + i]);
+      if (i > 0 && flag !== curHl) flush();
+      curHl = flag;
+      buf += ch;
+    }
+    flush();
+    return out;
+  }
+
   function vlWordTextEl(x, y, item, opts) {
     const o = opts || {};
-    const w = String((item && item.w) || '').trim();
+    const w = String((item && item.w) || '').replace(/\s+/g, ' ').trim();
     const hl = item && item.vis && item.vis.hl;
     const segs = vlParseHlSegments(hl, w);
-    if (!segs) return vlTextEl(x, y, w, o);
-
-    const fs = Math.max(12, Number(o.size) || 12);
     const bold = Boolean(o.bold);
     const anchor = o.anchor || 'middle';
     const fill = o.fill || 'var(--ink)';
     const weight = o.weight || (bold ? '700' : '500');
     const family = o.family || 'var(--font-en)';
     const hlFill = o.hlFill || vlGetAccent(item && item.vis && item.vis.accent).stroke;
-    const limit = o.maxW ? Math.max(18, Number(o.maxW)) : 9999;
+    const layout = vlWrapWordLayout(w, o.maxW, o.size, bold, o.maxLines || 1);
+    const lines = layout.lines;
+    const fs = layout.fontSize;
+    const lh = o.lineHeight ? Number(o.lineHeight) : layout.lineHeight;
+    const hlMask = vlBuildHlMask(segs, w.length);
 
-    const needsTrim = vlEstimateTextWidth(w, fs, bold) > limit;
-    let outSegs = segs;
-    if (needsTrim) {
-      const ell = '…';
-      const ellW = vlEstimateTextWidth(ell, fs, bold);
-      outSegs = [];
-      let accW = 0;
-      let stopped = false;
-      for (let si = 0; si < segs.length && !stopped; si++) {
-        const seg = segs[si];
-        let buf = '';
-        for (let ci = 0; ci < seg.text.length; ci++) {
-          const cw = vlEstimateTextWidth(seg.text[ci], fs, bold);
-          if (accW + cw + ellW > limit) {
-            stopped = true;
-            break;
-          }
-          buf += seg.text[ci];
-          accW += cw;
-        }
-        if (buf) outSegs.push({ text: buf, hl: seg.hl });
-      }
-      outSegs.push({ text: ell, hl: false });
+    if (lines.length <= 1) {
+      const single = lines[0] || '';
+      const inner = vlRenderLineWithHl(single, 0, hlMask, hlFill);
+      return `<text x="${vlNum(x)}" y="${vlNum(y)}" text-anchor="${anchor}" font-size="${vlNum(fs)}" font-weight="${weight}" font-family="${vlEscXml(family)}" fill="${fill}">${inner}</text>`;
     }
 
-    const inner = outSegs.map(s => (
-      s.hl
-        ? `<tspan fill="${hlFill}" font-weight="900" text-decoration="underline">${vlEscXml(s.text)}</tspan>`
-        : vlEscXml(s.text)
-    )).join('');
-    return `<text x="${vlNum(x)}" y="${vlNum(y)}" text-anchor="${anchor}" font-size="${vlNum(fs)}" font-weight="${weight}" font-family="${vlEscXml(family)}" fill="${fill}">${inner}</text>`;
+    const yStart = o.valign === 'center'
+      ? (Number(y) - ((lines.length - 1) * lh) / 2)
+      : Number(y);
+    let cursor = 0;
+    let linesSvg = '';
+    for (let li = 0; li < lines.length; li++) {
+      const lt = lines[li];
+      while (cursor < w.length && w[cursor] === ' ') cursor++;
+      const lineStart = cursor;
+      cursor += lt.endsWith('…') ? Math.max(0, lt.length - 1) : lt.length;
+      const inner = vlRenderLineWithHl(lt, lineStart, hlMask, hlFill);
+      linesSvg += `<tspan x="${vlNum(x)}"${li > 0 ? ` dy="${vlNum(lh)}"` : ''}>${inner}</tspan>`;
+    }
+    return `<text x="${vlNum(x)}" y="${vlNum(yStart)}" text-anchor="${anchor}" font-size="${vlNum(fs)}" font-weight="${weight}" font-family="${vlEscXml(family)}" fill="${fill}">${linesSvg}</text>`;
   }
 
   function vlTextEl(x, y, text, opts) {
@@ -843,13 +972,21 @@
   function renderCurveSvg(group, activeLow, uid) {
     const items = Array.isArray(group.items) ? group.items : [];
     const W = 680;
-    const H = 228;
     const accents = items.map(it => (it.vis && it.vis.accent) || 'primary');
     const n = Math.max(1, items.length);
     const plotX = 54;
     const plotW = W - plotX - 16;
     const gap = n >= 5 ? 8 : 12;
     const laneW = (plotW - gap * (n - 1)) / n;
+    const wordFs = n >= 5 ? 12 : 13;
+    const wordMaxW = laneW - 10;
+    let maxWordLines = 1;
+    for (let i = 0; i < items.length; i++) {
+      const lay = vlWrapWordLayout(items[i].w, wordMaxW, wordFs, true, 3);
+      if (lay.lines.length > maxWordLines) maxWordLines = lay.lines.length;
+    }
+    const extraH = (maxWordLines - 1) * 14;
+    const H = 228 + extraH;
 
     let body = `<g aria-hidden="true">`;
     body += `<line x1="${plotX}" y1="32" x2="${W - 16}" y2="32" stroke="var(--line)" stroke-width="1" stroke-dasharray="4 4"/>`;
@@ -871,16 +1008,15 @@
       const padX = Math.min(18, Math.max(10, laneW * 0.14));
       const cInfo = vlBuildCurvePath(vis.shape, vis.level, lx + padX, lx + laneW - padX, acc.stroke);
 
-      let lane = `<rect x="${vlNum(lx)}" y="14" width="${vlNum(laneW)}" height="198" rx="12" fill="${isActive ? acc.bg : acc.stroke}" fill-opacity="${isActive ? '0.92' : '0.06'}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2.2' : '1'}"/>`;
+      let lane = `<rect x="${vlNum(lx)}" y="14" width="${vlNum(laneW)}" height="${198 + extraH}" rx="12" fill="${isActive ? acc.bg : acc.stroke}" fill-opacity="${isActive ? '0.92' : '0.06'}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2.2' : '1'}"/>`;
       lane += `<line x1="${vlNum(lx + 10)}" y1="146" x2="${vlNum(lx + laneW - 10)}" y2="146" stroke="var(--line-soft)" stroke-width="1"/>`;
       lane += `<path d="${cInfo.d}" fill="none" stroke="${acc.stroke}" stroke-width="${isActive ? '3.4' : '2.8'}" stroke-linecap="round" stroke-linejoin="round" marker-end="${vlMarkerUrl(uid, accKey)}"/>`;
       lane += `<circle cx="${cInfo.sx}" cy="${cInfo.sy}" r="3.4" fill="${acc.stroke}"/>`;
       if (cInfo.extra) {
         lane += cInfo.extra;
       }
-      const wordFs = n >= 5 ? 12 : 13;
-      lane += vlWordTextEl(cx, 174, it, { size: wordFs, bold: true, fill: 'var(--ink)', hlFill: acc.stroke, maxW: laneW - 12 });
-      lane += vlTextEl(cx, 195, it.tag || it.cn, { size: 12, fill: acc.text, maxW: laneW - 12 });
+      lane += vlWordTextEl(cx, 174, it, { size: wordFs, bold: true, fill: 'var(--ink)', hlFill: acc.stroke, maxW: wordMaxW, maxLines: 3 });
+      lane += vlTextEl(cx, 195 + extraH, it.tag || it.cn, { size: 12, fill: acc.text, maxW: laneW - 12 });
       body += vlWrapHit(it, isActive, lane);
     }
 
@@ -898,7 +1034,6 @@
     const n = Math.max(1, items.length);
 
     if (layout === 'circles') {
-      const H = 216;
       const yGround = 128;
       const rawRadii = items.map(it => 14 + (vlClamp(it.vis && it.vis.rank, 1, 100, 50) / 100) * 34);
       const rawSlots = rawRadii.map((r, idx) => {
@@ -915,6 +1050,16 @@
       const usedW = slots.reduce((a, b) => a + b, 0);
       let cursorX = (W - usedW) / 2;
 
+      let maxWordLines = 1;
+      for (let i = 0; i < items.length; i++) {
+        const sw = slots[i];
+        const reqFs = (n >= 6 || vlEstimateTextWidth(items[i].w || '', 13, true) > sw - 8) ? 12 : 13;
+        const lay = vlWrapWordLayout(items[i].w, sw - 8, reqFs, true, 3);
+        if (lay.lines.length > maxWordLines) maxWordLines = lay.lines.length;
+      }
+      const extraH = (maxWordLines - 1) * 14;
+      const H = 216 + extraH;
+
       let body = `<line x1="20" y1="${yGround + 4}" x2="${W - 20}" y2="${yGround + 4}" stroke="var(--line-strong)" stroke-width="1.2" stroke-dasharray="4 4"/>`;
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
@@ -930,7 +1075,7 @@
 
         let g = '';
         if (isActive) {
-          g += `<rect x="${vlNum(cx - sw / 2 + 3)}" y="14" width="${vlNum(sw - 6)}" height="186" rx="12" fill="${acc.bg}" fill-opacity="0.45" stroke="${acc.stroke}" stroke-width="1.8"/>`;
+          g += `<rect x="${vlNum(cx - sw / 2 + 3)}" y="14" width="${vlNum(sw - 6)}" height="${186 + extraH}" rx="12" fill="${acc.bg}" fill-opacity="0.45" stroke="${acc.stroke}" stroke-width="1.8"/>`;
         }
         g += `<circle cx="${vlNum(cx)}" cy="${vlNum(cy)}" r="${vlNum(r)}" fill="${acc.bg}" stroke="${acc.stroke}" stroke-width="${isActive ? '2.8' : '2'}"/>`;
         if (vis.glyph && r >= 22) {
@@ -941,25 +1086,31 @@
           g += `<path d="M ${vlNum(cx - r * 0.48)} ${vlNum(cy - r * 0.25)} A ${vlNum(r * 0.56)} ${vlNum(r * 0.56)} 0 0 1 ${vlNum(cx - r * 0.10)} ${vlNum(cy - r * 0.56)}" fill="none" stroke="var(--paper)" stroke-width="2.2" stroke-linecap="round" opacity="0.72"/>`;
         }
         const wordFs = (n >= 6 || vlEstimateTextWidth(it.w || '', 13, true) > sw - 8) ? 12 : 13;
-        g += vlWordTextEl(cx, 158, it, { size: wordFs, bold: true, fill: 'var(--ink)', hlFill: acc.stroke, maxW: sw - 8 });
-        g += vlTextEl(cx, 180, it.tag || it.cn, { size: 12, fill: acc.text, maxW: sw - 8 });
+        g += vlWordTextEl(cx, 158, it, { size: wordFs, bold: true, fill: 'var(--ink)', hlFill: acc.stroke, maxW: sw - 8, maxLines: 3 });
+        g += vlTextEl(cx, 180 + extraH, it.tag || it.cn, { size: 12, fill: acc.text, maxW: sw - 8 });
         body += vlWrapHit(it, isActive, g);
       }
       return `<svg viewBox="0 0 ${W} ${H}" class="vl-svg" role="img" aria-label="${vlEscXml(group.title || '比例尺图示')}">${vlBuildMarkerDefs(uid, accents)}${body}</svg>`;
     }
 
     if (layout === 'steps') {
-      const H = 224;
       const yFloor = 148;
       const padX = 20;
       const gap = n >= 6 ? 8 : 10;
       const bw = (W - padX * 2 - gap * (n - 1)) / n;
+      const wordFs = n >= 6 ? 12 : 13;
+      const wordMaxW = bw + 4;
+      let maxWordLines = 1;
       let maxRank = -1;
       let peakIdx = 0;
       for (let i = 0; i < items.length; i++) {
         const rk = vlClamp(items[i].vis && items[i].vis.rank, 1, 100, 50);
         if (rk > maxRank) { maxRank = rk; peakIdx = i; }
+        const lay = vlWrapWordLayout(items[i].w, wordMaxW, wordFs, true, 3);
+        if (lay.lines.length > maxWordLines) maxWordLines = lay.lines.length;
       }
+      const extraH = (maxWordLines - 1) * 14;
+      const H = 224 + extraH;
 
       let body = `<line x1="16" y1="${yFloor}" x2="${W - 16}" y2="${yFloor}" stroke="var(--line-strong)" stroke-width="1.4"/>`;
       for (let i = 0; i < items.length; i++) {
@@ -981,20 +1132,28 @@
           const sy = vlNum(by - 12);
           g += `<path d="M ${vlNum(cx)} ${vlNum(sy - 7)} L ${vlNum(cx + 2.2)} ${vlNum(sy - 2.2)} L ${vlNum(cx + 7)} ${sy} L ${vlNum(cx + 2.2)} ${vlNum(sy + 2.2)} L ${vlNum(cx)} ${vlNum(sy + 7)} L ${vlNum(cx - 2.2)} ${vlNum(sy + 2.2)} L ${vlNum(cx - 7)} ${sy} L ${vlNum(cx - 2.2)} ${vlNum(sy - 2.2)} Z" fill="var(--ochre)"/>`;
         }
-        g += vlTextEl(cx, 174, it.w, { size: n >= 6 ? 12 : 13, bold: true, fill: 'var(--ink)', maxW: bw + 4 });
-        g += vlTextEl(cx, 196, it.tag || it.cn, { size: 12, fill: acc.text, maxW: bw + 4 });
+        g += vlWordTextEl(cx, 174, it, { size: wordFs, bold: true, fill: 'var(--ink)', hlFill: acc.stroke, maxW: wordMaxW, maxLines: 3 });
+        g += vlTextEl(cx, 196 + extraH, it.tag || it.cn, { size: 12, fill: acc.text, maxW: bw + 4 });
         body += vlWrapHit(it, isActive, g);
       }
       return `<svg viewBox="0 0 ${W} ${H}" class="vl-svg" role="img" aria-label="${vlEscXml(group.title || '阶梯尺度图')}">${vlBuildMarkerDefs(uid, accents)}${body}</svg>`;
     }
 
-    // Default: horizontal graded rounded bars (zero collision for 3-6 items)
-    const rowPitch = 44;
-    const H = 24 + n * rowPitch;
-    const trackX = 178;
-    const trackW = 330;
+    // Default: horizontal graded rounded bars (zero collision for 3-6 items, auto-expanding rows for idioms)
+    let needsWideLabel = false;
+    for (let i = 0; i < items.length; i++) {
+      if (vlEstimateTextWidth(items[i].w || '', 12, true) > 146) {
+        needsWideLabel = true;
+        break;
+      }
+    }
+    const labelW = needsWideLabel ? 174 : 146;
+    const trackX = needsWideLabel ? 204 : 178;
+    const trackW = needsWideLabel ? 304 : 330;
     const tagX = 520;
     const tagW = 144;
+    const rowGap = 6;
+    let cursorY = 12;
     let body = '';
 
     for (let i = 0; i < items.length; i++) {
@@ -1005,17 +1164,22 @@
       const isActive = activeLow && String(it.w || '').trim().toLowerCase() === activeLow;
       const rk = vlClamp(vis.rank, 1, 100, 50);
       const barW = Math.max(24, Math.round((rk / 100) * trackW));
-      const ry = 12 + i * rowPitch;
+      const lay = vlWrapWordLayout(it.w, labelW, 13, true, 3);
+      const rowH = lay.lines.length <= 1 ? 38 : (lay.lines.length === 2 ? 48 : 62);
+      const ry = cursorY;
+      const midY = ry + rowH / 2;
+      cursorY += rowH + rowGap;
 
-      let g = `<rect x="10" y="${ry}" width="${W - 20}" height="38" rx="10" fill="${isActive ? acc.bg : 'var(--paper)'}" fill-opacity="${isActive ? '0.78' : '0.96'}" stroke="${isActive ? acc.stroke : 'var(--line-soft)'}" stroke-width="${isActive ? '1.8' : '1'}"/>`;
-      g += vlTextEl(22, ry + 24, it.w, { size: 13, bold: true, anchor: 'start', fill: 'var(--ink)', maxW: 146 });
-      g += `<rect x="${trackX}" y="${ry + 9}" width="${trackW}" height="20" rx="10" fill="var(--subtle)" stroke="var(--line-soft)" stroke-width="1"/>`;
-      g += `<rect x="${trackX}" y="${ry + 9}" width="${barW}" height="20" rx="10" fill="${acc.stroke}" fill-opacity="${isActive ? '0.92' : '0.72'}"/>`;
-      g += `<circle cx="${trackX + barW - 10}" cy="${ry + 19}" r="3.5" fill="var(--paper)" fill-opacity="0.72"/>`;
-      g += `<rect x="${tagX}" y="${ry + 7}" width="${tagW}" height="24" rx="12" fill="${acc.bg}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="1"/>`;
-      g += vlTextEl(tagX + tagW / 2, ry + 23, it.tag || it.cn, { size: 12, bold: isActive, fill: acc.text, maxW: tagW - 14 });
+      let g = `<rect x="10" y="${vlNum(ry)}" width="${W - 20}" height="${rowH}" rx="10" fill="${isActive ? acc.bg : 'var(--paper)'}" fill-opacity="${isActive ? '0.78' : '0.96'}" stroke="${isActive ? acc.stroke : 'var(--line-soft)'}" stroke-width="${isActive ? '1.8' : '1'}"/>`;
+      g += vlWordTextEl(22, midY + 5, it, { size: 13, bold: true, anchor: 'start', fill: 'var(--ink)', hlFill: acc.stroke, maxW: labelW, maxLines: 3, valign: 'center' });
+      g += `<rect x="${trackX}" y="${vlNum(midY - 10)}" width="${trackW}" height="20" rx="10" fill="var(--subtle)" stroke="var(--line-soft)" stroke-width="1"/>`;
+      g += `<rect x="${trackX}" y="${vlNum(midY - 10)}" width="${barW}" height="20" rx="10" fill="${acc.stroke}" fill-opacity="${isActive ? '0.92' : '0.72'}"/>`;
+      g += `<circle cx="${trackX + barW - 10}" cy="${vlNum(midY)}" r="3.5" fill="var(--paper)" fill-opacity="0.72"/>`;
+      g += `<rect x="${tagX}" y="${vlNum(midY - 12)}" width="${tagW}" height="24" rx="12" fill="${acc.bg}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="1"/>`;
+      g += vlTextEl(tagX + tagW / 2, midY + 4, it.tag || it.cn, { size: 12, bold: isActive, fill: acc.text, maxW: tagW - 14 });
       body += vlWrapHit(it, isActive, g);
     }
+    const H = cursorY + 12;
 
     return `<svg viewBox="0 0 ${W} ${H}" class="vl-svg" role="img" aria-label="${vlEscXml(group.title || '程度条形图')}">${vlBuildMarkerDefs(uid, accents)}${body}</svg>`;
   }
@@ -1032,11 +1196,18 @@
     const padY = 12;
     const gapX = 12;
     const gapY = 12;
-    const cardH = 176;
     const twoRows = n >= 5;
     const colsTop = twoRows ? 3 : n;
-    const H = twoRows ? (padY * 2 + cardH * 2 + gapY) : (padY * 2 + cardH);
     const cardW = (W - padX * 2 - gapX * (colsTop - 1)) / colsTop;
+    const wordFs = (!twoRows && n >= 4) ? 13 : 14;
+    let maxWordLines = 1;
+    for (let i = 0; i < items.length; i++) {
+      const lay = vlWrapWordLayout(items[i].w, cardW - 14, wordFs, true, 3);
+      if (lay.lines.length > maxWordLines) maxWordLines = lay.lines.length;
+    }
+    const extraH = (maxWordLines - 1) * 14;
+    const cardH = 176 + extraH;
+    const H = twoRows ? (padY * 2 + cardH * 2 + gapY) : (padY * 2 + cardH);
 
     let body = '';
     for (let i = 0; i < items.length; i++) {
@@ -1058,12 +1229,11 @@
       let g = `<rect x="${vlNum(x0)}" y="${vlNum(y0)}" width="${vlNum(cardW)}" height="${cardH}" rx="14" fill="${isActive ? acc.bg : 'var(--paper)'}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2.2' : '1.2'}"/>`;
       g += `<rect x="${vlNum(midX - 32)}" y="${vlNum(y0 + 13)}" width="64" height="64" rx="18" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
       g += `<g transform="translate(${vlNum(midX - 27.5)},${vlNum(y0 + 17.5)}) scale(0.86)">${vlRenderGlyph(vis.glyph, accKey, uid)}</g>`;
-      const wordFs = (!twoRows && n >= 4) ? 13 : 14;
-      g += vlWordTextEl(midX, y0 + 103, it, { size: wordFs, bold: true, fill: 'var(--ink)', hlFill: acc.stroke, maxW: cardW - 14 });
-      g += vlTextEl(midX, y0 + 124, it.cn, { size: 12, fill: 'var(--ink-muted)', maxW: cardW - 14 });
+      g += vlWordTextEl(midX, y0 + 103, it, { size: wordFs, bold: true, fill: 'var(--ink)', hlFill: acc.stroke, maxW: cardW - 14, maxLines: 3 });
+      g += vlTextEl(midX, y0 + 124 + extraH, it.cn, { size: 12, fill: 'var(--ink-muted)', maxW: cardW - 14 });
       const pillW = cardW - 22;
-      g += `<rect x="${vlNum(x0 + 11)}" y="${vlNum(y0 + 136)}" width="${vlNum(pillW)}" height="26" rx="13" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
-      g += vlTextEl(midX, y0 + 153, it.tag || it.cn, { size: 12, bold: true, fill: acc.text, maxW: pillW - 12 });
+      g += `<rect x="${vlNum(x0 + 11)}" y="${vlNum(y0 + 136 + extraH)}" width="${vlNum(pillW)}" height="26" rx="13" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
+      g += vlTextEl(midX, y0 + 153 + extraH, it.tag || it.cn, { size: 12, bold: true, fill: acc.text, maxW: pillW - 12 });
       body += vlWrapHit(it, isActive, g);
     }
 
@@ -1320,40 +1490,47 @@
       const indexed = items.map((it, origIdx) => ({ it, origIdx, order: rankPos(it.vis && it.vis.pos) }));
       indexed.sort((a, b) => (a.order - b.order) || (a.origIdx - b.origIdx));
 
-      const rowH = 44;
       const gap = 8;
       const padTop = 26;
-      const H = Math.max(216, padTop + n * (rowH + gap) + 18);
       const bldX = 34;
       const bldW = 212;
       const cardX = 304;
       const cardW = W - cardX - 16;
+      const wordMaxW = 160;
+      const rowHeights = indexed.map(entry => {
+        const lay = vlWrapWordLayout(entry.it.w, wordMaxW, 13, true, 3);
+        return lay.lines.length <= 1 ? 44 : (lay.lines.length === 2 ? 52 : 66);
+      });
+      const totalStackH = rowHeights.reduce((a, b) => a + b, 0) + Math.max(0, n - 1) * gap;
+      const H = Math.max(216, padTop + totalStackH + 26);
 
       let body = '';
-      // Cute subtle roof silhouette at top of cross-section
       body += `<path d="M ${bldX - 10} ${padTop + 2} L ${bldX + bldW / 2} 8 L ${bldX + bldW + 10} ${padTop + 2} Z" fill="var(--subtle)" stroke="var(--line-strong)" stroke-width="1.6" stroke-linejoin="round"/>`;
-      body += `<rect x="${bldX}" y="${padTop}" width="${bldW}" height="${n * (rowH + gap) - gap}" rx="8" fill="var(--paper)" stroke="var(--line-strong)" stroke-width="1.5"/>`;
+      body += `<rect x="${bldX}" y="${padTop}" width="${bldW}" height="${totalStackH}" rx="8" fill="var(--paper)" stroke="var(--line-strong)" stroke-width="1.5"/>`;
 
+      let cursorY = padTop;
       for (let i = 0; i < indexed.length; i++) {
         const it = indexed[i].it;
         const vis = it.vis || {};
         const accKey = vlNormalizeAccent(vis.accent);
         const acc = vlGetAccent(accKey);
         const isActive = activeLow && String(it.w || '').trim().toLowerCase() === activeLow;
-        const ry = padTop + i * (rowH + gap);
+        const rowH = rowHeights[i];
+        const ry = cursorY;
         const midY = ry + rowH / 2;
+        cursorY += rowH + gap;
 
-        let g = `<rect x="${bldX + 6}" y="${ry + 4}" width="${bldW - 12}" height="${rowH - 8}" rx="7" fill="${acc.bg}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2.2' : '1.2'}"/>`;
+        let g = `<rect x="${bldX + 6}" y="${vlNum(ry + 4)}" width="${bldW - 12}" height="${rowH - 8}" rx="7" fill="${acc.bg}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2.2' : '1.2'}"/>`;
         if (String(vis.pos || '').toLowerCase() === 'bottom') {
-          g += `<line x1="${bldX - 14}" y1="${ry + 2}" x2="${bldX + bldW + 14}" y2="${ry + 2}" stroke="var(--ochre)" stroke-width="2" stroke-dasharray="5 3"/>`;
+          g += `<line x1="${bldX - 14}" y1="${vlNum(ry + 2)}" x2="${bldX + bldW + 14}" y2="${vlNum(ry + 2)}" stroke="var(--ochre)" stroke-width="2" stroke-dasharray="5 3"/>`;
         } else if (String(vis.pos || '').toLowerCase() === 'edge') {
-          g += `<rect x="${bldX + bldW - 4}" y="${ry + 12}" width="18" height="${rowH - 18}" rx="4" fill="${acc.bg}" stroke="${acc.stroke}" stroke-width="1.6"/>`;
+          g += `<rect x="${bldX + bldW - 4}" y="${vlNum(ry + 12)}" width="18" height="${rowH - 18}" rx="4" fill="${acc.bg}" stroke="${acc.stroke}" stroke-width="1.6"/>`;
         }
         g += vlTextEl(bldX + bldW / 2, midY + 4, it.tag || it.cn, { size: 12, bold: true, fill: acc.text, maxW: bldW - 26 });
         g += `<path d="M ${bldX + bldW + 8} ${vlNum(midY)} H ${cardX - 8}" stroke="${acc.stroke}" stroke-width="2.2" stroke-linecap="round" marker-end="${vlMarkerUrl(uid, accKey)}"/>`;
-        g += `<rect x="${cardX}" y="${ry}" width="${cardW}" height="${rowH}" rx="11" fill="${isActive ? acc.bg : 'var(--paper)'}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2' : '1.2'}"/>`;
-        g += vlTextEl(cardX + 14, midY + 5, it.w, { size: 13, bold: true, anchor: 'start', fill: 'var(--ink)', maxW: 150 });
-        g += vlTextEl(cardX + cardW - 12, midY + 5, it.cn, { size: 12, anchor: 'end', fill: 'var(--ink-muted)', maxW: cardW - 178 });
+        g += `<rect x="${cardX}" y="${vlNum(ry)}" width="${cardW}" height="${rowH}" rx="11" fill="${isActive ? acc.bg : 'var(--paper)'}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2' : '1.2'}"/>`;
+        g += vlWordTextEl(cardX + 14, midY + 5, it, { size: 13, bold: true, anchor: 'start', fill: 'var(--ink)', hlFill: acc.stroke, maxW: wordMaxW, maxLines: 3, valign: 'center' });
+        g += vlTextEl(cardX + cardW - 12, midY + 5, it.cn, { size: 12, anchor: 'end', fill: 'var(--ink-muted)', maxW: cardW - 186 });
         body += vlWrapHit(it, isActive, g);
       }
 
@@ -1373,19 +1550,25 @@
       const indexed = items.map((it, origIdx) => ({ it, origIdx, order: layerRank(it.vis && it.vis.pos) }));
       indexed.sort((a, b) => (a.order - b.order) || (a.origIdx - b.origIdx));
 
-      const rowH = 42;
       const gap = 8;
       const padY = 18;
-      const H = Math.max(226, padY * 2 + n * (rowH + gap) - gap);
+      const cardX = 310;
+      const cardW = W - cardX - 16;
+      const wordMaxW = 166;
+      const rowHeights = indexed.map(entry => {
+        const lay = vlWrapWordLayout(entry.it.w, wordMaxW, 13, true, 3);
+        return lay.lines.length <= 1 ? 42 : (lay.lines.length === 2 ? 52 : 66);
+      });
+      const totalStackH = rowHeights.reduce((a, b) => a + b, 0) + Math.max(0, n - 1) * gap;
+      const H = Math.max(226, padY * 2 + totalStackH);
       const cx = 136;
       const cy = H / 2;
       const maxR = Math.min(98, cy - 16);
       const minR = 24;
-      const cardX = 310;
-      const cardW = W - cardX - 16;
 
       let ringsSvg = '';
       let cardsSvg = '';
+      let cursorY = padY;
 
       for (let i = 0; i < indexed.length; i++) {
         const it = indexed[i].it;
@@ -1395,10 +1578,11 @@
         const isActive = activeLow && String(it.w || '').trim().toLowerCase() === activeLow;
         const frac = n === 1 ? 0.5 : (i / (n - 1));
         const r = maxR - frac * (maxR - minR);
-        const ry = padY + i * (rowH + gap);
+        const rowH = rowHeights[i];
+        const ry = cursorY;
         const midY = ry + rowH / 2;
+        cursorY += rowH + gap;
 
-        // Monotonic right-arc anchor angle from -58deg (top outer) to +58deg (bottom inner) -> ZERO crossings!
         const angDeg = n === 1 ? 0 : (-58 + frac * 116);
         const angRad = (angDeg * Math.PI) / 180;
         const ax = cx + Math.cos(angRad) * r;
@@ -1411,9 +1595,9 @@
 
         let cg = `<circle cx="${vlNum(ax)}" cy="${vlNum(ay)}" r="3.8" fill="${acc.stroke}"/>`;
         cg += `<path d="M ${vlNum(ax + 3)} ${vlNum(ay)} C ${vlNum(elbowX)} ${vlNum(ay)} ${vlNum(elbowX)} ${vlNum(midY)} ${vlNum(cardX - 8)} ${vlNum(midY)}" fill="none" stroke="${acc.stroke}" stroke-width="2" stroke-linecap="round" marker-end="${vlMarkerUrl(uid, accKey)}"/>`;
-        cg += `<rect x="${cardX}" y="${ry}" width="${cardW}" height="${rowH}" rx="11" fill="${isActive ? acc.bg : 'var(--paper)'}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2' : '1.2'}"/>`;
-        cg += vlTextEl(cardX + 14, midY + 5, it.w, { size: 13, bold: true, anchor: 'start', fill: 'var(--ink)', maxW: 152 });
-        cg += vlTextEl(cardX + cardW - 12, midY + 5, it.tag || it.cn, { size: 12, anchor: 'end', fill: acc.text, maxW: cardW - 180 });
+        cg += `<rect x="${cardX}" y="${vlNum(ry)}" width="${cardW}" height="${rowH}" rx="11" fill="${isActive ? acc.bg : 'var(--paper)'}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2' : '1.2'}"/>`;
+        cg += vlWordTextEl(cardX + 14, midY + 5, it, { size: 13, bold: true, anchor: 'start', fill: 'var(--ink)', hlFill: acc.stroke, maxW: wordMaxW, maxLines: 3, valign: 'center' });
+        cg += vlTextEl(cardX + cardW - 12, midY + 5, it.tag || it.cn, { size: 12, anchor: 'end', fill: acc.text, maxW: cardW - 190 });
         cardsSvg += vlWrapHit(it, isActive, cg);
       }
 
@@ -1421,7 +1605,14 @@
     }
 
     // ---- Card-based spatial diagrams: floorplan | distance | path | landscape ----
-    const cardH = 198;
+    const baseGeom = vlSpaceGridCoords(0, n, W, 198);
+    let maxWordLines = 1;
+    for (let i = 0; i < items.length; i++) {
+      const lay = vlWrapWordLayout(items[i].w, baseGeom.cardW - 14, 13, true, 3);
+      if (lay.lines.length > maxWordLines) maxWordLines = lay.lines.length;
+    }
+    const extraH = (maxWordLines - 1) * 14;
+    const cardH = 198 + extraH;
     const firstGeom = vlSpaceGridCoords(0, n, W, cardH);
     const H = firstGeom.H;
     let body = '';
@@ -1444,10 +1635,10 @@
       else if (layout === 'landscape') g += vlDrawLandscapeBay(it, acc, accKey, uid, bx, by, bw, bh);
       else g += vlDrawFloorplanBay(it, acc, accKey, uid, bx, by, bw, bh);
 
-      g += vlTextEl(gPos.midX, gPos.y0 + 144, it.w, { size: 13, bold: true, fill: 'var(--ink)', maxW: gPos.cardW - 14 });
+      g += vlWordTextEl(gPos.midX, gPos.y0 + 144, it, { size: 13, bold: true, fill: 'var(--ink)', hlFill: acc.stroke, maxW: gPos.cardW - 14, maxLines: 3 });
       const pillW = gPos.cardW - 20;
-      g += `<rect x="${vlNum(gPos.x0 + 10)}" y="${vlNum(gPos.y0 + 156)}" width="${vlNum(pillW)}" height="28" rx="14" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
-      g += vlTextEl(gPos.midX, gPos.y0 + 174, it.tag || it.cn, { size: 12, bold: true, fill: acc.text, maxW: pillW - 12 });
+      g += `<rect x="${vlNum(gPos.x0 + 10)}" y="${vlNum(gPos.y0 + 156 + extraH)}" width="${vlNum(pillW)}" height="28" rx="14" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
+      g += vlTextEl(gPos.midX, gPos.y0 + 174 + extraH, it.tag || it.cn, { size: 12, bold: true, fill: acc.text, maxW: pillW - 12 });
       body += vlWrapHit(it, isActive, g);
     }
 
@@ -1460,10 +1651,10 @@
   function renderMatrixSvg(group, activeLow, uid) {
     const items = Array.isArray(group.items) ? group.items : [];
     const W = 680;
-    const n = Math.max(1, items.length);
-    const rowPitch = 48;
-    const H = 24 + n * rowPitch;
     const accents = items.map(it => (it.vis && it.vis.accent) || 'primary');
+    const rowGap = 6;
+    const wordMaxW = 122;
+    let cursorY = 12;
     let body = '';
 
     for (let i = 0; i < items.length; i++) {
@@ -1472,36 +1663,40 @@
       const accKey = vlNormalizeAccent(vis.accent);
       const acc = vlGetAccent(accKey);
       const isActive = activeLow && String(it.w || '').trim().toLowerCase() === activeLow;
-      const ry = 12 + i * rowPitch;
-      const midY = ry + 21;
+      const lay = vlWrapWordLayout(it.w, wordMaxW, 13, true, 3);
+      const rowH = lay.lines.length <= 1 ? 42 : (lay.lines.length === 2 ? 52 : 64);
+      const ry = cursorY;
+      const midY = ry + rowH / 2;
       const mUrl = vlMarkerUrl(uid, accKey);
+      cursorY += rowH + rowGap;
 
-      let g = `<rect x="8" y="${ry}" width="${W - 16}" height="42" rx="11" fill="${isActive ? acc.bg : 'var(--paper)'}" stroke="${isActive ? acc.stroke : 'var(--line)'}" stroke-width="${isActive ? '1.9' : '1'}"/>`;
-      // Col 1: Cute 22x22 glyph badge + Word (16..170)
-      g += `<rect x="16" y="${ry + 9}" width="24" height="24" rx="7" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
-      g += `<g transform="translate(17,${ry + 10}) scale(0.34375)">${vlRenderGlyph(vis.glyph, accKey, uid)}</g>`;
-      g += vlTextEl(46, ry + 26, it.w, { size: 13, bold: true, anchor: 'start', fill: 'var(--ink)', maxW: 122 });
+      let g = `<rect x="8" y="${vlNum(ry)}" width="${W - 16}" height="${rowH}" rx="11" fill="${isActive ? acc.bg : 'var(--paper)'}" stroke="${isActive ? acc.stroke : 'var(--line)'}" stroke-width="${isActive ? '1.9' : '1'}"/>`;
+      // Col 1: Cute 22x22 glyph badge + Word (16..170, auto-wraps 2-3 lines for phrases/idioms)
+      g += `<rect x="16" y="${vlNum(midY - 12)}" width="24" height="24" rx="7" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
+      g += `<g transform="translate(17,${vlNum(midY - 11)}) scale(0.34375)">${vlRenderGlyph(vis.glyph, accKey, uid)}</g>`;
+      g += vlWordTextEl(46, midY + 5, it, { size: 13, bold: true, anchor: 'start', fill: 'var(--ink)', hlFill: acc.stroke, maxW: wordMaxW, maxLines: 3, valign: 'center' });
 
       // Arrow 1 (178..198 — 8px clearance on both sides)
-      g += `<line x1="178" y1="${midY}" x2="198" y2="${midY}" stroke="${acc.stroke}" stroke-width="2" stroke-linecap="round" marker-end="${mUrl}"/>`;
+      g += `<line x1="178" y1="${vlNum(midY)}" x2="198" y2="${vlNum(midY)}" stroke="${acc.stroke}" stroke-width="2" stroke-linecap="round" marker-end="${mUrl}"/>`;
 
       // Col 2: Register pill (206..294)
-      g += `<rect x="206" y="${ry + 9}" width="88" height="24" rx="12" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
-      g += vlTextEl(250, ry + 25, it.reg || it.tag || '常用', { size: 12, bold: true, fill: acc.text, maxW: 78 });
+      g += `<rect x="206" y="${vlNum(midY - 12)}" width="88" height="24" rx="12" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
+      g += vlTextEl(250, midY + 4, it.reg || it.tag || '常用', { size: 12, bold: true, fill: acc.text, maxW: 78 });
 
       // Arrow 2 (302..322 — 8px clearance on both sides)
-      g += `<line x1="302" y1="${midY}" x2="322" y2="${midY}" stroke="${acc.stroke}" stroke-width="2" stroke-linecap="round" marker-end="${mUrl}"/>`;
+      g += `<line x1="302" y1="${vlNum(midY)}" x2="322" y2="${vlNum(midY)}" stroke="${acc.stroke}" stroke-width="2" stroke-linecap="round" marker-end="${mUrl}"/>`;
 
       // Col 3: Collocation Target capsule (330..564, 234px wide!)
-      g += `<rect x="330" y="${ry + 8}" width="234" height="26" rx="13" fill="${isActive ? 'var(--paper)' : acc.bg}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="1.1"/>`;
-      g += vlTextEl(447, ry + 25, vis.target || it.colloc || it.cn, { size: 12, bold: true, fill: 'var(--ink)', maxW: 218 });
+      g += `<rect x="330" y="${vlNum(midY - 13)}" width="234" height="26" rx="13" fill="${isActive ? 'var(--paper)' : acc.bg}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="1.1"/>`;
+      g += vlTextEl(447, midY + 4, vis.target || it.colloc || it.cn, { size: 12, bold: true, fill: 'var(--ink)', maxW: 218 });
 
       // Col 4: Short Scene Cue pill (572..664, 92px wide)
-      g += `<rect x="572" y="${ry + 9}" width="92" height="24" rx="8" fill="var(--subtle)" stroke="var(--line-soft)" stroke-width="1"/>`;
-      g += vlTextEl(618, ry + 25, vis.cue || it.tag || '', { size: 12, fill: 'var(--ink-muted)', maxW: 80 });
+      g += `<rect x="572" y="${vlNum(midY - 12)}" width="92" height="24" rx="8" fill="var(--subtle)" stroke="var(--line-soft)" stroke-width="1"/>`;
+      g += vlTextEl(618, midY + 4, vis.cue || it.tag || '', { size: 12, fill: 'var(--ink-muted)', maxW: 80 });
 
       body += vlWrapHit(it, isActive, g);
     }
+    const H = cursorY + 12;
 
     return `<svg viewBox="0 0 ${W} ${H}" class="vl-svg" role="img" aria-label="${vlEscXml(group.title || '搭配矩阵图')}">${vlBuildMarkerDefs(uid, accents)}${body}</svg>`;
   }
@@ -1543,10 +1738,16 @@
     const padY = 14;
     const arrowGap = 28;
     const gapY = 22;
-    const cardH = 166;
     const twoRows = n >= 5;
     const colsTop = twoRows ? 3 : n;
     const cardW = (W - padX * 2 - arrowGap * (colsTop - 1)) / colsTop;
+    let maxWordLines = 1;
+    for (let i = 0; i < items.length; i++) {
+      const lay = vlWrapWordLayout(items[i].w, cardW - 14, 13, true, 3);
+      if (lay.lines.length > maxWordLines) maxWordLines = lay.lines.length;
+    }
+    const extraH = (maxWordLines - 1) * 14;
+    const cardH = 166 + extraH;
     const H = twoRows ? (padY * 2 + cardH * 2 + gapY) : (padY * 2 + cardH);
 
     let body = '';
@@ -1602,10 +1803,10 @@
       const fallbackGlyph = vis.arrow === 'block' ? 'warning-alert' : (vis.arrow === 'backward' ? 'arrow-back' : 'arrow-right');
       g += `<g transform="translate(${vlNum(midX - 22)},${vlNum(y0 + 36)}) scale(0.6875)">${vlRenderGlyph(vis.glyph || fallbackGlyph, accKey, uid)}</g>`;
 
-      g += vlTextEl(midX, y0 + 106, it.w, { size: 13, bold: true, fill: 'var(--ink)', maxW: cardW - 14 });
+      g += vlWordTextEl(midX, y0 + 106, it, { size: 13, bold: true, fill: 'var(--ink)', hlFill: acc.stroke, maxW: cardW - 14, maxLines: 3 });
       const pillW = cardW - 20;
-      g += `<rect x="${vlNum(x0 + 10)}" y="${vlNum(y0 + 120)}" width="${vlNum(pillW)}" height="28" rx="14" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
-      g += vlTextEl(midX, y0 + 138, it.tag || it.cn, { size: 12, bold: true, fill: acc.text, maxW: pillW - 12 });
+      g += `<rect x="${vlNum(x0 + 10)}" y="${vlNum(y0 + 120 + extraH)}" width="${vlNum(pillW)}" height="28" rx="14" fill="${acc.bg}" stroke="${acc.border}" stroke-width="1"/>`;
+      g += vlTextEl(midX, y0 + 138 + extraH, it.tag || it.cn, { size: 12, bold: true, fill: acc.text, maxW: pillW - 12 });
       body += vlWrapHit(it, isActive, g);
     }
 
@@ -1827,12 +2028,35 @@
     return items[0];
   }
 
-  function lookupVisualGroupsForWord(word) {
+  function vlSharedPrefixLen(a, b) {
+    const s1 = String(a || '');
+    const s2 = String(b || '');
+    const lim = Math.min(s1.length, s2.length);
+    let n = 0;
+    while (n < lim && s1.charCodeAt(n) === s2.charCodeAt(n)) n++;
+    return n;
+  }
+
+  function vlIsLookalikeGroup(group) {
+    if (!group || typeof group !== 'object') return false;
+    const cat = String(group.category || '');
+    if (/(?:形近|音形|同根|象形|同音|近音)/.test(cat)) return true;
+    const id = String(group.id || '');
+    if (/^vg_(?:lk|t5)/.test(id)) return true;
+    const items = Array.isArray(group.items) ? group.items : [];
+    for (let i = 0; i < items.length; i++) {
+      if (items[i] && items[i].vis && items[i].vis.hl) return true;
+    }
+    return false;
+  }
+
+  function lookupVisualGroupsForWord(word, opts) {
     const lex = getVisualLexiconSync();
     if (!lex || !lex.groups || !lex.index) return [];
     const cands = vlBuildLookupCandidates(word);
     if (!cands.length) return [];
 
+    const qStr = String(word || '').trim();
     const seenIds = new Set();
     const hits = [];
     for (let i = 0; i < cands.length; i++) {
@@ -1850,29 +2074,117 @@
           groupId: gid,
           matchedWord: matchedItem ? matchedItem.w : cand,
           matchedItem,
-          queryWord: String(word || '').trim()
+          queryWord: qStr,
+          isFamilyFallback: false,
+          familyBridgeWord: ''
         });
       }
     }
-    return hits;
+    if (hits.length) return hits;
+
+    // Smart Word-Family / Derivational Fallback (opt-in via { allowFamilyFallback: true })
+    if (opts && opts.allowFamilyFallback === true && typeof lookupWordFamily === 'function') {
+      const baseLow = cands[0];
+      const siblingList = [];
+      const seenSib = new Set(cands);
+      const probeLimit = Math.min(4, cands.length);
+      for (let ci = 0; ci < probeLimit; ci++) {
+        const probe = cands[ci];
+        if (!probe || probe.includes(' ')) continue;
+        let fam = null;
+        try { fam = lookupWordFamily(probe); } catch (_) { fam = null; }
+        if (!fam || !Array.isArray(fam.derivatives) || !fam.derivatives.length) continue;
+        for (let di = 0; di < fam.derivatives.length; di++) {
+          const d = fam.derivatives[di];
+          const sw = d && d.w ? String(d.w).trim().toLowerCase() : '';
+          if (!sw || seenSib.has(sw)) continue;
+          seenSib.add(sw);
+          siblingList.push(sw);
+          if (typeof wfGetSpellingVariants === 'function') {
+            try {
+              const svs = wfGetSpellingVariants(sw);
+              for (let vi = 0; vi < svs.length; vi++) {
+                const vLow = String(svs[vi] || '').trim().toLowerCase();
+                if (vLow && !seenSib.has(vLow)) {
+                  seenSib.add(vLow);
+                  siblingList.push(vLow);
+                }
+              }
+            } catch (_) {}
+          }
+        }
+      }
+
+      const bestByGroup = new Map();
+      for (let si = 0; si < siblingList.length; si++) {
+        const sib = siblingList[si];
+        const gIds = lex.index[sib];
+        if (!Array.isArray(gIds) || !gIds.length) continue;
+        for (let gi = 0; gi < gIds.length; gi++) {
+          const gid = gIds[gi];
+          const grp = gid ? lex.groups[gid] : null;
+          if (!grp) continue;
+          const items = Array.isArray(grp.items) ? grp.items : [];
+          const canonMatch = items.find(it => String(it.w || '').trim().toLowerCase() === sib);
+          const matchedItem = canonMatch || vlMatchCanonicalItem(grp, [sib]);
+          const score = (canonMatch ? 25 : 10)
+            + vlSharedPrefixLen(baseLow, sib) * 3
+            - Math.abs(sib.length - baseLow.length) * 0.4;
+          const prev = bestByGroup.get(gid);
+          if (!prev || score > prev.score) {
+            bestByGroup.set(gid, {
+              group: grp,
+              groupId: gid,
+              matchedWord: matchedItem ? matchedItem.w : sib,
+              matchedItem,
+              queryWord: qStr,
+              isFamilyFallback: true,
+              familyBridgeWord: canonMatch ? canonMatch.w : sib,
+              score
+            });
+          }
+        }
+      }
+
+      if (bestByGroup.size) {
+        const ranked = Array.from(bestByGroup.values())
+          .sort((a, b) => (b.score - a.score) || String(a.groupId).localeCompare(String(b.groupId)))
+          .slice(0, 2);
+        return ranked.map(r => ({
+          group: r.group,
+          groupId: r.groupId,
+          matchedWord: r.matchedWord,
+          matchedItem: r.matchedItem,
+          queryWord: r.queryWord,
+          isFamilyFallback: true,
+          familyBridgeWord: r.familyBridgeWord
+        }));
+      }
+    }
+
+    return [];
   }
 
-  function hasVisualLexiconHit(word) {
-    return lookupVisualGroupsForWord(word).length > 0;
+  function hasVisualLexiconHit(word, opts) {
+    return lookupVisualGroupsForWord(word, opts).length > 0;
   }
 
   function renderVisualLexiconPillHtml(word, opts) {
     const w = String(word || '').trim();
     if (!w) return '';
-    const extraCls = (opts && opts.className) ? ` ${opts.className}` : '';
+    const o = opts || {};
+    const compact = o.compact === true;
+    const allowFamily = o.allowFamilyFallback === true;
+    const extraCls = o.className ? ` ${o.className}` : '';
+    const compactCls = compact ? ' is-compact' : '';
     const lex = getVisualLexiconSync();
     if (lex) {
-      if (!hasVisualLexiconHit(w)) return '';
-      return `<button type="button" class="vl-pill-btn${extraCls}" data-open-visual-lex="${vlEscXml(w)}" title="查看易混词场景图解与辨析">🎨 辨析</button>`;
+      if (!hasVisualLexiconHit(w, { allowFamilyFallback: allowFamily })) return '';
+      return `<button type="button" class="vl-pill-btn${compactCls}${extraCls}" data-open-visual-lex="${vlEscXml(w)}"${allowFamily ? ' data-vl-allow-family="1"' : ''} title="查看易混词场景图解与辨析">🎨 辨析</button>`;
     }
     if (vlState.failed) return '';
     ensureVisualLexiconLoaded();
-    return `<span class="vl-pill-slot" data-vl-lazy-word="${vlEscXml(w)}" data-vl-lazy-cls="${vlEscXml(extraCls)}" hidden></span>`;
+    return `<span class="vl-pill-slot" data-vl-lazy-word="${vlEscXml(w)}" data-vl-lazy-cls="${vlEscXml(extraCls)}"${compact ? ' data-vl-lazy-compact="1"' : ''}${allowFamily ? ' data-vl-lazy-family="1"' : ''} hidden></span>`;
   }
 
   function hydrateLazyVisualLexPills() {
@@ -1884,11 +2196,14 @@
       const slot = slots[i];
       const w = slot.getAttribute('data-vl-lazy-word') || '';
       const cls = slot.getAttribute('data-vl-lazy-cls') || '';
-      if (w && hasVisualLexiconHit(w)) {
+      const compact = slot.getAttribute('data-vl-lazy-compact') === '1';
+      const allowFamily = slot.getAttribute('data-vl-lazy-family') === '1';
+      if (w && hasVisualLexiconHit(w, { allowFamilyFallback: allowFamily })) {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `vl-pill-btn${cls}`;
+        btn.className = `vl-pill-btn${compact ? ' is-compact' : ''}${cls}`;
         btn.setAttribute('data-open-visual-lex', w);
+        if (allowFamily) btn.setAttribute('data-vl-allow-family', '1');
         btn.title = '查看易混词场景图解与辨析';
         btn.textContent = '🎨 辨析';
         if (slot.parentNode) slot.parentNode.replaceChild(btn, slot);
@@ -1901,14 +2216,57 @@
   // =========================================================================
   // Interactive Visual Disambiguation Card (shared by Dictionary & Modal)
   // =========================================================================
+  function vlSerializeFamilyMap(mapObj) {
+    if (!mapObj || typeof mapObj !== 'object') return '';
+    const parts = [];
+    const keys = Object.keys(mapObj);
+    for (let i = 0; i < keys.length; i++) {
+      const k = String(keys[i] || '').trim();
+      const v = String(mapObj[k] || '').trim();
+      if (k && v) parts.push(`${k}:${v}`);
+    }
+    return parts.join('|');
+  }
+
+  function vlParseFamilyMap(str) {
+    const out = Object.create(null);
+    const raw = String(str || '').trim();
+    if (!raw) return out;
+    const segs = raw.split('|');
+    for (let i = 0; i < segs.length; i++) {
+      const idx = segs[i].indexOf(':');
+      if (idx > 0) {
+        const k = segs[i].slice(0, idx).trim();
+        const v = segs[i].slice(idx + 1).trim();
+        if (k && v) out[k] = v;
+      }
+    }
+    return out;
+  }
+
   function renderVisualLexiconCardHtml(groupOrHits, activeWord, opts) {
     const o = opts || {};
     const lex = getVisualLexiconSync();
+    const familyMap = Object.assign(Object.create(null), o.familyBridgeMap || {});
     let groupList = [];
     if (Array.isArray(groupOrHits)) {
-      groupList = groupOrHits.map(h => (h && h.group ? h.group : h)).filter(Boolean);
+      for (let i = 0; i < groupOrHits.length; i++) {
+        const h = groupOrHits[i];
+        const g = h && h.group ? h.group : h;
+        if (!g) continue;
+        groupList.push(g);
+        if (h && h.isFamilyFallback && h.familyBridgeWord && g.id && !familyMap[g.id]) {
+          familyMap[g.id] = String(h.familyBridgeWord).trim();
+        }
+      }
     } else if (groupOrHits && typeof groupOrHits === 'object') {
-      groupList = [groupOrHits.group || groupOrHits];
+      const g = groupOrHits.group || groupOrHits;
+      if (g) {
+        groupList = [g];
+        if (groupOrHits.isFamilyFallback && groupOrHits.familyBridgeWord && g.id && !familyMap[g.id]) {
+          familyMap[g.id] = String(groupOrHits.familyBridgeWord).trim();
+        }
+      }
     }
     if (!groupList.length) return '';
 
@@ -1918,6 +2276,12 @@
     const group = groupList.find(g => g.id === activeGroupId) || groupList[0];
     const items = Array.isArray(group.items) ? group.items : [];
     if (!items.length) return '';
+
+    if (o.familyBridgeWord && String(o.familyBridgeWord).trim()) {
+      familyMap[group.id] = String(o.familyBridgeWord).trim();
+    }
+    const activeFamilyBridge = familyMap[group.id] || '';
+    const familyMapAttr = vlSerializeFamilyMap(familyMap);
 
     const targetLow = String(activeWord || '').trim().toLowerCase();
     let selItem = items.find(it => String(it.w || '').trim().toLowerCase() === targetLow)
@@ -1940,6 +2304,9 @@
 
     const svgHtml = renderVisualLexiconSvg(group, selWord);
     const archLbl = VL_ARCHETYPE_LABELS[String(group.archetype || '').toLowerCase()] || '场景图解';
+    const familyBadgeHtml = activeFamilyBridge
+      ? `<span class="vl-family-badge">🌱 同族辨析（经由 ${vlEscXml(activeFamilyBridge)}）</span>`
+      : '';
 
     const siblingPillsHtml = items.map(it => {
       const isAct = it.w === selWord;
@@ -1964,12 +2331,13 @@
     const jumpBtnLabel = contextMode === 'dict' ? `📖 查「${selWord}」` : `📖 词典查「${selWord}」`;
 
     return `
-      <div class="vl-card" data-vl-group-id="${vlEscXml(group.id)}" data-vl-group-ids="${vlEscXml(groupIdsCsv)}" data-vl-context="${vlEscXml(contextMode)}" data-vl-dict-word="${vlEscXml(o.currentDictWord || '')}">
+      <div class="vl-card" data-vl-group-id="${vlEscXml(group.id)}" data-vl-group-ids="${vlEscXml(groupIdsCsv)}" data-vl-context="${vlEscXml(contextMode)}" data-vl-dict-word="${vlEscXml(o.currentDictWord || '')}"${familyMapAttr ? ` data-vl-family-map="${vlEscXml(familyMapAttr)}"` : ''}>
         <div class="vl-card-head">
           <div class="vl-card-title-row">
             <span class="vl-card-title">🎨 ${vlEscXml(group.title)}</span>
             <span class="vl-cat-badge">${vlEscXml(group.category || archLbl)}</span>
             <span class="vl-arch-badge">${vlEscXml(archLbl)}</span>
+            ${familyBadgeHtml}
           </div>
           ${groupTabsHtml}
         </div>
@@ -2008,10 +2376,12 @@
 
     const context = cardEl.getAttribute('data-vl-context') || 'dict';
     const currentDictWord = cardEl.getAttribute('data-vl-dict-word') || '';
+    const familyBridgeMap = vlParseFamilyMap(cardEl.getAttribute('data-vl-family-map'));
     const html = renderVisualLexiconCardHtml(groups, nextWord || (targetGroup.items && targetGroup.items[0] ? targetGroup.items[0].w : ''), {
       activeGroupId: targetGroup.id,
       context,
-      currentDictWord
+      currentDictWord,
+      familyBridgeMap
     });
     if (!html) return false;
 
@@ -2022,13 +2392,550 @@
     const newCard = wrap.firstElementChild;
     if (newCard) {
       host.replaceChild(newCard, cardEl);
+      // Sync browser detail header if card lives inside gallery detail view
+      const browserEl = newCard.closest ? newCard.closest('.vl-browser') : null;
+      if (browserEl) {
+        browserEl.setAttribute('data-vl-state-active-group', targetGroup.id);
+        const metaEl = browserEl.querySelector ? browserEl.querySelector('.vl-browser-detail-meta') : null;
+        if (metaEl) {
+          const archLbl = VL_ARCHETYPE_LABELS[String(targetGroup.archetype || '').toLowerCase()] || '场景图解';
+          const cnt = Array.isArray(targetGroup.items) ? targetGroup.items.length : 0;
+          metaEl.textContent = `${targetGroup.category || archLbl} · ${archLbl} · ${cnt} 词`;
+        }
+        const embedMode = browserEl.getAttribute('data-vl-state-embed') || 'modal';
+        if (embedMode === 'cmdp' && typeof cmdpState !== 'undefined' && cmdpState) {
+          cmdpState.visualActiveGroupId = targetGroup.id;
+          cmdpState.visualActiveWord = nextWord || '';
+        } else if (embedMode === 'modal') {
+          vlState.browser.activeGroupId = targetGroup.id;
+          vlState.browser.activeWord = nextWord || '';
+        }
+      }
       return true;
     }
     return false;
   }
 
   // =========================================================================
-  // Lightweight Trainer Post-Reveal Visual Disambiguation Modal (#visual-lex-modal)
+  // V26.3 Interactive 「🎨 辨析图鉴」 Gallery Engine
+  // Shared by both standalone #visual-lex-modal AND embedded #cmdp-modal tab
+  // =========================================================================
+  function getVisualLexiconStats() {
+    const lex = getVisualLexiconSync();
+    if (!lex || !lex.groups) {
+      return {
+        ready: false,
+        groupCount: 0,
+        wordCount: 0,
+        indexCount: 0,
+        lookalikeCount: 0,
+        categories: {},
+        byArchetype: {}
+      };
+    }
+    if (vlState.statsCacheLex === lex && vlState.statsCacheVal) {
+      return vlState.statsCacheVal;
+    }
+    const groupsArr = Object.values(lex.groups);
+    const catCounts = Object.create(null);
+    const archCounts = Object.create(null);
+    const canonWords = new Set();
+    let lookalikeCount = 0;
+
+    for (let i = 0; i < groupsArr.length; i++) {
+      const g = groupsArr[i];
+      if (!g || typeof g !== 'object') continue;
+      if (vlIsLookalikeGroup(g)) lookalikeCount++;
+      const cat = String(g.category || '其他').trim() || '其他';
+      catCounts[cat] = (catCounts[cat] || 0) + 1;
+      const arch = String(g.archetype || 'scene').trim().toLowerCase();
+      archCounts[arch] = (archCounts[arch] || 0) + 1;
+      const items = Array.isArray(g.items) ? g.items : [];
+      for (let j = 0; j < items.length; j++) {
+        const w = String((items[j] && items[j].w) || '').trim().toLowerCase();
+        if (w) canonWords.add(w);
+      }
+    }
+
+    const sortedCats = {};
+    Object.keys(catCounts)
+      .sort((a, b) => (catCounts[b] - catCounts[a]) || a.localeCompare(b))
+      .forEach(k => { sortedCats[k] = catCounts[k]; });
+
+    const val = {
+      ready: true,
+      groupCount: Number(lex.groupCount) || groupsArr.length,
+      wordCount: Number(lex.wordCount) || canonWords.size,
+      indexCount: Number(lex.indexCount) || (lex.index ? Object.keys(lex.index).length : 0),
+      lookalikeCount,
+      categories: sortedCats,
+      byArchetype: archCounts
+    };
+    vlState.statsCacheLex = lex;
+    vlState.statsCacheVal = val;
+    return val;
+  }
+
+  function vlBuildUserVocabLookup(data) {
+    const vocabSet = new Set();
+    const weakSet = new Set();
+    const l1Set = new Set();
+    const src = data !== undefined
+      ? data
+      : (typeof getMergedData === 'function' ? getMergedData() : null);
+    if (!src || typeof src !== 'object') {
+      return { vocabSet, weakSet, l1Set };
+    }
+    const packs = Array.isArray(src.packs) ? src.packs : [];
+    for (let pi = 0; pi < packs.length; pi++) {
+      const pk = packs[pi];
+      const items = pk && Array.isArray(pk.items) ? pk.items : [];
+      for (let ii = 0; ii < items.length; ii++) {
+        const it = items[ii];
+        const w = String((it && it.w) || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (w) vocabSet.add(w);
+      }
+    }
+    const srsMap = src.srs && typeof src.srs === 'object' ? src.srs : null;
+    if (srsMap) {
+      const keys = Object.keys(srsMap);
+      for (let ki = 0; ki < keys.length; ki++) {
+        const k = keys[ki];
+        const rec = srsMap[k];
+        if (!rec) continue;
+        let w = '';
+        let lv = 0;
+        if (Array.isArray(rec)) {
+          lv = Number(rec[0]) || 0;
+          const parts = k.split(':');
+          w = parts.length >= 3 ? parts.slice(2).join(':') : k;
+        } else if (typeof rec === 'object') {
+          lv = Number(rec.level) || 0;
+          w = rec.w ? String(rec.w) : (k.includes(':') ? k.split(':').slice(2).join(':') : k);
+        }
+        const wNorm = String(w || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        if (!wNorm) continue;
+        vocabSet.add(wNorm);
+        if (lv === 1) {
+          l1Set.add(wNorm);
+          weakSet.add(wNorm);
+        } else if (lv === 2) {
+          weakSet.add(wNorm);
+        }
+      }
+    }
+    return { vocabSet, weakSet, l1Set };
+  }
+
+  function searchVisualLexiconGroups(query, opts) {
+    const lex = getVisualLexiconSync();
+    if (!lex || !lex.groups) return [];
+    const o = opts || {};
+    const qRaw = String(query || '').trim();
+    const qLow = qRaw.toLowerCase().replace(/\s+/g, ' ');
+    const qTokens = qLow ? qLow.split(/\s+/).filter(Boolean) : [];
+    const filter = String(o.filter || 'all').trim().toLowerCase();
+    const onlyMyVocab = Boolean(o.onlyMyVocab);
+    const userVocab = vlBuildUserVocabLookup(o.data);
+
+    // Pre-resolve direct/inflected index hits when query is non-empty
+    const directHitGroupIds = new Set();
+    if (qLow && lex.index) {
+      const cands = vlBuildLookupCandidates(qLow);
+      for (let ci = 0; ci < cands.length; ci++) {
+        const gids = lex.index[cands[ci]];
+        if (Array.isArray(gids)) {
+          for (let gi = 0; gi < gids.length; gi++) directHitGroupIds.add(gids[gi]);
+        }
+      }
+    }
+
+    const groupsArr = Object.values(lex.groups);
+    const out = [];
+
+    for (let i = 0; i < groupsArr.length; i++) {
+      const grp = groupsArr[i];
+      if (!grp || !grp.id) continue;
+      const isLk = vlIsLookalikeGroup(grp);
+      const arch = String(grp.archetype || 'scene').trim().toLowerCase();
+
+      if (filter && filter !== 'all') {
+        if (filter === 'lookalike') {
+          if (!isLk) continue;
+        } else if (arch !== filter) {
+          continue;
+        }
+      }
+
+      const items = Array.isArray(grp.items) ? grp.items : [];
+      const myVocabWords = [];
+      const weakWords = [];
+      let l1Count = 0;
+
+      for (let j = 0; j < items.length; j++) {
+        const it = items[j];
+        if (!it || !it.w) continue;
+        const wLow = String(it.w).trim().toLowerCase().replace(/\s+/g, ' ');
+        const aliases = Array.isArray(it.aliases) ? it.aliases : [];
+        let inVocab = userVocab.vocabSet.has(wLow);
+        let isWeak = userVocab.weakSet.has(wLow);
+        let isL1 = userVocab.l1Set.has(wLow);
+        if (!inVocab || !isWeak || !isL1) {
+          for (let ai = 0; ai < aliases.length; ai++) {
+            const al = String(aliases[ai] || '').trim().toLowerCase().replace(/\s+/g, ' ');
+            if (!al) continue;
+            if (!inVocab && userVocab.vocabSet.has(al)) inVocab = true;
+            if (!isWeak && userVocab.weakSet.has(al)) isWeak = true;
+            if (!isL1 && userVocab.l1Set.has(al)) isL1 = true;
+          }
+        }
+        if (inVocab) myVocabWords.push(wLow);
+        if (isWeak) weakWords.push(wLow);
+        if (isL1) l1Count++;
+      }
+
+      if (onlyMyVocab && myVocabWords.length === 0) continue;
+
+      let score = 0;
+      let matchedWord = items[0] ? items[0].w : '';
+
+      if (qLow) {
+        const titleLow = String(grp.title || '').toLowerCase();
+        const catLow = String(grp.category || '').toLowerCase();
+        let bestItemScore = 0;
+
+        if (directHitGroupIds.has(grp.id)) {
+          score = Math.max(score, 95);
+        }
+        if (titleLow.includes(qLow)) score = Math.max(score, 52);
+        if (catLow.includes(qLow)) score = Math.max(score, 44);
+
+        for (let j = 0; j < items.length; j++) {
+          const it = items[j];
+          if (!it) continue;
+          const wLow = String(it.w || '').trim().toLowerCase();
+          const aliases = Array.isArray(it.aliases) ? it.aliases : [];
+          const cnLow = String(it.cn || '').toLowerCase();
+          const tagLow = String(it.tag || '').toLowerCase();
+          const diffLow = String(it.diff || '').toLowerCase();
+          const collocLow = String(it.colloc || '').toLowerCase();
+
+          let itScore = 0;
+          if (wLow === qLow) itScore = 120;
+          else if (aliases.some(a => String(a || '').trim().toLowerCase() === qLow)) itScore = 104;
+          else if (wLow.startsWith(qLow)) itScore = 84;
+          else if (aliases.some(a => String(a || '').trim().toLowerCase().startsWith(qLow))) itScore = 72;
+          else if (wLow.includes(qLow)) itScore = 60;
+          else if (aliases.some(a => String(a || '').trim().toLowerCase().includes(qLow))) itScore = 54;
+          else if (cnLow.includes(qLow)) itScore = 48;
+          else if (tagLow.includes(qLow)) itScore = 36;
+          else if (diffLow.includes(qLow)) itScore = 30;
+          else if (collocLow.includes(qLow)) itScore = 26;
+
+          if (itScore > bestItemScore) {
+            bestItemScore = itScore;
+            matchedWord = it.w;
+          }
+        }
+        score = Math.max(score, bestItemScore);
+
+        // Multi-token fallback (all tokens appear somewhere in the group)
+        if (score === 0 && qTokens.length > 1) {
+          const blob = `${titleLow} ${catLow} ` + items.map(it =>
+            `${it.w || ''} ${(it.aliases || []).join(' ')} ${it.cn || ''} ${it.tag || ''} ${it.diff || ''} ${it.colloc || ''}`
+          ).join(' ').toLowerCase();
+          if (qTokens.every(tk => blob.includes(tk))) {
+            score = 22;
+          }
+        }
+        if (score === 0) continue;
+      }
+
+      out.push({
+        group: grp,
+        groupId: grp.id,
+        matchedWord,
+        score,
+        isLookalike: isLk,
+        myVocabCount: myVocabWords.length,
+        weakCount: weakWords.length,
+        l1Count,
+        weakWords,
+        myVocabWords,
+        _origIdx: i
+      });
+    }
+
+    out.sort((a, b) => {
+      if (qLow && b.score !== a.score) return b.score - a.score;
+      if (b.l1Count !== a.l1Count) return b.l1Count - a.l1Count;
+      if (b.weakCount !== a.weakCount) return b.weakCount - a.weakCount;
+      if (onlyMyVocab && b.myVocabCount !== a.myVocabCount) return b.myVocabCount - a.myVocabCount;
+      return a._origIdx - b._origIdx;
+    });
+
+    const lim = Number(o.limit);
+    const finalList = (lim > 0 && out.length > lim) ? out.slice(0, lim) : out;
+    return finalList.map(r => ({
+      group: r.group,
+      groupId: r.groupId,
+      matchedWord: r.matchedWord,
+      score: r.score,
+      isLookalike: r.isLookalike,
+      myVocabCount: r.myVocabCount,
+      weakCount: r.weakCount,
+      l1Count: r.l1Count,
+      weakWords: r.weakWords,
+      myVocabWords: r.myVocabWords
+    }));
+  }
+
+  function renderVisualLexiconBrowserHtml(opts) {
+    const o = opts || {};
+    const query = String(o.query || '').trim();
+    const filter = VL_BROWSER_FILTERS.some(f => f.id === o.filter) ? o.filter : 'all';
+    const onlyMyVocab = Boolean(o.onlyMyVocab);
+    const activeGroupId = String(o.activeGroupId || '').trim();
+    const activeWord = String(o.activeWord || '').trim();
+    const pageLimit = Math.max(12, Number(o.pageLimit) || VL_BROWSER_PAGE_STEP);
+    const embedMode = String(o.embedMode || 'modal').trim() || 'modal';
+
+    const lex = getVisualLexiconSync();
+    if (!lex || !lex.groups) {
+      if (vlState.failed) {
+        return `<div class="vl-browser" data-vl-state-embed="${vlEscXml(embedMode)}"><div class="vl-browser-empty">离线场景图解分片（<code>dict/visuals.js</code>）未挂载，请确认 <code>dict/</code> 目录完整。</div></div>`;
+      }
+      ensureVisualLexiconLoaded();
+      return `<div class="vl-browser" data-vl-state-embed="${vlEscXml(embedMode)}"><div class="vl-browser-empty">正在加载场景图解与易混词辨析图鉴…</div></div>`;
+    }
+
+    const commonAttrs =
+      `data-vl-state-embed="${vlEscXml(embedMode)}" ` +
+      `data-vl-state-query="${vlEscXml(query)}" ` +
+      `data-vl-state-filter="${vlEscXml(filter)}" ` +
+      `data-vl-state-myvocab="${onlyMyVocab ? '1' : '0'}" ` +
+      `data-vl-state-active-group="${vlEscXml(activeGroupId)}" ` +
+      `data-vl-state-active-word="${vlEscXml(activeWord)}" ` +
+      `data-vl-state-page-limit="${pageLimit}"`;
+
+    // ---- Detail View: Full Interactive Card for Selected Group ----
+    if (activeGroupId && lex.groups[activeGroupId]) {
+      const grp = lex.groups[activeGroupId];
+      const items = Array.isArray(grp.items) ? grp.items : [];
+      const focusW = activeWord || (items[0] ? items[0].w : '');
+      const archLbl = VL_ARCHETYPE_LABELS[String(grp.archetype || '').toLowerCase()] || '场景图解';
+      const cardHtml = renderVisualLexiconCardHtml(grp, focusW, {
+        context: embedMode === 'cmdp' ? 'dict' : 'modal'
+      });
+      return `
+        <div class="vl-browser is-detail" ${commonAttrs}>
+          <div class="vl-browser-detail-bar">
+            <button type="button" class="btn btn-sm vl-browser-back-btn" data-vl-browser-back="1">← 返回辨析图鉴列表</button>
+            <span class="vl-browser-detail-meta">${vlEscXml(grp.category || archLbl)} · ${vlEscXml(archLbl)} · ${items.length} 词</span>
+          </div>
+          <div class="vl-browser-detail-card">${cardHtml}</div>
+        </div>
+      `;
+    }
+
+    // ---- Gallery Grid View ----
+    const results = searchVisualLexiconGroups(query, {
+      filter,
+      onlyMyVocab,
+      data: o.data
+    });
+    const visible = results.slice(0, pageLimit);
+    const remaining = Math.max(0, results.length - visible.length);
+
+    let totalWordsInHits = 0;
+    let weakGroupCount = 0;
+    const hitWordSet = new Set();
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i];
+      if (r.weakCount > 0) weakGroupCount++;
+      const items = Array.isArray(r.group.items) ? r.group.items : [];
+      for (let j = 0; j < items.length; j++) {
+        const w = String((items[j] && items[j].w) || '').trim().toLowerCase();
+        if (w) hitWordSet.add(w);
+      }
+    }
+    totalWordsInHits = hitWordSet.size;
+
+    const filterChipsHtml = VL_BROWSER_FILTERS.map(f => {
+      const isAct = f.id === filter;
+      return `<button type="button" class="vl-browser-chip${isAct ? ' is-active' : ''}" role="tab" aria-selected="${isAct ? 'true' : 'false'}" data-vl-browser-filter="${vlEscXml(f.id)}">${vlEscXml(f.label)}</button>`;
+    }).join('');
+
+    const myVocabBtnHtml = `<button type="button" class="vl-browser-myvocab-btn${onlyMyVocab ? ' is-active' : ''}" data-vl-browser-myvocab="1" aria-pressed="${onlyMyVocab ? 'true' : 'false'}" title="只显示包含当前词库或错词本词汇的辨析词群，L1/L2 生疏词自动置顶">⭐ 仅看本库/错词</button>`;
+
+    const summaryParts = [
+      `共命中 <strong>${results.length}</strong> 组辨析`,
+      `覆盖 <strong>${totalWordsInHits}</strong> 词`
+    ];
+    if (remaining > 0) summaryParts.push(`已显示前 ${visible.length} 组`);
+    if (weakGroupCount > 0) summaryParts.push(`含 ${weakGroupCount} 组 L1/L2 生疏词优先`);
+    const summaryHtml = `<div class="vl-browser-summary">${summaryParts.join(' · ')}</div>`;
+
+    const qLow = query.toLowerCase();
+    let gridHtml = '';
+    if (!visible.length) {
+      gridHtml = `
+        <div class="vl-browser-empty">
+          <div>未找到匹配的易混词辨析词群${query ? `（关键词「<strong>${vlEscXml(query)}</strong>」）` : ''}。</div>
+          <div style="margin-top:8px;">
+            <button type="button" class="btn btn-sm" data-vl-browser-reset="1">重置筛选条件</button>
+          </div>
+        </div>
+      `;
+    } else {
+      const cardsHtml = visible.map(r => {
+        const grp = r.group;
+        const items = Array.isArray(grp.items) ? grp.items : [];
+        const archLbl = VL_ARCHETYPE_LABELS[String(grp.archetype || '').toLowerCase()] || '场景图解';
+        const weakSetLocal = new Set(r.weakWords || []);
+
+        let vocabBadgeHtml = '';
+        if (r.weakCount > 0) {
+          vocabBadgeHtml = `<span class="vl-browser-weak-badge">🔥 含 ${r.weakCount} 生疏词</span>`;
+        } else if (r.myVocabCount > 0) {
+          vocabBadgeHtml = `<span class="vl-browser-vocab-badge">✓ 本库 ${r.myVocabCount} 词</span>`;
+        }
+
+        const wordsHtml = items.map(it => {
+          const wLow = String(it.w || '').trim().toLowerCase();
+          const isW = weakSetLocal.has(wLow);
+          const isHit = Boolean(qLow && (wLow.includes(qLow) || (Array.isArray(it.aliases) && it.aliases.some(a => String(a || '').toLowerCase().includes(qLow)))));
+          return `<span class="vl-browser-word-chip${isW ? ' is-weak' : ''}${isHit ? ' is-hit' : ''}">${vlRenderHighlightedWordHtml(it)}</span>`;
+        }).join('');
+
+        const cnPreview = items
+          .slice(0, 4)
+          .map(it => String(it.cn || '').trim())
+          .filter(Boolean)
+          .join(' · ');
+
+        return `
+          <button type="button" class="vl-browser-card${r.weakCount > 0 ? ' is-has-weak' : ''}" data-vl-browser-open-group="${vlEscXml(grp.id)}" data-vl-browser-open-word="${vlEscXml(r.matchedWord || '')}">
+            <div class="vl-browser-card-head">
+              <span class="vl-browser-card-title">${vlEscXml(grp.title)}</span>
+              <div class="vl-browser-card-badges">
+                ${vocabBadgeHtml}
+                <span class="vl-browser-cat-pill${r.isLookalike ? ' is-lookalike' : ''}">${vlEscXml(grp.category || archLbl)}</span>
+                <span class="vl-browser-arch-pill">${vlEscXml(archLbl)}</span>
+              </div>
+            </div>
+            <div class="vl-browser-card-words">${wordsHtml}</div>
+            ${cnPreview ? `<div class="vl-browser-card-cn">${vlEscXml(cnPreview)}</div>` : ''}
+          </button>
+        `;
+      }).join('');
+      gridHtml = `<div class="vl-browser-grid">${cardsHtml}</div>`;
+    }
+
+    const moreHtml = remaining > 0
+      ? `<div class="vl-browser-more-wrap"><button type="button" class="btn btn-sm vl-browser-more-btn" data-vl-browser-more="1">加载更多（剩余 ${remaining} 组）</button></div>`
+      : '';
+
+    return `
+      <div class="vl-browser" ${commonAttrs}>
+        <div class="vl-browser-toolbar">
+          <div class="vl-browser-filters" role="tablist" aria-label="辨析图鉴分类筛选">${filterChipsHtml}</div>
+          <div class="vl-browser-toggle-wrap">${myVocabBtnHtml}</div>
+        </div>
+        ${summaryHtml}
+        ${gridHtml}
+        ${moreHtml}
+      </div>
+    `;
+  }
+
+  function vlSyncBrowserContainer(browserEl, nextState, opts) {
+    if (!browserEl) return false;
+    const o = opts || {};
+    const embedMode = nextState.embedMode || browserEl.getAttribute('data-vl-state-embed') || 'modal';
+    const data = typeof getMergedData === 'function' ? getMergedData() : undefined;
+
+    if (embedMode === 'cmdp' && typeof cmdpState !== 'undefined' && cmdpState) {
+      cmdpState.visualFilter = nextState.filter;
+      cmdpState.visualOnlyMyVocab = Boolean(nextState.onlyMyVocab);
+      cmdpState.visualActiveGroupId = nextState.activeGroupId || '';
+      cmdpState.visualActiveWord = nextState.activeWord || '';
+      cmdpState.visualPageLimit = nextState.pageLimit || VL_BROWSER_PAGE_STEP;
+      if (o.syncQueryToInput) {
+        cmdpState.query = nextState.query || '';
+        const cmdpInput = typeof document !== 'undefined' ? document.getElementById('cmdp-input') : null;
+        if (cmdpInput) cmdpInput.value = cmdpState.query;
+      }
+    } else if (embedMode === 'modal') {
+      vlState.browser.query = nextState.query || '';
+      vlState.browser.filter = nextState.filter || 'all';
+      vlState.browser.onlyMyVocab = Boolean(nextState.onlyMyVocab);
+      vlState.browser.activeGroupId = nextState.activeGroupId || '';
+      vlState.browser.activeWord = nextState.activeWord || '';
+      vlState.browser.pageLimit = nextState.pageLimit || VL_BROWSER_PAGE_STEP;
+      if (o.syncQueryToInput) {
+        const inp = typeof document !== 'undefined' ? document.getElementById('vl-browser-search-input') : null;
+        if (inp) inp.value = vlState.browser.query;
+      }
+    }
+
+    const html = renderVisualLexiconBrowserHtml({
+      query: nextState.query,
+      filter: nextState.filter,
+      onlyMyVocab: nextState.onlyMyVocab,
+      activeGroupId: nextState.activeGroupId,
+      activeWord: nextState.activeWord,
+      pageLimit: nextState.pageLimit,
+      embedMode,
+      data
+    });
+
+    if (browserEl.id === 'cmdp-results') {
+      browserEl.innerHTML = html;
+      if (!o.preserveScroll) browserEl.scrollTop = 0;
+    } else if (browserEl.id === 'vl-modal-body') {
+      const mnt = browserEl.querySelector ? browserEl.querySelector('.vl-browser-mount') : null;
+      if (mnt) mnt.innerHTML = html;
+      else browserEl.innerHTML = html;
+      if (!o.preserveScroll) browserEl.scrollTop = 0;
+    } else {
+      const parent = browserEl.parentNode;
+      if (parent) {
+        if (
+          (embedMode === 'cmdp' && parent.id === 'cmdp-results') ||
+          (parent.classList && parent.classList.contains('vl-browser-mount'))
+        ) {
+          parent.innerHTML = html;
+          if (!o.preserveScroll) {
+            parent.scrollTop = 0;
+            if (embedMode === 'modal') {
+              const modalBody = typeof document !== 'undefined' ? document.getElementById('vl-modal-body') : null;
+              if (modalBody) modalBody.scrollTop = 0;
+            }
+          }
+        } else {
+          const wrap = document.createElement('div');
+          wrap.innerHTML = html.trim();
+          const nextEl = wrap.firstElementChild;
+          if (nextEl) parent.replaceChild(nextEl, browserEl);
+        }
+      }
+    }
+
+    if (embedMode === 'cmdp' && typeof document !== 'undefined') {
+      const statEl = document.getElementById('cmdp-stat');
+      if (statEl) {
+        const st = getVisualLexiconStats();
+        statEl.textContent = st.ready
+          ? `🎨 辨析图鉴 · 共 ${st.groupCount} 组 · ${st.wordCount} 词 · 含 ${st.lookalikeCount} 组形近/象形词`
+          : '🎨 场景图解与易混词辨析图鉴';
+      }
+    }
+    return true;
+  }
+
+  // =========================================================================
+  // Lightweight Trainer Post-Reveal & Wide Gallery Modal (#visual-lex-modal)
   // =========================================================================
   function ensureVisualLexModalEl() {
     if (typeof document === 'undefined') return null;
@@ -2043,7 +2950,7 @@
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-labelledby', 'vl-modal-title');
     modal.innerHTML = `
-      <div class="modal vl-modal-box">
+      <div class="modal vl-modal-box vl-modal-dialog">
         <div class="modal-head vl-modal-head">
           <div class="vl-modal-head-left">
             <strong id="vl-modal-title">🎨 场景图解 &amp; 易混词辨析</strong>
@@ -2056,6 +2963,16 @@
     `;
     document.body.appendChild(modal);
     return modal;
+  }
+
+  function vlSetModalBrowserMode(modal, isBrowser) {
+    if (!modal) return;
+    if (modal.classList) modal.classList.toggle('is-browser', Boolean(isBrowser));
+    const dialog = modal.querySelector ? modal.querySelector('.vl-modal-box, .vl-modal-dialog') : null;
+    if (dialog && dialog.classList) {
+      dialog.classList.add('vl-modal-dialog');
+      dialog.classList.toggle('is-browser', Boolean(isBrowser));
+    }
   }
 
   function syncVisualLexModalCloseLabel() {
@@ -2077,6 +2994,8 @@
       vlState.modalPrevFocus = document.activeElement || null;
     }
     vlState.modalOpen = true;
+    vlState.modalMode = 'single';
+    vlSetModalBrowserMode(modal, false);
     syncVisualLexModalCloseLabel();
 
     const bodyEl = document.getElementById('vl-modal-body');
@@ -2085,7 +3004,7 @@
     const query = String(wordOrGroupId || '').trim();
 
     const paintFromLexicon = lex => {
-      if (!vlState.modalOpen) return;
+      if (!vlState.modalOpen || vlState.modalMode !== 'single') return;
       if (!lex || !lex.groups) {
         if (bodyEl) bodyEl.innerHTML = `<div class="vl-empty-state">离线场景图解分片（<code>dict/visuals.js</code>）未挂载，请确认 <code>dict/</code> 目录完整。</div>`;
         return;
@@ -2100,7 +3019,7 @@
         activeWord = o.word || (g.items && g.items[0] ? g.items[0].w : '');
         hits = [{ group: g, matchedWord: activeWord }];
       } else {
-        hits = lookupVisualGroupsForWord(query);
+        hits = lookupVisualGroupsForWord(query, { allowFamilyFallback: o.allowFamilyFallback !== false });
         if (hits.length) activeWord = hits[0].matchedWord;
       }
 
@@ -2123,7 +3042,10 @@
       if (titleEl) titleEl.textContent = `🎨 易混词图解 · ${activeWord}`;
       if (subEl) subEl.textContent = hits.length > 1 ? `命中 ${hits.length} 组辨析 · 点击图形或词条切换焦点` : '点击图形或下方词条即可切换辨析焦点';
       if (bodyEl) {
-        bodyEl.innerHTML = renderVisualLexiconCardHtml(hits, activeWord, { context: 'modal' });
+        bodyEl.innerHTML = renderVisualLexiconCardHtml(hits, activeWord, {
+          context: 'modal',
+          familyBridgeWord: hits[0] && hits[0].isFamilyFallback ? hits[0].familyBridgeWord : ''
+        });
       }
     };
 
@@ -2140,10 +3062,103 @@
     return true;
   }
 
+  function openVisualLexiconBrowser(opts) {
+    if (typeof isStrictExamActive === 'function' && isStrictExamActive()) return false;
+    const modal = ensureVisualLexModalEl();
+    if (!modal) return false;
+    const o = opts || {};
+
+    if (!vlState.modalOpen && typeof document !== 'undefined') {
+      vlState.modalPrevFocus = document.activeElement || null;
+    }
+    if (vlState.browserInputTimer) {
+      clearTimeout(vlState.browserInputTimer);
+      vlState.browserInputTimer = null;
+    }
+
+    vlState.modalOpen = true;
+    vlState.modalMode = 'browser';
+    vlState.browser = {
+      query: String(o.query || '').trim(),
+      filter: VL_BROWSER_FILTERS.some(f => f.id === o.filter) ? o.filter : 'all',
+      onlyMyVocab: Boolean(o.onlyMyVocab),
+      activeGroupId: String(o.activeGroupId || '').trim(),
+      activeWord: String(o.activeWord || '').trim(),
+      pageLimit: Math.max(12, Number(o.pageLimit) || VL_BROWSER_PAGE_STEP)
+    };
+    vlSetModalBrowserMode(modal, true);
+    syncVisualLexModalCloseLabel();
+
+    const bodyEl = document.getElementById('vl-modal-body');
+    const titleEl = document.getElementById('vl-modal-title');
+    const subEl = document.getElementById('vl-modal-sub');
+    if (titleEl) titleEl.textContent = '🎨 场景图解 & 易混词辨析图鉴';
+
+    const paintBrowser = lex => {
+      if (!vlState.modalOpen || vlState.modalMode !== 'browser') return;
+      if (!lex || !lex.groups) {
+        if (subEl) subEl.textContent = '离线图解分片未挂载';
+        if (bodyEl) {
+          bodyEl.innerHTML = `<div class="vl-empty-state">离线场景图解分片（<code>dict/visuals.js</code>）未挂载，请确认 <code>dict/</code> 目录完整。</div>`;
+        }
+        return;
+      }
+      const stats = getVisualLexiconStats();
+      if (subEl) {
+        subEl.textContent = `共 ${stats.groupCount} 组辨析 · ${stats.wordCount} 词 · 含 ${stats.lookalikeCount} 组形近/象形词`;
+      }
+      const data = o.data !== undefined
+        ? o.data
+        : (typeof getMergedData === 'function' ? getMergedData() : undefined);
+      const browserHtml = renderVisualLexiconBrowserHtml({
+        query: vlState.browser.query,
+        filter: vlState.browser.filter,
+        onlyMyVocab: vlState.browser.onlyMyVocab,
+        activeGroupId: vlState.browser.activeGroupId,
+        activeWord: vlState.browser.activeWord,
+        pageLimit: vlState.browser.pageLimit,
+        data,
+        embedMode: 'modal'
+      });
+      if (bodyEl) {
+        bodyEl.innerHTML = `
+          <div class="vl-browser-search-bar">
+            <input type="search" id="vl-browser-search-input" class="vl-browser-search-input" placeholder="搜易混词 / 形近词 / 中文含义或词群标题..." value="${vlEscXml(vlState.browser.query)}" autocomplete="off" spellcheck="false" />
+            <button type="button" class="btn btn-sm vl-browser-search-clear" data-vl-browser-clear="1"${vlState.browser.query ? '' : ' hidden'}>清空</button>
+          </div>
+          <div class="vl-browser-mount" data-vl-browser-host="modal">${browserHtml}</div>
+        `;
+      }
+      const searchInput = typeof document !== 'undefined' ? document.getElementById('vl-browser-search-input') : null;
+      if (searchInput && typeof searchInput.focus === 'function') {
+        if (typeof focusIfKbdMode === 'function') focusIfKbdMode(searchInput);
+      }
+    };
+
+    const ready = getVisualLexiconSync();
+    if (ready) {
+      paintBrowser(ready);
+    } else {
+      if (subEl) subEl.textContent = '正在加载场景图解辨析库…';
+      if (bodyEl) bodyEl.innerHTML = `<div class="vl-empty-state">正在加载场景图解与易混词辨析图鉴…</div>`;
+      ensureVisualLexiconLoaded().then(paintBrowser);
+    }
+
+    modal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
+    return true;
+  }
+
   function closeVisualLexiconModal(restoreFocus) {
+    if (vlState.browserInputTimer) {
+      clearTimeout(vlState.browserInputTimer);
+      vlState.browserInputTimer = null;
+    }
     const modal = typeof document !== 'undefined' ? document.getElementById('visual-lex-modal') : null;
     const wasOpen = vlState.modalOpen || Boolean(modal && modal.classList && modal.classList.contains('open'));
     vlState.modalOpen = false;
+    vlState.modalMode = 'single';
+    vlSetModalBrowserMode(modal, false);
     if (modal && modal.classList) modal.classList.remove('open');
     const bodyEl = typeof document !== 'undefined' ? document.getElementById('vl-modal-body') : null;
     if (bodyEl) bodyEl.innerHTML = '';
@@ -2163,7 +3178,7 @@
   }
 
   // =========================================================================
-  // Unified Event Delegation (Click + Keyboard + Single-Topmost Esc/⌘.)
+  // Unified Event Delegation (Click + Input + Keyboard + Single-Topmost Esc/⌘.)
   // =========================================================================
   (function bindVisualLexiconOnce() {
     if (typeof document === 'undefined' || document.__ieltsVisualLexBound) return;
@@ -2176,19 +3191,149 @@
       return vlRefreshCardInPlace(card, card.getAttribute('data-vl-group-id'), word);
     };
 
+    const resolveBrowserHost = ctrlEl => {
+      if (!ctrlEl || !ctrlEl.closest) return null;
+      const direct = ctrlEl.closest('.vl-browser');
+      if (direct) return direct;
+      const cmdpHost = ctrlEl.closest('#cmdp-results');
+      if (cmdpHost) return cmdpHost;
+      const modalBody = ctrlEl.closest('#vl-modal-body');
+      if (modalBody) return modalBody;
+      return null;
+    };
+
+    const readBrowserStateFromEl = hostEl => {
+      if (hostEl && hostEl.classList && hostEl.classList.contains('vl-browser')) {
+        return {
+          embedMode: hostEl.getAttribute('data-vl-state-embed') || 'modal',
+          query: hostEl.getAttribute('data-vl-state-query') || '',
+          filter: hostEl.getAttribute('data-vl-state-filter') || 'all',
+          onlyMyVocab: hostEl.getAttribute('data-vl-state-myvocab') === '1',
+          activeGroupId: hostEl.getAttribute('data-vl-state-active-group') || '',
+          activeWord: hostEl.getAttribute('data-vl-state-active-word') || '',
+          pageLimit: Math.max(12, Number(hostEl.getAttribute('data-vl-state-page-limit')) || VL_BROWSER_PAGE_STEP)
+        };
+      }
+      if (hostEl && hostEl.id === 'cmdp-results' && typeof cmdpState !== 'undefined' && cmdpState) {
+        return {
+          embedMode: 'cmdp',
+          query: String(cmdpState.query || '').trim(),
+          filter: String(cmdpState.visualFilter || 'all'),
+          onlyMyVocab: Boolean(cmdpState.visualOnlyMyVocab),
+          activeGroupId: String(cmdpState.visualActiveGroupId || ''),
+          activeWord: String(cmdpState.visualActiveWord || ''),
+          pageLimit: Math.max(12, Number(cmdpState.visualPageLimit) || VL_BROWSER_PAGE_STEP)
+        };
+      }
+      return {
+        embedMode: 'modal',
+        query: String(vlState.browser.query || ''),
+        filter: String(vlState.browser.filter || 'all'),
+        onlyMyVocab: Boolean(vlState.browser.onlyMyVocab),
+        activeGroupId: String(vlState.browser.activeGroupId || ''),
+        activeWord: String(vlState.browser.activeWord || ''),
+        pageLimit: Math.max(12, Number(vlState.browser.pageLimit) || VL_BROWSER_PAGE_STEP)
+      };
+    };
+
     document.addEventListener('click', e => {
       if (!e || !e.target) return;
       const rawT = e.target.nodeType === 3 ? e.target.parentElement : e.target;
       if (!rawT) return;
 
-      // 1. Open visual lexicon modal from Trainer post-reveal `🎨 辨析` pill
+      // 0. Declarative gallery browser trigger [data-open-visual-browser]
+      const openBrowserBtn = rawT.closest ? rawT.closest('[data-open-visual-browser]') : null;
+      if (openBrowserBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        openVisualLexiconBrowser({
+          filter: openBrowserBtn.getAttribute('data-vl-filter') || 'all',
+          onlyMyVocab: openBrowserBtn.getAttribute('data-vl-myvocab') === '1',
+          query: openBrowserBtn.getAttribute('data-vl-query') || ''
+        });
+        return;
+      }
+
+      // 1. Open visual lexicon modal from Trainer / Vocab / Warmup `🎨 辨析` pill
       const openBtn = rawT.closest ? rawT.closest('[data-open-visual-lex]') : null;
       if (openBtn) {
         e.preventDefault();
         e.stopPropagation();
         const w = openBtn.getAttribute('data-open-visual-lex') || '';
-        if (w) openVisualLexiconModal(w);
+        const allowFamAttr = openBtn.getAttribute('data-vl-allow-family');
+        if (w) {
+          openVisualLexiconModal(w, allowFamAttr === '1' ? { allowFamilyFallback: true } : undefined);
+        }
         return;
+      }
+
+      // 1b. Interactive Gallery controls (shared by #visual-lex-modal AND embedded #cmdp-modal tab)
+      const clearBtn = rawT.closest ? rawT.closest('[data-vl-browser-clear]') : null;
+      if (clearBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        const inp = document.getElementById('vl-browser-search-input');
+        if (inp) inp.value = '';
+        clearBtn.hidden = true;
+        const modalBody = document.getElementById('vl-modal-body');
+        const mount = modalBody && modalBody.querySelector ? modalBody.querySelector('.vl-browser') : null;
+        if (mount) {
+          const st = readBrowserStateFromEl(mount);
+          st.query = '';
+          st.activeGroupId = '';
+          st.activeWord = '';
+          st.pageLimit = VL_BROWSER_PAGE_STEP;
+          vlSyncBrowserContainer(mount, st, { syncQueryToInput: true });
+        }
+        return;
+      }
+
+      const browserCtrl = rawT.closest
+        ? rawT.closest('[data-vl-browser-filter], [data-vl-browser-myvocab], [data-vl-browser-open-group], [data-vl-browser-back], [data-vl-browser-more], [data-vl-browser-reset]')
+        : null;
+      if (browserCtrl && !(browserCtrl.classList && browserCtrl.classList.contains('vl-browser'))) {
+        const browserEl = resolveBrowserHost(browserCtrl);
+        if (browserEl) {
+          e.preventDefault();
+          e.stopPropagation();
+          const st = readBrowserStateFromEl(browserEl);
+          if (browserCtrl.hasAttribute('data-vl-browser-filter')) {
+            st.filter = browserCtrl.getAttribute('data-vl-browser-filter') || 'all';
+            st.activeGroupId = '';
+            st.activeWord = '';
+            st.pageLimit = VL_BROWSER_PAGE_STEP;
+            vlSyncBrowserContainer(browserEl, st);
+          } else if (browserCtrl.hasAttribute('data-vl-browser-myvocab')) {
+            st.onlyMyVocab = !st.onlyMyVocab;
+            st.activeGroupId = '';
+            st.activeWord = '';
+            st.pageLimit = VL_BROWSER_PAGE_STEP;
+            vlSyncBrowserContainer(browserEl, st);
+          } else if (browserCtrl.hasAttribute('data-vl-browser-open-group')) {
+            st.activeGroupId = browserCtrl.getAttribute('data-vl-browser-open-group') || '';
+            st.activeWord = browserCtrl.getAttribute('data-vl-browser-open-word') || '';
+            vlSyncBrowserContainer(browserEl, st);
+          } else if (browserCtrl.hasAttribute('data-vl-browser-back')) {
+            st.activeGroupId = '';
+            st.activeWord = '';
+            vlSyncBrowserContainer(browserEl, st);
+          } else if (browserCtrl.hasAttribute('data-vl-browser-more')) {
+            st.pageLimit = (st.pageLimit || VL_BROWSER_PAGE_STEP) + VL_BROWSER_PAGE_STEP;
+            vlSyncBrowserContainer(browserEl, st, { preserveScroll: true });
+          } else if (browserCtrl.hasAttribute('data-vl-browser-reset')) {
+            st.query = '';
+            st.filter = 'all';
+            st.onlyMyVocab = false;
+            st.activeGroupId = '';
+            st.activeWord = '';
+            st.pageLimit = VL_BROWSER_PAGE_STEP;
+            const modalBody = document.getElementById('vl-modal-body');
+            const cBtn = modalBody && modalBody.querySelector ? modalBody.querySelector('[data-vl-browser-clear]') : null;
+            if (cBtn) cBtn.hidden = true;
+            vlSyncBrowserContainer(browserEl, st, { syncQueryToInput: true });
+          }
+          return;
+        }
       }
 
       // 2. Close visual lexicon modal (backdrop or close button)
@@ -2258,6 +3403,29 @@
       }
     });
 
+    // Instant debounced search inside standalone gallery modal (#vl-browser-search-input)
+    document.addEventListener('input', e => {
+      if (!e || !e.target || e.target.id !== 'vl-browser-search-input') return;
+      const val = String(e.target.value || '');
+      const modalBody = document.getElementById('vl-modal-body');
+      const clearBtn = modalBody && modalBody.querySelector ? modalBody.querySelector('[data-vl-browser-clear]') : null;
+      if (clearBtn) clearBtn.hidden = !val.trim();
+      if (vlState.browserInputTimer) clearTimeout(vlState.browserInputTimer);
+      vlState.browserInputTimer = setTimeout(() => {
+        vlState.browserInputTimer = null;
+        if (!vlState.modalOpen || vlState.modalMode !== 'browser') return;
+        const mb = document.getElementById('vl-modal-body');
+        const mount = mb && mb.querySelector ? mb.querySelector('.vl-browser') : null;
+        if (!mount) return;
+        const st = readBrowserStateFromEl(mount);
+        st.query = val.trim();
+        st.activeGroupId = '';
+        st.activeWord = '';
+        st.pageLimit = VL_BROWSER_PAGE_STEP;
+        vlSyncBrowserContainer(mount, st);
+      }, 80);
+    });
+
     // Capture-phase Escape / ⌘. single-topmost handler + SVG keyboard selection
     document.addEventListener('keydown', e => {
       if (!e) return;
@@ -2292,6 +3460,10 @@
     window.ensureVisualLexiconLoaded = ensureVisualLexiconLoaded;
     window.lookupVisualGroupsForWord = lookupVisualGroupsForWord;
     window.hasVisualLexiconHit = hasVisualLexiconHit;
+    window.getVisualLexiconStats = getVisualLexiconStats;
+    window.searchVisualLexiconGroups = searchVisualLexiconGroups;
+    window.renderVisualLexiconBrowserHtml = renderVisualLexiconBrowserHtml;
+    window.openVisualLexiconBrowser = openVisualLexiconBrowser;
     window.renderVisualLexiconSvg = renderVisualLexiconSvg;
     window.renderVisualLexiconCardHtml = renderVisualLexiconCardHtml;
     window.renderVisualLexiconPillHtml = renderVisualLexiconPillHtml;
@@ -2306,6 +3478,10 @@
       resetVisualLexiconFailed,
       lookupVisualGroupsForWord,
       hasVisualLexiconHit,
+      getVisualLexiconStats,
+      searchVisualLexiconGroups,
+      renderVisualLexiconBrowserHtml,
+      openVisualLexiconBrowser,
       renderVisualLexiconSvg,
       renderVisualLexiconCardHtml,
       renderVisualLexiconPillHtml,

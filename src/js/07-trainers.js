@@ -2564,6 +2564,9 @@
       const kindPillHtml = `<span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>`;
       const ttsBtnHtml = (supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn tp-tts" data-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>` : '';
       const dictBtnHtml = `<button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>`;
+      const vlPillHtml = (!(isOut && isMask) && typeof renderVisualLexiconPillHtml === 'function')
+        ? renderVisualLexiconPillHtml(it.w, { compact: true })
+        : '';
       const spPhModePrev = (mod === 'speaking') ? resolveSpeakingPhoneticsModeLocal(st, 'showPhonetics') : 'clean';
       const spPreviewIpaHtml = (mod === 'speaking' && spPhModePrev !== 'clean' && typeof renderSpeakingIpaChipsHtml === 'function')
         ? renderSpeakingIpaChipsHtml(it.w, { variant: 'preview', maxCount: spPhModePrev === 'focus' ? 2 : 3 })
@@ -2572,13 +2575,13 @@
       if (isOut && hideCn) {
         const ansHtml = isMask
           ? `<div class="tp-en-ans"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">${wc > 1 ? `👁 英文 · ${wc}词` : '👁 英文'}</button></div>`
-          : `<div class="tp-en-ans"><div class="tp-en-ans-row"><span class="tp-en-reveal"${pkAttr}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</span>${dictBtnHtml}</div>${spPreviewIpaHtml}</div>`;
+          : `<div class="tp-en-ans"><div class="tp-en-ans-row"><span class="tp-en-reveal"${pkAttr}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</span>${dictBtnHtml}${vlPillHtml}</div>${spPreviewIpaHtml}</div>`;
         return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : ' is-peeked'}${isStudiedTail ? ' is-already-studied' : ''}${denseCls}" data-tp-word="${escapeHtml(it.w)}" data-tp-orig-idx="${idx}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top tp-item-head"><span class="tp-num">${dispPos + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span>${headPosHtml ? `<span class="tp-head-pos">${headPosHtml}</span>` : ''}${studiedTagHtml}${ttsBtnHtml}</div><div class="tp-mean tp-prompt-cn">${meanMeta.bodyHtml}</div>${ansHtml}</div>`;
       }
       const meanBoxHtml = (!isOut && isMask)
         ? `<div class="tp-mean"><button type="button" class="tp-peek-pill" data-tp-peek="${idx}">👁 释义</button></div>`
         : `<div class="tp-mean"${!isOut && isPk ? pkAttr : ''}>${meanMeta.bodyHtml}</div>`;
-      return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}${isStudiedTail ? ' is-already-studied' : ''}${denseCls}" data-tp-word="${escapeHtml(it.w)}" data-tp-orig-idx="${idx}"><div class="tp-item-top tp-item-head"><span class="tp-num">${dispPos + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><span class="tp-head-pos">${(!isOut && isMask) ? '' : headPosHtml}</span>${studiedTagHtml}<span class="tp-head-acts">${ttsBtnHtml}${dictBtnHtml}</span></div><div class="tp-en-head"><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</div>${spPreviewIpaHtml}${meanBoxHtml}</div>`;
+      return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}${isStudiedTail ? ' is-already-studied' : ''}${denseCls}" data-tp-word="${escapeHtml(it.w)}" data-tp-orig-idx="${idx}"><div class="tp-item-top tp-item-head"><span class="tp-num">${dispPos + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span><span class="tp-head-pos">${(!isOut && isMask) ? '' : headPosHtml}</span>${studiedTagHtml}<span class="tp-head-acts">${ttsBtnHtml}${dictBtnHtml}${vlPillHtml}</span></div><div class="tp-en-head"><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPillHtml}</div>${spPreviewIpaHtml}${meanBoxHtml}</div>`;
     }).join('');
     const badgeBits = [`共 ${list.length} 条`];
     if (unseenCnt) badgeBits.push(`未学 ${unseenCnt}`);
@@ -2652,8 +2655,11 @@
             const spIpaInline = (on && mod === 'speaking' && spPhModePeek !== 'clean' && typeof renderSpeakingIpaChipsHtml === 'function')
               ? renderSpeakingIpaChipsHtml(info.w, { variant: 'preview', maxCount: spPhModePeek === 'focus' ? 2 : 3 })
               : '';
+            const vlPeekHtml = (on && typeof renderVisualLexiconPillHtml === 'function')
+              ? renderVisualLexiconPillHtml(info.w, { compact: true })
+              : '';
             ab.innerHTML = on
-              ? `<div class="tp-en-ans-row"><span class="tp-en-reveal" data-tp-peek="${i}" title="点此收起"><strong class="tp-word">${escapeHtml(info.w)}</strong><span class="kind-pill ${info.k === 'phrase' ? 'k-phrase' : ''}">${info.k === 'phrase' ? '词组' : '单词'}</span></span><button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(info.w)}" title="查牛津离线词典">📖</button></div>${spIpaInline}`
+              ? `<div class="tp-en-ans-row"><span class="tp-en-reveal" data-tp-peek="${i}" title="点此收起"><strong class="tp-word">${escapeHtml(info.w)}</strong><span class="kind-pill ${info.k === 'phrase' ? 'k-phrase' : ''}">${info.k === 'phrase' ? '词组' : '单词'}</span></span><button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(info.w)}" title="查牛津离线词典">📖</button>${vlPeekHtml}</div>${spIpaInline}`
               : `<button type="button" class="tp-peek-pill" data-tp-peek="${i}">${info.wc > 1 ? `👁 英文 · ${info.wc}词` : '👁 英文'}</button>`;
             if (on && mod === 'speaking' && typeof hydrateSpeakingIpaDom === 'function') hydrateSpeakingIpaDom(ab);
           }
@@ -2673,7 +2679,7 @@
       }
       const card = e.target && e.target.closest && e.target.closest('.tp-item');
       if (!card) return;
-      if (e.target.closest('button, a, input, select, textarea, summary, [data-tp-peek], [data-open-dict], [data-speak], [data-speak-word], [data-speak-text], [data-wf-more], .wf-strip')) return;
+      if (e.target.closest('button, a, input, select, textarea, summary, [data-tp-peek], [data-open-dict], [data-open-visual-lex], [data-speak], [data-speak-word], [data-speak-text], [data-wf-more], .wf-strip')) return;
       if (window.getSelection && window.getSelection().toString().trim().length > 0) return;
       if (card.hasAttribute('data-tp-en-hidden')) return;
       const w = card.dataset.tpWord || '';
@@ -7748,6 +7754,9 @@
         ? `<button type="button" class="tts-btn tp-tts" data-sp-flash-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>`
         : '';
       const dictBtn = `<button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>`;
+      const vlFlashPrevPill = (!isMask && typeof renderVisualLexiconPillHtml === 'function')
+        ? renderVisualLexiconPillHtml(it.w, { compact: true })
+        : '';
       const kindPill = `<span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>`;
       const spPreviewIpaHtml = (!isMask && phMode !== 'clean' && typeof renderSpeakingIpaChipsHtml === 'function')
         ? renderSpeakingIpaChipsHtml(it.w, { variant: 'preview', maxCount: phMode === 'focus' ? 2 : 3 })
@@ -7755,7 +7764,7 @@
       const denseCls = meanMeta.isTwoCol ? ' is-dense-senses' : '';
       const ansHtml = isMask
         ? `<div class="tp-en-ans"><button type="button" class="tp-peek-pill" data-sp-flash-peek="${idx}">${wc > 1 ? `👁 英文 · ${wc}词` : '👁 英文'}</button></div>`
-        : `<div class="tp-en-ans"><div class="tp-en-ans-row"><span class="tp-en-reveal"${hideEn ? ` data-sp-flash-peek="${idx}" title="点此收起"` : ''}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPill}</span>${dictBtn}</div>${spPreviewIpaHtml}</div>`;
+        : `<div class="tp-en-ans"><div class="tp-en-ans-row"><span class="tp-en-reveal"${hideEn ? ` data-sp-flash-peek="${idx}" title="点此收起"` : ''}><strong class="tp-word">${escapeHtml(it.w)}</strong>${kindPill}</span>${dictBtn}${vlFlashPrevPill}</div>${spPreviewIpaHtml}</div>`;
       return `${dividerHtml}<div class="tp-item${isMask ? ' is-masked' : (isPk ? ' is-peeked' : '')}${isStudiedTail ? ' is-already-studied' : ''}${denseCls}" data-sp-flash-card-w="${escapeHtml(it.w)}" data-tp-orig-idx="${idx}"${isMask ? ' data-tp-en-hidden="1"' : ''}><div class="tp-item-top tp-item-head"><span class="tp-num">${dispPos + 1}</span><span class="tp-srs-dot ${dotCls}" title="${dotTitle}"></span>${meanMeta.posHtml ? `<span class="tp-head-pos">${meanMeta.posHtml}</span>` : ''}${studiedTagHtml}${ttsBtn}</div><div class="tp-mean tp-prompt-cn">${meanMeta.bodyHtml}</div>${ansHtml}</div>`;
     }).join('');
     const badgeBits = [`共 ${list.length} 条`];
@@ -8241,7 +8250,7 @@
     });
     host.querySelectorAll('.tp-item[data-sp-flash-card-w]').forEach(cardEl => {
       cardEl.addEventListener('click', e => {
-        if (e.target.closest('button, a, [data-open-dict], [data-speak-word], [data-sp-flash-peek], [data-sp-flash-speak]')) return;
+        if (e.target.closest('button, a, [data-open-dict], [data-open-visual-lex], [data-speak-word], [data-sp-flash-peek], [data-sp-flash-speak]')) return;
         if (cardEl.hasAttribute('data-tp-en-hidden')) return;
         const w = cardEl.dataset.spFlashCardW || '';
         if (w) { speakSpeakingFlashWord(w, 1.0); pulseSpeakingCard(cardEl, host); }
@@ -8930,7 +8939,7 @@
                       <span class="phrase-chip-acts">
                         ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="phrase-chip-tts" data-speak="${escapeHtml(ph.w)}" title="朗读词块">🔊</button>` : ''}
                         <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(ph.w)}" title="查牛津离线词典">📖</button>
-                        ${(used && typeof renderVisualLexiconPillHtml === 'function') ? renderVisualLexiconPillHtml(ph.w) : ''}
+                        ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(ph.w, { compact: true }) : ''}
                         <button type="button" class="phrase-chip-miss" data-miss-phrase="${escapeHtml(ph.w)}" data-miss-m="${escapeHtml(ph.m || '')}" data-miss-tip="${escapeHtml(ph.tip || '')}" title="标错/卡壳：自动入队，需连续成功用对 2 次通关">✗</button>
                       </span>
                     </div>

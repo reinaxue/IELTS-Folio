@@ -2581,6 +2581,264 @@ def test_v262_lan_sync_recordings_swr_and_dual_stack() -> None:
     print("  [PASS] V26.2 LAN sync (baseEtag/remoteAhead/contentDelta, examinerFeedbackBySlot/clearedSlots), Speaking recordings API (401/403/traversal/413/206), SW v26.2 SWR & dual-stack")
 
 
+def test_v263_visual_lexicon_ukus_inflections_and_coverage() -> None:
+    """Verify V26.3 build_visual_lexicon UK/US indexing, collision-safe inflections, multi-file audit & CI-safe coverage."""
+    import build_visual_lexicon as bvl_mod
+
+    def _mk_it(w: str, *, reg: str = "中性", aliases=None, hl: str | None = None, glyph: str = "gear-work"):
+        vis = {"glyph": glyph, "accent": "primary"}
+        if hl:
+            vis["hl"] = hl
+        it = {
+            "w": w,
+            "cn": f"释义-{w}",
+            "tag": "辨析要点",
+            "reg": reg,
+            "diff": f"{w} 辨析说明",
+            "colloc": f"use {w} well",
+            "vis": vis,
+        }
+        if aliases:
+            it["aliases"] = list(aliases)
+        return it
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        vdir = tmp_root / "visuals"
+        vdir.mkdir()
+
+        # File 1: UK/US pairs, fixed-etymology traps, regular & irregular inflections, phrasal verb
+        file1_groups = [
+            {
+                "id": "vg_t_ukus_a",
+                "title": "UK/US Spelling Core",
+                "category": "学术动词辨析",
+                "archetype": "scene",
+                "items": [
+                    _mk_it("organise", reg="v. 正式", aliases=["organisation"]),
+                    _mk_it("behaviour", reg="n. 学术"),
+                    _mk_it("centre", reg="n. 通用"),
+                    _mk_it("defence", reg="n. 正式"),
+                    _mk_it("catalogue", reg="n. 通用"),
+                    _mk_it("analyse", reg="v. 学术"),
+                ],
+            },
+            {
+                "id": "vg_t_ukus_us",
+                "title": "US to UK Reverse & Guards",
+                "category": "学术词汇",
+                "archetype": "scene",
+                "items": [
+                    _mk_it("prioritize", reg="v. 写作"),
+                    _mk_it("color", reg="n. 日常"),
+                    _mk_it("theater", reg="n. 场所"),
+                    _mk_it("offense", reg="n. 正式"),
+                    _mk_it("dialog", reg="n. 交流"),
+                    _mk_it("advise", reg="v. 正式"),
+                ],
+            },
+            {
+                "id": "vg_t_guards",
+                "title": "False Conversion & Collision Guards",
+                "category": "拼写易混",
+                "archetype": "scene",
+                "items": [
+                    _mk_it("size", reg="n. 通用"),
+                    _mk_it("curb", reg="v. 写作"),
+                    _mk_it("water", reg="n. 自然"),
+                    _mk_it("sense", reg="n. 感官"),
+                    _mk_it("dog", reg="n. 动物"),
+                    _mk_it("find", reg="v. 通用"),
+                ],
+            },
+            {
+                "id": "vg_t_found_infl",
+                "title": "Found vs Inflections",
+                "category": "学术动词辨析",
+                "archetype": "scene",
+                "items": [
+                    _mk_it("found", reg="v. 正式"),
+                    _mk_it("mitigate", reg="v. 写作"),
+                    _mk_it("rise", reg="v. 趋势"),
+                    _mk_it("criterion", reg="n. 学术"),
+                    _mk_it("put off", reg="phrv. 口语"),
+                    _mk_it("lie", reg="v. 通用"),
+                ],
+            },
+        ]
+        (vdir / "01_core.json").write_text(json.dumps(file1_groups, ensure_ascii=False), encoding="utf-8")
+
+        # File 2: Multi-angle overlap (ALLOWED: look-alike + semantic share words) AND lay/left collision test
+        file2_groups = [
+            {
+                "id": "vg_lk_multi_angle",
+                "title": "adapt / adopt Look-alike",
+                "category": "形近易混",
+                "archetype": "scene",
+                "items": [
+                    _mk_it("adapt", reg="v. 学术", hl="ad*a*pt"),
+                    _mk_it("adopt", reg="v. 学术", hl="ad*o*pt"),
+                ],
+            },
+            {
+                "id": "vg_sem_multi_angle",
+                "title": "adapt / adopt Semantic",
+                "category": "学术动词辨析",
+                "archetype": "scene",
+                "items": [
+                    _mk_it("adapt", reg="v. 学术"),
+                    _mk_it("adopt", reg="v. 学术"),
+                ],
+            },
+            {
+                "id": "vg_t_lay_left",
+                "title": "lay / left / leave",
+                "category": "动词辨析",
+                "archetype": "scene",
+                "items": [
+                    _mk_it("lay", reg="v. 通用"),
+                    _mk_it("left", reg="adj. 方位"),
+                    _mk_it("leave", reg="v. 通用"),
+                ],
+            },
+        ]
+        (vdir / "02_multi.json").write_text(json.dumps(file2_groups, ensure_ascii=False), encoding="utf-8")
+
+        ok, groups, errs, warns, stats = bvl_mod.load_and_validate_visuals(visuals_dir=vdir, allow_empty=False)
+        assert ok and not errs, f"Multi-file load failed: {errs}"
+        assert stats["files"] == 2 and stats["groups"] == 7
+        assert not warns, f"Valid cross-angle (look-alike + semantic) reuse must NOT emit duplicate warnings: {warns}"
+
+        payload = bvl_mod.build_visual_payload(groups)
+        idx = payload["index"]
+
+        # 1a. UK -> US & US -> UK bidirectional indexing
+        for probe, expected_gid in (
+            ("organize", "vg_t_ukus_a"),
+            ("organization", "vg_t_ukus_a"),
+            ("behavior", "vg_t_ukus_a"),
+            ("center", "vg_t_ukus_a"),
+            ("defense", "vg_t_ukus_a"),
+            ("catalog", "vg_t_ukus_a"),
+            ("analyze", "vg_t_ukus_a"),
+            ("prioritise", "vg_t_ukus_us"),
+            ("colour", "vg_t_ukus_us"),
+            ("theatre", "vg_t_ukus_us"),
+            ("offence", "vg_t_ukus_us"),
+            ("dialogue", "vg_t_ukus_us"),
+        ):
+            assert expected_gid in (idx.get(probe) or []), f"UK/US variant {probe!r} missing {expected_gid}: {idx.get(probe)}"
+
+        # 1b. False-conversion guards
+        for bad_var in ("advize", "advised_fake", "sise", "kerb", "watre", "sence", "dogue"):
+            assert bad_var not in idx, f"False UK/US variant {bad_var!r} leaked into index"
+
+        # 1c. Regular + irregular + phrasal inflections
+        for probe, expected_gid in (
+            ("mitigated", "vg_t_found_infl"),
+            ("mitigating", "vg_t_found_infl"),
+            ("mitigates", "vg_t_found_infl"),
+            ("risen", "vg_t_found_infl"),
+            ("rising", "vg_t_found_infl"),
+            ("criteria", "vg_t_found_infl"),
+            ("putting off", "vg_t_found_infl"),
+            ("puts off", "vg_t_found_infl"),
+            ("organized", "vg_t_ukus_a"),
+            ("organising", "vg_t_ukus_a"),
+        ):
+            assert expected_gid in (idx.get(probe) or []), f"Inflection {probe!r} missing {expected_gid}: {idx.get(probe)}"
+
+        # 1d. Collision protection: find must NOT pollute found; lie must NOT pollute lay; leave must NOT pollute left
+        assert idx.get("found") == ["vg_t_found_infl"], f"'found' polluted by 'find': {idx.get('found')}"
+        assert idx.get("lay") == ["vg_t_lay_left"], f"'lay' polluted by 'lie': {idx.get('lay')}"
+        assert idx.get("left") == ["vg_t_lay_left"], f"'left' polluted by 'leave': {idx.get('left')}"
+
+        # 2. Same-angle duplicate word-set emits audit WARNING without breaking validation
+        (vdir / "03_dup_warn.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "vg_lk_dup_adapt",
+                        "title": "Duplicate Look-alike Adapt/Adopt",
+                        "category": "形近易混",
+                        "archetype": "scene",
+                        "items": [
+                            _mk_it("adapt", reg="v. 学术", hl="ad*a*pt"),
+                            _mk_it("adopt", reg="v. 学术", hl="ad*o*pt"),
+                        ],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        ok_w, _gw, errs_w, warns_w, _stw = bvl_mod.load_and_validate_visuals(visuals_dir=vdir, allow_empty=False)
+        assert ok_w and not errs_w, f"Same-angle duplicate warning must stay non-fatal: {errs_w}"
+        assert any("duplicate look-alike word-set" in w for w in warns_w), f"Expected duplicate audit warning, got {warns_w}"
+
+        # 2b. Cross-file duplicate group ID MUST hard-fail
+        (vdir / "04_dup_id.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "vg_t_ukus_a",
+                        "title": "Duplicate ID",
+                        "category": "学术",
+                        "archetype": "scene",
+                        "items": [_mk_it("alpha"), _mk_it("beta")],
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        ok_d, _gd, errs_d, _wd, _std = bvl_mod.load_and_validate_visuals(visuals_dir=vdir, allow_empty=False)
+        assert not ok_d and any("duplicate group id" in e for e in errs_d), f"Duplicate ID should fail: {errs_d}"
+
+        # 3. CI-safe per-module coverage breakdown (personal/ absent -> gracefully skipped!)
+        ci_data = tmp_root / "ci_data"
+        demo_dir = ci_data / "demo"
+        demo_dir.mkdir(parents=True)
+        (demo_dir / "listening.json").write_text(
+            json.dumps({"packs": [{"id": "PK-L", "items": [{"w": "center"}, {"w": "zzzzmiss"}]}]}),
+            encoding="utf-8",
+        )
+        (demo_dir / "reading.json").write_text(
+            json.dumps({"packs": [{"id": "PK-R", "items": [{"w": "criteria"}, {"w": "mitigated"}]}]}),
+            encoding="utf-8",
+        )
+        (demo_dir / "writing.json").write_text(
+            json.dumps({"packs": [{"id": "PK-W", "items": [{"w": "organization"}]}]}),
+            encoding="utf-8",
+        )
+        (demo_dir / "speaking.json").write_text(
+            json.dumps({"packs": [{"id": "PK-S", "items": [{"w": "putting off"}]}]}),
+            encoding="utf-8",
+        )
+        cov_ci = bvl_mod.compute_vocab_coverage(payload, data_dir=ci_data)
+        assert "demo" in cov_ci and "personal" not in cov_ci, f"CI coverage must gracefully skip missing personal/: {cov_ci}"
+        assert cov_ci["demo"]["exactHits"] == 5 and cov_ci["demo"]["uniqueWords"] == 6
+        bm = cov_ci["demo"]["byModule"]
+        assert bm["listening"]["exactHits"] == 1 and bm["listening"]["uniqueWords"] == 2
+        assert bm["reading"]["exactHits"] == 2 and bm["reading"]["uniqueWords"] == 2
+        assert bm["writing"]["exactHits"] == 1 and bm["speaking"]["exactHits"] == 1
+
+    # 4. Real corpus CLI --check-only --coverage exits 0 & JS engine exports V26.3 gallery/bridge API
+    rc = bvl_mod.main(["--check-only", "--coverage"])
+    assert rc == 0, f"build_visual_lexicon.py --check-only --coverage failed with rc={rc}"
+    vl_js = (ROOT / "src" / "js" / "08b-visual-lexicon.js").read_text(encoding="utf-8")
+    for fn_name in (
+        "getVisualLexiconStats",
+        "searchVisualLexiconGroups",
+        "renderVisualLexiconBrowserHtml",
+        "openVisualLexiconBrowser",
+        "hasVisualLexiconHit",
+    ):
+        assert f"window.{fn_name} = {fn_name}" in vl_js, f"Missing window export {fn_name} in 08b-visual-lexicon.js"
+
+    print("  [PASS] V26.3 visual lexicon UK/US + inflection indexing, collision guards, multi-file audit & CI-safe per-module coverage")
+
+
 def main() -> int:
     print("Running IELTS Folio Python regression checks...")
     test_py_compile()
@@ -2600,6 +2858,7 @@ def main() -> int:
     test_v258_pwa_sw_auth_persistence_and_san()
     test_v26_visual_lexicon_build_validate_and_sw()
     test_v262_lan_sync_recordings_swr_and_dual_stack()
+    test_v263_visual_lexicon_ukus_inflections_and_coverage()
     print("ALL PYTHON REGRESSION CHECKS PASSED.")
     return 0
 

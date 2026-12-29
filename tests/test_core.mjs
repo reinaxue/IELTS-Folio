@@ -17902,4 +17902,585 @@ function loadV10Harness(opts = {}) {
   console.log('  [PASS] V26.2 (Group 44): Seamless LAN Sync Protocol (44a), Speaking Oral Pacing & Focus CTA (44b), 3-Tier Phonetics + 0.85x Tip + Clinic (44c) & Calibrated Fluency + spEchoEngine + Echo Flash + Sync Dot (44d)');
 }
 
+// =========================================================================
+// 45. V26.3 Visual Disambiguation UI/UX Upgrade: Dictionary Detail Prominence
+//     (Above English Def) + Candidate Pill, Global Cmdp 🎨 辨析 Gallery Tab
+//     + Look-alike Filter + Quick Action, Warmup Preview Zero-Spoiler +
+//     Speaking Phrase Chips + Vocab Browser 🎨 辨析图鉴, & Word-Family Bridge
+// =========================================================================
+{
+  function loadV263LexiconFromData() {
+    const vdir = path.join(ROOT, 'data', 'visuals');
+    const files = fs.readdirSync(vdir).filter(f => f.endsWith('.json')).sort();
+    const groups = {};
+    const index = {};
+    const canonical = new Set();
+    const norm = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    for (const f of files) {
+      const arr = JSON.parse(fs.readFileSync(path.join(vdir, f), 'utf8'));
+      const list = Array.isArray(arr) ? arr : (arr.groups || []);
+      for (const grp of list) {
+        groups[grp.id] = grp;
+        for (const it of (grp.items || [])) {
+          const wk = norm(it.w);
+          if (wk) {
+            canonical.add(wk);
+            if (!index[wk]) index[wk] = [];
+            if (!index[wk].includes(grp.id)) index[wk].push(grp.id);
+          }
+          for (const al of (it.aliases || [])) {
+            const ak = norm(al);
+            if (ak) {
+              if (!index[ak]) index[ak] = [];
+              if (!index[ak].includes(grp.id)) index[ak].push(grp.id);
+            }
+          }
+        }
+      }
+    }
+    return {
+      version: 1,
+      groupCount: Object.keys(groups).length,
+      wordCount: canonical.size,
+      indexCount: Object.keys(index).length,
+      groups,
+      index
+    };
+  }
+
+  function makeV263Env(lexicon) {
+    const elemMap = new Map();
+    const storageMap = new Map();
+    const docListeners = { capture: new Map(), bubble: new Map() };
+    const winListeners = { capture: new Map(), bubble: new Map() };
+    const spokenWords = [];
+    let activeElement = null;
+    const addEvt = (bucket, type, fn, opt) => {
+      const cap = typeof opt === 'boolean' ? opt : Boolean(opt && opt.capture);
+      const map = cap ? bucket.capture : bucket.bubble;
+      if (!map.has(type)) map.set(type, []);
+      map.get(type).push(fn);
+    };
+    const remEvt = (bucket, type, fn, opt) => {
+      const cap = typeof opt === 'boolean' ? opt : Boolean(opt && opt.capture);
+      const map = cap ? bucket.capture : bucket.bubble;
+      if (map.has(type)) map.set(type, map.get(type).filter(f => f !== fn));
+    };
+    const runBucket = (bucket, type, cap, ev) => {
+      const list = ((cap ? bucket.capture : bucket.bubble).get(type) || []).slice();
+      for (const fn of list) {
+        if (ev._immediateStopped) break;
+        fn(ev);
+      }
+    };
+    const dispatchDoc = (type, init = {}, targetEl = null) => {
+      const ev = {
+        type,
+        target: targetEl || bodyEl,
+        defaultPrevented: false,
+        _stopped: false,
+        _immediateStopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this._stopped = true; },
+        stopImmediatePropagation() { this._stopped = true; this._immediateStopped = true; },
+        ...init
+      };
+      runBucket(winListeners, type, true, ev);
+      if (!ev._stopped) runBucket(docListeners, type, true, ev);
+      if (!ev._stopped) runBucket(docListeners, type, false, ev);
+      if (!ev._stopped) runBucket(winListeners, type, false, ev);
+      return ev;
+    };
+
+    function mkEl(id, tagName = 'DIV') {
+      const classes = new Set();
+      const attrs = new Map();
+      const children = [];
+      const listeners = new Map();
+      let _innerHTML = '';
+      let _textContent = '';
+      const dataset = new Proxy({}, {
+        get(_, prop) {
+          const k = 'data-' + String(prop).replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+          return attrs.has(k) ? attrs.get(k) : undefined;
+        },
+        set(_, prop, val) {
+          const k = 'data-' + String(prop).replace(/[A-Z]/g, m => '-' + m.toLowerCase());
+          attrs.set(k, String(val));
+          return true;
+        }
+      });
+      const el = {
+        id: id || '',
+        tagName: String(tagName || 'DIV').toUpperCase(),
+        nodeType: 1,
+        parentElement: null,
+        get parentNode() { return el.parentElement; },
+        children,
+        get firstElementChild() { return children[0] || null; },
+        style: {},
+        dataset,
+        value: '',
+        placeholder: '',
+        hidden: false,
+        isConnected: true,
+        scrollTop: 0,
+        get innerHTML() { return _innerHTML; },
+        set innerHTML(v) { _innerHTML = String(v == null ? '' : v); },
+        get textContent() { return _textContent; },
+        set textContent(v) { _textContent = String(v == null ? '' : v); },
+        classList: {
+          add(...cs) { cs.forEach(c => c && classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) {
+            if (f === undefined) {
+              if (classes.has(c)) { classes.delete(c); return false; }
+              classes.add(c); return true;
+            }
+            if (f) classes.add(c); else classes.delete(c);
+            return Boolean(f);
+          },
+          contains(c) { return classes.has(c); }
+        },
+        setAttribute(k, v) {
+          attrs.set(String(k), String(v));
+          if (k === 'id') { el.id = String(v); elemMap.set(el.id, el); }
+          if (k === 'class') { classes.clear(); String(v).split(/\s+/).filter(Boolean).forEach(c => classes.add(c)); }
+        },
+        getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+        hasAttribute(k) { return attrs.has(String(k)); },
+        toggleAttribute(k, force) {
+          const has = attrs.has(String(k));
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) attrs.set(String(k), '');
+          else attrs.delete(String(k));
+          return next;
+        },
+        removeAttribute(k) { attrs.delete(String(k)); },
+        appendChild(c) { if (c) { c.parentElement = el; children.push(c); } return c; },
+        insertBefore(n, ref) {
+          if (!n) return n;
+          n.parentElement = el;
+          const idx = children.indexOf(ref);
+          if (idx >= 0) children.splice(idx, 0, n);
+          else children.push(n);
+          return n;
+        },
+        removeChild(c) { const idx = children.indexOf(c); if (idx >= 0) { children.splice(idx, 1); c.parentElement = null; } return c; },
+        replaceChild(n, o) { const idx = children.indexOf(o); if (idx >= 0) { n.parentElement = el; o.parentElement = null; children[idx] = n; } return o; },
+        contains(other) { let cur = other; while (cur) { if (cur === el) return true; cur = cur.parentElement || cur.parentNode; } return false; },
+        matches(sel) {
+          return String(sel || '').split(',').map(s => s.trim()).filter(Boolean).some(part => {
+            const tokens = part.split(/\s+/).filter(Boolean);
+            const leaf = tokens[tokens.length - 1];
+            const matchLeaf = (node, expr) => {
+              if (!node) return false;
+              const segs = expr.match(/(?:#[a-zA-Z0-9_-]+|\.[a-zA-Z0-9_-]+|\[[^\]]+\]|[a-zA-Z0-9_-]+)/g) || [];
+              return segs.every(s => {
+                if (s.startsWith('#')) return node.id === s.slice(1);
+                if (s.startsWith('.')) return node.classList && node.classList.contains(s.slice(1));
+                const am = s.match(/^\[([a-zA-Z0-9_-]+)(?:="([^"]*)")?\]$/);
+                if (am) return am[2] === undefined ? node.hasAttribute(am[1]) : node.getAttribute(am[1]) === am[2];
+                return node.tagName === s.toUpperCase();
+              });
+            };
+            if (!matchLeaf(el, leaf)) return false;
+            if (tokens.length === 1) return true;
+            let anc = el.parentElement;
+            for (let ti = tokens.length - 2; ti >= 0; ti--) {
+              while (anc && !matchLeaf(anc, tokens[ti])) anc = anc.parentElement;
+              if (!anc) return false;
+              anc = anc.parentElement;
+            }
+            return true;
+          });
+        },
+        closest(sel) { let cur = el; while (cur) { if (typeof cur.matches === 'function' && cur.matches(sel)) return cur; cur = cur.parentElement; } return null; },
+        querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+        querySelectorAll(sel) {
+          const out = [];
+          const walk = n => { for (const c of (n.children || [])) { if (c && typeof c.matches === 'function' && c.matches(sel)) out.push(c); if (c && c.children && c.children.length) walk(c); } };
+          walk(el);
+          return out;
+        },
+        addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn); },
+        removeEventListener(type, fn) { if (listeners.has(type)) listeners.set(type, listeners.get(type).filter(f => f !== fn)); },
+        dispatchEvent(ev) {
+          const list = (listeners.get(ev.type) || []).slice();
+          ev.target = ev.target || el;
+          ev.preventDefault = ev.preventDefault || (() => { ev.defaultPrevented = true; });
+          ev.stopPropagation = ev.stopPropagation || (() => { ev._stopped = true; });
+          for (const fn of list) fn(ev);
+          return !ev.defaultPrevented;
+        },
+        focus() { activeElement = el; },
+        blur() { if (activeElement === el) activeElement = bodyEl; },
+        select() {},
+        scrollIntoView() {}
+      };
+      if (id) elemMap.set(id, el);
+      return el;
+    }
+
+    const htmlEl = mkEl('html', 'HTML');
+    const headEl = mkEl('head', 'HEAD');
+    const bodyEl = mkEl('body', 'BODY');
+    activeElement = bodyEl;
+
+    const cmdpModal = mkEl('cmdp-modal', 'DIV'); cmdpModal.classList.add('modal-backdrop', 'cmdp-modal');
+    const cmdpBox = mkEl('cmdp-box-45', 'DIV'); cmdpBox.classList.add('cmdp-box');
+    const cmdpHead = mkEl('cmdp-head-45', 'DIV'); cmdpHead.classList.add('cmdp-head');
+    const cmdpInput = mkEl('cmdp-input', 'INPUT');
+    const cmdpClose = mkEl('btn-close-cmdp', 'BUTTON');
+    const cmdpTabs = mkEl('cmdp-tabs', 'DIV'); cmdpTabs.classList.add('cmdp-tabs');
+    for (const [sc, lbl] of [['all', '全部'], ['vocab', '词库'], ['notes', '笔记/知识'], ['commands', '快捷操作'], ['dict', '📖 词典'], ['visuals', '🎨 辨析']]) {
+      const tb = mkEl('', 'BUTTON');
+      tb.classList.add('cmdp-tab');
+      tb.setAttribute('data-cmdp-scope', sc);
+      tb.textContent = lbl;
+      cmdpTabs.appendChild(tb);
+    }
+    const cmdpResults = mkEl('cmdp-results', 'DIV');
+    const cmdpStat = mkEl('cmdp-stat', 'SPAN');
+    cmdpHead.appendChild(cmdpInput);
+    cmdpHead.appendChild(cmdpClose);
+    cmdpBox.appendChild(cmdpHead);
+    cmdpBox.appendChild(cmdpTabs);
+    cmdpBox.appendChild(cmdpResults);
+    cmdpBox.appendChild(cmdpStat);
+    cmdpModal.appendChild(cmdpBox);
+    bodyEl.appendChild(cmdpModal);
+
+    const vlModal = mkEl('visual-lex-modal', 'DIV'); vlModal.classList.add('modal-backdrop');
+    const vlDialog = mkEl('vl-modal-dialog-45', 'DIV'); vlDialog.classList.add('modal', 'vl-modal-box', 'vl-modal-dialog');
+    const vlTitle = mkEl('vl-modal-title', 'STRONG');
+    const vlSub = mkEl('vl-modal-sub', 'SPAN');
+    const vlBody = mkEl('vl-modal-body', 'DIV');
+    const vlClose = mkEl('btn-close-visual-lex', 'BUTTON');
+    vlDialog.appendChild(vlTitle);
+    vlDialog.appendChild(vlSub);
+    vlDialog.appendChild(vlBody);
+    vlDialog.appendChild(vlClose);
+    vlModal.appendChild(vlDialog);
+    bodyEl.appendChild(vlModal);
+
+    const seedStore = {
+      meta: {
+        version: '3.0', profile: 'demo', notebookId: 'nb_v263', lastUpdated: '2026-12-29',
+        srs: { 'w:reading:dessert': { mod: 'reading', w: 'dessert', level: 1, wrong: 2 } },
+        dailyLog: {}, studyPlan: { examDate: '2027-06-01', targetBand: 7.5, vocabScope: 'ALL' },
+        noteMemory: {}, kbMemory: {}, mockHistory: [], uiMemory: {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [
+        {
+          id: 'S-V263-1', module: 'speaking', source: 'Part 1', title: 'Daily Routine',
+          prompt: 'Q1: How do you usually spend your weekends?',
+          model: 'I usually try to unwind and avoid putting off chores.',
+          tags: ['Part 1']
+        }
+      ],
+      knowledge: [],
+      packs: [
+        { id: 'PK-L-V263', module: 'listening', tier: 'T1', part: 'Part 1', title: 'L Pack', items: [{ w: 'aisle', m: 'n. 过道', k: 'word', t: 'T1' }, { w: 'surge', m: 'v. 激增', k: 'word', t: 'T1' }] },
+        { id: 'PK-R-V263', module: 'reading', tier: 'T1', part: 'Part 1', title: 'R Pack', items: [{ w: 'mitigate', m: 'v. 缓解', k: 'word', t: 'T1' }, { w: 'adapt', m: 'v. 适应', k: 'word', t: 'T1' }, { w: 'dessert', m: 'n. 甜点', k: 'word', t: 'T1' }] },
+        { id: 'PK-W-V263', module: 'writing', tier: 'T1', part: 'Part 1', title: 'W Pack', items: [{ w: 'mitigate', m: 'v. 缓解风险', k: 'word', t: 'T1' }] },
+        { id: 'PK-S-V263', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'S Pack', items: [{ w: 'put off', m: 'v. 推迟', k: 'phrase', t: 'T1' }] }
+      ]
+    };
+
+    const doc = {
+      hidden: false, readyState: 'complete', documentElement: htmlEl, head: headEl, body: bodyEl,
+      get activeElement() { return activeElement; },
+      set activeElement(v) { activeElement = v; },
+      getElementById(id) {
+        if (id === 'ielts-data-store') return { textContent: JSON.stringify(seedStore) };
+        if (id === 'ielts-prompt-spec') return { textContent: '{"version":"3.0","base":{},"templates":[]}' };
+        if (elemMap.has(id)) return elemMap.get(id);
+        if (['cd-exam-overlay', 'sp-phon-tip-pop', 'dict-sel-pill', 'hl-popover', 'master-vol-popover', 'folio-confirm-modal'].includes(id)) return null;
+        return mkEl(id, 'DIV');
+      },
+      querySelector(sel) { return bodyEl.querySelector(sel); },
+      querySelectorAll(sel) { return bodyEl.querySelectorAll(sel); },
+      addEventListener(t, fn, opt) { addEvt(docListeners, t, fn, opt); },
+      removeEventListener(t, fn, opt) { remEvt(docListeners, t, fn, opt); },
+      createElement(tag) { return mkEl('', tag); }
+    };
+
+    const sandbox = {
+      console, Date, Math, JSON, Object, Array, String, Number, Boolean, Set, Map, RegExp, Promise, Error, URLSearchParams,
+      Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer, TextEncoder, TextDecoder,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: fn => { if (typeof fn === 'function') fn(); return 1; },
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+      performance: { now: () => Date.now() },
+      innerWidth: 1280, innerHeight: 720,
+      URL: { createObjectURL: () => 'blob:v263/1', revokeObjectURL: () => {} },
+      SpeechSynthesisUtterance: class { constructor(t) { this.text = t; } },
+      speechSynthesis: { getVoices: () => [], speak: u => { if (u && u.text) spokenWords.push(u.text); }, cancel: () => {} },
+      location: { protocol: 'http:', search: '', href: 'http://127.0.0.1/index.html', hash: '' },
+      history: { replaceState() {} },
+      addEventListener(t, fn, opt) { addEvt(winListeners, t, fn, opt); },
+      removeEventListener(t, fn, opt) { remEvt(winListeners, t, fn, opt); },
+      matchMedia: q => ({ matches: String(q || '').includes('pointer: fine'), addEventListener() {} }),
+      getSelection: () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' }),
+      localStorage: { getItem: k => (storageMap.has(k) ? storageMap.get(k) : null), setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
+      sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', platform: 'Win32', maxTouchPoints: 0, onLine: true, clipboard: { writeText: async () => {} } },
+      document: doc,
+      __IELTS_VISUAL_LEXICON__: lexicon
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const orderedJs = fs.readdirSync(JS_DIR).filter(f => f.endsWith('.js')).sort();
+    const ctx = vm.createContext(sandbox);
+    const exportSnippet = `
+      globalThis.__V263__ = {
+        getMergedData,
+        cmdpState,
+        openCommandPalette,
+        renderCommandPaletteResults,
+        renderDictDetailCardHtml,
+        renderDictCandidateRowHtml,
+        searchCmdpCommands,
+        trainerState,
+        renderTrainerGroupPreviewPanel,
+        bindTrainerGroupPreview,
+        renderSpeakingFlashPreviewHtml,
+        renderSpeakingTrainer,
+        renderPacksView,
+        renderPackItemsRows,
+        bindPacksView,
+        vlApi: window.__IELTS_VISUAL_LEXICON_API__
+      };
+    `;
+    vm.runInContext(`(function(){ ${orderedJs.map(readJs).join('\n;\n')}\n${exportSnippet} })();`, ctx);
+    return { ctx, v: sandbox.__V263__, mkEl, elemMap, bodyEl, cmdpBox, cmdpInput, cmdpResults, cmdpStat, vlModal, vlDialog, vlBody, dispatchDoc, spokenWords };
+  }
+
+  const fullLex = loadV263LexiconFromData();
+  const env = makeV263Env(fullLex);
+  const { v } = env;
+  const data = v.getMergedData();
+
+  // -----------------------------------------------------------------------
+  // 45a. Dictionary Detail Prominence (Visual Block Directly Below 中文释义,
+  //      BEFORE 英英释义) & Candidate Row 🎨 辨析 Pill
+  // -----------------------------------------------------------------------
+  {
+    const entry = {
+      kind: 'word',
+      word: 'dessert',
+      wordLow: 'dessert',
+      cnDef: 'n. 餐后甜点',
+      enDef: 'sweet food eaten at the end of a meal',
+      pills: [],
+      exchange: { forms: [{ tag: '复数', form: 'desserts' }] }
+    };
+    const detailHtml = v.renderDictDetailCardHtml(entry, data);
+    const idxCn = detailHtml.indexOf('中文释义');
+    const idxVis = detailHtml.indexOf('dict-visual-wrap');
+    const idxEn = detailHtml.indexOf('英英释义');
+    assert.ok(idxCn > 0 && idxVis > 0 && idxEn > 0, '45a: Dict detail card must include 中文释义, dict-visual-wrap, and 英英释义');
+    assert.ok(idxCn < idxVis && idxVis < idxEn, `45a: visualSectionHtml MUST appear directly after 中文释义 and BEFORE 英英释义 (cn=${idxCn}, vis=${idxVis}, en=${idxEn})`);
+
+    const candHitHtml = v.renderDictCandidateRowHtml(entry, 0, true);
+    assert.ok(candHitHtml.includes('dict-vl-mini-tag') && candHitHtml.includes('🎨 辨析'), '45a: Candidate row for visual-lexicon word must show 🎨 辨析 pill');
+    const candMissHtml = v.renderDictCandidateRowHtml({ word: 'zzzznotarealword', wordLow: 'zzzznotarealword', cnDef: '测试', pills: [] }, 1, false);
+    assert.ok(!candMissHtml.includes('dict-vl-mini-tag'), '45a: Candidate row for non-matching word must NOT show 🎨 辨析 pill');
+  }
+
+  // -----------------------------------------------------------------------
+  // 45b. Global Command Palette 🎨 辨析 Tab, Look-Alike Filter, Input Sync,
+  //      Quick Action & Vocab Browser 🎨 辨析图鉴 + Compact Row Pills
+  // -----------------------------------------------------------------------
+  {
+    const tplHtml = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+    const idxDictTab = tplHtml.indexOf('data-cmdp-scope="dict"');
+    const idxVisTab = tplHtml.indexOf('data-cmdp-scope="visuals"');
+    assert.ok(idxDictTab > 0 && idxVisTab > idxDictTab, '45b: template.html #cmdp-tabs must place 🎨 辨析 tab right after 词典 tab');
+    assert.ok(tplHtml.includes('vl-modal-box vl-modal-dialog'), '45b: template.html #visual-lex-modal must carry vl-modal-dialog class');
+
+    // Open 🎨 辨析 tab in command palette
+    v.openCommandPalette('', { scope: 'visuals' });
+    assert.equal(v.cmdpState.scope, 'visuals');
+    assert.equal(env.cmdpInput.placeholder, '搜易混词 / 形近词 / 中文含义或词群标题...');
+    assert.equal(env.cmdpBox.classList.contains('is-visuals-mode'), true, '45b: .cmdp-box must get is-visuals-mode in visuals scope');
+    assert.ok(env.cmdpResults.innerHTML.includes('vl-browser') && env.cmdpResults.innerHTML.includes('vl-browser-card'), '45b: visuals tab must render interactive gallery cards');
+    assert.ok(env.cmdpStat.textContent.includes(String(fullLex.groupCount)), '45b: #cmdp-stat must show visual lexicon group count');
+
+    // Filter look-alikes inside embedded cmdp gallery
+    const lkChip = env.mkEl('', 'BUTTON');
+    lkChip.setAttribute('data-vl-browser-filter', 'lookalike');
+    env.cmdpResults.appendChild(lkChip);
+    env.dispatchDoc('click', {}, lkChip);
+    assert.equal(v.cmdpState.visualFilter, 'lookalike', '45b: clicking lookalike filter chip must sync cmdpState.visualFilter');
+    assert.ok(env.cmdpResults.innerHTML.includes('dessert') || env.cmdpResults.innerHTML.includes('adapt'), '45b: lookalike filter must show look-alike groups');
+    assert.ok(!env.cmdpResults.innerHTML.includes('data-vl-browser-open-group="vg_t1_upward_verbs"'), '45b: lookalike filter must exclude non-lookalike curve groups');
+
+    // Open a group detail inside cmdp gallery, then typing a new query clears visualActiveGroupId
+    const openGrpBtn = env.mkEl('', 'BUTTON');
+    openGrpBtn.setAttribute('data-vl-browser-open-group', 'vg_lk_dessert_desert');
+    env.cmdpResults.appendChild(openGrpBtn);
+    env.dispatchDoc('click', {}, openGrpBtn);
+    assert.equal(v.cmdpState.visualActiveGroupId, 'vg_lk_dessert_desert');
+    assert.ok(env.cmdpResults.innerHTML.includes('vl-browser-back-btn') && env.cmdpResults.innerHTML.includes('<svg '), '45b: opening gallery group must show back bar + full SVG card');
+
+    env.cmdpInput.value = 'mitigate';
+    env.cmdpInput.dispatchEvent({ type: 'input' });
+    assert.equal(v.cmdpState.visualActiveGroupId, '', '45b: typing in #cmdp-input must clear activeGroupId to return to filtered gallery');
+    assert.ok(env.cmdpResults.innerHTML.includes('mitigate'), '45b: typing mitigate in visuals tab must filter gallery');
+
+    // Quick Action in commands scope
+    const qaHits = v.searchCmdpCommands('形近词');
+    assert.ok(qaHits.some(c => c.id === 'cmd-visual-lexicon-browser' && c.title.includes('打开场景图解与易混词辨析图鉴')), '45b: commands scope must expose visual lexicon browser quick action');
+
+    // Vocab Browser (06-packs.js): toolbar button + compact row pills + modal browser open
+    const packsHtml = v.renderPacksView(data, 'reading');
+    assert.ok(packsHtml.includes('id="btn-pack-visual-browser"') && packsHtml.includes('🎨 辨析图鉴'), '45b: 分级词库 toolbar must render 🎨 辨析图鉴 button');
+    assert.ok(packsHtml.includes('class="vl-pill-btn is-compact"') && packsHtml.includes('data-open-visual-lex="dessert"'), '45b: 分级词库 word rows must render compact 🎨 辨析 pill next to 📖');
+
+    const packHost = env.mkEl('pack-test-host-45', 'DIV');
+    const vlBrowserBtn = env.mkEl('btn-pack-visual-browser', 'BUTTON');
+    packHost.appendChild(vlBrowserBtn);
+    env.bodyEl.appendChild(packHost);
+    v.bindPacksView(packHost, 'reading');
+    vlBrowserBtn.dispatchEvent({ type: 'click' });
+    assert.equal(env.vlModal.classList.contains('open'), true, '45b: clicking 🎨 辨析图鉴 must open #visual-lex-modal');
+    assert.equal(env.vlDialog.classList.contains('is-browser'), true, '45b: openVisualLexiconBrowser must apply is-browser wide class');
+    assert.ok(env.vlBody.innerHTML.includes('vl-browser-myvocab-btn is-active') || env.vlBody.innerHTML.includes('is-active'), '45b: vocab browser CTA must default to onlyMyVocab=true');
+    v.vlApi.closeVisualLexiconModal(false);
+    assert.equal(env.vlDialog.classList.contains('is-browser'), false, '45b: closing modal must remove is-browser class');
+  }
+
+  // -----------------------------------------------------------------------
+  // 45c. Warmup Preview Zero-Spoiler Rule & Speaking Studio Visible Chips
+  // -----------------------------------------------------------------------
+  {
+    const lItems = data.packs.find(p => p.id === 'PK-L-V263').items;
+
+    // 1. Masked preview (English hidden) -> ZERO 🎨 辨析 pills!
+    const lMaskedHtml = v.renderTrainerGroupPreviewPanel('listening', lItems, { previewHideCn: true }, 'T1 · Part 1');
+    assert.ok(!lMaskedHtml.includes('data-open-visual-lex') && !lMaskedHtml.includes('🎨 辨析'), '45c: Masked warmup preview MUST hide 🎨 辨析 (zero-spoiler rule)');
+
+    // 2. Unmasked preview (显英文 / showAllEn) -> compact 🎨 辨析 pill next to 📖!
+    const lShownHtml = v.renderTrainerGroupPreviewPanel('listening', lItems, { previewHideCn: false }, 'T1 · Part 1');
+    assert.ok(lShownHtml.includes('class="vl-pill-btn is-compact"') && lShownHtml.includes('data-open-visual-lex="aisle"'), '45c: Revealed warmup preview MUST render compact 🎨 辨析 pill');
+
+    // 3. Individual peek on card 0 only -> card 0 shows pill, card 1 stays masked without pill!
+    const lPeekSt = { previewHideCn: true, _previewPeekSig: `listening|T1 · Part 1|${lItems.length}|${lItems[0].w}`, _previewPeek: new Set([0]) };
+    const lPeekHtml = v.renderTrainerGroupPreviewPanel('listening', lItems, lPeekSt, 'T1 · Part 1');
+    assert.ok(lPeekHtml.includes('data-open-visual-lex="aisle"'), '45c: Individually peeked warmup card MUST render 🎨 辨析 pill');
+    assert.ok(!lPeekHtml.includes('data-open-visual-lex="surge"'), '45c: Still-masked sibling warmup card MUST NOT leak 🎨 辨析 pill');
+
+    // 4. Clicking [data-open-visual-lex] inside warmup preview card MUST NOT trigger card TTS/flip!
+    const prevHost = env.mkEl('tp-host-45', 'DIV');
+    const tpGrid = env.mkEl('', 'DIV'); tpGrid.classList.add('tp-grid');
+    const tpCard = env.mkEl('', 'DIV'); tpCard.classList.add('tp-item'); tpCard.setAttribute('data-tp-word', 'aisle');
+    const pillEl = env.mkEl('', 'BUTTON'); pillEl.classList.add('vl-pill-btn', 'is-compact'); pillEl.setAttribute('data-open-visual-lex', 'aisle');
+    tpCard.appendChild(pillEl);
+    tpGrid.appendChild(tpCard);
+    prevHost.appendChild(tpGrid);
+    env.bodyEl.appendChild(prevHost);
+    v.bindTrainerGroupPreview(prevHost, 'listening', lPeekSt, null);
+    const spokenBefore = env.spokenWords.length;
+    tpGrid.dispatchEvent({ type: 'click', target: pillEl });
+    assert.equal(env.spokenWords.length, spokenBefore, '45c: Clicking [data-open-visual-lex] in warmup preview must NOT trigger card TTS');
+
+    // 5. Speaking Echo Flash preview zero-spoiler & revealed pill
+    const spSt = v.trainerState.speaking;
+    spSt.flashItems = [{ w: 'put off', m: 'v. 推迟', k: 'phrase', t: 'T1' }];
+    spSt.flashPreviewHideEn = true;
+    spSt._flashPeekSet = new Set();
+    const spPrevMasked = v.renderSpeakingFlashPreviewHtml(data, spSt, 'Part 1');
+    assert.ok(!spPrevMasked.includes('data-open-visual-lex'), '45c: Speaking Flash masked preview MUST NOT leak 🎨 辨析');
+    spSt.flashPreviewHideEn = false;
+    const spPrevShown = v.renderSpeakingFlashPreviewHtml(data, spSt, 'Part 1');
+    assert.ok(spPrevShown.includes('class="vl-pill-btn is-compact"') && spPrevShown.includes('data-open-visual-lex="put off"'), '45c: Speaking Flash revealed preview MUST render compact 🎨 辨析 pill');
+
+    // 6. Speaking Studio visible phrase chips show compact 🎨 辨析 WITHOUT requiring `used`!
+    spSt.mode = 'studio';
+    spSt.previewOpen = false;
+    spSt.packId = 'PK-S-V263';
+    spSt.phraseSource = 'pack';
+    spSt._phraseSourceExplicit = true;
+    spSt.activeCardId = 'S-V263-1';
+    spSt._phrasesCardId = 'S-V263-1';
+    spSt._phrasesQIdx = 0;
+    spSt.usedPhrases = new Set();
+    spSt.activePhrases = [{ w: 'put off', m: 'v. 推迟', k: 'phrase', t: 'T1' }];
+    const studioHtml = v.renderSpeakingTrainer(data);
+    assert.ok(studioHtml.includes('class="vl-pill-btn is-compact"') && studioHtml.includes('data-open-visual-lex="put off"'), '45c: Speaking Studio visible phrase chips must show compact 🎨 辨析 even before marking used');
+  }
+
+  // -----------------------------------------------------------------------
+  // 45d. Word-Family Fallback Bridging & V26.3 Hygiene Audit
+  // -----------------------------------------------------------------------
+  {
+    const adaptGrp = fullLex.groups.vg_lk_adapt_adopt;
+    assert.ok(adaptGrp, '45d: vg_lk_adapt_adopt fixture must exist in data/visuals');
+    const miniLex = {
+      version: 1,
+      groupCount: 1,
+      wordCount: adaptGrp.items.length,
+      indexCount: adaptGrp.items.length,
+      groups: { [adaptGrp.id]: adaptGrp },
+      index: Object.fromEntries(adaptGrp.items.map(it => [String(it.w).toLowerCase(), [adaptGrp.id]]))
+    };
+    const famEnv = makeV263Env(miniLex);
+    const famVl = famEnv.v.vlApi;
+
+    // Without allowFamilyFallback: derivative 'adaptability' returns empty (high-precision pills!)
+    assert.equal(famVl.lookupVisualGroupsForWord('adaptability', { allowFamilyFallback: false }).length, 0, '45d: Pills/strict lookup must not family-fallback by default');
+
+    // With allowFamilyFallback: true -> bridges via 'adapt' from 00-word-families.js!
+    const famHits = famVl.lookupVisualGroupsForWord('adaptability', { allowFamilyFallback: true });
+    assert.ok(famHits.length >= 1, '45d: allowFamilyFallback:true must bridge adaptability -> adapt');
+    assert.equal(famHits[0].groupId, 'vg_lk_adapt_adopt');
+    assert.equal(famHits[0].isFamilyFallback, true);
+    assert.equal(famHits[0].familyBridgeWord, 'adapt');
+
+    // Dictionary detail card renders 🌱 同族辨析（经由 adapt） badge ABOVE 英英释义!
+    const famDetailHtml = famEnv.v.renderDictDetailCardHtml({
+      kind: 'word',
+      word: 'adaptability',
+      wordLow: 'adaptability',
+      cnDef: 'n. 适应性',
+      enDef: 'the quality of being able to adjust to new conditions',
+      pills: [],
+      exchange: { forms: [] }
+    }, famEnv.v.getMergedData());
+    assert.ok(famDetailHtml.includes('vl-family-badge') && famDetailHtml.includes('adapt'), '45d: Dict detail card must render .vl-family-badge for family-bridged word');
+    assert.ok(famDetailHtml.indexOf('dict-visual-wrap') < famDetailHtml.indexOf('英英释义'), '45d: Family-bridged visual section must also sit before 英英释义');
+
+    // Hygiene audit across V26.3 UI/UX & docs files
+    const v7Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v7-visual-lexicon.css'), 'utf8');
+    const cmdpJs = readJs('09-command-palette.js');
+    const trJs = readJs('07-trainers.js');
+    const pkJs = readJs('06-packs.js');
+    const tplHtml = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+    const manualMd = fs.readFileSync(path.join(ROOT, 'docs', 'USER_MANUAL.md'), 'utf8');
+    for (const [fname, content] of [
+      ['v7-visual-lexicon.css', v7Css],
+      ['09-command-palette.js', cmdpJs],
+      ['07-trainers.js', trJs],
+      ['06-packs.js', pkJs],
+      ['template.html', tplHtml]
+    ]) {
+      assert.ok(!content.includes('\u542c\u5199'), `45d: Forbidden term found in ${fname}`);
+      assert.ok(!/https?:\/\//i.test(content), `45d: External URL found in ${fname}`);
+    }
+    assert.ok(!manualMd.includes('\u542c\u5199'), '45d: Forbidden term found in docs/USER_MANUAL.md');
+    for (const badCss of ['--surface', '--paper-soft', '--accent-soft', 'var(--card)']) {
+      assert.ok(!v7Css.includes(badCss), `45d: Undefined CSS token ${badCss} found in v7-visual-lexicon.css`);
+    }
+  }
+
+  console.log('  [PASS] V26.3 (Group 45): Visual Lexicon Dict Prominence & Candidate Pill (45a), Cmdp 🎨 辨析 Tab + Look-alike Filter + Vocab Browser (45b), Warmup Preview Zero-Spoiler + Speaking Chips (45c) & Word-Family Fallback Bridge + Hygiene (45d)');
+}
+
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Validate and compile visual disambiguation lexicon shards for IELTS Folio V26.0.
+"""Validate and compile visual disambiguation lexicon shards for IELTS Folio V26.3.
 
 Pure Python 3.8+ standard library only (zero third-party dependencies).
 
 Reads all `data/visuals/*.json` files in sorted order, strictly validates every group,
-item, glyph ID, archetype layout/vis field, relatedGroups integrity, and hygiene rules
-(0 forbidden dictation terms, 0 external URLs), and emits a compact zero-CORS JS shard:
+item, glyph ID, archetype layout/vis field, relatedGroups integrity, duplicate-pair
+audit warnings, and hygiene rules (0 forbidden terms, 0 external URLs), expands clean
+UK/US spelling equivalents and collision-safe inflections into the lookup index, and
+emits a compact zero-CORS JS shard:
 
     dist/<profile>/dict/visuals.js
     -> window.__IELTS_VISUAL_LEXICON__={version:1,groupCount,wordCount,indexCount,groups:{...},index:{...}};
@@ -206,6 +208,891 @@ MAX_TAG_LEN = 14
 MAX_REG_LEN = 16
 MAX_MATRIX_TARGET_LEN = 36
 MAX_MATRIX_CUE_LEN = 10
+MODULES = ("listening", "reading", "writing", "speaking")
+
+# =========================================================================
+# V26.3 UK/US Spelling Equivalents & Collision-Safe Inflection Expansion
+# =========================================================================
+_UK_US_RAW_PAIRS = (
+    # -our / -or (closed safe stems & common derivatives; never converts four/pour/hour/tour/doctor/major)
+    "behaviour:behavior|behaviours:behaviors|behavioural:behavioral|"
+    "colour:color|colours:colors|coloured:colored|colouring:coloring|colourful:colorful|colourless:colorless|"
+    "favour:favor|favours:favors|favoured:favored|favouring:favoring|favourable:favorable|unfavourable:unfavorable|"
+    "favourite:favorite|favourites:favorites|"
+    "flavour:flavor|flavours:flavors|flavoured:flavored|flavouring:flavoring|"
+    "harbour:harbor|harbours:harbors|harboured:harbored|harbouring:harboring|"
+    "honour:honor|honours:honors|honoured:honored|honouring:honoring|honourable:honorable|dishonour:dishonor|"
+    "humour:humor|humours:humors|humoured:humored|"
+    "labour:labor|labours:labors|laboured:labored|labouring:laboring|labourer:laborer|labourers:laborers|"
+    "neighbour:neighbor|neighbours:neighbors|neighbouring:neighboring|neighbourhood:neighborhood|neighbourhoods:neighborhoods|"
+    "odour:odor|odours:odors|rumour:rumor|rumours:rumors|rumoured:rumored|"
+    "savour:savor|savours:savors|savoured:savored|savouring:savoring|"
+    "vapour:vapor|vapours:vapors|vigour:vigor|rigour:rigor|candour:candor|splendour:splendor|"
+    "glamour:glamor|armour:armor|armoured:armored|parlour:parlor|tumour:tumor|tumours:tumors|"
+    "valour:valor|clamour:clamor|demeanour:demeanor|ardour:ardor|fervour:fervor|"
+    "endeavour:endeavor|endeavours:endeavors|endeavoured:endeavored|endeavouring:endeavoring|"
+    # -re / -er (closed safe stems; never converts water/paper/enter/order/other)
+    "centre:center|centres:centers|centred:centered|centring:centering|"
+    "metre:meter|metres:meters|kilometre:kilometer|kilometres:kilometers|"
+    "centimetre:centimeter|centimetres:centimeters|millimetre:millimeter|millimetres:millimeters|"
+    "litre:liter|litres:liters|millilitre:milliliter|millilitres:milliliters|"
+    "theatre:theater|theatres:theaters|amphitheatre:amphitheater|"
+    "fibre:fiber|fibres:fibers|calibre:caliber|meagre:meager|sombre:somber|"
+    "sabre:saber|spectre:specter|lustre:luster|ochre:ocher|sceptre:scepter|"
+    "manoeuvre:maneuver|manoeuvres:maneuvers|manoeuvred:maneuvered|manoeuvring:maneuvering|"
+    # -ence / -ense (closed safe pairs; never converts sense/tense/dense/science/evidence)
+    "defence:defense|defences:defenses|offence:offense|offences:offenses|"
+    "licence:license|licences:licenses|pretence:pretense|pretences:pretenses|"
+    "practise:practice|practised:practiced|practising:practicing|practises:practices|"
+    # -ogue / -og (closed safe pairs; never converts dog/fog/log/blog/frog)
+    "analogue:analog|analogues:analogs|catalogue:catalog|catalogues:catalogs|"
+    "catalogued:cataloged|cataloguing:cataloging|dialogue:dialog|dialogues:dialogs|"
+    "epilogue:epilog|monologue:monolog|prologue:prolog|demagogue:demagog|"
+    "pedagogue:pedagog|synagogue:synagog|travelogue:travelog|"
+    # -yse / -yze
+    "analyse:analyze|analyses:analyzes|analysed:analyzed|analysing:analyzing|"
+    "analyser:analyzer|analysers:analyzers|"
+    "paralyse:paralyze|paralysed:paralyzed|paralysing:paralyzing|"
+    "catalyse:catalyze|catalysed:catalyzed|catalysing:catalyzing|"
+    "hydrolyse:hydrolyze|electrolyse:electrolyze|"
+    # Unambiguous IELTS UK/US pairs (excluding curb/kerb, story/storey, tire/tyre, check/cheque, draft/draught)
+    "aluminium:aluminum|archaeology:archeology|archaeologist:archeologist|archaeological:archeological|"
+    "aesthetic:esthetic|aesthetics:esthetics|anaesthesia:anesthesia|anaesthetic:anesthetic|"
+    "artefact:artifact|artefacts:artifacts|programme:program|programmes:programs|"
+    "enrol:enroll|enrols:enrolls|enrolment:enrollment|fulfil:fulfill|fulfils:fulfills|fulfilment:fulfillment|"
+    "skilful:skillful|wilful:willful|instalment:installment|instalments:installments|"
+    "distil:distill|instil:instill|ageing:aging|judgement:judgment|judgements:judgments|"
+    "acknowledgement:acknowledgment|acknowledgements:acknowledgments|"
+    "sceptical:skeptical|scepticism:skepticism|sceptic:skeptic|jewellery:jewelry|"
+    "grey:gray|cosy:cozy|mould:mold|moulds:molds|moulded:molded|plough:plow|"
+    "pyjamas:pajamas|speciality:specialty|specialities:specialties|"
+    "preventative:preventive|orientate:orient|enquire:inquire|enquires:inquires|"
+    "enquired:inquired|enquiring:inquiring|enquiry:inquiry|enquiries:inquiries|"
+    "tranquillity:tranquility|marvellous:marvelous|marvellously:marvelously|"
+    "cancelled:canceled|cancelling:canceling|cancellation:cancelation|"
+    "travelling:traveling|travelled:traveled|traveller:traveler|travellers:travelers|"
+    "counselling:counseling|counselled:counseled|counsellor:counselor|councillor:councilor|"
+    "modelling:modeling|modelled:modeled|labelled:labeled|labelling:labeling|"
+    "levelled:leveled|levelling:leveling|signalled:signaled|signalling:signaling|"
+    "fuelled:fueled|fuelling:fueling|focussed:focused|focussing:focusing|"
+    "worshipped:worshiped|worshipping:worshiping|unrivalled:unrivaled|"
+    "paediatric:pediatric|foetus:fetus|oestrogen:estrogen|diarrhoea:diarrhea|"
+    "leukaemia:leukemia|encyclopaedia:encyclopedia|mediaeval:medieval"
+)
+
+
+def _build_uk_us_map() -> dict[str, set[str]]:
+    mapping: dict[str, set[str]] = {}
+    for pair in _UK_US_RAW_PAIRS.split("|"):
+        if ":" not in pair:
+            continue
+        a, b = pair.split(":", 1)
+        a, b = a.strip().lower(), b.strip().lower()
+        if not a or not b or a == b:
+            continue
+        mapping.setdefault(a, set()).add(b)
+        mapping.setdefault(b, set()).add(a)
+    return mapping
+
+
+UK_US_EXACT_MAP: dict[str, set[str]] = _build_uk_us_map()
+
+# Words whose -ise spelling is etymologically fixed (NEVER convert to -ize)
+FIXED_ISE_STEMS = frozenset(
+    {
+        "advise",
+        "advertise",
+        "apprise",
+        "arise",
+        "bruise",
+        "chastise",
+        "circumcise",
+        "clockwise",
+        "comprise",
+        "compromise",
+        "concise",
+        "counterclockwise",
+        "cruise",
+        "demise",
+        "despise",
+        "devise",
+        "disguise",
+        "enterprise",
+        "excise",
+        "exercise",
+        "expertise",
+        "franchise",
+        "guise",
+        "improvise",
+        "incise",
+        "likewise",
+        "merchandise",
+        "misadvise",
+        "noise",
+        "otherwise",
+        "paradise",
+        "poise",
+        "praise",
+        "precise",
+        "premise",
+        "promise",
+        "raise",
+        "reprise",
+        "revise",
+        "rise",
+        "sunrise",
+        "supervise",
+        "surmise",
+        "surprise",
+        "televise",
+        "treatise",
+        "uprise",
+        "wise",
+    }
+)
+
+# Words whose -ize spelling is etymologically fixed (NEVER convert to -ise)
+FIXED_IZE_STEMS = frozenset(
+    {
+        "size",
+        "resize",
+        "oversize",
+        "downsize",
+        "upsize",
+        "prize",
+        "seize",
+        "capsize",
+        "maize",
+        "baize",
+    }
+)
+
+# Curated irregular verb inflections (base -> unambiguous inflected forms; homographs checked via blocklist)
+IRREGULAR_VERB_INFLECTIONS: dict[str, tuple[str, ...]] = {
+    "arise": ("arose", "arisen", "arising", "arises"),
+    "awake": ("awoke", "awoken", "awaking", "awakes"),
+    "bear": ("bore", "borne", "bearing", "bears"),
+    "beat": ("beaten", "beating", "beats"),
+    "become": ("became", "becoming", "becomes"),
+    "begin": ("began", "begun", "beginning", "begins"),
+    "bend": ("bent", "bending", "bends"),
+    "bind": ("binding", "binds"),
+    "bite": ("bit", "bitten", "biting", "bites"),
+    "bleed": ("bled", "bleeding", "bleeds"),
+    "blow": ("blew", "blown", "blowing", "blows"),
+    "break": ("broke", "broken", "breaking", "breaks"),
+    "breed": ("bred", "breeding", "breeds"),
+    "bring": ("brought", "bringing", "brings"),
+    "build": ("built", "building", "builds"),
+    "burn": ("burnt", "burned", "burning", "burns"),
+    "burst": ("bursting", "bursts"),
+    "buy": ("bought", "buying", "buys"),
+    "cast": ("casting", "casts"),
+    "catch": ("caught", "catching", "catches"),
+    "choose": ("chose", "chosen", "choosing", "chooses"),
+    "cling": ("clung", "clinging", "clings"),
+    "come": ("came", "coming", "comes"),
+    "cost": ("costing", "costs"),
+    "creep": ("crept", "creeping", "creeps"),
+    "cut": ("cutting", "cuts"),
+    "deal": ("dealt", "dealing", "deals"),
+    "dig": ("dug", "digging", "digs"),
+    "draw": ("drew", "drawn", "drawing", "draws"),
+    "dream": ("dreamt", "dreamed", "dreaming", "dreams"),
+    "drink": ("drank", "drunk", "drinking", "drinks"),
+    "drive": ("drove", "driven", "driving", "drives"),
+    "dwell": ("dwelt", "dwelled", "dwelling", "dwells"),
+    "eat": ("ate", "eaten", "eating", "eats"),
+    "fall": ("fallen", "falling", "falls"),
+    "feed": ("fed", "feeding", "feeds"),
+    "feel": ("feeling", "feels"),
+    "fight": ("fought", "fighting", "fights"),
+    "find": ("finding", "finds"),
+    "flee": ("fled", "fleeing", "flees"),
+    "fling": ("flung", "flinging", "flings"),
+    "fly": ("flew", "flown", "flying", "flies"),
+    "forbid": ("forbade", "forbidden", "forbidding", "forbids"),
+    "forecast": ("forecasted", "forecasting", "forecasts"),
+    "foresee": ("foresaw", "foreseen", "foreseeing", "foresees"),
+    "forget": ("forgot", "forgotten", "forgetting", "forgets"),
+    "forgive": ("forgave", "forgiven", "forgiving", "forgives"),
+    "forgo": ("forwent", "forgone", "forgoing", "forgoes"),
+    "freeze": ("froze", "frozen", "freezing", "freezes"),
+    "get": ("got", "gotten", "getting", "gets"),
+    "give": ("gave", "given", "giving", "gives"),
+    "go": ("went", "gone", "going", "goes"),
+    "grind": ("grinding", "grinds"),
+    "grow": ("grew", "grown", "growing", "grows"),
+    "hang": ("hung", "hanged", "hanging", "hangs"),
+    "hear": ("heard", "hearing", "hears"),
+    "hide": ("hid", "hidden", "hiding", "hides"),
+    "hit": ("hitting", "hits"),
+    "hold": ("held", "holding", "holds"),
+    "hurt": ("hurting", "hurts"),
+    "keep": ("kept", "keeping", "keeps"),
+    "kneel": ("knelt", "kneeled", "kneeling", "kneels"),
+    "know": ("knew", "known", "knowing", "knows"),
+    "lay": ("laid", "laying", "lays"),
+    "lead": ("led", "leading", "leads"),
+    "lean": ("leant", "leaned", "leaning", "leans"),
+    "leap": ("leapt", "leaped", "leaping", "leaps"),
+    "learn": ("learnt", "learned", "learning", "learns"),
+    "leave": ("leaving", "leaves"),
+    "lend": ("lent", "lending", "lends"),
+    "let": ("letting", "lets"),
+    "lie": ("lain", "lying", "lies"),
+    "light": ("lit", "lighted", "lighting", "lights"),
+    "lose": ("lost", "losing", "loses"),
+    "make": ("made", "making", "makes"),
+    "mean": ("meant", "meaning", "means"),
+    "meet": ("met", "meeting", "meets"),
+    "mislead": ("misled", "misleading", "misleads"),
+    "mistake": ("mistook", "mistaken", "mistaking", "mistakes"),
+    "offset": ("offsetting", "offsets"),
+    "outgrow": ("outgrew", "outgrown", "outgrowing", "outgrows"),
+    "overcome": ("overcame", "overcoming", "overcomes"),
+    "oversee": ("oversaw", "overseen", "overseeing", "oversees"),
+    "overtake": ("overtook", "overtaken", "overtaking", "overtakes"),
+    "overthrow": ("overthrew", "overthrown", "overthrowing", "overthrows"),
+    "pay": ("paid", "paying", "pays"),
+    "prove": ("proved", "proven", "proving", "proves"),
+    "put": ("putting", "puts"),
+    "quit": ("quitting", "quits"),
+    "rebuild": ("rebuilt", "rebuilding", "rebuilds"),
+    "repay": ("repaid", "repaying", "repays"),
+    "rewrite": ("rewrote", "rewritten", "rewriting", "rewrites"),
+    "ride": ("rode", "ridden", "riding", "rides"),
+    "ring": ("rang", "rung", "ringing", "rings"),
+    "rise": ("risen", "rising", "rises"),
+    "run": ("ran", "running", "runs"),
+    "say": ("said", "saying", "says"),
+    "see": ("seen", "seeing", "sees"),
+    "seek": ("sought", "seeking", "seeks"),
+    "sell": ("sold", "selling", "sells"),
+    "send": ("sent", "sending", "sends"),
+    "set": ("setting", "sets"),
+    "shake": ("shook", "shaken", "shaking", "shakes"),
+    "shed": ("shedding", "sheds"),
+    "shine": ("shone", "shining", "shines"),
+    "shoot": ("shot", "shooting", "shoots"),
+    "show": ("showed", "shown", "showing", "shows"),
+    "shrink": ("shrank", "shrunk", "shrinking", "shrinks"),
+    "shut": ("shutting", "shuts"),
+    "sing": ("sang", "sung", "singing", "sings"),
+    "sink": ("sank", "sunk", "sinking", "sinks"),
+    "sit": ("sat", "sitting", "sits"),
+    "sleep": ("slept", "sleeping", "sleeps"),
+    "slide": ("slid", "sliding", "slides"),
+    "speak": ("spoke", "spoken", "speaking", "speaks"),
+    "speed": ("sped", "speeded", "speeding", "speeds"),
+    "spend": ("spent", "spending", "spends"),
+    "spill": ("spilt", "spilled", "spilling", "spills"),
+    "spin": ("spun", "spinning", "spins"),
+    "split": ("splitting", "splits"),
+    "spoil": ("spoilt", "spoiled", "spoiling", "spoils"),
+    "spread": ("spreading", "spreads"),
+    "spring": ("sprang", "sprung", "springing", "springs"),
+    "stand": ("stood", "standing", "stands"),
+    "steal": ("stole", "stolen", "stealing", "steals"),
+    "stick": ("stuck", "sticking", "sticks"),
+    "sting": ("stung", "stinging", "stings"),
+    "stride": ("strode", "stridden", "striding", "strides"),
+    "strike": ("struck", "striking", "strikes"),
+    "strive": ("strove", "striven", "striving", "strives"),
+    "swear": ("swore", "sworn", "swearing", "swears"),
+    "sweep": ("swept", "sweeping", "sweeps"),
+    "swell": ("swelled", "swollen", "swelling", "swells"),
+    "swim": ("swam", "swum", "swimming", "swims"),
+    "swing": ("swung", "swinging", "swings"),
+    "take": ("took", "taken", "taking", "takes"),
+    "teach": ("taught", "teaching", "teaches"),
+    "tear": ("tore", "torn", "tearing", "tears"),
+    "tell": ("told", "telling", "tells"),
+    "think": ("thought", "thinking", "thinks"),
+    "thrive": ("thrived", "throve", "thriving", "thrives"),
+    "throw": ("threw", "thrown", "throwing", "throws"),
+    "tread": ("trod", "trodden", "treading", "treads"),
+    "undergo": ("underwent", "undergone", "undergoing", "undergoes"),
+    "underlie": ("underlay", "underlain", "underlying", "underlies"),
+    "understand": ("understood", "understanding", "understands"),
+    "undertake": ("undertook", "undertaken", "undertaking", "undertakes"),
+    "undo": ("undid", "undone", "undoing", "undoes"),
+    "unwind": ("unwound", "unwinding", "unwinds"),
+    "uphold": ("upheld", "upholding", "upholds"),
+    "upset": ("upsetting", "upsets"),
+    "wake": ("woke", "woken", "waking", "wakes"),
+    "wear": ("wore", "worn", "wearing", "wears"),
+    "weave": ("wove", "woven", "weaving", "weaves"),
+    "weep": ("wept", "weeping", "weeps"),
+    "win": ("won", "winning", "wins"),
+    "wind": ("winding", "winds"),
+    "withdraw": ("withdrew", "withdrawn", "withdrawing", "withdraws"),
+    "withhold": ("withheld", "withholding", "withholds"),
+    "withstand": ("withstood", "withstanding", "withstands"),
+    "wring": ("wrung", "wringing", "wrings"),
+    "write": ("wrote", "written", "writing", "writes"),
+}
+
+# Curated irregular & academic Latin/Greek noun plurals
+IRREGULAR_NOUN_PLURALS: dict[str, tuple[str, ...]] = {
+    "analysis": ("analyses",),
+    "antenna": ("antennae", "antennas"),
+    "appendix": ("appendices", "appendixes"),
+    "aquarium": ("aquaria", "aquariums"),
+    "auditorium": ("auditoria", "auditoriums"),
+    "automaton": ("automata",),
+    "axis": ("axes",),
+    "bacterium": ("bacteria",),
+    "basis": ("bases",),
+    "bureau": ("bureaux", "bureaus"),
+    "calf": ("calves",),
+    "child": ("children",),
+    "crisis": ("crises",),
+    "criterion": ("criteria",),
+    "curriculum": ("curricula", "curriculums"),
+    "datum": ("data",),
+    "diagnosis": ("diagnoses",),
+    "ellipsis": ("ellipses",),
+    "focus": ("foci", "focuses"),
+    "foot": ("feet",),
+    "formula": ("formulae", "formulas"),
+    "fungus": ("fungi", "funguses"),
+    "genus": ("genera",),
+    "goose": ("geese",),
+    "half": ("halves",),
+    "hypothesis": ("hypotheses",),
+    "index": ("indices", "indexes"),
+    "knife": ("knives",),
+    "larva": ("larvae",),
+    "leaf": ("leaves",),
+    "life": ("lives",),
+    "loaf": ("loaves",),
+    "man": ("men",),
+    "medium": ("media", "mediums"),
+    "memorandum": ("memoranda", "memorandums"),
+    "metamorphosis": ("metamorphoses",),
+    "millennium": ("millennia", "millenniums"),
+    "mouse": ("mice",),
+    "nucleus": ("nuclei",),
+    "oasis": ("oases",),
+    "ox": ("oxen",),
+    "parenthesis": ("parentheses",),
+    "person": ("people",),
+    "phenomenon": ("phenomena",),
+    "plateau": ("plateaux", "plateaus"),
+    "radius": ("radii",),
+    "referendum": ("referenda", "referendums"),
+    "scarf": ("scarves", "scarfs"),
+    "self": ("selves",),
+    "shelf": ("shelves",),
+    "spectrum": ("spectra", "spectrums"),
+    "stimulus": ("stimuli",),
+    "stratum": ("strata",),
+    "syllabus": ("syllabi", "syllabuses"),
+    "synopsis": ("synopses",),
+    "synthesis": ("syntheses",),
+    "thesis": ("theses",),
+    "thief": ("thieves",),
+    "tooth": ("teeth",),
+    "vertex": ("vertices",),
+    "vortex": ("vortices",),
+    "wife": ("wives",),
+    "wolf": ("wolves",),
+    "woman": ("women",),
+}
+
+# Stressed-CVC consonant-doubling verbs (exact whitelist, synced with 00-word-families.js)
+VERB_DOUBLE_FINAL = frozenset(
+    (
+        "bag ban bar bat beg bet bid bin blot blur brag brim bud cap chat chip chop clap "
+        "clip clog clot club cram crop cut dab dam dig dim dip dot drag drip drop drug "
+        "drum dub fan fit flag flap flip flog flop fret get grab grin grip hit hop hug "
+        "hum jam jog jot kid knit knot lag lap let log lop map mat mob mop mug nab nag "
+        "nap net nod pad pat peg pen pet pin pit plan plot plug pop prod prop put quit quiz "
+        "ram rap rid rig rim rip rob rot rub run sag scar scan scrap scrub set shed shin "
+        "ship shop shrug shut sin sip sit skid skim skip slam slap slim slip slit slog "
+        "slop slot slum slur snap snip sob span spin spit split spot spur stab star stem "
+        "step stir stop strap strip stun sub sum swap swim tag tan tap thin throb thud "
+        "tin tip top trap trek trim trot tub tug vet wad wag wed wet whip whir win wrap "
+        "zap zip acquit admit allot annul appal befit begin beset commit compel concur "
+        "confer control defer demur deter dispel distil embed emit enrol equip excel "
+        "expel extol forbid forget format fulfil handicap impel incur infer input instil "
+        "inter kidnap occur offset omit outbid output overlap overrun outstrip outwit patrol "
+        "permit prefer propel rebel rebut recap recur refer refit regret remit repel reset "
+        "resit resubmit retrofit submit transfer transmit undercut underpin upset"
+    ).split()
+)
+
+VERB_UK_US_DBL = frozenset(
+    (
+        "cancel travel label model level rival panel channel signal fuel counsel equal "
+        "imperil libel marvel pedal spiral swivel tunnel unravel worship quarrel shovel "
+        "total dial marshal enamel pencil snorkel"
+    ).split()
+)
+
+VERB_IC_CK = frozenset({"mimic", "panic", "traffic", "picnic", "frolic"})
+VERB_KEEP_E_ING = frozenset(
+    {
+        "be",
+        "see",
+        "flee",
+        "free",
+        "agree",
+        "disagree",
+        "guarantee",
+        "decree",
+        "referee",
+        "foresee",
+        "oversee",
+        "knee",
+        "dye",
+        "eye",
+        "singe",
+        "binge",
+        "tinge",
+        "canoe",
+        "tiptoe",
+        "hoe",
+        "shoe",
+    }
+)
+
+# Function words / prepositions / conjunctions that must never be auto-inflected
+NO_INFLECT_WORDS = frozenset(
+    {
+        "about",
+        "above",
+        "across",
+        "after",
+        "against",
+        "albeit",
+        "along",
+        "already",
+        "also",
+        "although",
+        "always",
+        "amid",
+        "amidst",
+        "among",
+        "amongst",
+        "around",
+        "because",
+        "before",
+        "behind",
+        "below",
+        "beneath",
+        "beside",
+        "besides",
+        "between",
+        "beyond",
+        "both",
+        "despite",
+        "during",
+        "either",
+        "else",
+        "enough",
+        "even",
+        "ever",
+        "every",
+        "except",
+        "furthermore",
+        "hence",
+        "here",
+        "however",
+        "inside",
+        "instead",
+        "into",
+        "just",
+        "less",
+        "likewise",
+        "many",
+        "meanwhile",
+        "more",
+        "moreover",
+        "most",
+        "much",
+        "neither",
+        "never",
+        "nevertheless",
+        "nonetheless",
+        "nothing",
+        "nowhere",
+        "often",
+        "once",
+        "only",
+        "onto",
+        "otherwise",
+        "outside",
+        "over",
+        "perhaps",
+        "quite",
+        "rather",
+        "seldom",
+        "several",
+        "since",
+        "some",
+        "sometimes",
+        "somewhat",
+        "somewhere",
+        "still",
+        "such",
+        "than",
+        "that",
+        "then",
+        "there",
+        "therefore",
+        "these",
+        "this",
+        "those",
+        "though",
+        "through",
+        "throughout",
+        "thus",
+        "together",
+        "toward",
+        "towards",
+        "under",
+        "underneath",
+        "unless",
+        "unlike",
+        "until",
+        "upon",
+        "very",
+        "whereas",
+        "whereby",
+        "whether",
+        "which",
+        "while",
+        "whilst",
+        "within",
+        "without",
+    }
+)
+
+# Common distinct English words that auto-inflection must NEVER overwrite/create as a secondary hit
+INFLECTION_COLLISION_BLOCKLIST = frozenset(
+    {
+        "found",
+        "left",
+        "lay",
+        "saw",
+        "fell",
+        "felt",
+        "ground",
+        "bound",
+        "wound",
+        "rose",
+        "band",
+        "cord",
+        "feed",
+        "need",
+        "seed",
+        "weed",
+        "reed",
+        "deed",
+        "heed",
+        "bleed",
+        "breed",
+        "creed",
+        "greed",
+        "speed",
+        "steed",
+        "lead",
+        "read",
+        "wind",
+        "tear",
+        "bear",
+        "wear",
+        "close",
+        "use",
+        "being",
+        "doing",
+        "going",
+        "having",
+        "ring",
+        "sing",
+        "king",
+        "wing",
+        "thing",
+        "bring",
+        "spring",
+        "string",
+        "long",
+        "song",
+        "strong",
+        "wrong",
+        "even",
+        "ever",
+        "over",
+        "under",
+        "after",
+        "other",
+        "better",
+        "best",
+        "worse",
+        "worst",
+        "less",
+        "least",
+        "more",
+        "most",
+        "still",
+        "well",
+        "just",
+        "only",
+        "very",
+        "quite",
+        "mine",
+        "fine",
+        "line",
+        "side",
+        "wide",
+        "hide",
+        "ride",
+        "shed",
+        "bed",
+        "red",
+        "fed",
+        "led",
+        "aid",
+        "paid",
+        "laid",
+        "said",
+        "made",
+        "mode",
+        "code",
+        "node",
+        "rode",
+        "hand",
+        "land",
+        "sand",
+        "bond",
+        "fond",
+        "pond",
+        "fund",
+        "kind",
+        "mind",
+        "bold",
+        "cold",
+        "fold",
+        "gold",
+        "hold",
+        "sold",
+        "told",
+        "card",
+        "hard",
+        "ward",
+        "yard",
+        "word",
+        "lord",
+        "bird",
+        "herd",
+        "axes",
+        "bases",
+        "lives",
+        "leaves",
+    }
+)
+
+_NON_VERB_SUFFIX_RE = re.compile(
+    r"(?:ation|ition|ution|ction|ption|sion|ment|ness|ity|ance|ence|ism|ist|"
+    r"ship|hood|ous|ful|less|able|ible|ary|ory|ly|ive|dom|logy|graphy|metry|"
+    r"nomy|cracy|ics|sis|tis|ium|ian|ese)$"
+)
+_NON_PLURAL_SUFFIX_RE = re.compile(
+    r"(?:ly|ous|ful|less|able|ible|ing|ed|ish|esque|ward|wards|wise)$"
+)
+_LOOKALIKE_CAT_RE = re.compile(r"(?:形近|音形|同根|象形|同音|近音)")
+_LOOKALIKE_ID_RE = re.compile(r"^vg_(?:lk|t5)")
+_REG_POS_VERB_RE = re.compile(r"(?:^|[\s;；,/（(])(?:v|vt|vi|vlink)\.", re.IGNORECASE)
+_REG_POS_NOUN_RE = re.compile(r"(?:^|[\s;；,/（(])n\.", re.IGNORECASE)
+_REG_POS_ADJ_ADV_RE = re.compile(r"(?:^|[\s;；,/（(])(?:adj|adv|prep|conj)\.", re.IGNORECASE)
+
+
+def _expand_single_uk_us(word: str) -> set[str]:
+    """Return unambiguous UK/US spelling variants for a single lowercase word."""
+    w = _norm_key(word)
+    if not w or not w.isalpha():
+        return set()
+    out: set[str] = set()
+    direct = UK_US_EXACT_MAP.get(w)
+    if direct:
+        out.update(direct)
+
+    # Systematic -ise/-ize family with strict etymology guards
+    if w.endswith("isation") and len(w) >= 9:
+        out.add(w[:-7] + "ization")
+    elif w.endswith("ization") and len(w) >= 9:
+        out.add(w[:-7] + "isation")
+    elif w.endswith("isations") and len(w) >= 10:
+        out.add(w[:-8] + "izations")
+    elif w.endswith("izations") and len(w) >= 10:
+        out.add(w[:-8] + "isations")
+    elif w.endswith("isable") and len(w) >= 8:
+        stem = w[:-4] + "e"
+        if stem not in FIXED_ISE_STEMS:
+            out.add(w[:-6] + "izable")
+    elif w.endswith("izable") and len(w) >= 8:
+        stem = w[:-4] + "e"
+        if stem not in FIXED_IZE_STEMS:
+            out.add(w[:-6] + "isable")
+    elif w.endswith("ised") and len(w) >= 6:
+        stem = w[:-1]
+        if stem not in FIXED_ISE_STEMS:
+            out.add(w[:-4] + "ized")
+    elif w.endswith("ized") and len(w) >= 6:
+        stem = w[:-1]
+        if stem not in FIXED_IZE_STEMS:
+            out.add(w[:-4] + "ised")
+    elif w.endswith("ising") and len(w) >= 7:
+        stem = w[:-3] + "e"
+        if stem not in FIXED_ISE_STEMS:
+            out.add(w[:-5] + "izing")
+    elif w.endswith("izing") and len(w) >= 7:
+        stem = w[:-3] + "e"
+        if stem not in FIXED_IZE_STEMS:
+            out.add(w[:-5] + "ising")
+    elif w.endswith("iser") and len(w) >= 6:
+        stem = w[:-1]
+        if stem not in FIXED_ISE_STEMS:
+            out.add(w[:-4] + "izer")
+    elif w.endswith("izer") and len(w) >= 6:
+        stem = w[:-1]
+        if stem not in FIXED_IZE_STEMS:
+            out.add(w[:-4] + "iser")
+    elif w.endswith("isers") and len(w) >= 7:
+        stem = w[:-2]
+        if stem not in FIXED_ISE_STEMS:
+            out.add(w[:-5] + "izers")
+    elif w.endswith("izers") and len(w) >= 7:
+        stem = w[:-2]
+        if stem not in FIXED_IZE_STEMS:
+            out.add(w[:-5] + "isers")
+    elif w.endswith("ises") and len(w) >= 7:
+        stem = w[:-1]
+        if stem not in FIXED_ISE_STEMS:
+            out.add(w[:-4] + "izes")
+    elif w.endswith("izes") and len(w) >= 7:
+        stem = w[:-1]
+        if stem not in FIXED_IZE_STEMS:
+            out.add(w[:-4] + "ises")
+    elif w.endswith("ise") and len(w) >= 6:
+        if w not in FIXED_ISE_STEMS:
+            out.add(w[:-3] + "ize")
+    elif w.endswith("ize") and len(w) >= 6:
+        if w not in FIXED_IZE_STEMS:
+            out.add(w[:-3] + "ise")
+
+    out.discard(w)
+    return out
+
+
+def expand_uk_us_variants(key: str) -> set[str]:
+    """Return clean UK/US spelling variants for a single word or short phrase."""
+    norm = _norm_key(key)
+    if not norm:
+        return set()
+    if " " not in norm:
+        return _expand_single_uk_us(norm)
+    parts = norm.split(" ")
+    if len(parts) > 5:
+        return set()
+    out: set[str] = set()
+    for idx, tok in enumerate(parts):
+        alts = _expand_single_uk_us(tok)
+        for alt in alts:
+            rebuilt = parts[:idx] + [alt] + parts[idx + 1 :]
+            out.add(" ".join(rebuilt))
+    out.discard(norm)
+    return out
+
+
+def expand_safe_inflections(word: str, reg_hint: str = "") -> set[str]:
+    """Generate clean regular and irregular inflections for a canonical word or phrasal verb."""
+    w = _norm_key(word)
+    if not w or len(w) < 3:
+        return set()
+    if " " in w:
+        # Phrasal verb head inflection (2..3 tokens starting with an irregular verb head)
+        parts = w.split(" ")
+        if 2 <= len(parts) <= 3 and parts[0] in IRREGULAR_VERB_INFLECTIONS:
+            tail = " ".join(parts[1:])
+            return {f"{head_form} {tail}" for head_form in IRREGULAR_VERB_INFLECTIONS[parts[0]]}
+        return set()
+    if not w.isalpha() or w in NO_INFLECT_WORDS:
+        return set()
+
+    out: set[str] = set()
+    reg = str(reg_hint or "")
+    has_v = bool(_REG_POS_VERB_RE.search(reg))
+    has_n = bool(_REG_POS_NOUN_RE.search(reg))
+    has_adj_adv = bool(_REG_POS_ADJ_ADV_RE.search(reg))
+    explicit_pos = has_v or has_n or has_adj_adv
+
+    # 1. Irregular verbs
+    if w in IRREGULAR_VERB_INFLECTIONS and (not explicit_pos or has_v):
+        out.update(IRREGULAR_VERB_INFLECTIONS[w])
+
+    # 2. Irregular noun plurals
+    if w in IRREGULAR_NOUN_PLURALS and (not explicit_pos or has_n):
+        out.update(IRREGULAR_NOUN_PLURALS[w])
+
+    # 3. Regular plural / 3rd-person singular (-s / -es / -ies)
+    allow_s = (has_v or has_n) or (not explicit_pos and not _NON_PLURAL_SUFFIX_RE.search(w))
+    if allow_s and w not in IRREGULAR_VERB_INFLECTIONS:
+        if len(w) >= 3 and w.endswith("y") and w[-2] not in "aeiou":
+            out.add(w[:-1] + "ies")
+        elif w.endswith(("sh", "ch", "x", "z")) or (
+            w.endswith("s") and not w.endswith(("ous", "less", "ness", "ics", "sis", "tis", "is", "us"))
+        ):
+            out.add(w + "es")
+        elif not w.endswith("s"):
+            out.add(w + "s")
+
+    # 4. Regular verb past/participle (-ed / -ing)
+    allow_verb = has_v or (
+        not explicit_pos
+        and not _NON_VERB_SUFFIX_RE.search(w)
+        and not w.endswith(("s", "ed", "ing"))
+    )
+    if allow_verb and w not in IRREGULAR_VERB_INFLECTIONS:
+        if w in VERB_UK_US_DBL:
+            ch = w[-1]
+            out.update({w + "ed", w + ch + "ed", w + "ing", w + ch + "ing"})
+        elif w == "focus":
+            out.update({"focused", "focussed", "focusing", "focussing"})
+        elif w in VERB_IC_CK:
+            out.update({w + "ked", w + "king"})
+        elif w in VERB_KEEP_E_ING:
+            out.update({w + "d", w + "ing"})
+        elif w.endswith("ie"):
+            out.update({w + "d", w[:-2] + "ying"})
+        elif w in VERB_DOUBLE_FINAL:
+            ch = w[-1]
+            out.update({w + ch + "ed", w + ch + "ing"})
+        elif len(w) >= 3 and w.endswith("y") and w[-2] not in "aeiou":
+            out.update({w[:-1] + "ied", w + "ing"})
+        elif w.endswith("e"):
+            out.update({w + "d", w[:-1] + "ing"})
+        else:
+            out.update({w + "ed", w + "ing"})
+
+    out.discard(w)
+    return out
+
+
+def is_lookalike_group(grp: dict[str, Any]) -> bool:
+    """Return True if a visual group belongs to the look-alike/spelling/root-twin angle."""
+    if not isinstance(grp, dict):
+        return False
+    if _LOOKALIKE_CAT_RE.search(str(grp.get("category") or "")):
+        return True
+    if _LOOKALIKE_ID_RE.match(str(grp.get("id") or "")):
+        return True
+    for it in grp.get("items") or []:
+        if isinstance(it, dict) and isinstance(it.get("vis"), dict) and it["vis"].get("hl"):
+            return True
+    return False
 
 
 def configure_utf8_stdio() -> None:
@@ -619,6 +1506,63 @@ def validate_visual_groups(
                     f"group '{gid}'.relatedGroups: dangling group reference '{rid}'"
                 )
 
+    # Duplicate-pair / same-angle overlap audit (non-fatal warnings only; cross-angle reuse is allowed & desirable)
+    same_angle_wordsets: dict[tuple[bool, frozenset[str]], list[tuple[str, str]]] = {}
+    angle_buckets: dict[bool, list[tuple[str, str, frozenset[str]]]] = {False: [], True: []}
+    for grp in normalized_groups:
+        gid = grp.get("id") or "?"
+        src = seen_group_ids.get(gid, "?")
+        wset = frozenset(_norm_key(it["w"]) for it in grp.get("items") or [] if it.get("w"))
+        if len(wset) < 2:
+            continue
+        is_lk = is_lookalike_group(grp)
+        same_angle_wordsets.setdefault((is_lk, wset), []).append((gid, src))
+        angle_buckets[is_lk].append((gid, src, wset))
+
+    warned_pairs: set[tuple[str, str]] = set()
+    for (is_lk, wset), members in same_angle_wordsets.items():
+        if len(members) > 1:
+            angle_lbl = "look-alike" if is_lk else "semantic"
+            desc = ", ".join(f"{gid} ({src})" for gid, src in members)
+            words_preview = " / ".join(sorted(wset))
+            warnings.append(
+                f"duplicate {angle_lbl} word-set [{words_preview}] shared by: {desc}"
+            )
+            for i in range(len(members)):
+                for j in range(i + 1, len(members)):
+                    pair_key = tuple(sorted((members[i][0], members[j][0])))
+                    warned_pairs.add(pair_key)
+
+    for is_lk, entries in angle_buckets.items():
+        angle_lbl = "look-alike" if is_lk else "semantic"
+        n_ent = len(entries)
+        for i in range(n_ent):
+            gid_a, src_a, set_a = entries[i]
+            for j in range(i + 1, n_ent):
+                gid_b, src_b, set_b = entries[j]
+                if gid_a == gid_b:
+                    continue
+                pair_key = (gid_a, gid_b) if gid_a < gid_b else (gid_b, gid_a)
+                if pair_key in warned_pairs:
+                    continue
+                shared = set_a & set_b
+                if len(shared) < 2:
+                    continue
+                if set_a < set_b or set_b < set_a:
+                    small_id, big_id = (gid_a, gid_b) if len(set_a) < len(set_b) else (gid_b, gid_a)
+                    warnings.append(
+                        f"subset {angle_lbl} overlap: '{small_id}' ({src_a if small_id == gid_a else src_b}) "
+                        f"is contained in '{big_id}' ({src_b if big_id == gid_b else src_a}) "
+                        f"on [{', '.join(sorted(shared))}]"
+                    )
+                    warned_pairs.add(pair_key)
+                elif len(shared) >= 3:
+                    warnings.append(
+                        f"heavy {angle_lbl} overlap ({len(shared)} words): '{gid_a}' ({src_a}) & '{gid_b}' ({src_b}) "
+                        f"share [{', '.join(sorted(shared))}]"
+                    )
+                    warned_pairs.add(pair_key)
+
     stats = {
         "groups": len(normalized_groups),
         "words": len(canonical_words),
@@ -692,11 +1636,27 @@ def load_and_validate_visuals(
 
 
 def build_visual_payload(groups: list[dict[str, Any]]) -> dict[str, Any]:
-    """Assemble the compact runtime payload for `window.__IELTS_VISUAL_LEXICON__`."""
+    """Assemble the compact runtime payload for `window.__IELTS_VISUAL_LEXICON__`.
+
+    Three-pass indexing guarantees high precision and zero false collisions:
+      1. Explicit canonical `item.w` and `item.aliases`.
+      2. Clean bidirectional UK/US spelling equivalents for all explicit keys.
+      3. Collision-safe regular & irregular inflections (plus their UK/US variants)
+         only for keys that do not collide with explicit entries or common homographs.
+    """
     groups_map: dict[str, dict[str, Any]] = {}
     index_map: dict[str, list[str]] = {}
     canonical_words: set[str] = set()
+    canonical_records: list[tuple[str, str, str]] = []  # (w_norm, reg, gid)
 
+    def _add_index(key: str, gid: str) -> None:
+        if not key:
+            return
+        bucket = index_map.setdefault(key, [])
+        if gid not in bucket:
+            bucket.append(gid)
+
+    # Pass 1: Explicit canonical words & aliases
     for grp in groups:
         gid = grp["id"]
         groups_map[gid] = grp
@@ -704,15 +1664,37 @@ def build_visual_payload(groups: list[dict[str, Any]]) -> dict[str, Any]:
             w_norm = _norm_key(item["w"])
             if w_norm:
                 canonical_words.add(w_norm)
-                bucket = index_map.setdefault(w_norm, [])
-                if gid not in bucket:
-                    bucket.append(gid)
+                canonical_records.append((w_norm, str(item.get("reg") or ""), gid))
+                _add_index(w_norm, gid)
             for alias in item.get("aliases") or []:
                 a_norm = _norm_key(alias)
                 if a_norm:
-                    bucket = index_map.setdefault(a_norm, [])
-                    if gid not in bucket:
-                        bucket.append(gid)
+                    _add_index(a_norm, gid)
+
+    explicit_keys = frozenset(index_map.keys())
+
+    # Pass 2: Bidirectional UK/US spelling equivalents for all explicit keys
+    uk_us_additions: list[tuple[str, list[str]]] = []
+    for key in explicit_keys:
+        gids = index_map[key]
+        for variant in expand_uk_us_variants(key):
+            uk_us_additions.append((variant, list(gids)))
+    for variant, gids in uk_us_additions:
+        for gid in gids:
+            _add_index(variant, gid)
+
+    protected_keys = frozenset(index_map.keys())
+
+    # Pass 3: Collision-safe regular & irregular inflections for canonical words
+    for w_norm, reg_hint, gid in canonical_records:
+        for form in expand_safe_inflections(w_norm, reg_hint):
+            if form in protected_keys or form in INFLECTION_COLLISION_BLOCKLIST:
+                continue
+            _add_index(form, gid)
+            for uk_us_form in expand_uk_us_variants(form):
+                if uk_us_form in protected_keys or uk_us_form in INFLECTION_COLLISION_BLOCKLIST:
+                    continue
+                _add_index(uk_us_form, gid)
 
     sorted_index = {k: index_map[k] for k in sorted(index_map.keys())}
     return {
@@ -764,7 +1746,10 @@ def compute_vocab_coverage(
     payload: dict[str, Any],
     data_dir: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Compute read-only hit rates of the visual lexicon index against demo and personal packs."""
+    """Compute read-only per-module & overall hit rates against demo and personal packs.
+
+    Gracefully skips missing profiles (e.g., `data/personal/` absent in clean CI).
+    """
     base = Path(data_dir) if data_dir is not None else DEFAULT_DATA_DIR
     index = payload.get("index") or {}
     results: dict[str, dict[str, Any]] = {}
@@ -775,24 +1760,36 @@ def compute_vocab_coverage(
             continue
         unique_words: set[str] = set()
         hits: set[str] = set()
-        for mod in ("listening", "reading", "writing", "speaking"):
+        by_module: dict[str, dict[str, Any]] = {}
+        for mod in MODULES:
             fp = pdir / f"{mod}.json"
-            if not fp.is_file():
-                continue
-            try:
-                mdata = json.loads(fp.read_text(encoding="utf-8-sig"))
-            except (OSError, json.JSONDecodeError):
-                continue
-            for pack in mdata.get("packs") or []:
-                for it in pack.get("items") or []:
-                    if not isinstance(it, dict):
-                        continue
-                    wk = _norm_key(str(it.get("w") or ""))
-                    if not wk:
-                        continue
-                    unique_words.add(wk)
-                    if wk in index:
-                        hits.add(wk)
+            mod_words: set[str] = set()
+            mod_hits: set[str] = set()
+            if fp.is_file():
+                try:
+                    mdata = json.loads(fp.read_text(encoding="utf-8-sig"))
+                except (OSError, json.JSONDecodeError):
+                    mdata = {}
+                for pack in mdata.get("packs") or []:
+                    for it in pack.get("items") or []:
+                        if not isinstance(it, dict):
+                            continue
+                        wk = _norm_key(str(it.get("w") or ""))
+                        if not wk:
+                            continue
+                        mod_words.add(wk)
+                        unique_words.add(wk)
+                        if wk in index:
+                            mod_hits.add(wk)
+                            hits.add(wk)
+            m_tot = len(mod_words)
+            m_hit = len(mod_hits)
+            m_pct = (m_hit / m_tot * 100.0) if m_tot else 0.0
+            by_module[mod] = {
+                "uniqueWords": m_tot,
+                "exactHits": m_hit,
+                "hitRatePct": round(m_pct, 2),
+            }
         total = len(unique_words)
         hit_cnt = len(hits)
         pct = (hit_cnt / total * 100.0) if total else 0.0
@@ -800,6 +1797,7 @@ def compute_vocab_coverage(
             "uniqueWords": total,
             "exactHits": hit_cnt,
             "hitRatePct": round(pct, 2),
+            "byModule": by_module,
         }
     return results
 
@@ -904,11 +1902,25 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.coverage:
         cov = compute_vocab_coverage(payload)
-        for prof, info in cov.items():
+        for prof in PROFILES:
+            info = cov.get(prof)
+            if info is None:
+                print(f"[COV] {prof}: skipped (data/{prof} not present)")
+                continue
             print(
                 f"[COV] {prof}: {info['exactHits']}/{info['uniqueWords']} "
-                f"exact pack hits ({info['hitRatePct']:.2f}%)"
+                f"unique pack hits ({info['hitRatePct']:.2f}%)"
             )
+            by_mod = info.get("byModule") or {}
+            mod_parts = []
+            for mod in MODULES:
+                minfo = by_mod.get(mod)
+                if minfo:
+                    mod_parts.append(
+                        f"{mod}={minfo['exactHits']}/{minfo['uniqueWords']} ({minfo['hitRatePct']:.1f}%)"
+                    )
+            if mod_parts:
+                print(f"      per-module: {', '.join(mod_parts)}")
     return 0
 
 
