@@ -1584,7 +1584,7 @@ def test_v258_pwa_sw_auth_persistence_and_san() -> None:
                 "await fetch(request)",
                 "buildNavRecoveryHtmlResponse",
                 "event.waitUntil(",
-                "Promise.race([",
+                "revalidatePromise",
                 "storeNavigationHtml(",
             ):
                 assert needle in nav_fn, f"handleNavigationNetworkFirst missing {needle!r}"
@@ -1702,19 +1702,25 @@ vm.runInContext(swCode, ctx);
   if (outSlowEmpty !== htmlV1) throw new Error('Cache-empty must await slow fetch without 2.5s timeout');
   if (cacheStore.get('ielts-folio-app-v1').get('/ielts-notes.html') !== htmlV1) throw new Error('htmlV1 not cached');
 
-  // 5. Cache-present + fast 401 / opaqueredirect -> returns live response AND preserves cached htmlV1!
+  // 5. Cache-present + 401 / opaqueredirect (V26.2 0ms SWR) -> returns cached htmlV1 immediately AND background fetch NEVER overwrites APP_CACHE!
   const gate401 = new FakeResponse('gate', { status: 401, headers: { 'Content-Type': 'text/html' } });
   mockFetchImpl = async () => gate401;
+  waitPromises.length = 0;
   const out401 = await dispatch('https://host.local:8765/ielts-notes.html');
-  if (out401 !== gate401) throw new Error('Cache-present must pass through 401');
+  if (out401 !== htmlV1) throw new Error('V26.2 SWR cache-present must return cached htmlV1 immediately');
+  if (waitPromises.length === 0) throw new Error('V26.2 SWR must schedule background revalidation via event.waitUntil');
+  await Promise.all(waitPromises);
   if (cacheStore.get('ielts-folio-app-v1').get('/ielts-notes.html') !== htmlV1) throw new Error('401 overwrote cache');
 
-  // 6. Cache-present + slow 200 HTML (> 60ms) -> Promise.race serves cached htmlV1 immediately AND waitUntil refreshes to htmlV2!
+  // 6. Cache-present + slow 200 HTML (> 60ms) -> V26.2 SWR serves cached htmlV1 in 0ms AND waitUntil refreshes to htmlV2!
   const htmlV2 = new FakeResponse('<html>v2</html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
   mockFetchImpl = () => new Promise((resolve) => setTimeout(() => resolve(htmlV2), 120));
   waitPromises.length = 0;
-  const outRace = await dispatch('https://host.local:8765/ielts-notes.html');
-  if (outRace !== htmlV1) throw new Error('Slow network with cache must serve cached htmlV1 on timeout');
+  const t0 = Date.now();
+  const outSwr = await dispatch('https://host.local:8765/ielts-notes.html');
+  const elapsedMs = Date.now() - t0;
+  if (outSwr !== htmlV1) throw new Error('V26.2 SWR must serve cached htmlV1 immediately');
+  if (elapsedMs >= 100) throw new Error('V26.2 SWR waited for slow network instead of 0ms cached return: ' + elapsedMs + 'ms');
   if (waitPromises.length === 0) throw new Error('Background update must be registered via event.waitUntil');
   await Promise.all(waitPromises);
   if (cacheStore.get('ielts-folio-app-v1').get('/ielts-notes.html') !== htmlV2) throw new Error('Background update failed to refresh cache to htmlV2');
@@ -2065,6 +2071,516 @@ def test_v26_visual_lexicon_build_validate_and_sw() -> None:
     )
 
 
+def test_v262_lan_sync_recordings_swr_and_dual_stack() -> None:
+    """Verify V26.2 sync_state parity, baseEtag/remoteAhead & contentDelta, Speaking recordings API, SW v26.2 SWR, dual-stack & LanNetworkWatcher."""
+    import importlib.util
+    import socket
+
+    # 1. sync_state.py _merge_note_memory: lossless examinerFeedbackBySlot + clearedSlots anti-resurrection
+    existing_nm = {
+        "S-101": {
+            "updatedAt": "2026-12-29T09:00:00Z",
+            "examinerFeedbackBySlot": {
+                "S-101#Q1": {
+                    "slotKey": "S-101#Q1",
+                    "importedAt": "2026-12-29T08:00:00Z",
+                    "overallBand": 6.5,
+                    "upgradedAnswer": "Upgraded Q1 from device A",
+                    "verbatimTranscript": "Verbatim Q1 from device A",
+                    "pronunciationFixes": ["quiet vs quite — crisp diphthong"],
+                },
+                "S-101#Q2": {
+                    "slotKey": "S-101#Q2",
+                    "importedAt": "2026-12-29T08:30:00Z",
+                    "overallBand": 7.0,
+                    "upgradedAnswer": "Upgraded Q2 only on device A",
+                },
+            },
+            "lastAttempt": {
+                "ts": "2026-12-29T09:00:00Z",
+                "slotKey": "S-101#Q1",
+                "questionAttempts": {
+                    "Q1": {"ts": "2026-12-29T08:45:00Z", "transcript": "Old Q1 recording"},
+                    "Q2": {"ts": "2026-12-29T08:50:00Z", "transcript": "Device A Q2 recording"},
+                    "Q3": {"ts": "2026-12-29T11:30:00Z", "transcript": "Brand new Q3 re-record after clear"},
+                },
+                "clearedSlots": {
+                    "Q3": "2026-12-29T09:10:00Z",
+                },
+            },
+        }
+    }
+    incoming_nm = {
+        "S-101": {
+            "updatedAt": "2026-12-29T10:30:00Z",
+            "examinerFeedbackBySlot": {
+                "S-101#Q1": {
+                    "slotKey": "S-101#Q1",
+                    "importedAt": "2026-12-29T10:15:00Z",
+                    "overallBand": 7.5,
+                    # Intentionally omits upgradedAnswer/verbatimTranscript/pronunciationFixes -> must preserve losslessly!
+                },
+                "S-101#Q3": {
+                    "slotKey": "S-101#Q3",
+                    "importedAt": "2026-12-29T10:20:00Z",
+                    "overallBand": 7.0,
+                    "pronunciationFixes": ["wind down — drop final d gently"],
+                },
+            },
+            "lastAttempt": {
+                "ts": "2026-12-29T10:30:00Z",
+                "slotKey": "S-101#Q2",
+                "questionAttempts": {
+                    "Q2": {"ts": "2026-12-29T10:25:00Z", "transcript": "Newer device B Q2 recording"},
+                },
+                "clearedSlots": {
+                    "Q1": "2026-12-29T10:00:00Z",
+                    "Q3": "2026-12-29T10:05:00Z",
+                },
+            },
+        }
+    }
+    merged_nm = sync_mod._merge_note_memory(existing_nm, incoming_nm, inc_is_newer=True)
+    slots_out = merged_nm["S-101"]["examinerFeedbackBySlot"]
+    assert set(slots_out.keys()) == {"S-101#Q1", "S-101#Q2", "S-101#Q3"}, f"Lost examinerFeedbackBySlot slots: {slots_out.keys()}"
+    assert slots_out["S-101#Q1"]["overallBand"] == 7.5
+    assert slots_out["S-101#Q1"]["upgradedAnswer"] == "Upgraded Q1 from device A"
+    assert slots_out["S-101#Q1"]["verbatimTranscript"] == "Verbatim Q1 from device A"
+    assert slots_out["S-101#Q1"]["pronunciationFixes"] == ["quiet vs quite — crisp diphthong"]
+    assert slots_out["S-101#Q2"]["overallBand"] == 7.0
+    assert slots_out["S-101#Q3"]["pronunciationFixes"] == ["wind down — drop final d gently"]
+
+    la_out = merged_nm["S-101"]["lastAttempt"]
+    qa_out = la_out["questionAttempts"]
+    assert "Q1" not in qa_out, f"Cleared Q1 (10:00Z) must NOT be resurrected by older 08:45Z attempt: {qa_out}"
+    assert qa_out["Q2"]["transcript"] == "Newer device B Q2 recording"
+    assert qa_out["Q3"]["transcript"] == "Brand new Q3 re-record after clear", "Newer re-record (11:30Z > cleared 10:05Z) must survive"
+    assert la_out["clearedSlots"]["Q1"] == "2026-12-29T10:00:00Z"
+    assert la_out["clearedSlots"]["Q3"] == "2026-12-29T10:05:00Z", "clearedSlots must retain max timestamp per slot"
+
+    # Reverse direction (older device pushing stale Q1 to server that already cleared Q1) -> still anti-resurrection!
+    merged_rev = sync_mod._merge_note_memory(merged_nm, existing_nm, inc_is_newer=False)
+    assert "Q1" not in merged_rev["S-101"]["lastAttempt"]["questionAttempts"]
+
+    # _merge_daily_log: byModOral max merge & srsTodayTrack union lifting vocabDone/done floor + speakingOralLog merge
+    merged_dl = sync_mod._merge_daily_log(
+        {"2026-12-29": {"done": 2, "vocabDone": 2, "byModOral": {"speaking": 2}}},
+        {"2026-12-29": {"done": 3, "vocabDone": 3, "byModOral": {"speaking": 5}}},
+        inc_is_newer=True,
+        srs_today_track={
+            "date": "2026-12-29",
+            "creditedNew": ["w:listening:a", "w:listening:b", "w:reading:c"],
+            "creditedReview": ["w:writing:d", "w:speaking:e"],
+        },
+    )
+    assert merged_dl["2026-12-29"]["byModOral"]["speaking"] == 5
+    assert merged_dl["2026-12-29"]["vocabDone"] >= 5 and merged_dl["2026-12-29"]["done"] >= 5
+
+    merged_ui = sync_mod._merge_ui_memory(
+        {"speakingOralLog": {"2026-12-29": 2, "2026-12-28": 4}},
+        {"speakingOralLog": {"2026-12-29": 6}},
+        inc_is_newer=True,
+    )
+    assert merged_ui["speakingOralLog"]["2026-12-29"] == 6 and merged_ui["speakingOralLog"]["2026-12-28"] == 4
+
+    # 2. Live HTTP server tests: baseEtag/remoteAhead, contentDelta, /api/speaking/recordings, /sw.js v26.2 SWR
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        data_root = tmp_root / "data"
+        serve_dir = tmp_root / "dist" / "personal"
+        cert_dir = tmp_root / "certs"
+        serve_dir.mkdir(parents=True, exist_ok=True)
+        pdir = _create_temp_profile(
+            data_root,
+            "personal",
+            srs={
+                "w:writing:keep_a": [3, 20820, 2, 0, None, "v. 保留词A", 1798300000],
+                "w:reading:keep_b": [4, 20825, 3, 0, None, "v. 保留词B", 1798300000],
+            },
+        )
+        (serve_dir / "ielts-notes.html").write_text(
+            "<!DOCTYPE html><html><head><title>V26.2</title></head><body>ok</body></html>",
+            encoding="utf-8",
+        )
+
+        class SimLanV262Handler(srv_mod.RangeExamRequestHandler):
+            def _client_ip(self) -> str:
+                sim = (self.headers.get("X-Test-Peer-IP") or "").strip()
+                return sim if sim else super()._client_ip()
+
+            def _client_is_loopback(self) -> bool:
+                sim = (self.headers.get("X-Test-Peer-IP") or "").strip()
+                return srv_mod.is_loopback_ip(sim) if sim else super()._client_is_loopback()
+
+        port = srv_mod.find_free_port("127.0.0.1", 19220)
+        cfg = srv_mod.FolioServerConfig(
+            serve_dir=serve_dir,
+            entry_file="ielts-notes.html",
+            profile="personal",
+            data_dir=data_root,
+            host="127.0.0.1",
+            port=port,
+            lan_enabled=True,
+            pair_code="654321",
+            https_enabled=False,
+            lan_ip="192.168.50.10",
+            mdns_host="folio-v262.local",
+            cert_dir=cert_dir,
+        )
+
+        def h_factory(*h_args, **h_kwargs):
+            return SimLanV262Handler(*h_args, directory=str(serve_dir), **h_kwargs)
+
+        httpd = srv_mod.FolioHTTPServer(("127.0.0.1", port), h_factory, config=cfg)
+        thr = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thr.start()
+
+        def req_raw(method: str, path: str, *, headers: dict | None = None, body: bytes | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(method, path, body=body, headers=headers or {})
+            resp = conn.getresponse()
+            data = resp.read()
+            hdrs = {k.lower(): v for k, v in resp.getheaders()}
+            status = resp.status
+            conn.close()
+            return status, hdrs, data
+
+        lan_hdr = {"X-Test-Peer-IP": "192.168.50.88"}
+        same_origin_hdr = {"Origin": f"http://127.0.0.1:{port}", "Sec-Fetch-Site": "same-origin"}
+
+        try:
+            # 2a. Pair LAN device -> get cookie
+            st, hdrs, data = req_raw(
+                "POST",
+                "/api/pair",
+                headers={**lan_hdr, **same_origin_hdr, "Content-Type": "application/json"},
+                body=json.dumps({"code": "654321"}).encode("utf-8"),
+            )
+            assert st == 200 and json.loads(data.decode("utf-8"))["ok"] is True
+            cookie = hdrs["set-cookie"].split(";", 1)[0]
+            auth_lan = {**lan_hdr, "Cookie": cookie}
+
+            # 2b. POST /api/sync baseEtag -> remoteAhead: False when matching, True when stale (delta & full)
+            st, _h, data = req_raw("GET", "/api/state", headers=auth_lan)
+            assert st == 200
+            etag_initial = json.loads(data.decode("utf-8"))["etag"]
+            assert etag_initial
+
+            # Matching baseEtag -> remoteAhead: False
+            st, _h, data = req_raw(
+                "POST",
+                "/api/sync",
+                headers={**auth_lan, **same_origin_hdr, "Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "delta": True,
+                        "baseEtag": etag_initial,
+                        "meta": {
+                            "stateUpdatedAt": "2026-12-29T10:00:00Z",
+                            "srs": {"w:speaking:peer_a": [2, 20821, 1, 0]},
+                        },
+                    }
+                ).encode("utf-8"),
+            )
+            r_match = json.loads(data.decode("utf-8"))
+            assert st == 200 and r_match["ok"] is True and r_match["remoteAhead"] is False
+            etag_after_a = r_match["etag"]
+            assert etag_after_a and etag_after_a != etag_initial
+
+            # Stale baseEtag (etag_initial) on delta sync -> remoteAhead: True
+            st, _h, data = req_raw(
+                "POST",
+                "/api/sync",
+                headers={**auth_lan, **same_origin_hdr, "Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "delta": True,
+                        "baseEtag": etag_initial,
+                        "meta": {
+                            "stateUpdatedAt": "2026-12-29T10:05:00Z",
+                            "srs": {"w:speaking:peer_b": [3, 20822, 2, 0]},
+                        },
+                    }
+                ).encode("utf-8"),
+            )
+            r_stale_delta = json.loads(data.decode("utf-8"))
+            assert st == 200 and r_stale_delta["ok"] is True and r_stale_delta["mode"] == "delta"
+            assert r_stale_delta["remoteAhead"] is True, f"Expected remoteAhead=True on stale delta baseEtag: {r_stale_delta}"
+
+            # Stale baseEtag on contentDelta: True carrying ONLY a note & minimal meta (NO srs!) -> preserves all disk srs!
+            st, _h, data = req_raw(
+                "POST",
+                "/api/sync",
+                headers={**auth_lan, **same_origin_hdr, "Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "contentDelta": True,
+                        "contentChanged": True,
+                        "baseEtag": etag_initial,
+                        "meta": {
+                            "stateUpdatedAt": "2026-12-29T10:10:00Z",
+                            "lastMeaningfulEditAt": "2026-12-29T10:10:00Z",
+                        },
+                        "notes": [
+                            {
+                                "id": "S-262",
+                                "module": "speaking",
+                                "title": "V26.2 ContentDelta Note",
+                                "date": "2026-12-29",
+                                "updatedAt": "2026-12-29T10:10:00Z",
+                                "tags": ["Part1"],
+                                "summary": "Saved cleanly via contentDelta without 82 KiB srs",
+                            }
+                        ],
+                    }
+                ).encode("utf-8"),
+            )
+            r_cd = json.loads(data.decode("utf-8"))
+            assert st == 200 and r_cd["ok"] is True and r_cd.get("contentDelta") is True
+            assert r_cd["remoteAhead"] is True, "contentDelta with stale baseEtag must also report remoteAhead=True"
+            disk_meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
+            for kept_key in ("w:writing:keep_a", "w:reading:keep_b", "w:speaking:peer_a", "w:speaking:peer_b"):
+                assert kept_key in disk_meta["srs"], f"contentDelta dropped existing disk SRS key {kept_key}"
+            disk_sp = json.loads((pdir / "speaking.json").read_text(encoding="utf-8"))
+            assert any(n.get("id") == "S-262" for n in disk_sp.get("notes", [])), "contentDelta failed to persist note S-262"
+
+            # 2c. /api/speaking/recordings: auth 401, CSRF 403, traversal 400/403, size limit 413, MIME 415, upload + list + Range 206
+            fake_wav = b"RIFF" + b"\x24\x01\x00\x00" + b"WAVEfmt " + (b"\xAB" * 256)
+
+            # Unauthenticated LAN peer -> 401 on POST, GET list, GET file
+            st, _h, _d = req_raw(
+                "POST",
+                "/api/speaking/recordings?noteId=S-262&slotKey=S-262%23Q1&ext=wav",
+                headers={**lan_hdr, **same_origin_hdr, "Content-Type": "audio/wav"},
+                body=fake_wav,
+            )
+            assert st == 401, f"Unauth POST /api/speaking/recordings must return 401, got {st}"
+            st, _h, _d = req_raw("GET", "/api/speaking/recordings", headers=lan_hdr)
+            assert st == 401
+            st, _h, _d = req_raw("GET", "/api/speaking/recordings/any.wav", headers=lan_hdr)
+            assert st == 401
+
+            # Cross-site CSRF -> 403
+            st, _h, _d = req_raw(
+                "POST",
+                "/api/speaking/recordings?noteId=S-262&slotKey=Q1&ext=wav",
+                headers={**auth_lan, "Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site", "Content-Type": "audio/wav"},
+                body=fake_wav,
+            )
+            assert st == 403, f"Cross-site POST /api/speaking/recordings must return 403, got {st}"
+
+            # Path traversal attempts on POST query params -> 400 or 403
+            for bad_qs in (
+                "noteId=../evil&slotKey=Q1&ext=wav",
+                "noteId=S-262&slotKey=..%2Fescape&ext=wav",
+                "filename=../escape.wav",
+                "filename=sub/escape.wav",
+            ):
+                st, _h, _d = req_raw(
+                    "POST",
+                    f"/api/speaking/recordings?{bad_qs}",
+                    headers={**auth_lan, **same_origin_hdr, "Content-Type": "audio/wav"},
+                    body=fake_wav,
+                )
+                assert st in (400, 403), f"Traversal POST {bad_qs} must return 400/403, got {st}"
+
+            # Unsupported MIME -> 415
+            st, _h, _d = req_raw(
+                "POST",
+                "/api/speaking/recordings?noteId=S-262&slotKey=Q1&ext=wav",
+                headers={**auth_lan, **same_origin_hdr, "Content-Type": "text/html"},
+                body=b"<html>nope</html>",
+            )
+            assert st == 415, f"Non-audio MIME upload must return 415, got {st}"
+
+            # Size limit (> 15 MiB) -> 413 (send oversized Content-Length header without streaming 16 MiB)
+            conn_big = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn_big.putrequest("POST", "/api/speaking/recordings?noteId=S-262&slotKey=Q1&ext=wav")
+            for hk, hv in {
+                **auth_lan,
+                **same_origin_hdr,
+                "Content-Type": "audio/wav",
+                "Content-Length": str(srv_mod.MAX_RECORDING_UPLOAD_BYTES + 1024),
+            }.items():
+                conn_big.putheader(hk, hv)
+            conn_big.endheaders()
+            r_big = conn_big.getresponse()
+            r_big.read()
+            conn_big.close()
+            assert r_big.status == 413, f"Oversized recording upload must return 413, got {r_big.status}"
+
+            # Valid authenticated WAV upload -> 200 & saved under data/personal/recordings/
+            st, _h, data = req_raw(
+                "POST",
+                "/api/speaking/recordings?noteId=S-262&slotKey=S-262%23Q1&ts=20261229T103000Z&ext=wav",
+                headers={**auth_lan, **same_origin_hdr, "Content-Type": "audio/wav"},
+                body=fake_wav,
+            )
+            up_res = json.loads(data.decode("utf-8"))
+            assert st == 200 and up_res["ok"] is True, f"Valid WAV upload failed: {st} {up_res}"
+            saved_fn = up_res["filename"]
+            assert re.fullmatch(r"[A-Za-z0-9_.-]+", saved_fn) and saved_fn.endswith(".wav")
+            assert up_res["sizeBytes"] == len(fake_wav)
+            assert up_res["relPath"] == f"data/personal/recordings/{saved_fn}"
+            assert (pdir / "recordings" / saved_fn).read_bytes() == fake_wav
+
+            # GET /api/speaking/recordings lists uploaded clip
+            st, _h, data = req_raw("GET", "/api/speaking/recordings", headers=auth_lan)
+            list_res = json.loads(data.decode("utf-8"))
+            assert st == 200 and list_res["ok"] is True
+            assert any(it["filename"] == saved_fn and it["sizeBytes"] == len(fake_wav) for it in list_res["recordings"])
+
+            # Path traversal on GET /api/speaking/recordings/<file> -> 400 or 403
+            for bad_tail in ("..%2Fmeta.json", "..%5Cmeta.json", ".hidden.wav", "nested%2Fclip.wav"):
+                st, _h, _d = req_raw("GET", f"/api/speaking/recordings/{bad_tail}", headers=auth_lan)
+                assert st in (400, 403), f"Traversal GET {bad_tail} must return 400/403, got {st}"
+
+            # GET /api/speaking/recordings/<file> with Range: bytes=0-63 -> 206 Partial Content
+            st, hdrs, slice_bytes = req_raw(
+                "GET",
+                f"/api/speaking/recordings/{saved_fn}",
+                headers={**auth_lan, "Range": "bytes=0-63"},
+            )
+            assert st == 206, f"Expected 206 Partial Content on recording Range request, got {st}"
+            assert slice_bytes == fake_wav[:64]
+            assert hdrs.get("content-range") == f"bytes 0-63/{len(fake_wav)}"
+            assert hdrs.get("accept-ranges") == "bytes"
+
+            # 2d. /sw.js v26.2 SWR & handleRefreshAppCache without cache: 'reload'
+            st, _h, sw_raw = req_raw("GET", "/sw.js")
+            assert st == 200
+            sw_txt = sw_raw.decode("utf-8")
+            assert srv_mod.SW_SCHEMA_VERSION == "v26.2"
+            assert 'const SW_VERSION = "v26.2"' in sw_txt
+            ref_idx = sw_txt.index("async function handleRefreshAppCache")
+            ref_end = sw_txt.index("async function handleCacheAudioUrls")
+            ref_fn = sw_txt[ref_idx:ref_end]
+            assert "cache: 'reload'" not in ref_fn and 'cache: "reload"' not in ref_fn, (
+                "handleRefreshAppCache must NOT pass cache:'reload' (avoid re-downloading 1.7 MiB unconditionally)"
+            )
+
+            # 2e. LanNetworkWatcher live IPv4 switch & multi-NIC hot-arrival check
+            assert srv_mod.LAN_WATCHER_POLL_INTERVAL_SEC == 3.0, "LanNetworkWatcher poll interval should be 3.0s"
+            st_h, _hh, health_raw = req_raw("GET", "/api/health", headers=auth_lan)
+            health_h = json.loads(health_raw.decode("utf-8"))
+            assert st_h == 200 and isinstance(health_h.get("lanIpUrls"), list) and len(health_h["lanIpUrls"]) >= 1, (
+                f"/api/health must expose lanIpUrls list: {health_h}"
+            )
+            cur_ip_box = ["192.168.50.10"]
+            watcher = srv_mod.LanNetworkWatcher(
+                httpd,
+                cfg,
+                interval_sec=3.0,
+                auto_https=False,
+                enable_mdns=False,
+                detect_ip_fn=lambda: cur_ip_box[0],
+            )
+            assert watcher.check_once() is False
+            cur_ip_box[0] = "172.20.10.5"
+            assert watcher.check_once() is True
+            assert cfg.lan_ip == "172.20.10.5" and "172.20.10.5" in cfg.lan_ip_url
+            assert watcher.check_once() is False
+
+            # Multi-NIC watcher: corporate Ethernet stays connected while iPhone Hotspot WLAN arrives!
+            cfg.update_lan_ips("172.16.13.190", ["172.16.13.190"])
+            ifaces_box = [[("172.16.13.190", 24)]]
+            multi_watcher = srv_mod.LanNetworkWatcher(
+                httpd,
+                cfg,
+                interval_sec=3.0,
+                auto_https=False,
+                enable_mdns=False,
+                detect_interfaces_fn=lambda: list(ifaces_box[0]),
+            )
+            assert multi_watcher.check_once() is False
+            ifaces_box[0] = [("172.20.10.6", 28), ("172.16.13.190", 24)]
+            assert multi_watcher.check_once() is True, "Multi-NIC watcher must detect secondary WLAN hotspot arrival"
+            assert cfg.lan_ip == "172.20.10.6"
+            assert cfg.lan_ips == ["172.20.10.6", "172.16.13.190"]
+            assert any("172.20.10.6" in u for u in cfg.lan_ip_urls) and any("172.16.13.190" in u for u in cfg.lan_ip_urls)
+            assert multi_watcher.check_once() is False
+
+            # Multi-NIC MdnsResponder subnet matching: reply 172.20.10.6 to hotspot & 172.16.13.190 to Ethernet
+            mdns_test = srv_mod.MdnsResponder(
+                "desktop-test.local",
+                "172.20.10.6",
+                interfaces=[("172.20.10.6", 28), ("172.16.13.190", 24)],
+            )
+            assert mdns_test._select_reply_ipv4("172.20.10.1") == "172.20.10.6", (
+                "Hotspot peer 172.20.10.1 must receive WLAN IP 172.20.10.6, never corporate Ethernet IP"
+            )
+            assert mdns_test._select_reply_ipv4("172.16.13.88") == "172.16.13.190", (
+                "Ethernet peer 172.16.13.88 must receive Ethernet IP 172.16.13.190"
+            )
+            assert mdns_test._select_reply_ipv4("10.99.0.5") == "172.20.10.6"
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+        # 3. IPv6 companion server sanity (gracefully skipped if OS disables IPv6 loopback)
+        if getattr(socket, "has_ipv6", False):
+            v6_port = srv_mod.find_free_port("::1", 19260)
+            v6_cfg = srv_mod.FolioServerConfig(
+                serve_dir=serve_dir,
+                entry_file="ielts-notes.html",
+                profile="personal",
+                data_dir=data_root,
+                host="::1",
+                port=v6_port,
+                lan_enabled=False,
+                pair_code="",
+                https_enabled=False,
+            )
+            try:
+                v6_srv = srv_mod.FolioIPv6HTTPServer(
+                    ("::1", v6_port),
+                    lambda *a, **kw: srv_mod.RangeExamRequestHandler(*a, directory=str(serve_dir), **kw),
+                    config=v6_cfg,
+                    v6only=True,
+                )
+            except OSError:
+                v6_srv = None
+            if v6_srv is not None:
+                v6_thr = threading.Thread(target=v6_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+                v6_thr.start()
+                try:
+                    c6 = http.client.HTTPConnection("::1", v6_port, timeout=5)
+                    c6.request("GET", "/api/health")
+                    r6 = c6.getresponse()
+                    b6 = json.loads(r6.read().decode("utf-8"))
+                    c6.close()
+                    assert r6.status == 200 and b6["ok"] is True
+                finally:
+                    v6_srv.shutdown()
+                    v6_srv.server_close()
+
+        # 4. build_offline_audio.py _collect_speaking_phrase_examples reads phrases.js for speaking.json packs
+        boa_spec = importlib.util.spec_from_file_location("build_offline_audio", ROOT / "scripts" / "build_offline_audio.py")
+        assert boa_spec and boa_spec.loader
+        boa = importlib.util.module_from_spec(boa_spec)
+        boa_spec.loader.exec_module(boa)
+        dist_dict = tmp_root / "fake_dist" / "dict"
+        dist_dict.mkdir(parents=True, exist_ok=True)
+        (dist_dict / "phrases.js").write_text(
+            'window.__IELTS_DICT_PHRASES__([["wind down", "Daily", "放松", "relax", "I usually read a book to wind down before bed.", "Speaking"]]);\n',
+            encoding="utf-8",
+        )
+        sp_pack_dir = tmp_root / "fake_profile"
+        sp_pack_dir.mkdir(parents=True, exist_ok=True)
+        (sp_pack_dir / "speaking.json").write_text(
+            json.dumps({"notes": [], "packs": [{"id": "PK-S-01", "items": [{"w": "wind down", "m": "放松"}]}]}),
+            encoding="utf-8",
+        )
+        out_phrases: list[str] = []
+        added_cnt = boa._collect_speaking_phrase_examples(dist_dict / "phrases.js", {"wind down"}, out_phrases)
+        assert added_cnt == 1 and any("wind down before bed" in s for s in out_phrases), f"Expected phrases.js example collected, got {out_phrases}"
+        corpus_entries = boa.collect_corpus_entries(sp_pack_dir, phrases_js_path=dist_dict / "phrases.js")
+        corpus_texts = [t for _h, t, _k in corpus_entries]
+        assert any("wind down before bed" in t for t in corpus_texts), f"collect_corpus_entries missed phrases.js example: {corpus_texts}"
+
+    print("  [PASS] V26.2 LAN sync (baseEtag/remoteAhead/contentDelta, examinerFeedbackBySlot/clearedSlots), Speaking recordings API (401/403/traversal/413/206), SW v26.2 SWR & dual-stack")
+
+
 def main() -> int:
     print("Running IELTS Folio Python regression checks...")
     test_py_compile()
@@ -2083,6 +2599,7 @@ def main() -> int:
     test_v26_papers_validator()
     test_v258_pwa_sw_auth_persistence_and_san()
     test_v26_visual_lexicon_build_validate_and_sw()
+    test_v262_lan_sync_recordings_swr_and_dual_stack()
     print("ALL PYTHON REGRESSION CHECKS PASSED.")
     return 0
 

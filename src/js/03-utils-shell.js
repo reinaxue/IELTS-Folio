@@ -1980,31 +1980,70 @@
     return cleaned || `Question ${idx + 1}`;
   }
 
+  // Shared persistent Web Audio API AudioContext (synchronous iOS Safari gesture unlock; zero leak)
+  let _sharedAudioCtx = null;
+
+  function getSharedAudioContext() {
+    try {
+      const AudioCtx = (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext)) ||
+        (typeof AudioContext !== 'undefined' ? AudioContext : null);
+      if (!AudioCtx) return null;
+      if (!_sharedAudioCtx || _sharedAudioCtx.state === 'closed') {
+        _sharedAudioCtx = new AudioCtx();
+      }
+      return _sharedAudioCtx;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function unlockSharedAudioContext() {
+    const ctx = getSharedAudioContext();
+    if (!ctx) return null;
+    try {
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        const p = ctx.resume();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      }
+    } catch (e) {}
+    return ctx;
+  }
+
   // Zero-external-asset Web Audio API chime for Speaking 1:00 -> 2:00 & Exam Finish
   function playExamChime(kind) {
     try {
       const effVol = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : 1.0;
       if (effVol <= 0) return;
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const now = ctx.currentTime;
-      const peak = Math.max(0.0002, 0.11 * effVol);
-      const notes = kind === 'done' ? [523.25, 659.25, 783.99] : [587.33, 880];
-      notes.forEach((freq, i) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(freq, now + i * 0.14);
-        gain.gain.setValueAtTime(0.0001, now + i * 0.14);
-        gain.gain.exponentialRampToValueAtTime(peak, now + i * 0.14 + 0.02);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 0.34);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(now + i * 0.14);
-        osc.stop(now + i * 0.14 + 0.36);
-      });
-      setTimeout(() => { try { ctx.close(); } catch (e) {} }, 900);
+      const ctx = unlockSharedAudioContext();
+      if (!ctx) return;
+      const scheduleNotes = () => {
+        try {
+          const now = ctx.currentTime;
+          const peak = Math.max(0.0002, 0.11 * effVol);
+          const notes = kind === 'done' ? [523.25, 659.25, 783.99] : [587.33, 880];
+          notes.forEach((freq, i) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + i * 0.14);
+            gain.gain.setValueAtTime(0.0001, now + i * 0.14);
+            gain.gain.exponentialRampToValueAtTime(peak, now + i * 0.14 + 0.02);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 0.34);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(now + i * 0.14);
+            osc.stop(now + i * 0.14 + 0.36);
+          });
+        } catch (_e) {}
+      };
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        const rp = ctx.resume();
+        if (rp && typeof rp.then === 'function') {
+          rp.then(scheduleNotes).catch(() => {});
+          return;
+        }
+      }
+      scheduleNotes();
     } catch (e) {}
   }
 
@@ -2407,13 +2446,143 @@
     return 'any';
   }
 
+  // Single persistent gesture-unlocked <audio> element for iOS Safari sequential playback & A/B Echo
+  const SILENT_WAV_DATA_URI = 'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+  let _persistentAudioEl = null;
+  let _persistentAudioUnlocked = false;
+  let _detachPersistentAudioListeners = null;
+
+  function applyAudioPlaybackRate(el, rate) {
+    if (!el) return 1.0;
+    const effRate = (typeof rate === 'number' && isFinite(rate) && rate > 0)
+      ? Math.max(0.5, Math.min(2.0, rate))
+      : 1.0;
+    try { el.defaultPlaybackRate = effRate; } catch (e) {}
+    try { el.playbackRate = effRate; } catch (e) {}
+    try { el.preservesPitch = true; } catch (e) {}
+    try { el.webkitPreservesPitch = true; } catch (e) {}
+    try { el.mozPreservesPitch = true; } catch (e) {}
+    return effRate;
+  }
+
+  function _supportsReusableAudioProto() {
+    try {
+      if (typeof Audio === 'function' && Audio.prototype) {
+        return typeof Audio.prototype.removeEventListener === 'function' && typeof Audio.prototype.load === 'function';
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function _isReusableMediaEl(el) {
+    return Boolean(
+      el &&
+      typeof el.play === 'function' &&
+      typeof el.pause === 'function' &&
+      typeof el.addEventListener === 'function' &&
+      typeof el.removeEventListener === 'function' &&
+      typeof el.load === 'function'
+    );
+  }
+
+  function getPersistentAudioEl() {
+    if (_persistentAudioEl) return _persistentAudioEl;
+    let el = null;
+    try {
+      if (typeof Audio === 'function') {
+        el = new Audio();
+      } else if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        el = document.createElement('audio');
+      }
+    } catch (e) {
+      el = null;
+    }
+    if (!el) return null;
+    try { el.preload = 'auto'; } catch (e) {}
+    try { el.playsInline = true; } catch (e) {}
+    try {
+      if (typeof el.setAttribute === 'function') {
+        el.setAttribute('playsinline', '');
+        el.setAttribute('webkit-playsinline', '');
+      }
+    } catch (e) {}
+    _persistentAudioEl = el;
+    return el;
+  }
+
+  function unlockPersistentAudio() {
+    if (_persistentAudioUnlocked) return true;
+    const el = getPersistentAudioEl();
+    if (!el || !_isReusableMediaEl(el)) return false;
+    // Never interrupt an active real audio clip that is already playing on the persistent element
+    if (localAudioStore.activeAudioEl === el) {
+      _persistentAudioUnlocked = true;
+      return true;
+    }
+    try {
+      const prevMuted = Boolean(el.muted);
+      const prevVol = typeof el.volume === 'number' ? el.volume : 1;
+      el.muted = true;
+      el.src = SILENT_WAV_DATA_URI;
+      const p = el.play();
+      const finishUnlock = (ok) => {
+        try {
+          if (el.src === SILENT_WAV_DATA_URI) {
+            el.pause();
+            el.currentTime = 0;
+          }
+        } catch (_e) {}
+        try { el.muted = prevMuted; } catch (_e) {}
+        try { el.volume = prevVol; } catch (_e) {}
+        if (ok) _persistentAudioUnlocked = true;
+      };
+      if (p && typeof p.then === 'function') {
+        p.then(() => finishUnlock(true)).catch(() => finishUnlock(false));
+      } else {
+        finishUnlock(true);
+      }
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  let _audioGestureUnlockBound = false;
+  function bindAudioBedrockGestureUnlock() {
+    if (_audioGestureUnlockBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    _audioGestureUnlockBound = true;
+    const onFirstGesture = () => {
+      unlockSharedAudioContext();
+      unlockPersistentAudio();
+      if (_persistentAudioUnlocked && _sharedAudioCtx && _sharedAudioCtx.state === 'running') {
+        ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(ev => {
+          try { document.removeEventListener(ev, onFirstGesture, true); } catch (_e) {}
+        });
+      }
+    };
+    ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(ev => {
+      try { document.addEventListener(ev, onFirstGesture, { capture: true, passive: true }); } catch (_e) {}
+    });
+  }
+
   function stopLocalClipAudio() {
+    if (typeof _detachPersistentAudioListeners === 'function') {
+      try { _detachPersistentAudioListeners(); } catch (e) {}
+      _detachPersistentAudioListeners = null;
+    }
     if (localAudioStore.activeAudioEl) {
-      try {
-        localAudioStore.activeAudioEl.pause();
-        localAudioStore.activeAudioEl.src = '';
-      } catch (e) {}
+      const activeEl = localAudioStore.activeAudioEl;
       localAudioStore.activeAudioEl = null;
+      try {
+        activeEl.pause();
+        if (activeEl === _persistentAudioEl) {
+          try { activeEl.currentTime = 0; } catch (_e) {}
+        } else {
+          activeEl.src = '';
+        }
+      } catch (e) {}
     }
     if (localAudioStore.activeObjectUrl) {
       try { URL.revokeObjectURL(localAudioStore.activeObjectUrl); } catch (e) {}
@@ -2685,9 +2854,8 @@
       return false;
     }
     try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) {
-        const ctx = new AudioCtx();
+      const ctx = unlockSharedAudioContext();
+      if (ctx) {
         const now = ctx.currentTime;
         const peak = Math.max(0.0002, 0.22 * eff);
         [523.25, 659.25].forEach((freq, idx) => {
@@ -2704,7 +2872,6 @@
           osc.start(t0);
           osc.stop(t0 + 0.21);
         });
-        setTimeout(() => { try { ctx.close(); } catch (e) {} }, 520);
         return true;
       }
     } catch (e) {}
@@ -3306,22 +3473,57 @@
       return { ok: false, source: 'muted', muted: true };
     }
 
+    const acquirePlaybackAudioEl = (url) => {
+      if (_persistentAudioEl ? _isReusableMediaEl(_persistentAudioEl) : _supportsReusableAudioProto()) {
+        const persistent = getPersistentAudioEl();
+        if (_isReusableMediaEl(persistent)) {
+          if (typeof _detachPersistentAudioListeners === 'function') {
+            try { _detachPersistentAudioListeners(); } catch (_e) {}
+            _detachPersistentAudioListeners = null;
+          }
+          try { persistent.pause(); } catch (_e) {}
+          persistent.src = url;
+          return { audio: persistent, isPersistent: true };
+        }
+      }
+      return { audio: new Audio(url), isPersistent: false };
+    };
+
     // Layer 1a: Manual Local Mounted Audio Folder (MP3/WAV/M4A) — highest priority, 100% offline
     if (!o.forceTts) {
       const localFile = findLocalAudioFile(o.word || rawClean, accent, o.noteId);
       if (localFile) {
         try {
           const url = URL.createObjectURL(localFile);
-          const audio = new Audio(url);
-          audio.playbackRate = rate;
+          const { audio, isPersistent } = acquirePlaybackAudioEl(url);
+          applyAudioPlaybackRate(audio, rate);
           audio.volume = effVol;
           audio.muted = isMasterMuted() || effVol <= 0;
           localAudioStore.activeAudioEl = audio;
           localAudioStore.activeObjectUrl = url;
           let cleaned = false;
+          const onMeta = () => { if (!cleaned && mySeq === speakSeq) applyAudioPlaybackRate(audio, rate); };
+          const onPlaying = () => {
+            if (cleaned || mySeq !== speakSeq) return;
+            applyAudioPlaybackRate(audio, rate);
+            if (isPersistent) _persistentAudioUnlocked = true;
+            notifyStart({ source: 'local', fileName: localFile.name });
+          };
+          const onEnded = () => finish(false);
+          const onErr = () => finish(true, 'audio-error');
+          const detach = () => {
+            if (typeof audio.removeEventListener === 'function') {
+              try { audio.removeEventListener('loadedmetadata', onMeta); } catch (_e) {}
+              try { audio.removeEventListener('playing', onPlaying); } catch (_e) {}
+              try { audio.removeEventListener('ended', onEnded); } catch (_e) {}
+              try { audio.removeEventListener('error', onErr); } catch (_e) {}
+            }
+          };
           const finish = (isErr, reason) => {
             if (cleaned) return;
             cleaned = true;
+            detach();
+            if (_detachPersistentAudioListeners === detach) _detachPersistentAudioListeners = null;
             if (localAudioStore.activeAudioEl === audio) {
               localAudioStore.activeAudioEl = null;
               localAudioStore.activeObjectUrl = null;
@@ -3330,12 +3532,18 @@
             if (isErr) notifyError({ source: 'local', reason: reason || 'error' });
             else notifyEnd({ source: 'local', ok: true });
           };
-          audio.addEventListener('playing', () => notifyStart({ source: 'local', fileName: localFile.name }), { once: true });
-          audio.addEventListener('ended', () => finish(false), { once: true });
-          audio.addEventListener('error', () => finish(true, 'audio-error'), { once: true });
+          if (isPersistent) _detachPersistentAudioListeners = detach;
+          audio.addEventListener('loadedmetadata', onMeta);
+          audio.addEventListener('playing', onPlaying, { once: true });
+          audio.addEventListener('ended', onEnded, { once: true });
+          audio.addEventListener('error', onErr, { once: true });
+          if (isPersistent && typeof audio.load === 'function') {
+            try { audio.load(); } catch (_e) {}
+            applyAudioPlaybackRate(audio, rate);
+          }
           const p = audio.play();
-          if (p && typeof p.catch === 'function') {
-            p.catch(err => finish(true, (err && err.name) || 'play-blocked'));
+          if (p && typeof p.then === 'function') {
+            p.then(() => { if (isPersistent) _persistentAudioUnlocked = true; }).catch(err => finish(true, (err && err.name) || 'play-blocked'));
           }
           return { ok: true, source: 'local', fileName: localFile.name };
         } catch (e) {}
@@ -3344,22 +3552,42 @@
 
     const spokenText = o.rawTts ? rawClean : (formatPhraseForTts(rawClean) || rawClean);
     const playClipUrlWithFallback = (clipUrl, sourceTag, metaExtra, onFallback) => {
-      if (typeof Audio === 'undefined' || !clipUrl) {
+      if ((typeof Audio === 'undefined' && !_persistentAudioEl) || !clipUrl) {
         if (typeof onFallback === 'function') onFallback('no-audio-ctor');
         return false;
       }
       try {
-        const audio = new Audio(clipUrl);
-        audio.playbackRate = rate;
+        const { audio, isPersistent } = acquirePlaybackAudioEl(clipUrl);
+        applyAudioPlaybackRate(audio, rate);
         audio.volume = effVol;
         audio.muted = isMasterMuted() || effVol <= 0;
         localAudioStore.activeAudioEl = audio;
         localAudioStore.activeObjectUrl = null;
         let settledClip = false;
         let startedClip = false;
+        const onMeta = () => { if (!settledClip && mySeq === speakSeq) applyAudioPlaybackRate(audio, rate); };
+        const onPlaying = () => {
+          if (settledClip || mySeq !== speakSeq) return;
+          applyAudioPlaybackRate(audio, rate);
+          startedClip = true;
+          if (isPersistent) _persistentAudioUnlocked = true;
+          notifyStart({ source: sourceTag, ...(metaExtra || {}) });
+        };
+        const onEnded = () => finishClip(false);
+        const onErr = () => finishClip(true, 'audio-error');
+        const detach = () => {
+          if (typeof audio.removeEventListener === 'function') {
+            try { audio.removeEventListener('loadedmetadata', onMeta); } catch (_e) {}
+            try { audio.removeEventListener('playing', onPlaying); } catch (_e) {}
+            try { audio.removeEventListener('ended', onEnded); } catch (_e) {}
+            try { audio.removeEventListener('error', onErr); } catch (_e) {}
+          }
+        };
         const finishClip = (isErr, reason) => {
           if (settledClip || mySeq !== speakSeq) return;
           settledClip = true;
+          detach();
+          if (_detachPersistentAudioListeners === detach) _detachPersistentAudioListeners = null;
           if (localAudioStore.activeAudioEl === audio) {
             localAudioStore.activeAudioEl = null;
           }
@@ -3370,19 +3598,25 @@
           if (isErr) notifyError({ source: sourceTag, reason: reason || 'error', ...(metaExtra || {}) });
           else notifyEnd({ source: sourceTag, ok: true, ...(metaExtra || {}) });
         };
-        audio.addEventListener('playing', () => {
-          if (settledClip || mySeq !== speakSeq) return;
-          startedClip = true;
-          notifyStart({ source: sourceTag, ...(metaExtra || {}) });
-        }, { once: true });
-        audio.addEventListener('ended', () => finishClip(false), { once: true });
-        audio.addEventListener('error', () => finishClip(true, 'audio-error'), { once: true });
+        if (isPersistent) _detachPersistentAudioListeners = detach;
+        audio.addEventListener('loadedmetadata', onMeta);
+        audio.addEventListener('playing', onPlaying, { once: true });
+        audio.addEventListener('ended', onEnded, { once: true });
+        audio.addEventListener('error', onErr, { once: true });
+        if (isPersistent && typeof audio.load === 'function') {
+          try { audio.load(); } catch (_e) {}
+          applyAudioPlaybackRate(audio, rate);
+        }
         const p = audio.play();
-        if (p && typeof p.catch === 'function') {
-          p.catch(err => {
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (isPersistent) _persistentAudioUnlocked = true;
+          }).catch(err => {
             const nm = (err && err.name) ? String(err.name) : 'play-blocked';
             if (nm === 'NotAllowedError') {
               settledClip = true;
+              detach();
+              if (_detachPersistentAudioListeners === detach) _detachPersistentAudioListeners = null;
               if (localAudioStore.activeAudioEl === audio) localAudioStore.activeAudioEl = null;
               notifyError({ source: sourceTag, reason: 'not-allowed', ...(metaExtra || {}) });
               return;
@@ -5964,4 +6198,13 @@
     updateDirtyBadge();
   }
 
+  if (typeof window !== 'undefined') {
+    window.getSharedAudioContext = getSharedAudioContext;
+    window.unlockSharedAudioContext = unlockSharedAudioContext;
+    window.getPersistentAudioEl = getPersistentAudioEl;
+    window.unlockPersistentAudio = unlockPersistentAudio;
+    window.applyAudioPlaybackRate = applyAudioPlaybackRate;
+  }
+
+  bindAudioBedrockGestureUnlock();
   initInputModalityController();

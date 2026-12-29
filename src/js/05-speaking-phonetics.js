@@ -1068,11 +1068,18 @@
     return { text: rawText, accent, tokens, summary, items };
   }
 
-  function _renderWordTokenHtml(tok, opts) {
+  function _renderWordTokenHtml(tok, opts, ctx) {
     const raw = tok.raw;
     const len = raw.length;
     const compact = Boolean(opts && opts.compact);
     const showWeakIpa = Boolean(opts && opts.showWeakIpa && !compact);
+    const c = ctx || {};
+    const prevWord = c.prevWord || '';
+    const nextWord = c.nextWord || '';
+    const chunk2 = nextWord ? `${raw} ${nextWord}` : raw;
+    const weakChunk = prevWord && nextWord
+      ? `${prevWord} ${raw} ${nextWord}`
+      : (nextWord ? `${raw} ${nextWord}` : (prevWord ? `${prevWord} ${raw}` : raw));
 
     // Build character-level spans safely without overlapping ranges
     let innerHtml = '';
@@ -1088,7 +1095,7 @@
       const after = _spEscHtml(raw.slice(v.end, bodyEnd));
       const isFlap = v.kind === 'flap-t';
       const vTag = v.label || (isFlap ? 't→ɾ' : '浊化');
-      const vHtml = `<span class="sp-ph-voice${isFlap ? ' is-flap' : ''}" role="button" tabindex="0" data-phon-tip="${_spEscHtml(v.title)}" data-phon-tag="${_spEscHtml(vTag)}" data-phon-kind="${isFlap ? 'flap' : 'voice'}" title="${_spEscHtml(v.title)}">${mid}<sub class="sp-ph-sub${isFlap ? ' is-flap' : ''}">→${_spEscHtml(v.to)}</sub></span>`;
+      const vHtml = `<span class="sp-ph-voice${isFlap ? ' is-flap' : ''}" role="button" tabindex="0" data-phon-tip="${_spEscHtml(v.title)}" data-phon-tag="${_spEscHtml(vTag)}" data-phon-kind="${isFlap ? 'flap' : 'voice'}" data-phon-play-text="${_spEscHtml(raw)}" title="${_spEscHtml(v.title)}">${mid}<sub class="sp-ph-sub${isFlap ? ' is-flap' : ''}">→${_spEscHtml(v.to)}</sub></span>`;
       innerHtml = before + vHtml + after;
     } else {
       innerHtml = _spEscHtml(raw.slice(0, bodyEnd));
@@ -1096,11 +1103,11 @@
 
     if (hasElide) {
       const el = tok.elidedFinal;
-      innerHtml += `<span class="sp-ph-elide${el.sameConsonant ? ' is-same' : ''}" role="button" tabindex="0" data-phon-tip="${_spEscHtml(el.title)}" data-phon-tag="失爆 (${_spEscHtml(el.letter)})" data-phon-kind="elide" title="${_spEscHtml(el.title)}">(${_spEscHtml(el.letter)})</span>`;
+      innerHtml += `<span class="sp-ph-elide${el.sameConsonant ? ' is-same' : ''}" role="button" tabindex="0" data-phon-tip="${_spEscHtml(el.title)}" data-phon-tag="失爆 (${_spEscHtml(el.letter)})" data-phon-kind="elide" data-phon-play-text="${_spEscHtml(chunk2)}" title="${_spEscHtml(el.title)}">(${_spEscHtml(el.letter)})</span>`;
     } else if (hasCrossFlap) {
       const ch = _spEscHtml(raw.slice(-1));
       const flapTitle = `美音跨词闪音：元音间 t 连读轻弹近似 d (${raw}→ɾ)`;
-      innerHtml += `<span class="sp-ph-voice is-flap" role="button" tabindex="0" data-phon-tip="${_spEscHtml(flapTitle)}" data-phon-tag="t→ɾ" data-phon-kind="flap" title="${_spEscHtml(flapTitle)}">${ch}<sub class="sp-ph-sub is-flap">→ɾ</sub></span>`;
+      innerHtml += `<span class="sp-ph-voice is-flap" role="button" tabindex="0" data-phon-tip="${_spEscHtml(flapTitle)}" data-phon-tag="t→ɾ" data-phon-kind="flap" data-phon-play-text="${_spEscHtml(chunk2)}" title="${_spEscHtml(flapTitle)}">${ch}<sub class="sp-ph-sub is-flap">→ɾ</sub></span>`;
     }
 
     if (tok.assimRole === 'end' && !hasElide && !hasCrossFlap) {
@@ -1110,7 +1117,15 @@
     if (tok.weakIpa) {
       const tip = `弱读 ${tok.weakIpa}（轻快带过，不重读）`;
       const subIpa = showWeakIpa ? `<sub class="sp-ph-weak-ipa">${_spEscHtml(tok.weakIpa)}</sub>` : '';
-      innerHtml = `<span class="sp-ph-weak" role="button" tabindex="0" data-phon-tip="${_spEscHtml(tip)}" data-phon-tag="弱读 ${_spEscHtml(tok.weakIpa)}" data-phon-kind="weak" title="${_spEscHtml(tip)}">${innerHtml}${subIpa}</span>`;
+      innerHtml = `<span class="sp-ph-weak" role="button" tabindex="0" data-phon-tip="${_spEscHtml(tip)}" data-phon-tag="弱读 ${_spEscHtml(tok.weakIpa)}" data-phon-kind="weak" data-phon-play-text="${_spEscHtml(weakChunk)}" title="${_spEscHtml(tip)}">${innerHtml}${subIpa}</span>`;
+    }
+
+    if (tok.personalFocus) {
+      const pf = tok.personalFocus;
+      const pfPlay = pf.speakText || raw;
+      const pfTip = pf.tip || `个人发音诊所重点词：注意「${pfPlay}」的清晰发音与节奏`;
+      const pfTag = pf.ipa ? `🩺 个人纠音 ${pf.ipa}` : '🩺 个人纠音';
+      innerHtml = `<span class="sp-ph-personal" role="button" tabindex="0" data-phon-tip="${_spEscHtml(pfTip)}" data-phon-tag="${_spEscHtml(pfTag)}" data-phon-kind="personal" data-phon-play-text="${_spEscHtml(pfPlay)}" title="${_spEscHtml(pfTip)}">${innerHtml}</span>`;
     }
 
     if (tok.stressed && opts && opts.preserveShadowMarkup) {
@@ -1120,24 +1135,581 @@
     return innerHtml;
   }
 
+  // ---- Personal Pronunciation Clinic Collector & Target Extractor ----
+
+  const SP_HIGH_VALUE_WEAK_SET = new Set(['to', 'of', 'for', 'and']);
+  const SP_CLINIC_SKIP_SINGLE_WORDS = new Set([
+    'a', 'an', 'the', 'to', 'of', 'in', 'on', 'at', 'by', 'for', 'from', 'with',
+    'as', 'and', 'or', 'but', 'if', 'so', 'it', 'its', 'my', 'your', 'his', 'her',
+    'our', 'their', 'i', 'we', 'you', 'he', 'she', 'they', 'me', 'him', 'us', 'them',
+    'is', 'am', 'are', 'was', 'were', 'be', 'do', 'does', 'did', 'up', 'vs', 'versus'
+  ]);
+
+  function _cleanSpeakableClinicSegment(seg) {
+    let s = String(seg || '');
+    s = s.replace(/[`*_~]/g, '');
+    s = s.replace(/\/[^/\n]{1,64}\//g, ' ');
+    s = s.replace(/[（(][^）)\n]{1,48}[）)]/g, m => {
+      // Keep single-letter elided stop like lo(t) -> lot or (d) inside an English word
+      const inner = m.slice(1, -1).trim();
+      if (/^[a-zA-Z]{1,2}$/.test(inner)) return inner;
+      return ' ';
+    });
+    s = s.replace(/‿[ʷʲ]?/g, ' ');
+    s = s.replace(/→[^\s,.;:!?]+/g, '');
+    s = s.replace(/[^\x00-\x7F]+/g, ' ');
+    s = s.replace(/['’]/g, "'");
+    s = s.replace(/[^a-zA-Z0-9'\-\s]/g, ' ');
+    s = s.replace(/\s+/g, ' ').trim();
+    return s;
+  }
+
+  function _extractClinicTargetsAndSpeak(rawHead, explicitIpa) {
+    const head = String(rawHead || '').trim();
+    if (!head) return { title: '', speakText: '', ipa: explicitIpa || '', targets: [] };
+
+    // Extract IPA slashes from head if not explicitly given
+    let ipa = String(explicitIpa || '').trim();
+    if (!ipa) {
+      const ipaMatches = head.match(/\/[^/\n]{1,48}\//g) || [];
+      const cleanIpas = ipaMatches.filter(m => !/^\/[0-9\s]+\/$/.test(m));
+      if (cleanIpas.length) ipa = cleanIpas.slice(0, 2).join(' · ');
+    }
+
+    // Remove parenthetical Chinese/note explanations & IPA slashes before splitting target phrases
+    const stripped = head
+      .replace(/\/[^/\n]{1,64}\//g, ' ')
+      .replace(/（[^）\n]*）/g, ' ')
+      .replace(/\((?![a-zA-Z]{1,2}\))[^)\n]*\)/g, ' ')
+      .replace(/[`*_]/g, '');
+
+    // Split multiple targets joined by &, 与, 、, ;, ；, or contrast vs / vs. / /
+    const rawParts = stripped.split(/\s*(?:&|与|和|、|；|;|\bvs\.?\b)\s*/i);
+    const phrases = [];
+    const seenPhrase = new Set();
+    for (let i = 0; i < rawParts.length; i++) {
+      const clean = _cleanSpeakableClinicSegment(rawParts[i]);
+      if (!clean || !/[a-zA-Z]{2,}/.test(clean)) continue;
+      // Ignore pure placeholder templates
+      if (/^(?:ipa|example)$/i.test(clean)) continue;
+      const low = clean.toLowerCase();
+      if (seenPhrase.has(low)) continue;
+      seenPhrase.add(low);
+      phrases.push(clean);
+    }
+
+    if (!phrases.length) {
+      const fallbackEn = _cleanSpeakableClinicSegment(head);
+      if (fallbackEn && /[a-zA-Z]{2,}/.test(fallbackEn)) phrases.push(fallbackEn);
+    }
+    if (!phrases.length) return { title: '', speakText: '', ipa, targets: [] };
+
+    const isContrast = /\bvs\.?\b/i.test(stripped) && phrases.length >= 2;
+    const title = isContrast
+      ? `${phrases[0]} vs ${phrases[1]}${phrases.length > 2 ? ` · ${phrases.slice(2).join(' · ')}` : ''}`
+      : phrases.slice(0, 3).join(' · ');
+    const speakText = phrases.slice(0, 3).join(', ');
+
+    const targetSet = new Set();
+    phrases.forEach(ph => {
+      const lowPh = ph.toLowerCase();
+      targetSet.add(lowPh);
+      const words = lowPh.match(/[a-z]+(?:'[a-z]+)?/g) || [];
+      if (words.length === 1) {
+        if (words[0].length >= 2) targetSet.add(words[0]);
+      } else {
+        words.forEach(w => {
+          if (w.length >= 4 && !SP_CLINIC_SKIP_SINGLE_WORDS.has(w)) {
+            targetSet.add(w);
+          }
+        });
+      }
+    });
+
+    return {
+      title,
+      speakText,
+      ipa,
+      targets: Array.from(targetSet)
+    };
+  }
+
+  function _parseSinglePronunciationFix(entry, meta) {
+    if (!entry) return null;
+    const m = meta || {};
+    let title = '';
+    let speakText = '';
+    let ipa = '';
+    let tip = '';
+    let raw = '';
+    let targets = [];
+
+    if (typeof entry === 'string') {
+      raw = entry.trim();
+      if (!raw) return null;
+      // Skip prompt-template placeholder string if ever stored accidentally
+      if (raw.includes('纠音词 /IPA/ 与语流标注')) return null;
+
+      // Split head vs tip on first Chinese/English colon or em/en-dash separator
+      let head = raw;
+      let body = '';
+      const sepMatch = raw.match(/^(.{2,160}?)(?:\s*[—–]\s*|[：:]\s*|\s+-\s+)(.+)$/);
+      if (sepMatch) {
+        head = sepMatch[1].trim();
+        body = sepMatch[2].trim();
+      } else {
+        // Fallback: split before first CJK character if English prefix exists
+        const cjkIdx = raw.search(/[\u4e00-\u9fff]/);
+        if (cjkIdx > 2) {
+          head = raw.slice(0, cjkIdx).trim();
+          body = raw.slice(cjkIdx).trim();
+        }
+      }
+      // Capture parenthetical category note from head into tip prefix when helpful
+      const parenMatch = head.match(/（([^）]{1,40})）/);
+      const parsed = _extractClinicTargetsAndSpeak(head, '');
+      title = parsed.title;
+      speakText = parsed.speakText;
+      ipa = parsed.ipa;
+      targets = parsed.targets;
+      if (!speakText && body) {
+        const bodyParsed = _extractClinicTargetsAndSpeak(body, '');
+        title = title || bodyParsed.title;
+        speakText = bodyParsed.speakText;
+        ipa = ipa || bodyParsed.ipa;
+        targets = bodyParsed.targets;
+      }
+      if (!ipa && body) {
+        const bIpa = body.match(/\/[^/\n]{1,40}\//);
+        if (bIpa) ipa = bIpa[0];
+      }
+      const catTag = parenMatch ? `【${parenMatch[1].trim()}】` : '';
+      tip = (catTag && body && !body.includes(parenMatch[1].trim()))
+        ? `${catTag}${body}`
+        : (body || raw);
+    } else if (typeof entry === 'object') {
+      const rawTarget = String(entry.target || entry.phrase || entry.word || entry.title || entry.contrast || '').trim();
+      const rawSpeak = String(entry.speakText || entry.speak || '').trim();
+      const rawIpa = String(entry.ipa || entry.phonetic || '').trim();
+      const issue = String(entry.issue || entry.problem || '').trim();
+      const advice = String(entry.tip || entry.fix || entry.advice || entry.note || entry.detail || '').trim();
+      raw = rawTarget ? `${rawTarget}${advice ? ` — ${advice}` : ''}` : JSON.stringify(entry);
+      const parsed = _extractClinicTargetsAndSpeak(rawTarget || rawSpeak, rawIpa);
+      title = parsed.title || rawTarget || rawSpeak;
+      speakText = rawSpeak ? _cleanSpeakableClinicSegment(rawSpeak) : parsed.speakText;
+      ipa = parsed.ipa || rawIpa;
+      targets = parsed.targets;
+      if (!targets.length && speakText) {
+        const p2 = _extractClinicTargetsAndSpeak(speakText, ipa);
+        targets = p2.targets;
+      }
+      tip = [issue, advice].filter(Boolean).join(' · ') || title;
+    } else {
+      return null;
+    }
+
+    if (!speakText || !/[a-zA-Z]{2,}/.test(speakText)) return null;
+    const normKey = speakText.toLowerCase().replace(/\s+/g, ' ').trim();
+    return {
+      id: `clinic:${normKey}`,
+      title: title || speakText,
+      speakText,
+      ipa: ipa || '',
+      tip: String(tip || '').trim(),
+      raw,
+      targets,
+      noteId: String(m.noteId || ''),
+      slotKey: String(m.slotKey || m.noteId || ''),
+      updatedAt: String(m.updatedAt || '')
+    };
+  }
+
+  function collectPersonalPronunciationClinic(data) {
+    const d = data !== undefined
+      ? data
+      : (typeof getMergedData === 'function'
+        ? getMergedData()
+        : (typeof localState !== 'undefined' ? localState : null));
+    if (!d || typeof d !== 'object') return [];
+    const nmMap = (d.noteMemory && typeof d.noteMemory === 'object') ? d.noteMemory : {};
+    const noteIds = Object.keys(nmMap);
+    if (!noteIds.length) return [];
+
+    const candidates = [];
+    let seq = 0;
+
+    const pushFromFeedback = (fb, noteId, slotKey, fallbackTs, isSlotSpecific) => {
+      if (!fb || typeof fb !== 'object') return;
+      const fixes = Array.isArray(fb.pronunciationFixes) ? fb.pronunciationFixes : [];
+      if (!fixes.length) return;
+      const updatedAt = String(fb.importedAt || fb.updatedAt || fallbackTs || '').trim();
+      for (let i = 0; i < fixes.length; i++) {
+        const parsed = _parseSinglePronunciationFix(fixes[i], {
+          noteId,
+          slotKey: slotKey || fb.slotKey || noteId,
+          updatedAt
+        });
+        if (!parsed) continue;
+        parsed._isSlot = Boolean(isSlotSpecific);
+        parsed._seq = seq++;
+        candidates.push(parsed);
+      }
+    };
+
+    for (let ni = 0; ni < noteIds.length; ni++) {
+      const noteId = noteIds[ni];
+      const nm = nmMap[noteId];
+      if (!nm || typeof nm !== 'object') continue;
+      const fallbackTs = String(nm.updatedAt || '').trim();
+
+      if (nm.examinerFeedbackBySlot && typeof nm.examinerFeedbackBySlot === 'object') {
+        const slotKeys = Object.keys(nm.examinerFeedbackBySlot);
+        for (let si = 0; si < slotKeys.length; si++) {
+          const sk = slotKeys[si];
+          pushFromFeedback(nm.examinerFeedbackBySlot[sk], noteId, sk, fallbackTs, true);
+        }
+      }
+      if (nm.examinerFeedback && typeof nm.examinerFeedback === 'object') {
+        pushFromFeedback(nm.examinerFeedback, noteId, nm.examinerFeedback.slotKey || noteId, fallbackTs, false);
+      }
+    }
+
+    if (!candidates.length) return [];
+
+    // Sort newest-first; on equal timestamps prefer specific slotKey (#Q) then original order
+    candidates.sort((a, b) => {
+      if (b.updatedAt !== a.updatedAt) return b.updatedAt.localeCompare(a.updatedAt);
+      if (a._isSlot !== b._isSlot) return a._isSlot ? -1 : 1;
+      return a._seq - b._seq;
+    });
+
+    // Dedupe by normalized speakText / title keeping newest entry
+    const deduped = [];
+    const seen = new Set();
+    for (let i = 0; i < candidates.length; i++) {
+      const it = candidates[i];
+      const key = it.speakText.toLowerCase().replace(/[^a-z0-9']+/g, ' ').trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      deduped.push({
+        id: it.id,
+        title: it.title,
+        speakText: it.speakText,
+        ipa: it.ipa,
+        tip: it.tip,
+        raw: it.raw,
+        targets: it.targets,
+        noteId: it.noteId,
+        slotKey: it.slotKey,
+        updatedAt: it.updatedAt
+      });
+    }
+    return deduped;
+  }
+
+  function getPersonalPronunciationTargetWords(data) {
+    const clinic = collectPersonalPronunciationClinic(data);
+    const out = new Set();
+    for (let i = 0; i < clinic.length; i++) {
+      const it = clinic[i];
+      if (Array.isArray(it.targets)) {
+        for (let ti = 0; ti < it.targets.length; ti++) {
+          const t = String(it.targets[ti] || '').trim().toLowerCase();
+          if (t) out.add(t);
+        }
+      }
+    }
+    return out;
+  }
+
+  function _normalizePersonalTargetsSet(rawTargets, dataOpt) {
+    if (rawTargets === false) return new Set();
+    if (rawTargets instanceof Set) {
+      const s = new Set();
+      rawTargets.forEach(v => {
+        const norm = String(v || '').trim().toLowerCase();
+        if (norm) s.add(norm);
+      });
+      return s;
+    }
+    if (Array.isArray(rawTargets)) {
+      const s = new Set();
+      rawTargets.forEach(v => {
+        const norm = String(v || '').trim().toLowerCase();
+        if (norm) s.add(norm);
+      });
+      return s;
+    }
+    if (dataOpt === false) return new Set();
+    return getPersonalPronunciationTargetWords(dataOpt);
+  }
+
+  function _applyFocusTierPruning(analysis, opts) {
+    const tokens = analysis.tokens;
+    const o = opts || {};
+    const maxPerSent = Math.min(3, Math.max(1, Number(o.maxFocusMarks) || 3));
+    const personalSet = _normalizePersonalTargetsSet(o.personalTargets, o.data);
+
+    // Build lookup of personal multi-word phrases + optional clinic tip/IPA map
+    const personalPhrases = [];
+    personalSet.forEach(entry => {
+      if (entry.includes(' ')) {
+        const parts = entry.split(/\s+/).filter(Boolean);
+        if (parts.length >= 2) personalPhrases.push({ phrase: entry, parts });
+      }
+    });
+    const clinicMetaByTarget = new Map();
+    if (personalSet.size > 0 && o.data !== false && o.personalTargets !== false) {
+      const clinicList = collectPersonalPronunciationClinic(o.data);
+      for (let ci = 0; ci < clinicList.length; ci++) {
+        const item = clinicList[ci];
+        const ts = Array.isArray(item.targets) ? item.targets : [];
+        for (let ti = 0; ti < ts.length; ti++) {
+          const k = String(ts[ti] || '').trim().toLowerCase();
+          if (k && !clinicMetaByTarget.has(k)) {
+            clinicMetaByTarget.set(k, item);
+          }
+        }
+      }
+    }
+
+    // Partition tokens into sentence ranges delimited by sentence-ending punctuation
+    const sentences = [];
+    let curStart = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok.type === 'sep' && /[.!?;\n]/.test(tok.raw)) {
+        sentences.push([curStart, i]);
+        curStart = i + 1;
+      }
+    }
+    if (curStart < tokens.length) sentences.push([curStart, tokens.length - 1]);
+
+    for (let si = 0; si < sentences.length; si++) {
+      const [sStart, sEnd] = sentences[si];
+      const sentWordIdxs = [];
+      for (let i = sStart; i <= sEnd; i++) {
+        if (tokens[i].type === 'word') sentWordIdxs.push(i);
+      }
+
+      // Mark tokens matching personal pronunciation traps (multi-word phrases & single words)
+      const personalWordMeta = new Map(); // tokIdx -> { phrase }
+      const personalSepSet = new Set();   // sepIdx inside matched personal phrase
+      if (personalSet.size > 0) {
+        // Multi-word phrase matches first
+        for (let pi = 0; pi < personalPhrases.length; pi++) {
+          const pp = personalPhrases[pi];
+          const plen = pp.parts.length;
+          for (let wi = 0; wi <= sentWordIdxs.length - plen; wi++) {
+            let ok = true;
+            for (let k = 0; k < plen; k++) {
+              if (tokens[sentWordIdxs[wi + k]].lower !== pp.parts[k]) {
+                ok = false;
+                break;
+              }
+            }
+            if (ok) {
+              for (let k = 0; k < plen; k++) {
+                const tIdx = sentWordIdxs[wi + k];
+                if (!personalWordMeta.has(tIdx)) personalWordMeta.set(tIdx, { phrase: pp.phrase });
+                if (k < plen - 1) {
+                  const nextIdx = sentWordIdxs[wi + k + 1];
+                  if (nextIdx === tIdx + 2) personalSepSet.add(tIdx + 1);
+                }
+              }
+            }
+          }
+        }
+        // Single-word matches
+        for (let wi = 0; wi < sentWordIdxs.length; wi++) {
+          const tIdx = sentWordIdxs[wi];
+          const low = tokens[tIdx].lower;
+          if (personalSet.has(low) && !personalWordMeta.has(tIdx)) {
+            personalWordMeta.set(tIdx, { phrase: tokens[tIdx].raw });
+          }
+        }
+      }
+
+      // Gather all candidate marks inside this sentence
+      const candidates = [];
+      const seenPersonalPhrasesInSent = new Set();
+
+      for (let i = sStart; i <= sEnd; i++) {
+        const tok = tokens[i];
+        if (tok.type === 'word') {
+          const pMeta = personalWordMeta.get(i);
+
+          if (pMeta) {
+            const pKey = pMeta.phrase.toLowerCase();
+            if (!seenPersonalPhrasesInSent.has(pKey)) {
+              seenPersonalPhrasesInSent.add(pKey);
+              const cInfo = clinicMetaByTarget.get(pKey) || clinicMetaByTarget.get(tok.lower) || null;
+              const ipaVal = (cInfo && cInfo.ipa) || lookupSpeakingIpa(tok.lower, { accent: analysis.accent });
+              const speakVal = (cInfo && cInfo.speakText) || pMeta.phrase;
+              const tipVal = (cInfo && cInfo.tip)
+                ? cInfo.tip
+                : `个人发音诊所重点：注意「${pMeta.phrase}」${ipaVal ? ` ${ipaVal}` : ''} 的准确发声与节奏`;
+              candidates.push({
+                kind: 'personal',
+                tokIdx: i,
+                score: 106,
+                pos: i,
+                personalPayload: {
+                  word: tok.raw,
+                  speakText: speakVal,
+                  ipa: ipaVal,
+                  tip: tipVal
+                }
+              });
+            }
+          }
+          if (tok.voicing) {
+            candidates.push({
+              kind: 'voicing',
+              tokIdx: i,
+              score: pMeta ? 102 : (tok.voicing.kind === 's-cluster' ? 66 : 62),
+              pos: i
+            });
+          }
+          if (tok.crossFlapEnd) {
+            candidates.push({
+              kind: 'crossFlap',
+              tokIdx: i,
+              score: pMeta ? 101 : 60,
+              pos: i
+            });
+          }
+          if (tok.elidedFinal) {
+            candidates.push({
+              kind: 'elide',
+              tokIdx: i,
+              score: pMeta ? 103 : (tok.elidedFinal.sameConsonant ? 68 : 64),
+              pos: i
+            });
+          }
+          if (tok.weakIpa) {
+            const isHighVal = SP_HIGH_VALUE_WEAK_SET.has(tok.lower);
+            candidates.push({
+              kind: 'weak',
+              tokIdx: i,
+              score: pMeta ? 101 : (isHighVal ? 74 : 40),
+              pos: i
+            });
+          }
+        } else if (tok.type === 'sep' && tok.junction) {
+          const j = tok.junction;
+          const isPersonalJunc = personalSepSet.has(i) || personalWordMeta.has(i - 1) || personalWordMeta.has(i + 1);
+          let baseScore = 36;
+          if (j.kind === 'assim-ty' || j.kind === 'assim-dy') baseScore = 72;
+          else if (j.kind === 'cv' || j.kind === 'rlink') baseScore = 70;
+          else if (j.kind === 'glide-w' || j.kind === 'glide-j') baseScore = 38;
+          candidates.push({
+            kind: 'junction',
+            tokIdx: i,
+            score: isPersonalJunc ? 104 : baseScore,
+            pos: i
+          });
+        }
+      }
+
+      // Pick top maxPerSent marks (<= 3 per sentence), avoiding double-marking the exact same token
+      candidates.sort((a, b) => (b.score - a.score) || (a.pos - b.pos));
+      const kept = [];
+      const usedTokIdx = new Set();
+      for (let ci = 0; ci < candidates.length && kept.length < maxPerSent; ci++) {
+        const c = candidates[ci];
+        if (usedTokIdx.has(c.tokIdx)) continue;
+        usedTokIdx.add(c.tokIdx);
+        kept.push(c);
+      }
+
+      const keepKeySet = new Set(kept.map(c => `${c.tokIdx}:${c.kind}`));
+      const personalKeepMap = new Map();
+      kept.forEach(c => {
+        if (c.kind === 'personal' && c.personalPayload) {
+          personalKeepMap.set(c.tokIdx, c.personalPayload);
+        }
+      });
+
+      // Prune all non-selected marks in this sentence
+      for (let i = sStart; i <= sEnd; i++) {
+        const tok = tokens[i];
+        if (tok.type === 'word') {
+          if (!keepKeySet.has(`${i}:voicing`)) tok.voicing = null;
+          if (!keepKeySet.has(`${i}:crossFlap`)) tok.crossFlapEnd = false;
+          if (!keepKeySet.has(`${i}:elide`)) tok.elidedFinal = null;
+          if (!keepKeySet.has(`${i}:weak`)) tok.weakIpa = '';
+          if (personalKeepMap.has(i)) tok.personalFocus = personalKeepMap.get(i);
+        } else if (tok.type === 'sep' && tok.junction) {
+          if (!keepKeySet.has(`${i}:junction`)) {
+            tok.junction = null;
+            if (i > sStart && tokens[i - 1] && tokens[i - 1].type === 'word') tokens[i - 1].assimRole = '';
+            if (i < sEnd && tokens[i + 1] && tokens[i + 1].type === 'word') tokens[i + 1].assimRole = '';
+          }
+        }
+      }
+    }
+  }
+
   function renderConnectedSpeechHtml(text, opts) {
     const o = opts || {};
+    const mode = (o.mode === 'clean' || o.mode === 'focus' || o.mode === 'full') ? o.mode : 'full';
     const analysis = analyzeConnectedSpeech(text, o);
+
+    if (mode === 'clean') {
+      const cleanParts = [];
+      for (let i = 0; i < analysis.tokens.length; i++) {
+        const tok = analysis.tokens[i];
+        if (tok.type === 'word') {
+          const esc = _spEscHtml(tok.raw);
+          cleanParts.push(tok.stressed && o.preserveShadowMarkup ? `<u class="sp-stress">${esc}</u>` : esc);
+        } else if (o.preserveShadowMarkup && tok.isSlash) {
+          cleanParts.push(_spEscHtml(tok.raw).replace(/\s*\/\s*/g, ' <span class="sp-slash">/</span> '));
+        } else {
+          cleanParts.push(_spEscHtml(tok.raw));
+        }
+      }
+      return cleanParts.join('');
+    }
+
+    if (mode === 'focus') {
+      _applyFocusTierPruning(analysis, o);
+    }
+
+    // Precompute neighbor word map for natural 0.85x tap-to-play audio chunks
+    const tokens = analysis.tokens;
+    const prevWordAt = new Array(tokens.length).fill('');
+    const nextWordAt = new Array(tokens.length).fill('');
+    let lastW = '';
+    for (let i = 0; i < tokens.length; i++) {
+      prevWordAt[i] = lastW;
+      if (tokens[i].type === 'word') lastW = tokens[i].raw;
+      else if (tokens[i].hasPunct) lastW = '';
+    }
+    let nextW = '';
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      nextWordAt[i] = nextW;
+      if (tokens[i].type === 'word') nextW = tokens[i].raw;
+      else if (tokens[i].hasPunct) nextW = '';
+    }
+
     const parts = [];
-    for (let i = 0; i < analysis.tokens.length; i++) {
-      const tok = analysis.tokens[i];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
       if (tok.type === 'word') {
-        parts.push(_renderWordTokenHtml(tok, o));
+        parts.push(_renderWordTokenHtml(tok, o, { prevWord: prevWordAt[i], nextWord: nextWordAt[i] }));
       } else if (tok.junction) {
         const j = tok.junction;
+        const pairText = [prevWordAt[i], nextWordAt[i]].filter(Boolean).join(' ');
+        const playAttr = pairText ? ` data-phon-play-text="${_spEscHtml(pairText)}"` : '';
         if (j.kind === 'assim-ty' || j.kind === 'assim-dy') {
-          parts.push(`<span class="sp-ph-assim" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="同化 ${_spEscHtml(j.label)}" data-phon-kind="assim" title="${_spEscHtml(j.title)}">‿<sub class="sp-ph-sub is-assim">${_spEscHtml(j.label)}</sub></span><wbr>`);
+          parts.push(`<span class="sp-ph-assim" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="同化 ${_spEscHtml(j.label)}" data-phon-kind="assim"${playAttr} title="${_spEscHtml(j.title)}">‿<sub class="sp-ph-sub is-assim">${_spEscHtml(j.label)}</sub></span><wbr>`);
         } else if (j.kind === 'glide-w' || j.kind === 'glide-j') {
-          parts.push(`<span class="sp-ph-link is-glide" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="${_spEscHtml(j.label)}" data-phon-kind="glide" title="${_spEscHtml(j.title)}">${_spEscHtml(j.symbol)}</span><wbr>`);
+          parts.push(`<span class="sp-ph-link is-glide" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="${_spEscHtml(j.label)}" data-phon-kind="glide"${playAttr} title="${_spEscHtml(j.title)}">${_spEscHtml(j.symbol)}</span><wbr>`);
         } else if (j.kind === 'rlink') {
-          parts.push(`<span class="sp-ph-link is-rlink" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="${_spEscHtml(j.label)}" data-phon-kind="link" title="${_spEscHtml(j.title)}">‿</span><wbr>`);
+          parts.push(`<span class="sp-ph-link is-rlink" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="${_spEscHtml(j.label)}" data-phon-kind="link"${playAttr} title="${_spEscHtml(j.title)}">‿</span><wbr>`);
         } else {
-          parts.push(`<span class="sp-ph-link" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="${_spEscHtml(j.label)}" data-phon-kind="link" title="${_spEscHtml(j.title)}">‿</span><wbr>`);
+          parts.push(`<span class="sp-ph-link" role="button" tabindex="0" data-phon-tip="${_spEscHtml(j.title)}" data-phon-tag="${_spEscHtml(j.label)}" data-phon-kind="link"${playAttr} title="${_spEscHtml(j.title)}">‿</span><wbr>`);
         }
       } else if (o.preserveShadowMarkup && tok.isSlash) {
         parts.push(_spEscHtml(tok.raw).replace(/\s*\/\s*/g, ' <span class="sp-slash">/</span> '));
@@ -1277,10 +1849,13 @@
 
   function renderSpeakingPhraseEnHtml(phrase, used, showPhonetics, opts) {
     const mark = used ? '✓' : '○';
-    if (showPhonetics === false) {
+    if (showPhonetics === false || showPhonetics === 'clean') {
       return `<span class="sp-chip-mark">${mark}</span><span class="sp-ph-inline">${_spEscHtml(phrase)}</span>`;
     }
-    const annotated = renderConnectedSpeechHtml(phrase, Object.assign({ compact: true }, opts || {}));
+    const modeOpt = (showPhonetics === 'focus' || showPhonetics === 'full')
+      ? { mode: showPhonetics }
+      : {};
+    const annotated = renderConnectedSpeechHtml(phrase, Object.assign({ compact: true }, modeOpt, opts || {}));
     return `<span class="sp-chip-mark">${mark}</span><span class="sp-ph-inline">${annotated}</span>`;
   }
 
@@ -1338,7 +1913,14 @@
     });
   }
 
-  // ---- Speaking Phonetics Preference Persistence ----
+  // ---- Speaking Phonetics 3-Tier Mode & Legacy Boolean Persistence ----
+
+  const SP_PHONETICS_MODES = Object.freeze(['clean', 'focus', 'full']);
+
+  function _normalizeSpPhoneticsMode(val) {
+    const s = String(val || '').trim().toLowerCase();
+    return SP_PHONETICS_MODES.includes(s) ? s : '';
+  }
 
   function _readSpPhoneticsLs() {
     try {
@@ -1353,35 +1935,108 @@
     return {};
   }
 
+  function getSpeakingPhoneticsMode(st) {
+    if (st && typeof st === 'object') {
+      const direct = _normalizeSpPhoneticsMode(st.phoneticsMode);
+      if (direct) return direct;
+      // Preserve compatibility when legacy callers/tests mutate st.showPhonetics / st.shadowPhonetics directly
+      if (typeof st.showPhonetics === 'boolean') return st.showPhonetics ? 'full' : 'clean';
+      if (typeof st.shadowPhonetics === 'boolean') return st.shadowPhonetics ? 'full' : 'clean';
+    }
+    if (typeof localState !== 'undefined' && localState && localState.uiMemory) {
+      const memMode = _normalizeSpPhoneticsMode(localState.uiMemory.speakingPhoneticsMode);
+      if (memMode) return memMode;
+    }
+    const ls = _readSpPhoneticsLs();
+    const lsMode = _normalizeSpPhoneticsMode(ls.mode);
+    if (lsMode) return lsMode;
+    return 'clean';
+  }
+
+  function setSpeakingPhoneticsMode(st, mode) {
+    const norm = _normalizeSpPhoneticsMode(mode) || 'clean';
+    const isOn = norm !== 'clean';
+    if (st && typeof st === 'object') {
+      st.phoneticsMode = norm;
+      st.showPhonetics = isOn;
+      st.shadowPhonetics = isOn;
+    }
+    try {
+      if (typeof saveUiMemory === 'function') {
+        saveUiMemory({
+          speakingPhoneticsMode: norm,
+          spShowPhonetics: isOn,
+          spShadowPhonetics: isOn
+        });
+      }
+    } catch (e) {}
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        const cur = _readSpPhoneticsLs();
+        cur.mode = norm;
+        cur.showPhonetics = isOn;
+        cur.shadowPhonetics = isOn;
+        localStorage.setItem(SP_PHONETICS_LS_KEY, JSON.stringify(cur));
+      }
+    } catch (e) {}
+    return norm;
+  }
+
+  function renderSpeakingPhoneticsModeBarHtml(activeMode, opts) {
+    const o = opts || {};
+    const cur = _normalizeSpPhoneticsMode(activeMode) || 'clean';
+    const idAttr = o.id ? ` id="${_spEscHtml(o.id)}"` : '';
+    const extraCls = o.compact ? ' is-compact' : '';
+    const items = [
+      { id: 'clean', label: '清爽', title: '清爽节奏（默认）：仅保留 / 停顿与重读下划线，零干扰' },
+      { id: 'focus', label: '坑点', title: '重点坑点：每句至多 2–3 处高价值弱读/连读与个人发音诊所词' },
+      { id: 'full', label: '完整', title: '完整语流精析：显示全部连读、弱读、浊化、失爆与牛津 /IPA/ 音标' }
+    ];
+    return `<div class="sp-phon-mode-bar${extraCls}"${idAttr} role="group" aria-label="语流标音层级">${items.map(it =>
+      `<button type="button" class="sp-phon-mode-btn${cur === it.id ? ' active' : ''}" data-sp-phon-mode="${it.id}" aria-pressed="${cur === it.id ? 'true' : 'false'}" title="${_spEscHtml(it.title)}">${it.label}</button>`
+    ).join('')}</div>`;
+  }
+
   function getSpeakingPhoneticsEnabled(st, key) {
     const k = key === 'shadowPhonetics' ? 'shadowPhonetics' : 'showPhonetics';
     if (st && typeof st[k] === 'boolean') return st[k];
-    const memKey = k === 'shadowPhonetics' ? 'spShadowPhonetics' : 'spShowPhonetics';
-    if (typeof localState !== 'undefined' && localState && localState.uiMemory && typeof localState.uiMemory[memKey] === 'boolean') {
-      if (st) st[k] = localState.uiMemory[memKey];
-      return localState.uiMemory[memKey];
+    if (st && _normalizeSpPhoneticsMode(st.phoneticsMode)) {
+      return st.phoneticsMode !== 'clean';
+    }
+    const otherKey = k === 'shadowPhonetics' ? 'showPhonetics' : 'shadowPhonetics';
+    if (st && typeof st[otherKey] === 'boolean') return st[otherKey];
+    if (typeof localState !== 'undefined' && localState && localState.uiMemory) {
+      const memMode = _normalizeSpPhoneticsMode(localState.uiMemory.speakingPhoneticsMode);
+      if (memMode) return memMode !== 'clean';
     }
     const ls = _readSpPhoneticsLs();
-    if (typeof ls[k] === 'boolean') {
-      if (st) st[k] = ls[k];
-      return ls[k];
+    const lsMode = _normalizeSpPhoneticsMode(ls.mode);
+    if (lsMode) return lsMode !== 'clean';
+    const memKey = k === 'shadowPhonetics' ? 'spShadowPhonetics' : 'spShowPhonetics';
+    if (typeof localState !== 'undefined' && localState && localState.uiMemory && typeof localState.uiMemory[memKey] === 'boolean') {
+      return localState.uiMemory[memKey];
     }
-    if (st) st[k] = true;
-    return true;
+    if (typeof ls[k] === 'boolean') return ls[k];
+    return false;
   }
 
   function setSpeakingPhoneticsEnabled(st, key, val) {
     const k = key === 'shadowPhonetics' ? 'shadowPhonetics' : 'showPhonetics';
     const b = Boolean(val);
-    if (st) st[k] = b;
+    const nextMode = b ? 'full' : 'clean';
+    if (st) {
+      st[k] = b;
+      st.phoneticsMode = nextMode;
+    }
     const memKey = k === 'shadowPhonetics' ? 'spShadowPhonetics' : 'spShowPhonetics';
     try {
-      if (typeof saveUiMemory === 'function') saveUiMemory({ [memKey]: b });
+      if (typeof saveUiMemory === 'function') saveUiMemory({ [memKey]: b, speakingPhoneticsMode: nextMode });
     } catch (e) {}
     try {
       if (typeof localStorage !== 'undefined' && localStorage) {
         const cur = _readSpPhoneticsLs();
         cur[k] = b;
+        cur.mode = nextMode;
         localStorage.setItem(SP_PHONETICS_LS_KEY, JSON.stringify(cur));
       }
     } catch (e) {}
@@ -1518,7 +2173,8 @@
           const cleanMarked = d.isShadow && typeof normalizeShadowStressCase === 'function' ? normalizeShadowStressCase(d.text) : d.text;
           const annotated = renderConnectedSpeechHtml(cleanMarked, { accent, preserveShadowMarkup: d.isShadow, compact: false, showWeakIpa: true });
           const rawSpeak = String(d.text).replace(/\*([^*]+)\*/g, '$1').replace(/\s*\/\s*/g, ' ').replace(/\s+/g, ' ').trim();
-          return `<div class="sp-ph-demo-card"><div class="sp-ph-demo-head"><span class="sp-ph-demo-tag">${_spEscHtml(d.label)}</span>${typeof supportsTTS !== 'undefined' && supportsTTS ? `<button type="button" class="btn btn-sm" data-speak-text="${_spEscHtml(rawSpeak)}">🔊 试听</button>` : ''}</div><div class="sp-ph-demo-text">${annotated}</div></div>`;
+          const canPlayAudio = (typeof supportsTTS !== 'undefined' && supportsTTS) || typeof speakText === 'function';
+          return `<div class="sp-ph-demo-card"><div class="sp-ph-demo-head"><span class="sp-ph-demo-tag">${_spEscHtml(d.label)}</span>${canPlayAudio ? `<button type="button" class="btn btn-sm" data-speak-text="${_spEscHtml(rawSpeak)}">🔊 试听</button>` : ''}</div><div class="sp-ph-demo-text">${annotated}</div></div>`;
         }).join('')}</div>`
       : '';
 
@@ -1581,9 +2237,58 @@
       || (typeof anchorEl.getAttribute === 'function' ? anchorEl.getAttribute('data-phon-kind') : '')
       || 'link';
 
-    _spPhonTipEl.innerHTML = `<div class="sp-phon-tip-head"><span class="sp-phon-tip-tag is-${_spEscHtml(kind)}">${_spEscHtml(tag)}</span><button type="button" class="sp-phon-tip-close" aria-label="关闭语音解释">✕</button></div><div class="sp-phon-tip-body">${_spEscHtml(tip)}</div>`;
+    // Resolve clean English phrase for 0.85x slow-audio coaching button
+    const kindFallbackSamples = {
+      link: 'take it',
+      glide: 'go out',
+      weak: 'for a walk',
+      voice: 'distracted',
+      flap: 'better water',
+      elide: 'wind down',
+      assim: 'would you',
+      ipa: 'comfortable',
+      personal: 'quiet, quite'
+    };
+    let playText = (anchorEl.dataset && anchorEl.dataset.phonPlayText)
+      || (typeof anchorEl.getAttribute === 'function' ? anchorEl.getAttribute('data-phon-play-text') : '')
+      || '';
+    if (!playText) {
+      const isLegend = typeof anchorEl.closest === 'function' && Boolean(anchorEl.closest('.sp-leg-item'));
+      if (!isLegend && anchorEl.textContent) {
+        const cleaned = _cleanSpeakableClinicSegment(anchorEl.textContent);
+        if (cleaned && /[a-zA-Z]{2,}/.test(cleaned)) playText = cleaned;
+      }
+    }
+    if (!playText) {
+      playText = kindFallbackSamples[kind] || 'take it';
+    }
+
+    const playRowHtml = playText
+      ? `<div class="sp-phon-tip-foot"><button type="button" class="sp-phon-tip-play" data-phon-play-text="${_spEscHtml(playText)}" title="0.85x 慢速跟读示范">🐢 0.85x 慢听</button><span class="sp-phon-tip-sample">${_spEscHtml(playText)}</span></div>`
+      : '';
+
+    _spPhonTipEl.innerHTML = `<div class="sp-phon-tip-head"><span class="sp-phon-tip-tag is-${_spEscHtml(kind)}">${_spEscHtml(tag)}</span><button type="button" class="sp-phon-tip-close" aria-label="关闭语音解释">✕</button></div><div class="sp-phon-tip-body">${_spEscHtml(tip)}</div>${playRowHtml}`;
     _spPhonTipEl.hidden = false;
     _spPhonTipEl.classList.add('open');
+
+    if (typeof _spPhonTipEl.querySelector === 'function') {
+      const playBtnEl = _spPhonTipEl.querySelector('[data-phon-play-text]');
+      if (playBtnEl && typeof playBtnEl.addEventListener === 'function') {
+        playBtnEl.addEventListener('click', ev => {
+          if (ev) {
+            ev.__spPhonPlayHandled = true;
+            if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+          }
+          const phrase = (playBtnEl.dataset && playBtnEl.dataset.phonPlayText)
+            || (typeof playBtnEl.getAttribute === 'function' ? playBtnEl.getAttribute('data-phon-play-text') : '')
+            || playText;
+          if (phrase) {
+            if (typeof speakText === 'function') speakText(phrase, { rate: 0.85 });
+            else if (typeof speakWord === 'function') speakWord(phrase, { rate: 0.85 });
+          }
+        });
+      }
+    }
 
     _spPhonTipAnchor = anchorEl;
     if (anchorEl.classList) anchorEl.classList.add('is-tip-active');
@@ -1617,6 +2322,21 @@
       const target = e.target;
       const targetEl = target && target.nodeType === 1 ? target : (target && target.parentElement);
       if (_spPhonTipEl && _spPhonTipEl.classList.contains('open')) {
+        const playBtn = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.sp-phon-tip-play[data-phon-play-text]') : null;
+        if (playBtn) {
+          e.stopPropagation();
+          if (!e.__spPhonPlayHandled) {
+            e.__spPhonPlayHandled = true;
+            const phrase = (playBtn.dataset && playBtn.dataset.phonPlayText)
+              || (typeof playBtn.getAttribute === 'function' ? playBtn.getAttribute('data-phon-play-text') : '')
+              || '';
+            if (phrase) {
+              if (typeof speakText === 'function') speakText(phrase, { rate: 0.85 });
+              else if (typeof speakWord === 'function') speakWord(phrase, { rate: 0.85 });
+            }
+          }
+          return;
+        }
         const closeBtn = targetEl && typeof targetEl.closest === 'function' ? targetEl.closest('.sp-phon-tip-close') : null;
         if (closeBtn) {
           e.stopPropagation();
@@ -1693,4 +2413,9 @@
     window.lookupSpeakingIpa = lookupSpeakingIpa;
     window.showSpeakingPhoneticTip = showSpeakingPhoneticTip;
     window.hideSpeakingPhoneticTip = hideSpeakingPhoneticTip;
+    window.collectPersonalPronunciationClinic = collectPersonalPronunciationClinic;
+    window.getPersonalPronunciationTargetWords = getPersonalPronunciationTargetWords;
+    window.getSpeakingPhoneticsMode = getSpeakingPhoneticsMode;
+    window.setSpeakingPhoneticsMode = setSpeakingPhoneticsMode;
+    window.renderSpeakingPhoneticsModeBarHtml = renderSpeakingPhoneticsModeBarHtml;
   }

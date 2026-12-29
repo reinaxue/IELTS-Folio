@@ -269,9 +269,17 @@
             : (cp.paceStatus === 'ahead' ? 'is-ahead' : '')));
 
       const calStageIdx = p.roadmap ? p.roadmap.calendarStageIdx : 1;
+      const isSpeakingMod = m === 'speaking';
+      const spExamCnt = Math.max(0, Number(cp.examDoneToday) || 0);
+      const spOralCnt = Math.max(0, Number(cp.oralShadowToday) || 0);
+      const hasSpeakingOral = Boolean(isSpeakingMod && (cp.speakingOralGoalMet || spExamCnt > 0 || spOralCnt > 0));
       let clPaceNote = '';
       if (cp.paceStatus === 'done') {
         clPaceNote = `✓ ${cp.activeTier} 本阶段已通关`;
+      } else if (isSpeakingMod && cp.speakingOralGoalMet) {
+        clPaceNote = `✓ 🎙️ 今日录音 ${spExamCnt} 次 · 跟读 ${spOralCnt} 句（开口已达标）`;
+      } else if (isSpeakingMod && hasSpeakingOral) {
+        clPaceNote = `🎙️ 今日录音 ${spExamCnt} 次 · 跟读 ${spOralCnt} 句（录 1 题或跟读 3 句即打卡）`;
       } else if (cp.isPass2Consolidation) {
         clPaceNote = `还需 ${cp.needNonWeakToUnlock} 词脱离 L1 即可自动晋级`;
       } else if (cp.paceStatus === 'sprint_focus') {
@@ -302,12 +310,16 @@
         clPaceNote = cp.deltaWords < 0 ? `今日待学 ${Math.abs(cp.deltaWords)} 词` : '节奏吻合';
       }
 
-      // Dual-Track Pills (A3): Track 1 = Vocab (New/Review or Ahead-Covered), Track 2 = Practical (Exam/Note)
+      // Dual-Track Pills (A3): Track 1 = Vocab (New/Review or Ahead-Covered), Track 2 = Practical (Exam/Note/Oral)
       const bufCnt = Math.max(0, Number(cp.dueBufferedMod) || 0);
       const bufSuffix = bufCnt > 0 ? `（+${bufCnt} 缓冲）` : '';
       let vocabPillText = '';
       let vocabPillCls = '';
-      if (cp.activeStageConquered && cp.dueMod === 0) {
+      if (isSpeakingMod && cp.speakingOralGoalMet) {
+        const spVocabTouched = (Number(cp.newTouchedToday) || 0) + (Number(cp.reviewedToday) || 0);
+        vocabPillText = spVocabTouched > 0 ? `✓ 口语达标 · 词块 ${spVocabTouched}` : '✓ 口语开口达标';
+        vocabPillCls = 'is-done';
+      } else if (cp.activeStageConquered && cp.dueMod === 0) {
         vocabPillText = `✓ ${cp.modScope} 已通关${bufSuffix}`;
         vocabPillCls = 'is-done';
       } else if (cp.isAheadCovered) {
@@ -342,17 +354,24 @@
       if (cp.examDoneToday > 0) pracBits.push(`模考 ${cp.examDoneToday} 场`);
       if (cp.noteDoneToday > 0) pracBits.push(`精析 ${cp.noteDoneToday} 篇`);
       const hasPracToday = pracBits.length > 0;
-      const pracPillText = hasPracToday
-        ? `✓ ${pracBits.join(' · ')}`
-        : `实战 ${cp.layer3Minutes}m${cp.pendingNotesMod > 0 ? ` · 待精析 ${cp.pendingNotesMod}` : ''}`;
-      const pracPillCls = hasPracToday ? 'is-done' : '';
+      const pracPillText = hasSpeakingOral
+        ? `🎙️ 今日录音 ${spExamCnt} 次 · 跟读 ${spOralCnt} 句`
+        : (hasPracToday
+          ? `✓ ${pracBits.join(' · ')}`
+          : `实战 ${cp.layer3Minutes}m${cp.pendingNotesMod > 0 ? ` · 待精析 ${cp.pendingNotesMod}` : ''}`);
+      const pracPillCls = (hasSpeakingOral ? cp.speakingOralGoalMet : hasPracToday) ? 'is-done' : '';
 
       // Sub-line workload summary
       let subWorkloadHtml = '';
       const bufNoteInline = bufCnt > 0
         ? ` <span class="focus-buf-note">（+${bufCnt} 缓冲）</span>`
         : '';
-      if (cp.isAheadCovered) {
+      if (hasSpeakingOral) {
+        const remOralHint = cp.speakingOralGoalMet
+          ? ' ✓'
+          : `（再跟读 ${Math.max(1, 3 - spOralCnt)} 句或录音 1 次即达标）`;
+        subWorkloadHtml = `<span>🎙️ 今日录音 <strong>${spExamCnt}</strong> 次 · 跟读 <strong>${spOralCnt}</strong> 句${remOralHint} · 实战 <strong>${cp.layer3Minutes}m</strong></span>`;
+      } else if (cp.isAheadCovered) {
         const stretchTxt = cp.optionalStretchNew > 0 ? ` · <span class="cl-stretch-cue">可选加练 +${cp.optionalStretchNew} 词</span>` : '';
         const revDoneTxt = (cp.reviewedToday > 0 && cp.dueAtStartOfDay > 0) ? `SRS 复习 <strong>${cp.dueAtStartOfDay}</strong>${bufNoteInline} ✓ · ` : (bufCnt > 0 ? `L3+ 缓冲 ${bufCnt} 词 · ` : '');
         subWorkloadHtml = `<span>${revDoneTxt}新词 0m · 实战 <strong>${cp.layer3Minutes}m</strong>${stretchTxt}</span>`;
@@ -392,9 +411,11 @@
       const dueSz = (typeof getModDueChunkMeta === 'function' && typeof trainerState !== 'undefined' && trainerState && trainerState[m])
         ? getModDueChunkMeta(m, trainerState[m]).chunkSize
         : 8;
-      const smartMainBtnHtml = prioritizeDueCta
-        ? `<button type="button" class="btn btn-accent-soft btn-sm" data-cp-jump-due="${m}" title="直接进入本科急需复习队列（每块 ${dueSz} 词${bufCnt > 0 ? `；另有 ${bufCnt} 词 L3+ 温和缓冲不挤占预算` : ''}），完成后即可打卡">${bufCnt > 0 ? `🔁 复 ${cp.dueMod} 词` : `🔁 完成 ${cp.dueMod} 词复习`}</button>`
-        : `<button type="button" class="btn btn-accent-soft btn-sm" data-cp-jump-train="${m}" title="${cp.dueMod > 0 ? `先完成 ${cp.dueMod} 词到期温习，再推进本组新词` : '直达本组专项训练'}">${cp.dueMod > 0 ? `▶ 复 ${cp.dueMod} + 训练` : (cp.activePartLabel ? '▶ 本组训练' : '▶ 专项训练')}</button>`;
+      const smartMainBtnHtml = isSpeakingMod
+        ? `<button type="button" class="btn btn-accent-soft btn-sm" data-cp-jump-speaking-studio="1" title="直达口语录音工作室（逐句跟读 · 个人发音诊所 · 16kHz 开口录音）">🎙️ 开口跟读</button><button type="button" class="btn btn-sm" ${prioritizeDueCta ? `data-cp-jump-due="speaking" title="进入口语听音快练急需复习队列（${cp.dueMod} 词）"` : `data-cp-jump-train="speaking" title="进入口语听音快练（Echo 音频词块跟读）"`}>🔊 听音快练${cp.dueMod > 0 ? ` (${cp.dueMod})` : ''}</button>`
+        : (prioritizeDueCta
+          ? `<button type="button" class="btn btn-accent-soft btn-sm" data-cp-jump-due="${m}" title="直接进入本科急需复习队列（每块 ${dueSz} 词${bufCnt > 0 ? `；另有 ${bufCnt} 词 L3+ 温和缓冲不挤占预算` : ''}），完成后即可打卡">${bufCnt > 0 ? `🔁 复 ${cp.dueMod} 词` : `🔁 完成 ${cp.dueMod} 词复习`}</button>`
+          : `<button type="button" class="btn btn-accent-soft btn-sm" data-cp-jump-train="${m}" title="${cp.dueMod > 0 ? `先完成 ${cp.dueMod} 词到期温习，再推进本组新词` : '直达本组专项训练'}">${cp.dueMod > 0 ? `▶ 复 ${cp.dueMod} + 训练` : (cp.activePartLabel ? '▶ 本组训练' : '▶ 专项训练')}</button>`);
       const examBtnHtml = `<button type="button" class="btn btn-sm cl-exam-btn" data-cp-jump-exam="${m}" title="${hasRealExam ? '进入 CD-IELTS 统一考场（支持剑雅真卷模考与个人笔记抽测）' : '进入 CD-IELTS 仿真考场'}">🖥️ 考场</button>`;
 
       return `
@@ -750,7 +771,7 @@
               <span class="fhc-streak" title="${escapeHtml(p.forecastLabel)}">🔥 ${p.streakDays} 天连击</span>
             </div>
             <div class="fhc-actions">
-              <button type="button" class="fqr-pill is-primary" id="btn-fqr-resume" data-fqr-mod="${escapeHtml(resume.mod)}" data-fqr-pack="${escapeHtml(resume.packId || '')}" title="点击先进入练前缓冲页，确认后再开始计时（首页按 Enter 直达）">⚡ ${resume.isLastStudied ? '续练' : '立即开始'}：${escapeHtml(resume.label)}</button>
+              <button type="button" class="fqr-pill is-primary" id="btn-fqr-resume" data-fqr-mod="${escapeHtml(resume.mod)}" data-fqr-pack="${escapeHtml(resume.packId || '')}"${resume.speakingStudioDirect ? ' data-fqr-speaking-studio="1"' : ''} title="${resume.speakingStudioDirect ? '直达口语录音工作室开口跟读（首页按 Enter 直达）' : '点击先进入练前缓冲页，确认后再开始计时（首页按 Enter 直达）'}">⚡ ${resume.isLastStudied ? '续练' : '立即开始'}：${escapeHtml(resume.label)}</button>
               ${weakActionHtml}
               ${smoothPeakActionHtml}
               <button type="button" class="btn btn-sm" id="btn-open-study-plan" title="调整考试日期、目标分数与工作日/周末预算">⚙️ 调计划</button>
@@ -1000,7 +1021,16 @@
     const savedParts = (uiMem.partLastStudied && typeof uiMem.partLastStudied === 'object') ? uiMem.partLastStudied : {};
     const lastMod = modOrder.includes(uiMem.lastModule) ? uiMem.lastModule : '';
 
-    // 1. Prefer last active module's last studied Part
+    // 1. Prefer last active module's last studied Part (Speaking always offers direct Studio oral entry!)
+    if (lastMod === 'speaking') {
+      return {
+        mod: 'speaking',
+        packId: (savedParts.speaking && savedParts.speaking.partId) || '',
+        label: '🎙️ 口语 · 开口跟读',
+        isLastStudied: true,
+        speakingStudioDirect: true
+      };
+    }
     if (lastMod && savedParts[lastMod] && savedParts[lastMod].partId) {
       const pk = findPack(lastMod, savedParts[lastMod].partId);
       if (pk) {
@@ -1023,6 +1053,15 @@
       if (!savedParts[m] || !savedParts[m].partId) continue;
       const pk = findPack(m, savedParts[m].partId);
       if (pk) {
+        if (m === 'speaking') {
+          return {
+            mod: 'speaking',
+            packId: pk.id,
+            label: '🎙️ 口语 · 开口跟读',
+            isLastStudied: true,
+            speakingStudioDirect: true
+          };
+        }
         const mm = modMeta[m];
         return {
           mod: m,
@@ -1041,6 +1080,15 @@
     const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || '';
     const cpPartLabel = (cp && cp.activePartLabel) || (cp && cp.activePart && cp.activePart.part) || '';
     const cpTier = (cp && cp.activeTier) || '';
+    if (fallbackMod === 'speaking') {
+      return {
+        mod: 'speaking',
+        packId: cpPartId,
+        label: '🎙️ 口语 · 开口跟读',
+        isLastStudied: false,
+        speakingStudioDirect: true
+      };
+    }
     const sub = [cpTier, cpPartLabel].filter(Boolean).join(' ');
     return {
       mod: fallbackMod,
@@ -1065,6 +1113,25 @@
     }
     if (typeof renderAll === 'function') renderAll();
     return res;
+  }
+
+  function launchSpeakingStudioDirect(opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const returnTo = o.returnTo || { mod: 'focus', view: 'notes', label: '今日学习' };
+    if (typeof setTrainerReturnTarget === 'function') {
+      setTrainerReturnTarget(returnTo);
+    }
+    if (typeof trainerState !== 'undefined' && trainerState && trainerState.speaking) {
+      trainerState.speaking.mode = 'studio';
+      trainerState.speaking.previewOpen = false;
+      trainerState.speaking.flashPreviewOpen = false;
+      trainerState.speaking._isReadyLobby = false;
+      trainerState.speaking._pendingLobby = false;
+    }
+    if (typeof navigateTo === 'function') {
+      navigateTo('speaking', 'train', { skipLobby: true });
+    }
+    return true;
   }
 
   function launchDueReviewForModule(mod, opts) {
@@ -1333,6 +1400,10 @@
       fqrResumeBtn.addEventListener('click', () => {
         const mod = fqrResumeBtn.dataset.fqrMod || 'listening';
         const packId = fqrResumeBtn.dataset.fqrPack || '';
+        if (mod === 'speaking' && fqrResumeBtn.dataset.fqrSpeakingStudio === '1') {
+          launchSpeakingStudioDirect({ returnTo: focusReturnTo });
+          return;
+        }
         if (packId && typeof launchTrainerForPack === 'function') {
           launchTrainerForPack(mod, packId, { openLobby: true, returnTo: focusReturnTo });
         } else {
@@ -1526,6 +1597,12 @@
         }
         renderAll();
         showToast('已确认保持冲刺全真模考模式（专注错词收口 + 计时模考）');
+      });
+    });
+
+    container.querySelectorAll('[data-cp-jump-speaking-studio]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        launchSpeakingStudioDirect({ returnTo: focusReturnTo });
       });
     });
 

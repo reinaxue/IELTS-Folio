@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local & LAN HTTP/HTTPS exam, PWA, and real-time sync server for IELTS Folio V25.8.
+"""Local & LAN HTTP/HTTPS exam, PWA, and real-time sync server for IELTS Folio V26.2.
 
 Pure Python 3 standard library only (zero third-party dependencies; auto-discovers local `openssl` CLI for HTTPS).
 
@@ -70,7 +70,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 import urllib.parse
 import webbrowser
 import zlib
@@ -109,6 +109,8 @@ mimetypes.add_type("audio/mpeg", ".mp3")
 mimetypes.add_type("audio/wav", ".wav")
 mimetypes.add_type("audio/ogg", ".ogg")
 mimetypes.add_type("audio/mp4", ".m4a")
+mimetypes.add_type("audio/mp4", ".mp4")
+mimetypes.add_type("audio/webm", ".webm")
 mimetypes.add_type("application/javascript; charset=utf-8", ".js")
 mimetypes.add_type("text/css; charset=utf-8", ".css")
 mimetypes.add_type("text/html; charset=utf-8", ".html")
@@ -126,10 +128,61 @@ PAIR_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 AUTH_COOKIE_NAME = "folio_auth"
 AUTH_COOKIE_MAX_AGE_SEC = 2592000  # 30 days
 AUTH_SECRET_FILENAME = "auth_secret.key"
-SW_SCHEMA_VERSION = "v25.8"
+SW_SCHEMA_VERSION = "v26.2"
 AUTH_RATE_LIMIT_MAX_FAILURES = 8
 AUTH_RATE_LIMIT_WINDOW_SEC = 60.0
+MAX_RECORDING_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB cap for speaking recordings
+SAFE_RECORDING_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+ALLOWED_RECORDING_EXTS = frozenset({"wav", "mp4", "m4a", "webm", "ogg"})
+RECORDING_EXT_TO_MIME = {
+    "wav": "audio/wav",
+    "mp4": "audio/mp4",
+    "m4a": "audio/mp4",
+    "webm": "audio/webm",
+    "ogg": "audio/ogg",
+}
+RECORDING_MIME_TO_EXT = {
+    "audio/wav": "wav",
+    "audio/x-wav": "wav",
+    "audio/wave": "wav",
+    "audio/mp4": "mp4",
+    "audio/m4a": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/webm": "webm",
+    "audio/ogg": "ogg",
+}
+LAN_WATCHER_POLL_INTERVAL_SEC = 3.0
 _LAN_PREFIX_PRIORITY = ("192.168.", "10.", "172.", "100.")
+_VIRTUAL_ADAPTER_KEYWORDS = (
+    "vmware",
+    "vmnet",
+    "virtualbox",
+    "vbox",
+    "hyper-v",
+    "vethernet",
+    "default switch",
+    "wsl",
+    "clash",
+    "mihomo",
+    "wintun",
+    "wireguard",
+    "tailscale",
+    "zerotier",
+    "hamachi",
+    "openvpn",
+    "tap-windows",
+    "meta tunnel",
+    "hillstone",
+    "trustagent",
+    "bluetooth",
+    "wi-fi direct",
+    "wifi direct",
+    "loopback",
+    "virtual",
+    "tunnel",
+    "vpn",
+)
+_MDNS_GRATUITOUS_DELAYS_SEC = (0.0, 0.8, 2.0)
 _PWA_ICON_PNG_CACHE: dict[int, bytes] = {}
 _DICT_SW_FILES = (
     "/dict/manifest.js",
@@ -545,12 +598,258 @@ def _is_usable_lan_ipv4(ip_str: str) -> bool:
     return True
 
 
-def detect_lan_ipv4() -> str:
-    """Detect preferred local LAN IPv4 address using non-transmitting UDP socket connect.
+def _is_virtual_adapter_name(name: str, desc: str = "") -> bool:
+    combined = f"{name or ''} {desc or ''}".lower()
+    return any(kw in combined for kw in _VIRTUAL_ADAPTER_KEYWORDS)
 
-    Probes 8.8.8.8:80 first; if routed via a virtual proxy TUN interface (198.18.0.0/15),
-    automatically probes RFC1918 targets so the real Wi-Fi/Ethernet NIC is selected.
+
+def _is_apple_hotspot_ipv4(ip_str: str) -> bool:
+    try:
+        return ipaddress.IPv4Address(ip_str) in ipaddress.IPv4Network("172.20.10.0/28")
+    except ValueError:
+        return False
+
+
+def _enumerate_windows_lan_interfaces() -> list[dict[str, Any]]:
+    """Fast (<2ms) pure-stdlib Windows NIC enumeration via `iphlpapi!GetAdaptersAddresses`.
+
+    Returns active (`OperStatus == 1`) non-loopback, non-tunnel private IPv4 interfaces with
+    exact prefix lengths and adapter metadata (detects Wi-Fi/iPhone hotspot even when Ethernet
+    has a lower route metric or `gethostbyname_ex` omits secondary NICs).
     """
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return []
+
+    AF_INET = 2
+    GAA_FLAG_SKIP_ANYCAST = 0x0002
+    GAA_FLAG_SKIP_MULTICAST = 0x0004
+    GAA_FLAG_SKIP_DNS_SERVER = 0x0008
+    ERROR_BUFFER_OVERFLOW = 111
+
+    class _SOCKADDR(ctypes.Structure):
+        _fields_ = [("sa_family", ctypes.c_ushort), ("sa_data", ctypes.c_ubyte * 14)]
+
+    class _SOCKET_ADDRESS(ctypes.Structure):
+        _fields_ = [("lpSockaddr", ctypes.POINTER(_SOCKADDR)), ("iSockaddrLength", ctypes.c_int)]
+
+    class _IP_ADAPTER_UNICAST_ADDRESS(ctypes.Structure):
+        pass
+
+    _IP_ADAPTER_UNICAST_ADDRESS._fields_ = [
+        ("Length", wintypes.ULONG),
+        ("Flags", wintypes.DWORD),
+        ("Next", ctypes.POINTER(_IP_ADAPTER_UNICAST_ADDRESS)),
+        ("Address", _SOCKET_ADDRESS),
+        ("PrefixOrigin", ctypes.c_int),
+        ("SuffixOrigin", ctypes.c_int),
+        ("DadState", ctypes.c_int),
+        ("ValidLifetime", wintypes.ULONG),
+        ("PreferredLifetime", wintypes.ULONG),
+        ("LeaseLifetime", wintypes.ULONG),
+        ("OnLinkPrefixLength", ctypes.c_ubyte),
+    ]
+
+    class _IP_ADAPTER_ADDRESSES(ctypes.Structure):
+        pass
+
+    _IP_ADAPTER_ADDRESSES._fields_ = [
+        ("Length", wintypes.ULONG),
+        ("IfIndex", wintypes.DWORD),
+        ("Next", ctypes.POINTER(_IP_ADAPTER_ADDRESSES)),
+        ("AdapterName", ctypes.c_char_p),
+        ("FirstUnicastAddress", ctypes.POINTER(_IP_ADAPTER_UNICAST_ADDRESS)),
+        ("FirstAnycastAddress", ctypes.c_void_p),
+        ("FirstMulticastAddress", ctypes.c_void_p),
+        ("FirstDnsServerAddress", ctypes.c_void_p),
+        ("DnsSuffix", wintypes.LPWSTR),
+        ("Description", wintypes.LPWSTR),
+        ("FriendlyName", wintypes.LPWSTR),
+        ("PhysicalAddress", ctypes.c_ubyte * 8),
+        ("PhysicalAddressLength", wintypes.DWORD),
+        ("Flags", wintypes.DWORD),
+        ("Mtu", wintypes.DWORD),
+        ("IfType", wintypes.DWORD),
+        ("OperStatus", ctypes.c_int),
+    ]
+
+    try:
+        iphlpapi = ctypes.windll.iphlpapi
+        flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER
+        buf_len = wintypes.ULONG(16384)
+        buf = None
+        for _ in range(3):
+            buf = ctypes.create_string_buffer(buf_len.value)
+            ret = iphlpapi.GetAdaptersAddresses(AF_INET, flags, None, ctypes.byref(buf), ctypes.byref(buf_len))
+            if ret == 0:
+                break
+            if ret != ERROR_BUFFER_OVERFLOW:
+                return []
+        else:
+            return []
+    except Exception:
+        return []
+
+    out: list[dict[str, Any]] = []
+    seen_ips: set[str] = set()
+    ptr = ctypes.cast(buf, ctypes.POINTER(_IP_ADAPTER_ADDRESSES))
+    while ptr:
+        try:
+            a = ptr.contents
+            oper_up = int(a.OperStatus) == 1
+            if_type = int(a.IfType)
+            # Skip down adapters, loopback (24), proprietary virtual/tunnel (53, 131)
+            if oper_up and if_type not in (24, 53, 131):
+                fname = str(a.FriendlyName or "")
+                desc = str(a.Description or "")
+                is_virtual = _is_virtual_adapter_name(fname, desc)
+                u = a.FirstUnicastAddress
+                while u:
+                    uc = u.contents
+                    if uc.Address.lpSockaddr:
+                        sa = uc.Address.lpSockaddr.contents
+                        if sa.sa_family == AF_INET:
+                            ip = socket.inet_ntoa(bytes(sa.sa_data[2:6]))
+                            prefix = int(uc.OnLinkPrefixLength or 24)
+                            if prefix <= 0 or prefix > 32:
+                                prefix = 24
+                            if _is_private_lan_ipv4(ip) and ip not in seen_ips:
+                                seen_ips.add(ip)
+                                out.append(
+                                    {
+                                        "ip": ip,
+                                        "prefix": prefix,
+                                        "if_type": if_type,
+                                        "is_wifi": if_type == 71,
+                                        "is_virtual": is_virtual,
+                                        "name": fname,
+                                        "desc": desc,
+                                    }
+                                )
+                    u = uc.Next
+            ptr = a.Next
+        except Exception:
+            break
+    return out
+
+
+def _rank_lan_interface(entry: dict[str, Any]) -> tuple[int, int, int, str]:
+    """Rank LAN interfaces so iPhone hotspot / active physical Wi-Fi beats wired corporate Ethernet,
+    and physical NICs always beat VMware/VirtualBox host-only adapters."""
+    ip = str(entry.get("ip") or "")
+    is_virtual = bool(entry.get("is_virtual"))
+    is_wifi = bool(entry.get("is_wifi"))
+    is_hotspot = _is_apple_hotspot_ipv4(ip)
+    is_dot1 = ip.endswith(".1")
+    if is_virtual:
+        tier = 4
+    elif is_hotspot and is_wifi:
+        tier = 0
+    elif is_wifi and not is_dot1:
+        tier = 1
+    elif not is_dot1:
+        tier = 2
+    else:
+        tier = 3
+    pref_idx = len(_LAN_PREFIX_PRIORITY)
+    for idx, pref in enumerate(_LAN_PREFIX_PRIORITY):
+        if ip.startswith(pref):
+            pref_idx = idx
+            break
+    return (tier, 1 if is_dot1 else 0, pref_idx, ip)
+
+
+def collect_active_lan_interfaces(
+    preferred_ip: str | None = None,
+    extra_ips: list[str] | None = None,
+    *,
+    include_virtual: bool = False,
+) -> list[tuple[str, int]]:
+    """Return ordered `(ipv4, prefix_len)` tuples for all active usable LAN NICs.
+
+    On multi-NIC Windows PCs (e.g. corporate Ethernet `172.16.13.190/24` + iPhone Hotspot WLAN
+    `172.20.10.6/28`), returns BOTH physical interfaces with exact prefix lengths, putting
+    iPhone hotspot / active Wi-Fi first so peer setup & fallback URLs target the phone-reachable NIC.
+    """
+    win_ifaces = _enumerate_windows_lan_interfaces()
+    entries_by_ip: dict[str, dict[str, Any]] = {}
+    for item in win_ifaces:
+        if not include_virtual and item.get("is_virtual"):
+            continue
+        entries_by_ip[item["ip"]] = item
+
+    # If Windows returned physical adapters, keep them authoritative; otherwise (POSIX / fallback)
+    # synthesize from UDP route probes + hostname resolution.
+    if not entries_by_ip:
+        for probe in (("8.8.8.8", 80), ("192.168.1.1", 80), ("10.255.255.255", 1), ("172.16.0.1", 80)):
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.connect(probe)
+                    ip = s.getsockname()[0]
+                    if _is_private_lan_ipv4(ip) and ip not in entries_by_ip:
+                        entries_by_ip[ip] = {
+                            "ip": ip,
+                            "prefix": 28 if _is_apple_hotspot_ipv4(ip) else 24,
+                            "if_type": 0,
+                            "is_wifi": _is_apple_hotspot_ipv4(ip),
+                            "is_virtual": False,
+                        }
+            except OSError:
+                continue
+        for resolver in (
+            lambda: socket.gethostbyname_ex(socket.gethostname())[2],
+            lambda: [str(info[4][0]) for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)],
+        ):
+            try:
+                for ip in resolver():
+                    if _is_private_lan_ipv4(ip) and ip not in entries_by_ip:
+                        is_v = ip.endswith(".1") and len(entries_by_ip) > 0
+                        if is_v and not include_virtual:
+                            continue
+                        entries_by_ip[ip] = {
+                            "ip": ip,
+                            "prefix": 28 if _is_apple_hotspot_ipv4(ip) else 24,
+                            "if_type": 0,
+                            "is_wifi": _is_apple_hotspot_ipv4(ip),
+                            "is_virtual": is_v,
+                        }
+            except OSError:
+                continue
+
+    for cand in [preferred_ip, *(extra_ips or [])]:
+        if isinstance(cand, str):
+            cleaned = cand.strip()
+            if _is_usable_lan_ipv4(cleaned) and cleaned not in entries_by_ip:
+                entries_by_ip[cleaned] = {
+                    "ip": cleaned,
+                    "prefix": 28 if _is_apple_hotspot_ipv4(cleaned) else 24,
+                    "if_type": 0,
+                    "is_wifi": _is_apple_hotspot_ipv4(cleaned),
+                    "is_virtual": False,
+                }
+
+    ranked = sorted(entries_by_ip.values(), key=_rank_lan_interface)
+    return [(str(item["ip"]), int(item.get("prefix") or 24)) for item in ranked]
+
+
+def detect_lan_ipv4() -> str:
+    """Detect preferred local LAN IPv4 address.
+
+    On multi-homed Windows PCs with BOTH corporate wired Ethernet and active Wi-Fi / iPhone Hotspot,
+    prefers the active physical Wi-Fi / hotspot interface so phone pairing & fallback URLs target
+    the phone-reachable subnet. Falls back to non-transmitting UDP route probes & hostname lookup.
+    """
+    win_phys = [item for item in _enumerate_windows_lan_interfaces() if not item.get("is_virtual")]
+    if win_phys:
+        win_phys.sort(key=_rank_lan_interface)
+        top = win_phys[0]
+        if _is_usable_lan_ipv4(top["ip"]):
+            return str(top["ip"])
+
     for probe in (("8.8.8.8", 80), ("192.168.1.1", 80), ("10.255.255.255", 1), ("172.16.0.1", 80)):
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -622,11 +921,16 @@ def collect_active_private_ipv4s(
     preferred_ip: str | None = None,
     extra_ips: list[str] | None = None,
 ) -> list[str]:
-    """Collect preferred LAN IPv4 and all active local private IPv4 addresses."""
+    """Collect preferred LAN IPv4 and all active local private IPv4 addresses (including multi-NIC Wi-Fi/hotspot)."""
     ips: set[str] = set()
     for cand in [preferred_ip, *(extra_ips or [])]:
         if isinstance(cand, str) and _is_usable_lan_ipv4(cand.strip()):
             ips.add(cand.strip())
+
+    for item in _enumerate_windows_lan_interfaces():
+        ip = str(item.get("ip") or "")
+        if _is_private_lan_ipv4(ip):
+            ips.add(ip)
 
     for probe in (("8.8.8.8", 80), ("192.168.1.1", 80), ("10.255.255.255", 1), ("172.16.0.1", 80)):
         try:
@@ -1224,20 +1528,200 @@ def _build_mdns_a_response(
 
 
 class MdnsResponder:
-    """Lightweight stdlib mDNS A-record responder for `<hostname>.local` with silent OS fallback."""
+    """Multi-NIC subnet-aware stdlib mDNS A-record responder for `<hostname>.local`.
 
-    def __init__(self, hostname: str, ipv4: str) -> None:
+    - Joins `224.0.0.251:5353` on EVERY active physical LAN interface (e.g. corporate Ethernet
+      AND iPhone Hotspot WLAN simultaneously).
+    - Replies with the exact local IPv4 matching the requester's subnet (`IP_MULTICAST_IF`),
+      preventing Ethernet IPs from poisoning Wi-Fi/hotspot clients.
+    - Broadcasts RFC 6762 gratuitous unsolicited `A` announcements whenever started or when a
+      new interface (e.g. iPhone hotspot) comes up, immediately busting iOS negative mDNS caches.
+    """
+
+    def __init__(
+        self,
+        hostname: str,
+        ipv4: str,
+        interfaces: list[Any] | None = None,
+    ) -> None:
         self.hostname = hostname.strip().rstrip(".").lower()
         self.ipv4 = ipv4.strip()
         self.active = False
         self._stop_event = threading.Event()
+        self._lock = threading.Lock()
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
+        self._joined_ips: set[str] = set()
+        self._interfaces: list[tuple[str, int]] = self._normalize_interfaces(self.ipv4, interfaces)
+
+    @staticmethod
+    def _normalize_interfaces(primary_ip: str, interfaces: list[Any] | None) -> list[tuple[str, int]]:
+        out: list[tuple[str, int]] = []
+        seen: set[str] = set()
+        raw_items: list[Any] = list(interfaces) if interfaces else []
+        if primary_ip:
+            raw_items.append((primary_ip, 28 if _is_apple_hotspot_ipv4(primary_ip) else 24))
+        for item in raw_items:
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                ip_s = str(item[0] or "").strip()
+                try:
+                    pref = int(item[1])
+                except (TypeError, ValueError):
+                    pref = 24
+            else:
+                ip_s = str(item or "").strip()
+                pref = 28 if _is_apple_hotspot_ipv4(ip_s) else 24
+            if not ip_s or ip_s in seen:
+                continue
+            try:
+                socket.inet_aton(ip_s)
+            except OSError:
+                continue
+            if pref <= 0 or pref > 32:
+                pref = 24
+            seen.add(ip_s)
+            out.append((ip_s, pref))
+        return out
+
+    @property
+    def interfaces(self) -> list[tuple[str, int]]:
+        with self._lock:
+            return list(self._interfaces)
+
+    def _select_reply_ipv4(self, src_ip: str) -> str:
+        """Select the local interface IPv4 matching `src_ip`'s subnet (longest prefix match)."""
+        with self._lock:
+            ifaces = list(self._interfaces)
+            fallback = self.ipv4
+        try:
+            src_addr = ipaddress.IPv4Address(str(src_ip or "").strip())
+        except ValueError:
+            return fallback
+
+        best_ip: str | None = None
+        best_prefix = -1
+        for local_ip, prefix in ifaces:
+            try:
+                net = ipaddress.IPv4Network(f"{local_ip}/{prefix}", strict=False)
+                if src_addr in net and prefix > best_prefix:
+                    best_ip = local_ip
+                    best_prefix = prefix
+            except ValueError:
+                continue
+        if best_ip:
+            return best_ip
+
+        # Fallback: same /24 prefix match
+        for local_ip, _prefix in ifaces:
+            try:
+                if src_addr in ipaddress.IPv4Network(f"{local_ip}/24", strict=False):
+                    return local_ip
+            except ValueError:
+                continue
+        return fallback
+
+    def _send_multicast_on_iface(self, sock: socket.socket, iface_ip: str, pkt: bytes) -> None:
+        try:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(iface_ip))
+        except OSError:
+            pass
+        try:
+            sock.sendto(pkt, (MDNS_MCAST_GROUP, MDNS_PORT))
+        except OSError:
+            pass
+
+    def announce_interfaces(self, target_ips: list[str] | None = None, *, async_burst: bool = True) -> None:
+        """Broadcast RFC 6762 gratuitous unsolicited mDNS `A` announcements on target interfaces."""
+        with self._lock:
+            ips = list(target_ips) if target_ips is not None else [ip for ip, _ in self._interfaces]
+            sock = self._sock
+        if not ips or sock is None or self._stop_event.is_set():
+            return
+
+        def _send_once(send_ips: list[str]) -> None:
+            for ip in send_ips:
+                if self._stop_event.is_set():
+                    return
+                with self._lock:
+                    cur_sock = self._sock
+                    if cur_sock is None:
+                        return
+                    pkt = _build_mdns_a_response(self.hostname, ip, txid=0, cache_flush=True, ttl=120)
+                    self._send_multicast_on_iface(cur_sock, ip, pkt)
+
+        if not async_burst:
+            _send_once(ips)
+            return
+
+        def _burst_worker() -> None:
+            prev_t = 0.0
+            for delay in _MDNS_GRATUITOUS_DELAYS_SEC:
+                wait_s = max(0.0, float(delay) - prev_t)
+                prev_t = float(delay)
+                if wait_s > 0.0 and self._stop_event.wait(wait_s):
+                    return
+                if self._stop_event.is_set():
+                    return
+                _send_once(ips)
+
+        threading.Thread(target=_burst_worker, name="ielts-folio-mdns-announce", daemon=True).start()
+
+    def _sync_memberships_locked(self, sock: socket.socket) -> list[str]:
+        mcast_bin = socket.inet_aton(MDNS_MCAST_GROUP)
+        desired_ips = {ip for ip, _ in self._interfaces}
+        added: list[str] = []
+        # Drop departed memberships cleanly
+        for old_ip in list(self._joined_ips - desired_ips):
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_DROP_MEMBERSHIP, mcast_bin + socket.inet_aton(old_ip))
+            except OSError:
+                pass
+            self._joined_ips.discard(old_ip)
+        # Join newly arrived interfaces
+        for new_ip in [ip for ip, _ in self._interfaces if ip not in self._joined_ips]:
+            try:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mcast_bin + socket.inet_aton(new_ip))
+                self._joined_ips.add(new_ip)
+                added.append(new_ip)
+            except OSError:
+                pass
+        if not self._joined_ips:
+            try:
+                sock.setsockopt(
+                    socket.IPPROTO_IP,
+                    socket.IP_ADD_MEMBERSHIP,
+                    mcast_bin + struct.pack("=I", socket.INADDR_ANY),
+                )
+            except OSError:
+                pass
+        return added
+
+    def update_interfaces(self, interfaces: list[Any], primary_ip: str | None = None) -> list[str]:
+        """Hot-update active interfaces without tearing down the UDP 5353 socket.
+
+        Returns list of newly added interface IPv4s and triggers immediate gratuitous mDNS bursts on them.
+        """
+        new_primary = str(primary_ip or self.ipv4 or "").strip()
+        normalized = self._normalize_interfaces(new_primary, interfaces)
+        if not normalized:
+            return []
+        with self._lock:
+            prev_ips = {ip for ip, _ in self._interfaces}
+            self.ipv4 = normalized[0][0] if not new_primary else new_primary
+            self._interfaces = normalized
+            sock = self._sock
+            newly_added = [ip for ip, _ in normalized if ip not in prev_ips]
+            if sock is not None:
+                joined_added = self._sync_memberships_locked(sock)
+                for ip in joined_added:
+                    if ip not in newly_added:
+                        newly_added.append(ip)
+        if newly_added and self.active:
+            self.announce_interfaces(newly_added, async_burst=True)
+        return newly_added
 
     def start(self) -> bool:
-        try:
-            socket.inet_aton(self.ipv4)
-        except OSError:
+        if not self._interfaces:
             return False
 
         sock: socket.socket | None = None
@@ -1250,18 +1734,15 @@ class MdnsResponder:
                 except OSError:
                     pass
             sock.bind(("", MDNS_PORT))
-            mcast_bin = socket.inet_aton(MDNS_MCAST_GROUP)
-            try:
-                mreq = mcast_bin + socket.inet_aton(self.ipv4)
-                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
-            except OSError:
-                mreq = mcast_bin + struct.pack("=I", socket.INADDR_ANY)
-                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
             try:
                 sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 255)
             except OSError:
                 pass
             sock.settimeout(1.0)
+            with self._lock:
+                self._joined_ips.clear()
+                self._sync_memberships_locked(sock)
+                self._sock = sock
         except OSError:
             if sock is not None:
                 try:
@@ -1271,10 +1752,10 @@ class MdnsResponder:
             self.active = False
             return False
 
-        self._sock = sock
         self.active = True
         self._thread = threading.Thread(target=self._serve_loop, name="ielts-folio-mdns", daemon=True)
         self._thread.start()
+        self.announce_interfaces(async_burst=True)
         return True
 
     def _handle_packet(self, data: bytes, src_addr: tuple[str, int]) -> None:
@@ -1302,12 +1783,17 @@ class MdnsResponder:
                     want_unicast = True
         if not matched:
             return
+        reply_ip = self._select_reply_ipv4(src_addr[0])
         try:
-            mcast_pkt = _build_mdns_a_response(self.hostname, self.ipv4, txid=0, cache_flush=True)
-            self._sock.sendto(mcast_pkt, (MDNS_MCAST_GROUP, MDNS_PORT))
-            if want_unicast:
-                uni_pkt = _build_mdns_a_response(self.hostname, self.ipv4, txid=txid, cache_flush=False)
-                self._sock.sendto(uni_pkt, src_addr)
+            with self._lock:
+                cur_sock = self._sock
+                if cur_sock is None:
+                    return
+                mcast_pkt = _build_mdns_a_response(self.hostname, reply_ip, txid=0, cache_flush=True)
+                self._send_multicast_on_iface(cur_sock, reply_ip, mcast_pkt)
+                if want_unicast:
+                    uni_pkt = _build_mdns_a_response(self.hostname, reply_ip, txid=txid, cache_flush=False)
+                    cur_sock.sendto(uni_pkt, src_addr)
         except OSError:
             pass
 
@@ -1326,8 +1812,10 @@ class MdnsResponder:
 
     def stop(self) -> None:
         self._stop_event.set()
-        sock = self._sock
-        self._sock = None
+        with self._lock:
+            sock = self._sock
+            self._sock = None
+            self._joined_ips.clear()
         self.active = False
         if sock is not None:
             try:
@@ -1530,7 +2018,7 @@ def compute_app_cache_version(entry_path: Path) -> tuple[str, tuple[int, int]]:
         raw = "{0}:{1}:{2}:{3}".format(SW_SCHEMA_VERSION, entry_path.name, sig[0], sig[1]).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()[:8], sig
     except OSError:
-        return "v258", (0, 0)
+        return "v262", (0, 0)
 
 
 def compute_papers_cache_version(papers_dir: Path) -> tuple[str, tuple[tuple[str, int, int], ...]]:
@@ -1576,7 +2064,7 @@ def build_pwa_sw_bytes(
     app_cache_name = "ielts-folio-app-v1"
     safe_pver = re.sub(r"[^a-zA-Z0-9_-]", "", str(papers_version or "v1"))[:16] or "v1"
     papers_cache_name = "ielts-folio-papers-v1" if safe_pver == "v1" else f"ielts-folio-papers-v1-{safe_pver}"
-    js = f"""/* IELTS Folio V25.8 PWA Service Worker (auto-generated by start_exam_server.py) */
+    js = f"""/* IELTS Folio V26.2 PWA Service Worker (auto-generated by start_exam_server.py) */
 'use strict';
 
 const SW_VERSION = {json.dumps(SW_SCHEMA_VERSION)};
@@ -1799,43 +2287,21 @@ async function handleNavigationNetworkFirst(request, event) {{
     }}
   }}
 
-  // Cache-present branch: pure fetch(request) + Promise.race with NAV_TIMEOUT_MS; background update always finishes.
-  const netPromise = fetch(request).then(async (netRes) => {{
-    if (netRes && netRes.status === 200 && isHtmlResponse(netRes)) {{
-      await storeNavigationHtml(appCache, cleanPath, netRes);
-    }}
-    return netRes;
-  }});
-  if (event && typeof event.waitUntil === 'function') {{
-    event.waitUntil(netPromise.catch(() => null));
-  }} else {{
-    netPromise.catch(() => null);
-  }}
-
-  const TIMEOUT_SENTINEL = {{ __folioNavTimeout: true }};
-  let timer = null;
-  const timeoutPromise = new Promise((resolve) => {{
-    timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), NAV_TIMEOUT_MS);
-  }});
-  try {{
-    const winner = await Promise.race([
-      netPromise.catch(() => null),
-      timeoutPromise
-    ]);
-    if (timer !== null) {{
-      clearTimeout(timer);
-      timer = null;
-    }}
-    if (winner && !winner.__folioNavTimeout) {{
-      if (isDirectPassThroughNavResponse(winner) || winner.status === 200 || winner.ok) {{
-        return winner;
+  // Cache-present branch (V26.2 Stale-While-Revalidate): return cached HTML in 0ms immediately
+  // while refreshing APP_CACHE atomically in background via event.waitUntil(...) (never caching 401/3xx/429).
+  const revalidatePromise = fetch(request)
+    .then(async (netRes) => {{
+      if (!netRes || isDirectPassThroughNavResponse(netRes)) {{
+        return null;
       }}
-    }}
-  }} catch (_e) {{
-    if (timer !== null) {{
-      clearTimeout(timer);
-      timer = null;
-    }}
+      if (netRes.status === 200 && isHtmlResponse(netRes)) {{
+        await storeNavigationHtml(appCache, cleanPath, netRes);
+      }}
+      return netRes;
+    }})
+    .catch(() => null);
+  if (event && typeof event.waitUntil === 'function') {{
+    event.waitUntil(revalidatePromise);
   }}
   return cached;
 }}
@@ -2116,7 +2582,7 @@ async function handleRefreshAppCache(event) {{
   let ok = false;
   try {{
     const appCache = await caches.open(APP_CACHE);
-    const res = await fetch(ENTRY_PATH, {{ cache: 'reload' }});
+    const res = await fetch(ENTRY_PATH);
     if (isHtmlResponse(res)) {{
       await appCache.put(ENTRY_PATH, res.clone());
       await appCache.put('/', res.clone());
@@ -2488,7 +2954,7 @@ def build_lan_pair_gate_html(
 class CaInstallRequestHandler(BaseHTTPRequestHandler):
     """Lightweight companion HTTP handler serving Root CA certificate and install wizard."""
 
-    server_version = "IELTSFolioCAInstall/25.8"
+    server_version = "IELTSFolioCAInstall/26.2"
     protocol_version = "HTTP/1.1"
 
     @property
@@ -2946,6 +3412,7 @@ class FolioServerConfig:
         pair_code: str | None,
         https_enabled: bool,
         lan_ip: str | None = None,
+        lan_ips: list[str] | None = None,
         mdns_host: str | None = None,
         ca_crt_path: Path | None = None,
         ca_port: int | None = None,
@@ -2965,6 +3432,13 @@ class FolioServerConfig:
         self.https_enabled = bool(https_enabled)
         self.scheme = "https" if self.https_enabled else "http"
         self.lan_ip = lan_ip or (detect_lan_ipv4() if self.lan_enabled else "127.0.0.1")
+        init_ips: list[str] = []
+        if self.lan_enabled:
+            for cand in [self.lan_ip, *(lan_ips or [])]:
+                c = str(cand or "").strip()
+                if c and _is_usable_lan_ipv4(c) and c not in init_ips:
+                    init_ips.append(c)
+        self.lan_ips: list[str] = init_ips or ([self.lan_ip] if self.lan_ip else [])
         self.mdns_host = (mdns_host or get_mdns_hostname()) if self.lan_enabled else None
         self.ca_crt_path = ca_crt_path.resolve() if ca_crt_path else None
         self.ca_port = int(ca_port) if ca_port is not None else None
@@ -3007,6 +3481,11 @@ class FolioServerConfig:
             if self.lan_enabled
             else None
         )
+        self.lan_ip_urls: list[str] = (
+            [f"{self.scheme}://{ip}:{self.port}/{self.entry_file}" for ip in self.lan_ips]
+            if self.lan_enabled
+            else []
+        )
         # In `--lan --https`, prioritize fixed `<hostname>.local` Origin so iOS Safari PWA & localStorage
         # survive switching between home Wi-Fi and phone hotspot without origin reset.
         if self.lan_enabled:
@@ -3042,11 +3521,53 @@ class FolioServerConfig:
         self._sw_cached_bytes: bytes = b""
         self.get_pwa_sw_bytes()
 
+        self._lan_lock = threading.Lock()
+        self.ipv6_enabled = False
         self.state_lock = threading.Lock()
         self.rebuild_lock = threading.Lock()
         self._gzip_lock = threading.Lock()
         self._gzip_cache: dict[tuple[str, int, int], bytes] = {}
         self._gzip_cache_bytes = 0
+
+    def update_lan_ips(self, primary_ip: str, active_ips: list[str] | None = None) -> bool:
+        """Atomically update primary LAN IPv4 and full active multi-NIC IPv4 list + URLs/QRs."""
+        cleaned_primary = str(primary_ip or "").strip()
+        if not cleaned_primary or not _is_usable_lan_ipv4(cleaned_primary):
+            return False
+        ordered_ips: list[str] = [cleaned_primary]
+        for cand in (active_ips or []):
+            c = str(cand or "").strip()
+            if c and _is_usable_lan_ipv4(c) and c not in ordered_ips:
+                ordered_ips.append(c)
+        with self._lan_lock:
+            if cleaned_primary == self.lan_ip and sorted(ordered_ips) == sorted(self.lan_ips):
+                return False
+            self.lan_ip = cleaned_primary
+            self.lan_ips = ordered_ips
+            if self.lan_enabled:
+                self.lan_ip_url = f"{self.scheme}://{self.lan_ip}:{self.port}/{self.entry_file}"
+                self.lan_ip_urls = [
+                    f"{self.scheme}://{ip}:{self.port}/{self.entry_file}" for ip in self.lan_ips
+                ]
+                if self.https_enabled and self.mdns_host:
+                    self.lan_url = f"{self.scheme}://{self.mdns_host}:{self.port}/{self.entry_file}"
+                else:
+                    self.lan_url = self.lan_ip_url
+                if self.lan_url:
+                    self.qr_target_url = (
+                        f"{self.lan_url}?token={urllib.parse.quote(self.pair_code, safe='')}"
+                        if self.pair_code
+                        else self.lan_url
+                    )
+                    self.qr_svg = generate_qr_svg(self.qr_target_url, ecc="M")
+                if self.https_enabled and self.ca_crt_path and self.ca_port:
+                    self.ca_install_url = f"http://{self.lan_ip}:{self.ca_port}/install"
+                    self.ca_qr_svg = generate_qr_svg(self.ca_install_url, ecc="M")
+            return True
+
+    def update_lan_ip(self, new_ip: str) -> bool:
+        """Atomically update LAN IPv4 and regenerate dependent URLs/QRs on live network switch."""
+        return self.update_lan_ips(new_ip, [new_ip])
 
     def get_pwa_sw_bytes(self) -> bytes:
         """Return /sw.js bytes with dynamic APP_CACHE & PAPERS_CACHE fingerprints."""
@@ -3222,25 +3743,227 @@ class FolioServerConfig:
         return compressed
 
 
+class LanNetworkWatcher:
+    """Background daemon watcher detecting live single-NIC & multi-NIC LAN IPv4 changes.
+
+    Handles both full network switches (Wi-Fi <-> hotspot / sleep-wake) AND secondary NIC arrivals
+    (e.g. PC stays plugged into corporate Ethernet while Wi-Fi connects to iPhone Personal Hotspot):
+      1. Updates `config.lan_ip`, `config.lan_ips` (and fallback IP/CA URLs + QR SVGs);
+      2. Re-runs `ensure_local_https_certs(...)` with ALL active NICs in SANs (reusing persistent
+         Root CA untouched) and atomically swaps `httpd._ssl_context` under lock;
+      3. Hot-updates `MdnsResponder` across ALL active interfaces and broadcasts gratuitous mDNS `A`
+         announcements on newly arrived NICs so iPhone/iPad discovers the PC within seconds;
+      4. Prints a crisp one-line notice to console.
+    """
+
+    def __init__(
+        self,
+        httpd: FolioHTTPServer,
+        config: FolioServerConfig,
+        *,
+        interval_sec: float = LAN_WATCHER_POLL_INTERVAL_SEC,
+        auto_https: bool = False,
+        enable_mdns: bool = True,
+        detect_ip_fn: Callable[[], str] | None = None,
+        detect_interfaces_fn: Callable[[], list[tuple[str, int]]] | None = None,
+    ) -> None:
+        self.httpd = httpd
+        self.config = config
+        self.interval_sec = max(0.05, float(interval_sec))
+        self.auto_https = bool(auto_https)
+        self.enable_mdns = bool(enable_mdns)
+        self._explicit_single_ip_mode = detect_ip_fn is not None and detect_interfaces_fn is None
+        self._detect_ip_fn = detect_ip_fn or detect_lan_ipv4
+        self._detect_interfaces_fn = detect_interfaces_fn or collect_active_lan_interfaces
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._switch_lock = threading.Lock()
+
+    def start(self) -> bool:
+        if self._thread is not None and self._thread.is_alive():
+            return True
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._watch_loop,
+            name="ielts-folio-lan-watcher",
+            daemon=True,
+        )
+        self._thread.start()
+        return True
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        thr = self._thread
+        self._thread = None
+        if thr is not None and thr.is_alive() and thr is not threading.current_thread():
+            thr.join(timeout=1.0)
+
+    def _poll_active_interfaces(self) -> tuple[str, list[tuple[str, int]]]:
+        if self._explicit_single_ip_mode:
+            new_ip = str(self._detect_ip_fn() or "").strip()
+            if not new_ip or not _is_usable_lan_ipv4(new_ip):
+                return "", []
+            pref = 28 if _is_apple_hotspot_ipv4(new_ip) else 24
+            return new_ip, [(new_ip, pref)]
+
+        raw_ifaces = self._detect_interfaces_fn() or []
+        valid_ifaces: list[tuple[str, int]] = []
+        seen: set[str] = set()
+        for item in raw_ifaces:
+            if isinstance(item, (tuple, list)) and len(item) >= 2:
+                ip_s = str(item[0] or "").strip()
+                pref = int(item[1] or 24)
+            else:
+                ip_s = str(item or "").strip()
+                pref = 28 if _is_apple_hotspot_ipv4(ip_s) else 24
+            if ip_s and _is_usable_lan_ipv4(ip_s) and ip_s not in seen:
+                seen.add(ip_s)
+                valid_ifaces.append((ip_s, pref))
+        if valid_ifaces:
+            return valid_ifaces[0][0], valid_ifaces
+        fallback_ip = str(self._detect_ip_fn() or "").strip()
+        if fallback_ip and _is_usable_lan_ipv4(fallback_ip):
+            pref = 28 if _is_apple_hotspot_ipv4(fallback_ip) else 24
+            return fallback_ip, [(fallback_ip, pref)]
+        return "", []
+
+    def check_once(self) -> bool:
+        """Poll active LAN interfaces once and apply live SAN/mDNS switch if primary or active NIC set changed."""
+        try:
+            new_ip, active_ifaces = self._poll_active_interfaces()
+        except Exception:
+            return False
+        if not new_ip or not _is_usable_lan_ipv4(new_ip):
+            return False
+        active_ips = [ip for ip, _ in active_ifaces]
+
+        with self._switch_lock:
+            old_ip = self.config.lan_ip
+            old_ips = list(self.config.lan_ips)
+            if not self.config.update_lan_ips(new_ip, active_ips):
+                return False
+
+            added_ips = [ip for ip in active_ips if ip not in old_ips]
+            removed_ips = [ip for ip in old_ips if ip not in active_ips]
+            notes: list[str] = []
+
+            if self.auto_https:
+                try:
+                    cert_info = ensure_local_https_certs(
+                        self.config.profile_dir,
+                        lan_ip=new_ip,
+                        extra_ips=active_ips,
+                        mdns_host=self.config.mdns_host or get_mdns_hostname(),
+                        certs_dir=self.config.cert_dir,
+                    )
+                    self.config.cert_info = cert_info
+                    self.config.ca_crt_path = cert_info["ca_crt"]
+                    new_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                    new_ctx.load_cert_chain(
+                        certfile=str(cert_info["server_crt"]),
+                        keyfile=str(cert_info["server_key"]),
+                    )
+                    self.httpd.set_ssl_context(new_ctx)
+                    notes.append("TLS SAN 证书已热更新")
+                except Exception as exc:
+                    notes.append(f"TLS 热更新失败: {exc}")
+
+            if self.enable_mdns and self.config.mdns_host:
+                cur_mdns = self.httpd.mdns_responder
+                if cur_mdns is not None and cur_mdns.active:
+                    try:
+                        cur_mdns.update_interfaces(active_ifaces, primary_ip=new_ip)
+                        notes.append("多网卡 mDNS 已热更新并广播")
+                    except Exception:
+                        pass
+                else:
+                    if cur_mdns is not None:
+                        try:
+                            cur_mdns.stop()
+                        except Exception:
+                            pass
+                    try:
+                        new_mdns = MdnsResponder(self.config.mdns_host, new_ip, interfaces=active_ifaces)
+                        if new_mdns.start():
+                            self.httpd.mdns_responder = new_mdns
+                            notes.append("多网卡 mDNS 已启动并广播")
+                        else:
+                            self.httpd.mdns_responder = new_mdns
+                            notes.append("mDNS 交由系统接管")
+                    except Exception:
+                        pass
+
+            detail = f"（{' · '.join(notes)}）" if notes else ""
+            try:
+                if old_ip != new_ip:
+                    change_desc = f"网络切换 {old_ip} -> {new_ip}"
+                else:
+                    parts: list[str] = []
+                    if added_ips:
+                        parts.append(f"+{','.join(added_ips)}")
+                    if removed_ips:
+                        parts.append(f"-{','.join(removed_ips)}")
+                    change_desc = f"多网卡变化 {' '.join(parts) or ','.join(active_ips)}"
+                print(
+                    f"[lan-watcher] {change_desc}{detail} | 活跃网卡: {', '.join(active_ips)} | 备选地址: {self.config.lan_ip_url}",
+                    flush=True,
+                )
+            except Exception:
+                pass
+            return True
+
+    def _watch_loop(self) -> None:
+        while not self._stop_event.wait(self.interval_sec):
+            if self._stop_event.is_set():
+                break
+            try:
+                self.check_once()
+            except Exception:
+                pass
+
+
 class FolioHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer carrying `FolioServerConfig`, optional TLS context, CA companion server, and mDNS responder."""
+    """ThreadingHTTPServer carrying `FolioServerConfig`, lock-swappable TLS context, IPv6 companion, CA server, mDNS, and LAN watcher."""
 
     daemon_threads = True
     allow_reuse_address = True
 
     def __init__(self, server_address: tuple[str, int], handler_cls: type[SimpleHTTPRequestHandler], config: FolioServerConfig) -> None:
         self.folio_config = config
-        self.ssl_context: ssl.SSLContext | None = None
+        self._ssl_lock = threading.Lock()
+        self._ssl_context: ssl.SSLContext | None = None
         self.ca_server: CaInstallHTTPServer | None = None
         self.ca_thread: threading.Thread | None = None
         self.mdns_responder: MdnsResponder | None = None
+        self.ipv6_server: FolioIPv6HTTPServer | None = None
+        self.ipv6_thread: threading.Thread | None = None
+        self.lan_watcher: LanNetworkWatcher | None = None
         super().__init__(server_address, handler_cls)
 
+    @property
+    def ssl_context(self) -> ssl.SSLContext | None:
+        with self._ssl_lock:
+            return self._ssl_context
+
+    @ssl_context.setter
+    def ssl_context(self, ctx: ssl.SSLContext | None) -> None:
+        self.set_ssl_context(ctx)
+
+    def set_ssl_context(self, ctx: ssl.SSLContext | None) -> None:
+        """Atomically swap TLS context under lock (and propagate to companion IPv6 server)."""
+        with self._ssl_lock:
+            self._ssl_context = ctx
+        v6_srv = self.ipv6_server
+        if v6_srv is not None and v6_srv is not self:
+            v6_srv.set_ssl_context(ctx)
+
     def process_request_thread(self, request: Any, client_address: Any) -> None:
-        if self.ssl_context is not None:
+        with self._ssl_lock:
+            active_ssl_ctx = self._ssl_context
+        if active_ssl_ctx is not None:
             try:
                 request.settimeout(10.0)
-                tls_sock = self.ssl_context.wrap_socket(request, server_side=True)
+                tls_sock = active_ssl_ctx.wrap_socket(request, server_side=True)
                 tls_sock.settimeout(25.0)
                 request = tls_sock
             except (ssl.SSLError, OSError):
@@ -3257,7 +3980,47 @@ class FolioHTTPServer(ThreadingHTTPServer):
             return
         super().handle_error(request, client_address)
 
+    def shutdown(self) -> None:
+        watcher = self.lan_watcher
+        self.lan_watcher = None
+        if watcher is not None:
+            try:
+                watcher.stop()
+            except Exception:
+                pass
+        v6_srv = self.ipv6_server
+        v6_thr = self.ipv6_thread
+        if v6_srv is not None and v6_thr is not None and v6_thr.is_alive():
+            try:
+                v6_srv.shutdown()
+            except Exception:
+                pass
+        super().shutdown()
+
     def server_close(self) -> None:
+        watcher = self.lan_watcher
+        self.lan_watcher = None
+        if watcher is not None:
+            try:
+                watcher.stop()
+            except Exception:
+                pass
+        v6_srv = self.ipv6_server
+        v6_thr = self.ipv6_thread
+        self.ipv6_server = None
+        self.ipv6_thread = None
+        if v6_srv is not None:
+            try:
+                if v6_thr is not None and v6_thr.is_alive():
+                    v6_srv.shutdown()
+            except Exception:
+                pass
+            try:
+                v6_srv.server_close()
+            except Exception:
+                pass
+            if v6_thr is not None and v6_thr.is_alive():
+                v6_thr.join(timeout=1.0)
         mdns = self.mdns_responder
         self.mdns_responder = None
         if mdns is not None:
@@ -3284,6 +4047,35 @@ class FolioHTTPServer(ThreadingHTTPServer):
         super().server_close()
 
 
+class FolioIPv6HTTPServer(FolioHTTPServer):
+    """IPv6 companion (or dual-stack) FolioHTTPServer sharing config, state_lock, and TLS context."""
+
+    address_family = socket.AF_INET6
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        handler_cls: type[SimpleHTTPRequestHandler],
+        config: FolioServerConfig,
+        *,
+        v6only: bool = True,
+    ) -> None:
+        self._v6only = bool(v6only)
+        super().__init__(server_address, handler_cls, config=config)
+
+    def server_bind(self) -> None:
+        if hasattr(socket, "IPPROTO_IPV6") and hasattr(socket, "IPV6_V6ONLY"):
+            try:
+                self.socket.setsockopt(
+                    socket.IPPROTO_IPV6,
+                    socket.IPV6_V6ONLY,
+                    1 if self._v6only else 0,
+                )
+            except OSError:
+                pass
+        super().server_bind()
+
+
 # =============================================================================
 # Request Handler: REST Sync API + PWA + Gzip/ETag Static + MP3 Range 206
 # =============================================================================
@@ -3292,7 +4084,7 @@ class FolioHTTPServer(ThreadingHTTPServer):
 class RangeExamRequestHandler(SimpleHTTPRequestHandler):
     """Static + API + PWA handler with Range 206 MP3 streaming, gzip+ETag caching, and hardened LAN sync API."""
 
-    server_version = "IELTSFolioExamServer/25.8"
+    server_version = "IELTSFolioExamServer/26.2"
     protocol_version = "HTTP/1.1"
     timeout = 25.0
 
@@ -3654,6 +4446,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             "mdnsHost": self.cfg.mdns_host,
             "lanUrl": self.cfg.lan_url,
             "lanIpUrl": self.cfg.lan_ip_url,
+            "lanIpUrls": list(self.cfg.lan_ip_urls),
             "isLoopback": is_lb,
             "authRequired": auth_required,
             "authenticated": authenticated,
@@ -3661,6 +4454,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             "hasPapers": has_papers,
             "hasMp3": has_mp3,
             "https": effective_https,
+            "ipv6": bool(self.cfg.ipv6_enabled),
             "port": self.cfg.port,
             "diskStats": disk_stats,
             "bakedHtmlStats": baked_html_stats,
@@ -3862,12 +4656,15 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
-        # Strip auth token before passing into sync_state
-        clean_payload = {k: v for k, v in payload.items() if k != "token"}
-        is_delta = bool(clean_payload.get("delta") is True)
+        # Extract optional baseEtag conflict guard & strip auth token before passing into sync_state
+        raw_base_etag = payload.get("baseEtag")
+        base_etag = _normalize_etag_token(raw_base_etag) if isinstance(raw_base_etag, str) and raw_base_etag.strip() else ""
+        clean_payload = {k: v for k, v in payload.items() if k not in ("token", "baseEtag")}
+        is_content_delta = bool(clean_payload.get("contentDelta") is True)
+        is_delta = bool(clean_payload.get("delta") is True or is_content_delta)
         return_meta = bool(clean_payload.get("returnMeta") is True)
         incoming_meta = clean_payload.get("meta")
-        has_content_flag = bool(clean_payload.get("contentChanged"))
+        has_content_flag = bool(clean_payload.get("contentChanged") or is_content_delta)
         has_nonempty_content = any(
             isinstance(clean_payload.get(field), list) and len(clean_payload.get(field)) > 0
             for field in ("notes", "knowledge", "customWords", "packs")
@@ -3882,8 +4679,12 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
         use_content_path = has_content_flag or has_nonempty_content
         sync_val_err_cls = getattr(sync_state_mod, "SyncValidationError", None) if sync_state_mod is not None else None
+        remote_ahead = False
         try:
             with self.cfg.state_lock:
+                pre_snap = call_get_profile_state_snapshot(self.cfg.profile_dir)
+                pre_etag = _normalize_etag_token(str(pre_snap.get("etag") or ""))
+                remote_ahead = bool(base_etag and pre_etag and base_etag != pre_etag)
                 if use_content_path:
                     res = call_sync_content_and_meta(self.cfg.profile_dir, clean_payload, delta=is_delta)
                 else:
@@ -3921,6 +4722,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
                 "delta": True,
                 "mode": "delta",
                 "changed": bool(res.get("changed", True)),
+                "remoteAhead": remote_ahead,
                 "etag": raw_etag,
                 "stateUpdatedAt": res.get("stateUpdatedAt") or "",
                 "lastMeaningfulEditAt": res.get("lastMeaningfulEditAt") or "",
@@ -3939,6 +4741,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             "srsCount": int(res.get("srsCount") or 0),
             "dailyDays": int(res.get("dailyDays") or 0),
             "customWordCount": int(res.get("customWordCount") or 0),
+            "remoteAhead": remote_ahead,
             "etag": raw_etag,
             "meta": res.get("meta") or {},
             "syncedAt": _utc_now_iso(),
@@ -3947,6 +4750,8 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         }
         if is_delta:
             resp["delta"] = True
+        if is_content_delta:
+            resp["contentDelta"] = True
         if "customWords" in res:
             resp["customWords"] = res["customWords"]
         if "changedModules" in res:
@@ -4445,6 +5250,490 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             head_only=head_only,
         )
 
+    # -------------------------------------------------------------------------
+    # Speaking Recording Upload / List / Range-206 Playback API
+    # -------------------------------------------------------------------------
+
+    def _recordings_dir(self) -> Path:
+        return (self.cfg.profile_dir / "recordings").resolve()
+
+    @staticmethod
+    def _has_traversal_chars(raw: str) -> bool:
+        if not raw:
+            return False
+        low = raw.lower()
+        return (
+            ".." in raw
+            or "/" in raw
+            or "\\" in raw
+            or "\x00" in raw
+            or "%2f" in low
+            or "%5c" in low
+            or "%2e" in low
+        )
+
+    @staticmethod
+    def _parse_recording_filename_meta(filename: str) -> tuple[str, str]:
+        stem = Path(filename).stem
+        parts = stem.split("__")
+        if len(parts) >= 2:
+            return parts[0], parts[1]
+        return "", ""
+
+    def _serve_raw_file_with_range(
+        self,
+        target: Path,
+        *,
+        ctype: str,
+        cache_ctrl: str,
+        head_only: bool = False,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        st = target.stat()
+        file_size = st.st_size
+        mtime_ns = st.st_mtime_ns
+        raw_etag = f"{mtime_ns:x}-{file_size:x}"
+        http_etag = format_http_etag(raw_etag)
+        range_hdr = self.headers.get("Range")
+
+        if range_hdr:
+            m = RANGE_RE.match(range_hdr.strip())
+            if not m:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            start_s, end_s = m.group(1), m.group(2)
+            if start_s == "" and end_s == "":
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            if start_s == "":
+                suffix_len = int(end_s)
+                if suffix_len <= 0:
+                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                start = max(0, file_size - suffix_len)
+                end = file_size - 1
+            else:
+                start = int(start_s)
+                end = int(end_s) if end_s else file_size - 1
+
+            if start >= file_size or end < start:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes */{file_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            end = min(end, file_size - 1)
+            length = end - start + 1
+
+            self.send_response(HTTPStatus.PARTIAL_CONTENT)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", cache_ctrl)
+            self.send_header("ETag", http_etag)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.send_header("Content-Length", str(length))
+            self.end_headers()
+            if not head_only:
+                self._stream_file_slice(target, start, length)
+            return
+
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", cache_ctrl)
+        self.send_header("ETag", http_etag)
+        self.send_header("Content-Type", ctype)
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(file_size))
+        self.end_headers()
+        if not head_only:
+            self._stream_file_slice(target, 0, file_size)
+
+    def _reject_upload_early(
+        self,
+        status: int,
+        obj: dict[str, Any],
+        *,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
+        """Close keep-alive cleanly when rejecting a raw POST body before reading it."""
+        try:
+            cl_raw = self.headers.get("Content-Length")
+            cl_int = int(cl_raw.strip()) if cl_raw else 0
+            if 0 < cl_int <= 65536:
+                self.rfile.read(cl_int)
+        except Exception:
+            pass
+        self.close_connection = True
+        hdrs = {"Connection": "close"}
+        if extra_headers:
+            hdrs.update(extra_headers)
+        self._send_json(status, obj, extra_headers=hdrs, allow_gzip=False)
+
+    def _handle_api_speaking_recording_upload(self, query_params: dict[str, list[str]]) -> None:
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params)
+        if auth_status == "rate_limited":
+            wait_sec = max(1, int(retry_after))
+            self._reject_upload_early(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {
+                    "ok": False,
+                    "error": f"Too many failed pairing attempts; retry in {wait_sec}s",
+                    "retryAfter": wait_sec,
+                },
+                extra_headers={"Retry-After": str(wait_sec)},
+            )
+            return
+        if auth_status != "ok":
+            self._reject_upload_early(
+                HTTPStatus.UNAUTHORIZED,
+                {
+                    "ok": False,
+                    "error": "Unauthorized: valid pairing code required",
+                    "authRequired": True,
+                },
+            )
+            return
+
+        cl_hdr = self.headers.get("Content-Length")
+        if cl_hdr is None:
+            self._reject_upload_early(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Missing Content-Length header for recording upload"},
+            )
+            return
+        try:
+            length = int(cl_hdr.strip())
+        except ValueError:
+            self._reject_upload_early(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Invalid Content-Length header"},
+            )
+            return
+        if length <= 0:
+            self._reject_upload_early(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Recording audio body must not be empty"},
+            )
+            return
+        if length > MAX_RECORDING_UPLOAD_BYTES:
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {
+                    "ok": False,
+                    "error": f"Recording exceeds max size ({MAX_RECORDING_UPLOAD_BYTES // (1024 * 1024)} MiB)",
+                },
+                extra_headers={"Connection": "close"},
+                allow_gzip=False,
+            )
+            return
+
+        raw_ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if raw_ct and raw_ct not in RECORDING_MIME_TO_EXT and raw_ct != "application/octet-stream":
+            self._reject_upload_early(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {"ok": False, "error": f"Unsupported audio Content-Type: {raw_ct}"},
+            )
+            return
+
+        note_id = ((query_params.get("noteId") or [""])[0] or "").strip()
+        slot_key = ((query_params.get("slotKey") or [""])[0] or "").strip()
+        ts_raw = ((query_params.get("ts") or [""])[0] or "").strip()
+        ext_raw = ((query_params.get("ext") or [""])[0] or "").strip().lstrip(".").lower()
+        custom_fn = ((query_params.get("filename") or [""])[0] or "").strip()
+
+        for field_name, field_val in (
+            ("noteId", note_id),
+            ("slotKey", slot_key),
+            ("ts", ts_raw),
+            ("ext", ext_raw),
+            ("filename", custom_fn),
+        ):
+            if self._has_traversal_chars(field_val):
+                self._reject_upload_early(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": f"Invalid path characters in '{field_name}'"},
+                )
+                return
+
+        ext = ext_raw or RECORDING_MIME_TO_EXT.get(raw_ct, "wav")
+        if ext not in ALLOWED_RECORDING_EXTS:
+            self._reject_upload_early(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": f"Unsupported audio extension: {ext!r}"},
+            )
+            return
+
+        if custom_fn:
+            if custom_fn.startswith(".") or not SAFE_RECORDING_NAME_RE.match(custom_fn):
+                self._reject_upload_early(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Invalid recording filename"},
+                )
+                return
+            fn_ext = Path(custom_fn).suffix.lstrip(".").lower()
+            if fn_ext not in ALLOWED_RECORDING_EXTS:
+                safe_name = f"{custom_fn}.{ext}"
+            else:
+                safe_name = custom_fn
+        else:
+            safe_note = re.sub(r"[^A-Za-z0-9_-]+", "_", note_id).strip("_")[:48] or "speaking"
+            safe_slot = re.sub(r"[^A-Za-z0-9_-]+", "_", slot_key).strip("_")[:48]
+            if safe_slot.lower().startswith(safe_note.lower() + "_"):
+                safe_slot = safe_slot[len(safe_note) + 1 :].strip("_")
+            if not safe_slot:
+                safe_slot = "ALL"
+            if ts_raw:
+                safe_ts = re.sub(r"[^A-Za-z0-9_-]+", "", ts_raw)[:24]
+            else:
+                safe_ts = ""
+            if not safe_ts:
+                safe_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            safe_name = f"{safe_note}__{safe_slot}__{safe_ts}.{ext}"
+
+        if (
+            not safe_name
+            or safe_name.startswith(".")
+            or ".." in safe_name
+            or not SAFE_RECORDING_NAME_RE.match(safe_name)
+        ):
+            self._reject_upload_early(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Sanitized recording filename is invalid"},
+            )
+            return
+
+        audio_bytes = self.rfile.read(length)
+        if not audio_bytes:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Empty audio upload"},
+                allow_gzip=False,
+            )
+            return
+
+        rec_dir = self._recordings_dir()
+        rec_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = (rec_dir / safe_name).resolve()
+        if not _is_path_within(dest_path, rec_dir) or dest_path.parent != rec_dir:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Path traversal rejected"},
+                allow_gzip=False,
+            )
+            return
+
+        if not custom_fn and dest_path.exists():
+            stem = Path(safe_name).stem
+            safe_name = f"{stem}_{secrets.token_hex(2)}.{ext}"
+            dest_path = (rec_dir / safe_name).resolve()
+
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb",
+                dir=str(rec_dir),
+                prefix=".rec_",
+                suffix=".tmp",
+                delete=False,
+            ) as fh:
+                tmp_path = Path(fh.name)
+                fh.write(audio_bytes)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+            os.replace(str(tmp_path), str(dest_path))
+            tmp_path = None
+        except Exception as exc:
+            if tmp_path is not None:
+                try:
+                    os.unlink(str(tmp_path))
+                except OSError:
+                    pass
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"ok": False, "error": f"Failed to save recording: {exc}"},
+                allow_gzip=False,
+            )
+            return
+
+        extra = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "filename": safe_name,
+                "relPath": f"data/{self.cfg.profile}/recordings/{safe_name}",
+                "sizeBytes": len(audio_bytes),
+                "savedAt": _utc_now_iso(),
+                "noteId": note_id,
+                "slotKey": slot_key,
+            },
+            extra_headers=extra,
+            allow_gzip=False,
+        )
+
+    def _handle_api_speaking_recordings_list(
+        self,
+        query_params: dict[str, list[str]],
+        head_only: bool = False,
+    ) -> None:
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        if auth_status != "ok":
+            self._send_unauthorized()
+            return
+
+        rec_dir = self._recordings_dir()
+        entries: list[tuple[int, str, dict[str, Any]]] = []
+        if rec_dir.is_dir():
+            try:
+                for p in rec_dir.iterdir():
+                    if not p.is_file():
+                        continue
+                    fname = p.name
+                    if fname.startswith(".") or not SAFE_RECORDING_NAME_RE.match(fname):
+                        continue
+                    ext = p.suffix.lstrip(".").lower()
+                    if ext not in ALLOWED_RECORDING_EXTS:
+                        continue
+                    try:
+                        st = p.stat()
+                    except OSError:
+                        continue
+                    n_id, s_key = self._parse_recording_filename_meta(fname)
+                    mtime_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    entries.append(
+                        (
+                            int(st.st_mtime_ns),
+                            fname,
+                            {
+                                "filename": fname,
+                                "relPath": f"data/{self.cfg.profile}/recordings/{fname}",
+                                "sizeBytes": int(st.st_size),
+                                "mtime": mtime_iso,
+                                "noteId": n_id,
+                                "slotKey": s_key,
+                            },
+                        )
+                    )
+            except OSError:
+                pass
+
+        entries.sort(key=lambda tup: (tup[0], tup[1]), reverse=True)
+        items = [tup[2] for tup in entries[:50]]
+        extra = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True, "recordings": items, "count": len(items)},
+            extra_headers=extra,
+            head_only=head_only,
+        )
+
+    def _handle_api_speaking_recording_get(
+        self,
+        route: str,
+        query_params: dict[str, list[str]],
+        head_only: bool = False,
+    ) -> None:
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        if auth_status != "ok":
+            self._send_unauthorized()
+            return
+
+        raw_tail = route[len("/api/speaking/recordings/") :]
+        if not raw_tail or self._has_traversal_chars(raw_tail):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Invalid recording filename"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        decoded_name = urllib.parse.unquote(raw_tail)
+        if (
+            not decoded_name
+            or decoded_name.startswith(".")
+            or self._has_traversal_chars(decoded_name)
+            or not SAFE_RECORDING_NAME_RE.match(decoded_name)
+        ):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Invalid recording filename"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        ext = Path(decoded_name).suffix.lstrip(".").lower()
+        if ext not in ALLOWED_RECORDING_EXTS:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Unsupported recording extension"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        rec_dir = self._recordings_dir()
+        target = (rec_dir / decoded_name).resolve()
+        if not _is_path_within(target, rec_dir) or target.parent != rec_dir:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": "Path traversal rejected"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        if not target.is_file():
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"ok": False, "error": "Recording not found"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        ctype = RECORDING_EXT_TO_MIME.get(ext, "application/octet-stream")
+        extra = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
+        self._serve_raw_file_with_range(
+            target,
+            ctype=ctype,
+            cache_ctrl="private, no-cache",
+            head_only=head_only,
+            extra_headers=extra,
+        )
+
     def _dispatch_get_head(self, head_only: bool) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         route = parsed.path
@@ -4461,6 +5750,12 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             return
         if route == "/api/tts":
             self._handle_api_tts(query_params, head_only=head_only)
+            return
+        if route == "/api/speaking/recordings":
+            self._handle_api_speaking_recordings_list(query_params, head_only=head_only)
+            return
+        if route.startswith("/api/speaking/recordings/"):
+            self._handle_api_speaking_recording_get(route, query_params, head_only=head_only)
             return
         if route == "/manifest.webmanifest":
             self._send_bytes_response(
@@ -4553,6 +5848,9 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         if route == "/api/pair":
             self._handle_api_pair(query_params)
             return
+        if route == "/api/speaking/recordings":
+            self._handle_api_speaking_recording_upload(query_params)
+            return
         if route.startswith("/api/"):
             self._send_json(
                 HTTPStatus.NOT_FOUND,
@@ -4564,19 +5862,364 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
 
 # =============================================================================
+# Windows Firewall Private & Root CA Startup Diagnostics + --fix-win-env
+# =============================================================================
+
+
+def _win_firewall_rule_allows_tcp_port(rule_val: str, port: int, exe_norm: str) -> bool:
+    """Parse a Windows FirewallRules registry string and test whether it allows inbound TCP `port` on Private."""
+    tokens = str(rule_val or "").split("|")
+    action = ""
+    active = ""
+    direction = ""
+    protocol = ""
+    app_path = ""
+    profiles: set[str] = set()
+    lports: list[str] = []
+
+    for tok in tokens:
+        if "=" not in tok:
+            continue
+        k, v = tok.split("=", 1)
+        kl = k.strip().lower()
+        vl = v.strip()
+        if kl == "action":
+            action = vl.lower()
+        elif kl == "active":
+            active = vl.lower()
+        elif kl == "dir":
+            direction = vl.lower()
+        elif kl == "protocol":
+            protocol = vl.lower()
+        elif kl == "profile":
+            profiles.add(vl.lower())
+        elif kl == "lport":
+            lports.append(vl)
+        elif kl == "app":
+            app_path = vl
+
+    if action != "allow" or active != "true" or direction != "in":
+        return False
+    # Empty Profile list in Windows Firewall registry means Any (Domain + Private + Public)
+    if profiles and "private" not in profiles and "any" not in profiles:
+        return False
+    if protocol and protocol not in ("6", "tcp", "any"):
+        return False
+
+    target_str = str(int(port))
+    if lports:
+        for lp in lports:
+            lp_clean = lp.strip()
+            if lp_clean == target_str or lp_clean.lower() == "any":
+                return True
+            if "-" in lp_clean:
+                lo_s, _, hi_s = lp_clean.partition("-")
+                if lo_s.isdigit() and hi_s.isdigit() and int(lo_s) <= port <= int(hi_s):
+                    return True
+        return False
+
+    # No explicit LPort restriction: counts only if unrestricted App or explicitly matches this python.exe
+    if not app_path:
+        return True
+    try:
+        expanded = os.path.normcase(os.path.abspath(os.path.expandvars(app_path)))
+        return expanded == exe_norm
+    except Exception:
+        return False
+
+
+def _check_win_firewall_private_port(port: int) -> bool | None:
+    """Fast (~15ms, locale-independent) Windows Registry check for an inbound Private TCP allow rule on `port`."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg  # type: ignore
+    except ImportError:
+        return None
+
+    exe_norm = os.path.normcase(os.path.abspath(sys.executable))
+    reg_path = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"
+    try:
+        key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, reg_path)
+    except OSError:
+        return None
+    try:
+        idx = 0
+        while True:
+            try:
+                _name, val, _vtype = winreg.EnumValue(key, idx)
+                idx += 1
+            except OSError:
+                break
+            if isinstance(val, str) and _win_firewall_rule_allows_tcp_port(val, port, exe_norm):
+                return True
+        return False
+    finally:
+        try:
+            winreg.CloseKey(key)
+        except OSError:
+            pass
+
+
+def _check_win_root_ca_installed(
+    subject_cn: str = "IELTS Folio Local Root CA",
+    timeout_sec: float = 1.4,
+) -> bool | None:
+    """Fast (~160ms, non-blocking) check whether `IELTS Folio Local Root CA` exists in `CurrentUser\\Root`."""
+    if sys.platform != "win32":
+        return None
+    try:
+        proc = subprocess.run(
+            ["certutil", "-user", "-verifystore", "Root", subject_cn],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=max(0.2, float(timeout_sec)),
+            check=False,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def diagnose_windows_lan_env(
+    port: int,
+    ca_port: int | None = None,
+    *,
+    check_root_ca: bool = True,
+    timeout_sec: float = 1.5,
+) -> dict[str, Any]:
+    """Non-blocking (<= 1.5s) Windows startup diagnostics for Private firewall rule & CurrentUser Root CA."""
+    if sys.platform != "win32":
+        return {
+            "supported": False,
+            "firewallPrivateOk": None,
+            "rootCaInstalled": None,
+        }
+    t0 = time.monotonic()
+    fw_ok = _check_win_firewall_private_port(port)
+    rem = max(0.25, float(timeout_sec) - (time.monotonic() - t0))
+    ca_ok = _check_win_root_ca_installed(timeout_sec=rem) if check_root_ca else None
+    return {
+        "supported": True,
+        "port": int(port),
+        "caPort": int(ca_port) if ca_port is not None else None,
+        "firewallPrivateOk": fw_ok,
+        "rootCaInstalled": ca_ok,
+    }
+
+
+def _is_windows_admin() -> bool:
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def run_fix_windows_env(
+    *,
+    profile_dir: Path,
+    cert_dir: Path,
+    port: int = 8765,
+    ca_port: int | None = None,
+    lan_ip: str | None = None,
+    mdns_host: str | None = None,
+) -> int:
+    """One-click Windows environment fixer (`--fix-win-env`):
+    1) Installs `IELTS Folio Local Root CA` into `CurrentUser\\Root` via `certutil -user -addstore Root`;
+    2) Opens Windows Firewall `Private,Public` inbound rules for TCP `port,ca_port` and UDP `5353` (mDNS).
+    """
+    if sys.platform != "win32":
+        print("[INFO] --fix-win-env 仅适用于 Windows 系统。")
+        return 0
+
+    import base64
+
+    eff_port = int(port)
+    eff_ca_port = int(ca_port) if ca_port is not None else (eff_port + 1)
+    tcp_ports = f"{eff_port},{eff_ca_port}" if eff_ca_port != eff_port else f"{eff_port}"
+
+    print("=" * 72)
+    print("  IELTS Folio V26.2 · Windows 防火墙与 Root CA 证书一键配置")
+    print("=" * 72)
+
+    # 1. Root CA installation into CurrentUser\Root (no admin needed)
+    ca_crt = cert_dir / "ca.crt"
+    if not ca_crt.is_file():
+        print(f"  [1/2] 未检测到本地 Root CA，正在自动生成 ({cert_dir})...")
+        try:
+            cert_info = ensure_local_https_certs(
+                profile_dir,
+                lan_ip=lan_ip or detect_lan_ipv4(),
+                mdns_host=mdns_host or get_mdns_hostname(),
+                certs_dir=cert_dir,
+            )
+            ca_crt = cert_info["ca_crt"]
+        except Exception as exc:
+            print(f"  [WARN] 自动生成 Root CA 失败: {exc}")
+            ca_crt = Path("")
+
+    ca_ok = False
+    if ca_crt and ca_crt.is_file():
+        print(f'  [1/2] 正在导入 Root CA 至本机 CurrentUser\\Root: "{ca_crt}"')
+        try:
+            proc_ca = subprocess.run(
+                ["certutil", "-user", "-addstore", "Root", str(ca_crt)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                check=False,
+            )
+            ca_ok = proc_ca.returncode == 0
+            if ca_ok:
+                print("  [OK]  本机 Root CA 信任安装成功（重启浏览器后访问 HTTPS 即显示绿锁）。")
+            else:
+                out_txt = (proc_ca.stderr or proc_ca.stdout or b"").decode("mbcs", errors="replace").strip()
+                print(f"  [WARN] certutil 返回 {proc_ca.returncode}: {out_txt[:200]}")
+        except Exception as exc:
+            print(f"  [WARN] certutil 执行异常: {exc}")
+    else:
+        print("  [SKIP] 未找到 ca.crt，跳过 Root CA 安装。")
+
+    # 2. Windows Firewall Private,Public inbound rules for TCP port(s) & UDP 5353
+    fw_ps = (
+        'Remove-NetFirewallRule -DisplayName "IELTS Folio LAN" -ErrorAction SilentlyContinue; '
+        'Remove-NetFirewallRule -DisplayName "IELTS Folio mDNS" -ErrorAction SilentlyContinue; '
+        f'New-NetFirewallRule -DisplayName "IELTS Folio LAN" -Direction Inbound -Protocol TCP -LocalPort {tcp_ports} -Action Allow -Profile Private,Public | Out-Null; '
+        'New-NetFirewallRule -DisplayName "IELTS Folio mDNS" -Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow -Profile Private,Public | Out-Null'
+    )
+    print(f"  [2/2] 正在放行 Windows 防火墙 (Private,Public): TCP {tcp_ports} + UDP 5353 (mDNS)...")
+    fw_ok = False
+    try:
+        enc = base64.b64encode(fw_ps.encode("utf-16-le")).decode("ascii")
+        if _is_windows_admin():
+            p_fw = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=30,
+                check=False,
+            )
+            fw_ok = p_fw.returncode == 0
+        else:
+            print("        (将弹出一次 Windows UAC 管理员授权窗口，请点击「是」完成放行...)")
+            elev_cmd = (
+                f"$p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru "
+                f"-ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{enc}'; "
+                "exit $p.ExitCode"
+            )
+            p_fw = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", elev_cmd],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=60,
+                check=False,
+            )
+            fw_ok = p_fw.returncode == 0
+    except Exception as exc:
+        print(f"  [WARN] 防火墙自动配置未完成: {exc}")
+
+    if fw_ok or _check_win_firewall_private_port(eff_port) is True:
+        print(f"  [OK]  Windows 防火墙规则已生效（Private + Public 放行 TCP {tcp_ports} 与 UDP 5353）。")
+        fw_ok = True
+    else:
+        print("  [WARN] 防火墙规则未能自动写入，请以管理员身份打开 PowerShell 手动执行：")
+        print(
+            f'        New-NetFirewallRule -DisplayName "IELTS Folio LAN" '
+            f"-Direction Inbound -Protocol TCP -LocalPort {tcp_ports} -Action Allow -Profile Private,Public"
+        )
+        print(
+            '        New-NetFirewallRule -DisplayName "IELTS Folio mDNS" '
+            "-Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow -Profile Private,Public"
+        )
+
+    print("=" * 72)
+    return 0 if (ca_ok or fw_ok) else 1
+
+
+# =============================================================================
 # Server Bootstrap & CLI
 # =============================================================================
 
 
+def _is_ipv6_host(host: str) -> bool:
+    return ":" in str(host or "")
+
+
+def _can_bind_ipv6_port(port: int, *, v6only: bool = True) -> bool | None:
+    """Return True if IPv6 `::` can bind `port`, False if port busy, None if IPv6 unsupported."""
+    if not getattr(socket, "has_ipv6", False):
+        return None
+    try:
+        s6 = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    except OSError:
+        return None
+    try:
+        s6.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "IPPROTO_IPV6") and hasattr(socket, "IPV6_V6ONLY"):
+            try:
+                s6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1 if v6only else 0)
+            except OSError:
+                pass
+        s6.bind(("::", port))
+        return True
+    except OSError as exc:
+        import errno as _errno
+
+        if getattr(exc, "errno", None) in (
+            getattr(_errno, "EAFNOSUPPORT", -1),
+            getattr(_errno, "EPROTONOSUPPORT", -1),
+            getattr(_errno, "ENOPROTOOPT", -1),
+        ):
+            return None
+        return False
+    finally:
+        try:
+            s6.close()
+        except OSError:
+            pass
+
+
 def find_free_port(host: str, preferred: int, max_tries: int = 35) -> int:
+    if _is_ipv6_host(host):
+        for port in range(preferred, preferred + max_tries):
+            try:
+                with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                    if hasattr(socket, "IPPROTO_IPV6") and hasattr(socket, "IPV6_V6ONLY"):
+                        try:
+                            s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0 if host == "::" else 1)
+                        except OSError:
+                            pass
+                    s.bind((host, port))
+                    return port
+            except OSError:
+                continue
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as s:
+            s.bind((host, 0))
+            return int(s.getsockname()[1])
+
+    fallback_v4_port: int | None = None
+    want_v6_pair = host == "0.0.0.0" and getattr(socket, "has_ipv6", False)
     for port in range(preferred, preferred + max_tries):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 s.bind((host, port))
-                return port
             except OSError:
                 continue
+        if not want_v6_pair:
+            return port
+        v6_ok = _can_bind_ipv6_port(port, v6only=True)
+        if v6_ok is not False:
+            return port
+        if fallback_v4_port is None:
+            fallback_v4_port = port
+    if fallback_v4_port is not None:
+        return fallback_v4_port
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind((host, 0))
         return int(s.getsockname()[1])
@@ -4617,17 +6260,32 @@ def create_server(
     auto_https: bool = False,
     ca_port: int | None = None,
     enable_mdns: bool = True,
+    enable_lan_watcher: bool = True,
     lan_ip: str | None = None,
     cert_dir: Path | None = None,
     rotate_auth_secret: bool = False,
 ) -> tuple[FolioHTTPServer, FolioServerConfig]:
-    """Build and bind a `FolioHTTPServer` (with optional auto Root CA TLS, companion CA HTTP server, and mDNS)."""
+    """Build and bind a `FolioHTTPServer` (dual-stack IPv4+IPv6 in `--lan`, optional auto Root CA TLS,
+    live network-switch watcher, companion CA HTTP server, and mDNS)."""
     effective_pair_code = validate_pair_code(pair_code) if pair_code else None
     if lan_enabled and not effective_pair_code:
         effective_pair_code = generate_pair_code()
 
     actual_port = find_free_port(host, port)
-    resolved_lan_ip = lan_ip or (detect_lan_ipv4() if lan_enabled else "127.0.0.1")
+    active_lan_ifaces: list[tuple[str, int]] = []
+    if lan_enabled:
+        if lan_ip:
+            pref = 28 if _is_apple_hotspot_ipv4(lan_ip) else 24
+            active_lan_ifaces = [(lan_ip, pref)]
+            resolved_lan_ip = lan_ip
+        else:
+            active_lan_ifaces = collect_active_lan_interfaces()
+            resolved_lan_ip = active_lan_ifaces[0][0] if active_lan_ifaces else detect_lan_ipv4()
+            if not active_lan_ifaces and _is_usable_lan_ipv4(resolved_lan_ip):
+                active_lan_ifaces = [(resolved_lan_ip, 28 if _is_apple_hotspot_ipv4(resolved_lan_ip) else 24)]
+    else:
+        resolved_lan_ip = lan_ip or "127.0.0.1"
+    active_lan_ips = [ip for ip, _ in active_lan_ifaces] if active_lan_ifaces else ([resolved_lan_ip] if lan_enabled else [])
     mdns_host = get_mdns_hostname() if lan_enabled else None
 
     profile_dir = (data_dir.resolve() / profile).resolve()
@@ -4636,11 +6294,13 @@ def create_server(
     ca_crt_path: Path | None = None
     cert_info: dict[str, Any] = {}
     https_enabled = bool(cert_path and key_path)
+    used_auto_https = False
 
     if auto_https and not https_enabled:
         cert_info = ensure_local_https_certs(
             profile_dir,
             lan_ip=resolved_lan_ip if lan_enabled else None,
+            extra_ips=active_lan_ips if lan_enabled else None,
             mdns_host=mdns_host or get_mdns_hostname(),
             certs_dir=resolved_cert_dir,
         )
@@ -4648,6 +6308,7 @@ def create_server(
         key_path = cert_info["server_key"]
         ca_crt_path = cert_info["ca_crt"]
         https_enabled = True
+        used_auto_https = True
 
     actual_ca_port: int | None = None
     if lan_enabled and https_enabled and ca_crt_path is not None:
@@ -4667,6 +6328,7 @@ def create_server(
         pair_code=effective_pair_code,
         https_enabled=https_enabled,
         lan_ip=resolved_lan_ip,
+        lan_ips=active_lan_ips,
         mdns_host=mdns_host,
         ca_crt_path=ca_crt_path,
         ca_port=actual_ca_port,
@@ -4678,12 +6340,48 @@ def create_server(
     def handler_factory(*h_args: Any, **h_kwargs: Any) -> RangeExamRequestHandler:
         return RangeExamRequestHandler(*h_args, directory=str(config.serve_dir), **h_kwargs)
 
-    httpd = FolioHTTPServer((host, actual_port), handler_factory, config=config)
+    if _is_ipv6_host(host):
+        httpd: FolioHTTPServer = FolioIPv6HTTPServer(
+            (host, actual_port),
+            handler_factory,
+            config=config,
+            v6only=(host != "::"),
+        )
+        config.ipv6_enabled = True
+    else:
+        httpd = FolioHTTPServer((host, actual_port), handler_factory, config=config)
+
     try:
+        ssl_ctx: ssl.SSLContext | None = None
         if https_enabled and cert_path and key_path:
             ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ssl_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
-            httpd.ssl_context = ssl_ctx
+            httpd.set_ssl_context(ssl_ctx)
+
+        # Dual-stack IPv6 companion server for `--lan` (`0.0.0.0`) so iPhone/Bonjour IPv6 probes respond instantly
+        if lan_enabled and host == "0.0.0.0" and getattr(socket, "has_ipv6", False):
+            try:
+                v6_srv = FolioIPv6HTTPServer(
+                    ("::", actual_port),
+                    handler_factory,
+                    config=config,
+                    v6only=True,
+                )
+                if ssl_ctx is not None:
+                    v6_srv.set_ssl_context(ssl_ctx)
+                v6_thr = threading.Thread(
+                    target=v6_srv.serve_forever,
+                    kwargs={"poll_interval": 0.25},
+                    name="ielts-folio-ipv6",
+                    daemon=True,
+                )
+                v6_thr.start()
+                httpd.ipv6_server = v6_srv
+                httpd.ipv6_thread = v6_thr
+                config.ipv6_enabled = True
+            except OSError:
+                # Host OS has IPv6 disabled or unavailable; gracefully stay IPv4-only
+                config.ipv6_enabled = False
 
         if lan_enabled and https_enabled and ca_crt_path is not None and actual_ca_port is not None:
             ca_srv = CaInstallHTTPServer(("0.0.0.0", actual_ca_port), config=config)
@@ -4698,9 +6396,20 @@ def create_server(
             httpd.ca_thread = ca_thr
 
         if lan_enabled and enable_mdns and config.mdns_host and _is_usable_lan_ipv4(config.lan_ip):
-            responder = MdnsResponder(config.mdns_host, config.lan_ip)
+            responder = MdnsResponder(config.mdns_host, config.lan_ip, interfaces=active_lan_ifaces)
             responder.start()
             httpd.mdns_responder = responder
+
+        if lan_enabled and enable_lan_watcher:
+            watcher = LanNetworkWatcher(
+                httpd,
+                config,
+                interval_sec=LAN_WATCHER_POLL_INTERVAL_SEC,
+                auto_https=used_auto_https,
+                enable_mdns=enable_mdns,
+            )
+            watcher.start()
+            httpd.lan_watcher = watcher
     except Exception:
         httpd.server_close()
         raise
@@ -4737,6 +6446,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8765, help="Preferred port (default: 8765)")
     parser.add_argument("--cert", default=None, help="Explicit TLS certificate file (.pem) to enable HTTPS")
     parser.add_argument("--key", default=None, help="Explicit TLS private key file (.pem) to enable HTTPS")
+    parser.add_argument(
+        "--fix-win-env",
+        action="store_true",
+        help="Windows one-click setup: install Root CA into CurrentUser\\Root and open Firewall (Private,Public + UDP 5353)",
+    )
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
     return parser
 
@@ -4766,12 +6480,23 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     serve_dir, entry_file, resolved_profile = resolve_serve_target(args.profile, args.dir)
+    data_dir = Path(args.data_dir).resolve() if args.data_dir else DEFAULT_DATA_DIR
+
+    if args.fix_win_env:
+        profile_dir = (data_dir / resolved_profile).resolve()
+        cert_dir = resolve_certs_dir(profile_dir, serve_dir, data_dir)
+        return run_fix_windows_env(
+            profile_dir=profile_dir,
+            cert_dir=cert_dir,
+            port=args.port,
+            ca_port=args.ca_port,
+        )
+
     if not serve_dir.is_dir():
         print(f"[FAIL] Serve directory does not exist: {serve_dir}", file=sys.stderr)
         print("       Run `python scripts/build.py --profile personal` (or `--profile demo`) first.", file=sys.stderr)
         return 1
 
-    data_dir = Path(args.data_dir).resolve() if args.data_dir else DEFAULT_DATA_DIR
     if args.host:
         host = args.host.strip()
         lan_enabled = bool(args.lan or not is_loopback_ip(host))
@@ -4810,9 +6535,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if cfg.lan_enabled and cfg.https_enabled:
-        mode_label = "局域网 HTTPS + PWA 离线模式 (0.0.0.0)"
+        mode_label = "局域网 HTTPS + PWA 离线模式 (IPv4+IPv6 双栈)" if cfg.ipv6_enabled else "局域网 HTTPS + PWA 离线模式 (0.0.0.0)"
     elif cfg.lan_enabled:
-        mode_label = "LAN 联机同步模式 (0.0.0.0)"
+        mode_label = "LAN 联机同步模式 (IPv4+IPv6 双栈)" if cfg.ipv6_enabled else "LAN 联机同步模式 (0.0.0.0)"
     elif cfg.https_enabled:
         mode_label = "本机 HTTPS + PWA 模式 (127.0.0.1)"
     else:
@@ -4831,6 +6556,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  主地址 (.local 固定源) : {cfg.lan_url}")
             if cfg.lan_ip_url and cfg.lan_ip_url != cfg.lan_url:
                 print(f"  IP 备选直连地址       : {cfg.lan_ip_url}")
+            extra_ip_urls = [u for u in cfg.lan_ip_urls if u != cfg.lan_ip_url and u != cfg.lan_url]
+            if extra_ip_urls:
+                print(f"  其他活跃网卡地址      : {', '.join(extra_ip_urls)}")
             if cfg.ca_install_url:
                 print(f"  首次证书安装地址      : {cfg.ca_install_url}  (仅首次装1次，换Wi-Fi/热点永久免重装)")
             if cfg.ca_crt_path:
@@ -4845,22 +6573,38 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  QR Image  : {cfg.scheme}://127.0.0.1:{cfg.port}/api/qr.svg")
         if cfg.mdns_host:
             mdns_state = "内置 mDNS 已响应" if (httpd.mdns_responder and httpd.mdns_responder.active) else "由系统原生 mDNS 接管"
-            print(f"  mDNS Host : {cfg.mdns_host} ({mdns_state})")
+            v6_state = "IPv4+IPv6 双栈监听" if cfg.ipv6_enabled else "IPv4 监听"
+            print(f"  mDNS Host : {cfg.mdns_host} ({mdns_state} · {v6_state} · 换网自动热更新)")
         print("-" * 72)
         fw_ports = f"{cfg.port},{cfg.ca_port}" if cfg.ca_port else f"{cfg.port}"
-        print("  [Windows 防火墙放行指引] 若 iPhone/iPad 无法打开上述地址（含手机热点公用网络与 mDNS）：")
-        print("    1. 首次弹出 Windows Defender 防火墙提示时勾选「专用/公用网络」并允许；")
-        print("    2. 或以管理员打开 PowerShell 运行（放行 TCP 同步端口 + UDP 5353 mDNS）：")
-        print(
-            f'       New-NetFirewallRule -DisplayName "IELTS Folio LAN" '
-            f"-Direction Inbound -Protocol TCP -LocalPort {fw_ports} -Action Allow -Profile Private,Public"
-        )
-        print(
-            '       New-NetFirewallRule -DisplayName "IELTS Folio mDNS" '
-            "-Direction Inbound -Protocol UDP -LocalPort 5353 -Action Allow -Profile Private,Public"
-        )
+        if sys.platform == "win32":
+            win_diag = diagnose_windows_lan_env(
+                cfg.port,
+                cfg.ca_port,
+                check_root_ca=bool(cfg.https_enabled and cfg.ca_crt_path),
+                timeout_sec=1.5,
+            )
+            fw_priv_ok = win_diag.get("firewallPrivateOk")
+            ca_trust_ok = win_diag.get("rootCaInstalled")
+            if fw_priv_ok is False:
+                print(f"  [自检警告] Windows 防火墙 (Private) 尚未放行 TCP {cfg.port}，iPhone 可能无法连入！")
+                print(
+                    f'    一键放行 : New-NetFirewallRule -DisplayName "IELTS Folio LAN" '
+                    f"-Direction Inbound -Protocol TCP -LocalPort {fw_ports} -Action Allow -Profile Private,Public"
+                )
+            elif fw_priv_ok is True:
+                print(f"  [自检通过] Windows 防火墙 (Private) 已允许 TCP {cfg.port} 入站。")
+            if ca_trust_ok is False and cfg.ca_crt_path:
+                print("  [自检提示] 本机 CurrentUser\\Root 尚未信任 IELTS Folio Local Root CA：")
+                print(f'    一键信任 : certutil -user -addstore Root "{cfg.ca_crt_path}"')
+            elif ca_trust_ok is True:
+                print("  [自检通过] 本机已信任 IELTS Folio Local Root CA（Chrome/Edge 绿锁就绪）。")
+            if fw_priv_ok is False or ca_trust_ok is False:
+                print("    懒人修复 : 双击 start_ielts_exam.bat 选 [4]，或运行 python scripts/start_exam_server.py --fix-win-env")
+        else:
+            print("  [局域网提示] 请确认电脑与 iPhone/iPad 连在同一 Wi-Fi 或手机热点。")
     print("-" * 72)
-    print("  Sync API  : GET /api/health | /api/state | /api/qr.svg | POST /api/sync | /api/rebuild | /api/pair")
+    print("  Sync API  : GET /api/health | /api/state | /api/speaking/recordings | POST /api/sync | /api/speaking/recordings | /api/rebuild | /api/pair")
     print("  PWA       : /manifest.webmanifest | /sw.js | /icon.svg | /icon-180.png")
     print("  Streaming : Gzip+ETag (HTML/JS/CSS/JSON/SVG) | Range 206 (MP3/Audio)")
     print("  Press Ctrl+C to stop the server.")

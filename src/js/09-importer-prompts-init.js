@@ -4792,10 +4792,45 @@
   // Boot Render
   renderAll();
 
-  // Asynchronous IndexedDB v2 backup recovery, PWA manifest/SW init & LAN real-time sync probe (zero boot paint blocking)
-  if (typeof attemptIdbStateRecovery === 'function') attemptIdbStateRecovery();
-  if (typeof initLanSyncClient === 'function') initLanSyncClient();
-  if (typeof initPwaClient === 'function') initPwaClient();
+  // Asynchronous IndexedDB v2 backup recovery chained BEFORE LAN real-time sync probe
+  // (eliminates boot race between IDB recovery & first server pull; zero boot paint blocking)
+  (function bootIdbRecoveryThenLanSync() {
+    let lanBootStarted = false;
+    const startLanAndPwa = () => {
+      if (lanBootStarted) return;
+      lanBootStarted = true;
+      if (typeof initLanSyncClient === 'function') initLanSyncClient();
+      if (typeof initPwaClient === 'function') initPwaClient();
+    };
+    if (typeof attemptIdbStateRecovery !== 'function') {
+      startLanAndPwa();
+      return;
+    }
+    try {
+      const recoveryRes = attemptIdbStateRecovery();
+      if (recoveryRes && typeof recoveryRes.then === 'function') {
+        let guardTimer = null;
+        if (typeof setTimeout === 'function') {
+          guardTimer = setTimeout(() => {
+            guardTimer = null;
+            startLanAndPwa();
+          }, 2000);
+        }
+        const finishBoot = () => {
+          if (guardTimer !== null) {
+            clearTimeout(guardTimer);
+            guardTimer = null;
+          }
+          startLanAndPwa();
+        };
+        recoveryRes.then(finishBoot, finishBoot);
+      } else {
+        startLanAndPwa();
+      }
+    } catch (_bootErr) {
+      startLanAndPwa();
+    }
+  })();
 
   // Gently restore scrollY after initial boot render
   if (bootRestoreInfo.scrollY > 0 && typeof window !== 'undefined' && typeof window.scrollTo === 'function') {

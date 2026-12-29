@@ -1245,15 +1245,38 @@
     return computedDue;
   }
 
-  function computeStreakDays(dailyLog) {
+  function _readOralLogCountForDate(oralLog, isoDate) {
+    if (!oralLog || typeof oralLog !== 'object' || !isoDate) return 0;
+    const v = oralLog[isoDate];
+    if (typeof v === 'number' && isFinite(v)) return Math.max(0, Math.round(v));
+    if (Array.isArray(v)) return v.length;
+    if (v && typeof v === 'object') {
+      if (typeof v.count === 'number' && isFinite(v.count)) return Math.max(0, Math.round(v.count));
+      if (typeof v.shadowCount === 'number' && isFinite(v.shadowCount)) return Math.max(0, Math.round(v.shadowCount));
+      if (typeof v.total === 'number' && isFinite(v.total)) return Math.max(0, Math.round(v.total));
+      if (Array.isArray(v.items)) return v.items.length;
+    }
+    return 0;
+  }
+
+  function computeStreakDays(dailyLog, speakingOralLogOpt) {
     const log = dailyLog || {};
+    const oralLog = (speakingOralLogOpt && typeof speakingOralLogOpt === 'object') ? speakingOralLogOpt : null;
     const today = getTodayIso();
+    const hasActivity = iso => {
+      const rec = log[iso];
+      if (rec && (Number(rec.done) > 0 || Number(rec.examDone) > 0 || (rec.byModOral && Number(rec.byModOral.speaking) > 0))) {
+        return true;
+      }
+      if (oralLog && _readOralLogCountForDate(oralLog, iso) > 0) return true;
+      return false;
+    };
     let streak = 0;
     let cursor = today;
-    if (!(log[cursor] && Number(log[cursor].done) > 0)) {
+    if (!hasActivity(cursor)) {
       cursor = addDaysIso(today, -1);
     }
-    while (log[cursor] && Number(log[cursor].done) > 0) {
+    while (hasActivity(cursor)) {
       streak++;
       cursor = addDaysIso(cursor, -1);
       if (streak > 3650) break;
@@ -1938,16 +1961,21 @@
       const reviewedToday = (todayRec && todayRec.byModReview && Number(todayRec.byModReview[m])) || 0;
       const examDoneToday = (todayRec && todayRec.byModExam && Number(todayRec.byModExam[m])) || 0;
       const noteDoneToday = (todayRec && todayRec.byModNote && Number(todayRec.byModNote[m])) || 0;
+      const rawOralToday = (rawTodayRec && rawTodayRec.byModOral && Number(rawTodayRec.byModOral[m])) || 0;
+      const normOralToday = (todayRec && todayRec.byModOral && Number(todayRec.byModOral[m])) || 0;
+      const uiOralToday = m === 'speaking' ? _readOralLogCountForDate(uiMemForSnap.speakingOralLog, today) : 0;
+      const oralShadowToday = Math.max(0, Math.round(Math.max(rawOralToday, normOralToday, uiOralToday)));
       const legacyModDone = (todayRec && todayRec.byMod && Number(todayRec.byMod[m])) || 0;
       const hasGranularSchema = Boolean(
         rawTodayRec && (
           rawTodayRec.byModNew !== undefined ||
           rawTodayRec.byModReview !== undefined ||
           rawTodayRec.byModExam !== undefined ||
-          rawTodayRec.byModNote !== undefined
+          rawTodayRec.byModNote !== undefined ||
+          rawTodayRec.byModOral !== undefined
         )
       );
-      const modGranularSum = newTouchedToday + reviewedToday + examDoneToday + noteDoneToday;
+      const modGranularSum = newTouchedToday + reviewedToday + examDoneToday + noteDoneToday + oralShadowToday;
       const srsUpdToday = srsUpdatedTodayByMod[m] || 0;
       const unaccountedLegacyMod = Math.max(0, legacyModDone - modGranularSum);
       const unaccountedSrsToday = Math.max(0, srsUpdToday - (newTouchedToday + reviewedToday));
@@ -2209,7 +2237,8 @@
       const vocabTargetTotal = mandatoryNew + dueAtStartOfDay;
       const newMet = mandatoryNew === 0 || effectiveNewToday >= mandatoryNew;
       const dueMet = dueMod === 0;
-      const todayPracticed = (effectiveVocabToday + examDoneToday + noteDoneToday) > 0;
+      const speakingOralGoalMet = Boolean(m === 'speaking' && (examDoneToday >= 1 || oralShadowToday >= 3));
+      const todayPracticed = (effectiveVocabToday + examDoneToday + noteDoneToday + oralShadowToday) > 0;
       const isAheadCovered = Boolean(isAheadWaived && mandatoryNew === 0 && dueMod === 0);
       const todayVocabDone = Boolean(
         !isAheadCovered && !activeStageConquered && (
@@ -2218,11 +2247,13 @@
         )
       );
       // Genuine today-completed (used for checkmark & streak integrity; NEVER faked by ahead-covered 0-action!)
+      // V26.2: Real oral Speaking output (Studio recording >= 10s or >= 3 shadowed/clinic drills) satisfies Speaking todayCompleted!
       const todayCompleted = Boolean(
         (todayVocabDone && dueMet) ||
+        speakingOralGoalMet ||
         (activeStageConquered && dueMet && todayPracticed) ||
         (totalStageItems === 0 && dueMet && todayPracticed) ||
-        (roadmap.inSprint && dueMet && (examDoneToday > 0 || noteDoneToday > 0 || effectiveReviewToday > 0)) ||
+        (roadmap.inSprint && dueMet && (examDoneToday > 0 || noteDoneToday > 0 || effectiveReviewToday > 0 || oralShadowToday > 0)) ||
         (isAheadCovered && todayPracticed) ||
         (!roadmap.inSprint && mandatoryNew === 0 && dueMet && todayPracticed)
       );
@@ -2310,6 +2341,8 @@
         newTouchedToday: effectiveNewToday,
         reviewedToday: effRevTodayForDue,
         examDoneToday,
+        oralShadowToday,
+        speakingOralGoalMet,
         noteDoneToday,
         todayVocabDone,
         todayDone: effectiveVocabToday,
@@ -2443,6 +2476,8 @@
         paceLabel = md.isManualOverride || md.stageIdx <= roadmap.calendarStageIdx
           ? `✓ 超前已覆盖（超前 +${Math.max(1, Math.abs(md.deltaWords))} 词 · 今日免强制新词）`
           : `✓ 超前已覆盖 · 已提前晋级 ${md.activeTier}（今日免强制新词）`;
+      } else if (md.speakingOralGoalMet) {
+        paceLabel = `✓ 今日开口已达标（录音 ${md.examDoneToday} 次 · 跟读 ${md.oralShadowToday} 句）`;
       } else if (md.todayCompleted) {
         paceLabel = '✓ 今日节奏已达标';
       } else if (md.paceStatus === 'unset') {
@@ -2518,6 +2553,9 @@
         dailyReviewCap: plan.dailyReviewCap,
         isAheadWaived: md.isAheadWaived,
         isAheadCovered: md.isAheadCovered,
+        examDoneToday: md.examDoneToday,
+        oralShadowToday: md.oralShadowToday,
+        speakingOralGoalMet: md.speakingOralGoalMet,
         rebalanceMode: md.rebalanceMode,
         drillPlan
       };
@@ -2598,6 +2636,8 @@
         newTouchedToday: md.newTouchedToday,
         reviewedToday: md.reviewedToday,
         examDoneToday: md.examDoneToday,
+        oralShadowToday: md.oralShadowToday,
+        speakingOralGoalMet: md.speakingOralGoalMet,
         noteDoneToday: md.noteDoneToday,
         pendingNotesMod: md.pendingNotesMod,
         todayDone: md.todayDone,
@@ -2843,7 +2883,7 @@
       sprintTrimCandidate,
       conqueredEarlyMods,
       aheadWaivedMods,
-      streakDays: computeStreakDays(dailyLog),
+      streakDays: computeStreakDays(dailyLog, uiMemForSnap.speakingOralLog),
       forecastWindowDays,
       expectedCalDailyAvg: Math.round(expectedCalDailyAvg * 10) / 10,
       rollingDailyAvg,

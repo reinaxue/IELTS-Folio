@@ -32,22 +32,56 @@ if not exist "dist\personal\ielts-notes.html" (
     )
 )
 
-rem Direct CLI pass-through when arguments are supplied (e.g. start_ielts_exam.bat --lan --https)
+rem Direct CLI pass-through when arguments are supplied (e.g. start_ielts_exam.bat --lan --https or --fix-win-env)
 if not "%~1"=="" goto :direct_run
 
+rem Before starting Python, check if 127.0.0.1:8765 is ALREADY serving healthy IELTS Folio (/api/health)
+set "RUNNING_URL="
+where curl.exe >nul 2>nul
+if errorlevel 1 goto :show_menu
+curl.exe -sk --connect-timeout 1 --max-time 2 "https://127.0.0.1:8765/api/health" 2>nul | findstr /r /c:"\"ok\"[ ]*:[ ]*true" >nul 2>nul
+if not errorlevel 1 (
+    set "RUNNING_URL=https://127.0.0.1:8765/ielts-notes.html"
+    goto :already_running
+)
+curl.exe -s --connect-timeout 1 --max-time 2 "http://127.0.0.1:8765/api/health" 2>nul | findstr /r /c:"\"ok\"[ ]*:[ ]*true" >nul 2>nul
+if not errorlevel 1 (
+    set "RUNNING_URL=http://127.0.0.1:8765/ielts-notes.html"
+    goto :already_running
+)
+goto :show_menu
+
+:already_running
 echo ============================================================================
-echo   IELTS Folio V25.8 - Local, LAN ^& HTTPS/PWA Exam / Sync Server
+echo   IELTS Folio V26.2 - 检测到服务已在 127.0.0.1:8765 运行
 echo ============================================================================
-echo   [1] 本机安全模式 (127.0.0.1，默认)
+echo   [OK] 正在直接打开浏览器，避免重复启动漂移到 8766 端口：
+echo        %RUNNING_URL%
+echo   提示: 如需配置防火墙/本机 Root CA 信任，请运行 start_ielts_exam.bat --fix-win-env
+start "" "%RUNNING_URL%"
+timeout /t 2 >nul 2>nul
+endlocal
+exit /b 0
+
+:show_menu
+echo ============================================================================
+echo   IELTS Folio V26.2 - Local, LAN ^& HTTPS/PWA Exam / Sync Server
+echo ============================================================================
+echo   [1] 本机安全模式 (127.0.0.1)
 echo   [2] 局域网联机模式 (同 Wi-Fi/热点 HTTP 快速扫码)
-echo   [3] 局域网 HTTPS + PWA 离线模式 (推荐 iPhone/iPad：自动证书 + 断网秒开 + 解锁录音)
+echo   [3] 局域网 HTTPS + PWA 离线模式 (默认推荐：IPv4/IPv6 双栈 + 换网自动刷新 + iPhone 断网秒开/录音)
+echo   [4] 一键修复 Windows 防火墙 (Private/Public + mDNS) 与本机 Root CA 证书信任
 echo ----------------------------------------------------------------------------
 
-set "LAUNCH_MODE=1"
+set "LAUNCH_MODE=3"
 where choice >nul 2>nul
 if errorlevel 1 goto :prompt_fallback
 
-choice /c 123 /t 5 /d 1 /n /m "请选择启动模式 [1/2/3] (5秒后默认选择 1): "
+choice /c 1234 /t 5 /d 3 /n /m "请选择启动模式 [1/2/3/4] (5秒后默认选择 3): "
+if errorlevel 4 (
+    set "LAUNCH_MODE=4"
+    goto :launch_mode
+)
 if errorlevel 3 (
     set "LAUNCH_MODE=3"
     goto :launch_mode
@@ -61,12 +95,15 @@ goto :launch_mode
 
 :prompt_fallback
 set "USER_MODE="
-set /p "USER_MODE=请选择启动模式 [1=本机 / 2=局域网HTTP / 3=局域网HTTPS+PWA，默认1]: "
-if "%USER_MODE%"=="3" set "LAUNCH_MODE=3"
+set /p "USER_MODE=请选择启动模式 [1=本机 / 2=局域网HTTP / 3=局域网HTTPS+PWA(默认) / 4=修复防火墙与证书]: "
+if "%USER_MODE%"=="1" set "LAUNCH_MODE=1"
 if "%USER_MODE%"=="2" set "LAUNCH_MODE=2"
+if "%USER_MODE%"=="3" set "LAUNCH_MODE=3"
+if "%USER_MODE%"=="4" set "LAUNCH_MODE=4"
 
 :launch_mode
 echo.
+if "%LAUNCH_MODE%"=="4" goto :launch_fix_win_env
 if "%LAUNCH_MODE%"=="3" goto :launch_lan_https
 if "%LAUNCH_MODE%"=="2" goto :launch_lan
 
@@ -75,19 +112,26 @@ echo [LOCAL] 正在启动本机安全模式 (127.0.0.1)...
 goto :after_run
 
 :launch_lan
-echo [LAN HTTP] 正在启动局域网联机模式 (0.0.0.0)...
-echo            启动后终端将显示 LAN 地址、6 位配对码与 Windows 防火墙放行指引。
+echo [LAN HTTP] 正在启动局域网联机模式 (IPv4+IPv6 双栈)...
+echo            启动后终端将显示 LAN 地址、6 位配对码与 Windows 环境自检结果。
 "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --lan
 goto :after_run
 
 :launch_lan_https
-echo [LAN HTTPS+PWA] 正在启动局域网 HTTPS + PWA 离线模式 (自动 Root CA + 动态 SAN + mDNS)...
-echo                 启动后终端将醒目显示主地址 (.local)、IP 备选地址、首次证书安装地址、6 位配对码与防火墙命令。
+echo [LAN HTTPS+PWA] 正在启动局域网 HTTPS + PWA 离线模式 (双栈 + 自动 Root CA + 换网热更新 SAN + mDNS)...
+echo                 启动后终端将醒目显示主地址 (.local)、IP 备选地址、首次证书安装地址、6 位配对码与自检状态。
 "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --lan --https
 goto :after_run
 
+:launch_fix_win_env
+echo [FIX-WIN-ENV] 正在配置本机 Root CA 证书信任与 Windows 防火墙 (Private/Public + UDP 5353)...
+"%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --fix-win-env
+echo.
+pause
+goto :done_exit
+
 :direct_run
-echo Launching IELTS Folio V25.8 Exam ^& Sync Server...
+echo Launching IELTS Folio V26.2 Exam ^& Sync Server...
 "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" %*
 
 :after_run
@@ -96,4 +140,5 @@ if errorlevel 1 (
     echo [ERROR] Failed to start IELTS Folio Exam Server.
     pause
 )
+:done_exit
 endlocal

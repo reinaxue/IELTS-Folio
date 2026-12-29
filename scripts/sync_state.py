@@ -370,81 +370,146 @@ def _merge_daily_log(
     existing: dict[str, Any],
     incoming: dict[str, Any],
     inc_is_newer: bool = True,
+    srs_today_track: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     merged = copy.deepcopy(existing) if isinstance(existing, dict) else {}
-    if not isinstance(incoming, dict):
-        return merged
-    for day, inc in incoming.items():
-        if not isinstance(inc, dict):
-            continue
-        cur = merged.get(day)
-        if not isinstance(cur, dict):
-            merged[day] = copy.deepcopy(inc)
-            continue
-        out = copy.deepcopy(cur)
-        for num_k in (
-            "done",
-            "correct",
-            "minutes",
-            "examDone",
-            "vocabDone",
-            "notesReviewed",
-            "examsCompleted",
-        ):
-            cv = cur.get(num_k)
-            iv = inc.get(num_k)
-            if isinstance(cv, (int, float)) and not isinstance(cv, bool) and isinstance(iv, (int, float)) and not isinstance(iv, bool):
-                out[num_k] = max(cv, iv)
-            elif isinstance(iv, (int, float)) and not isinstance(iv, bool):
-                out[num_k] = iv
-        for mod_map_k in ("byMod", "byModNew", "byModReview", "byModExam", "byModNote", "startTargets"):
-            cur_bm = cur.get(mod_map_k) if isinstance(cur.get(mod_map_k), dict) else {}
-            inc_bm = inc.get(mod_map_k) if isinstance(inc.get(mod_map_k), dict) else {}
-            if cur_bm or inc_bm:
-                bm: dict[str, int] = {}
-                if mod_map_k == "startTargets":
-                    pref = inc_bm if (inc_is_newer and inc_bm) else (cur_bm if (not inc_is_newer and cur_bm) else (inc_bm or cur_bm))
-                    fallback = cur_bm if pref is inc_bm else inc_bm
-                    for m in set(pref.keys()) | set(fallback.keys()):
-                        if m not in validate_mod.MODULES:
-                            continue
-                        pv = pref.get(m)
-                        fv = fallback.get(m)
-                        p_int = int(pv) if isinstance(pv, (int, float)) and not isinstance(pv, bool) and pv >= 0 else None
-                        f_int = int(fv) if isinstance(fv, (int, float)) and not isinstance(fv, bool) and fv >= 0 else None
-                        if p_int is not None:
-                            bm[m] = p_int
-                        elif f_int is not None:
-                            bm[m] = f_int
-                else:
-                    for m in set(cur_bm.keys()) | set(inc_bm.keys()):
-                        if m not in validate_mod.MODULES:
-                            continue
-                        cv = cur_bm.get(m)
-                        iv = inc_bm.get(m)
-                        c_int = int(cv) if isinstance(cv, (int, float)) and not isinstance(cv, bool) and cv >= 0 else None
-                        i_int = int(iv) if isinstance(iv, (int, float)) and not isinstance(iv, bool) and iv >= 0 else None
-                        bm[m] = max(c_int or 0, i_int or 0)
-                if bm:
-                    out[mod_map_k] = bm
-        merged[day] = out
+    if isinstance(incoming, dict):
+        for day, inc in incoming.items():
+            if not isinstance(inc, dict):
+                continue
+            cur = merged.get(day)
+            if not isinstance(cur, dict):
+                merged[day] = copy.deepcopy(inc)
+                continue
+            out = copy.deepcopy(cur)
+            for num_k in (
+                "done",
+                "correct",
+                "minutes",
+                "examDone",
+                "vocabDone",
+                "notesReviewed",
+                "examsCompleted",
+            ):
+                cv = cur.get(num_k)
+                iv = inc.get(num_k)
+                if isinstance(cv, (int, float)) and not isinstance(cv, bool) and isinstance(iv, (int, float)) and not isinstance(iv, bool):
+                    out[num_k] = max(cv, iv)
+                elif isinstance(iv, (int, float)) and not isinstance(iv, bool):
+                    out[num_k] = iv
+            for mod_map_k in ("byMod", "byModNew", "byModReview", "byModExam", "byModNote", "byModOral", "startTargets"):
+                cur_bm = cur.get(mod_map_k) if isinstance(cur.get(mod_map_k), dict) else {}
+                inc_bm = inc.get(mod_map_k) if isinstance(inc.get(mod_map_k), dict) else {}
+                if cur_bm or inc_bm:
+                    bm: dict[str, int] = {}
+                    if mod_map_k == "startTargets":
+                        pref = inc_bm if (inc_is_newer and inc_bm) else (cur_bm if (not inc_is_newer and cur_bm) else (inc_bm or cur_bm))
+                        fallback = cur_bm if pref is inc_bm else inc_bm
+                        for m in set(pref.keys()) | set(fallback.keys()):
+                            if m not in validate_mod.MODULES:
+                                continue
+                            pv = pref.get(m)
+                            fv = fallback.get(m)
+                            p_int = int(pv) if isinstance(pv, (int, float)) and not isinstance(pv, bool) and pv >= 0 else None
+                            f_int = int(fv) if isinstance(fv, (int, float)) and not isinstance(fv, bool) and fv >= 0 else None
+                            if p_int is not None:
+                                bm[m] = p_int
+                            elif f_int is not None:
+                                bm[m] = f_int
+                    else:
+                        for m in set(cur_bm.keys()) | set(inc_bm.keys()):
+                            if m not in validate_mod.MODULES:
+                                continue
+                            cv = cur_bm.get(m)
+                            iv = inc_bm.get(m)
+                            c_int = int(cv) if isinstance(cv, (int, float)) and not isinstance(cv, bool) and cv >= 0 else None
+                            i_int = int(iv) if isinstance(iv, (int, float)) and not isinstance(iv, bool) and iv >= 0 else None
+                            bm[m] = max(c_int or 0, i_int or 0)
+                    if bm:
+                        out[mod_map_k] = bm
+            merged[day] = out
+
+    # Allow merged srsTodayTrack unique credited counts (creditedNew ∪ creditedReview)
+    # to lift same-day vocabDone / done floor across devices without losing existing counters.
+    if isinstance(srs_today_track, dict):
+        track_day = str(srs_today_track.get("date") or "").strip()
+        if track_day:
+            c_new = {
+                str(x).strip()
+                for x in (srs_today_track.get("creditedNew") or [])
+                if isinstance(x, str) and x.strip()
+            }
+            c_rev = {
+                str(x).strip()
+                for x in (srs_today_track.get("creditedReview") or [])
+                if isinstance(x, str) and x.strip()
+            }
+            union_cnt = len(c_new | c_rev)
+            if union_cnt > 0:
+                day_rec = merged.get(track_day)
+                if not isinstance(day_rec, dict):
+                    day_rec = {}
+                    merged[track_day] = day_rec
+                cur_vd = day_rec.get("vocabDone")
+                cur_vd_num = cur_vd if isinstance(cur_vd, (int, float)) and not isinstance(cur_vd, bool) else 0
+                if union_cnt > cur_vd_num:
+                    day_rec["vocabDone"] = union_cnt
+                cur_done = day_rec.get("done")
+                cur_done_num = cur_done if isinstance(cur_done, (int, float)) and not isinstance(cur_done, bool) else 0
+                if union_cnt > cur_done_num:
+                    day_rec["done"] = union_cnt
+
     return merged
 
 
-def _merge_examiner_feedback_obj(cur_fb: Any, inc_fb: Any, inc_is_newer: bool) -> Any:
+def _merge_examiner_feedback_obj(
+    cur_fb: Any,
+    inc_fb: Any,
+    inc_is_newer: bool,
+    *,
+    same_slot: bool = True,
+) -> Any:
     if not isinstance(inc_fb, dict):
         return copy.deepcopy(cur_fb)
     if not isinstance(cur_fb, dict):
         return copy.deepcopy(inc_fb)
-    cur_ts = _ts_str(cur_fb, "updatedAt", "ts")
-    inc_ts = _ts_str(inc_fb, "updatedAt", "ts")
-    pick_inc = (inc_ts >= cur_ts) if (cur_ts or inc_ts) else inc_is_newer
+    cur_ts = _ts_str(cur_fb, "importedAt", "updatedAt", "ts")
+    inc_ts = _ts_str(inc_fb, "importedAt", "updatedAt", "ts")
+    if cur_ts or inc_ts:
+        cmp_res = _iso_compare(inc_ts, cur_ts)
+        if cmp_res != 0:
+            pick_inc = cmp_res > 0
+        elif inc_ts != cur_ts:
+            pick_inc = inc_ts >= cur_ts
+        else:
+            pick_inc = inc_is_newer
+    else:
+        pick_inc = inc_is_newer
     winner = copy.deepcopy(inc_fb) if pick_inc else copy.deepcopy(cur_fb)
     loser = cur_fb if pick_inc else inc_fb
-    if not winner.get("upgradedAnswer") and loser.get("upgradedAnswer"):
-        winner["upgradedAnswer"] = loser["upgradedAnswer"]
-    if not winner.get("verbatimTranscript") and loser.get("verbatimTranscript"):
-        winner["verbatimTranscript"] = loser["verbatimTranscript"]
+    allow_copy = (
+        same_slot
+        or not winner.get("slotKey")
+        or not loser.get("slotKey")
+        or winner.get("slotKey") == loser.get("slotKey")
+    )
+    if allow_copy:
+        if not winner.get("upgradedAnswer") and loser.get("upgradedAnswer"):
+            winner["upgradedAnswer"] = loser["upgradedAnswer"]
+        if not winner.get("verbatimTranscript") and loser.get("verbatimTranscript"):
+            winner["verbatimTranscript"] = loser["verbatimTranscript"]
+        if (
+            (not isinstance(winner.get("questionBreakdown"), list) or not winner.get("questionBreakdown"))
+            and isinstance(loser.get("questionBreakdown"), list)
+            and loser.get("questionBreakdown")
+        ):
+            winner["questionBreakdown"] = copy.deepcopy(loser["questionBreakdown"])
+        if (
+            (not isinstance(winner.get("pronunciationFixes"), list) or not winner.get("pronunciationFixes"))
+            and isinstance(loser.get("pronunciationFixes"), list)
+            and loser.get("pronunciationFixes")
+        ):
+            winner["pronunciationFixes"] = copy.deepcopy(loser["pronunciationFixes"])
     return winner
 
 
@@ -539,10 +604,78 @@ def _merge_note_memory(
         # Timestamp-safe merge of third-party examinerFeedback
         if cur.get("examinerFeedback") or inc.get("examinerFeedback"):
             winner["examinerFeedback"] = _merge_examiner_feedback_obj(
-                cur.get("examinerFeedback"), inc.get("examinerFeedback"), use_inc
+                cur.get("examinerFeedback"), inc.get("examinerFeedback"), use_inc, same_slot=False
             )
 
+        # Lossless per-slot merge for examinerFeedbackBySlot (#Q1/#Q2/#Q3/#ALL merged individually)
+        cur_by_slot_raw = cur.get("examinerFeedbackBySlot") if isinstance(cur.get("examinerFeedbackBySlot"), dict) else None
+        inc_by_slot_raw = inc.get("examinerFeedbackBySlot") if isinstance(inc.get("examinerFeedbackBySlot"), dict) else None
+        if cur_by_slot_raw is not None or inc_by_slot_raw is not None:
+            cur_slots: dict[str, dict[str, Any]] = {}
+            inc_slots: dict[str, dict[str, Any]] = {}
+            if cur_by_slot_raw:
+                for sk, sv in cur_by_slot_raw.items():
+                    if isinstance(sk, str) and sk.strip() and isinstance(sv, dict):
+                        cur_slots[sk.strip()] = sv
+            elif isinstance(cur.get("examinerFeedback"), dict):
+                leg_sk = str(cur["examinerFeedback"].get("slotKey") or "").strip()
+                if leg_sk:
+                    cur_slots[leg_sk] = cur["examinerFeedback"]
+            if inc_by_slot_raw:
+                for sk, sv in inc_by_slot_raw.items():
+                    if isinstance(sk, str) and sk.strip() and isinstance(sv, dict):
+                        inc_slots[sk.strip()] = sv
+            elif isinstance(inc.get("examinerFeedback"), dict):
+                leg_sk = str(inc["examinerFeedback"].get("slotKey") or "").strip()
+                if leg_sk:
+                    inc_slots[leg_sk] = inc["examinerFeedback"]
+
+            merged_slots: dict[str, Any] = {}
+            for sk in sorted(set(cur_slots.keys()) | set(inc_slots.keys())):
+                c_fb = cur_slots.get(sk)
+                i_fb = inc_slots.get(sk)
+                if c_fb is not None and i_fb is not None:
+                    merged_slots[sk] = _merge_examiner_feedback_obj(c_fb, i_fb, use_inc, same_slot=True)
+                elif i_fb is not None:
+                    merged_slots[sk] = copy.deepcopy(i_fb)
+                elif c_fb is not None:
+                    merged_slots[sk] = copy.deepcopy(c_fb)
+            if merged_slots:
+                winner["examinerFeedbackBySlot"] = merged_slots
+            else:
+                winner.pop("examinerFeedbackBySlot", None)
+
         # Keep latest 1 lastAttempt by timestamp, losslessly preserving transcript/localDiag/questionAttempts
+        # while honoring clearedSlots (dict {slotKey: ISO ts} or legacy list) to prevent stale resurrection.
+        def _extract_cleared_slots(att: dict[str, Any], fallback_ts: str) -> tuple[dict[str, str], bool]:
+            raw_cs = att.get("clearedSlots")
+            if isinstance(raw_cs, dict):
+                out_cs: dict[str, str] = {}
+                for k_cs, v_cs in raw_cs.items():
+                    if not isinstance(k_cs, str) or not k_cs.strip():
+                        continue
+                    ts_val = _valid_iso_ts(v_cs) or (str(v_cs).strip() if isinstance(v_cs, str) and v_cs.strip() else fallback_ts)
+                    out_cs[k_cs.strip()] = ts_val
+                return out_cs, True
+            if isinstance(raw_cs, list):
+                out_cs = {}
+                for item in raw_cs:
+                    if isinstance(item, str) and item.strip():
+                        out_cs[item.strip()] = fallback_ts
+                return out_cs, False
+            return {}, False
+
+        def _cleared_ts_for_slot(cleared_map: dict[str, str], slot_key: str) -> str | None:
+            if slot_key in cleared_map:
+                return cleared_map[slot_key]
+            suffix = f"#{slot_key}"
+            best: str | None = None
+            for ck, cts in cleared_map.items():
+                if ck.endswith(suffix) or slot_key.endswith(f"#{ck}"):
+                    if best is None or _iso_compare(cts, best) > 0:
+                        best = cts
+            return best
+
         cur_att = cur.get("lastAttempt") if isinstance(cur.get("lastAttempt"), dict) else None
         inc_att = inc.get("lastAttempt") if isinstance(inc.get("lastAttempt"), dict) else None
         if cur_att or inc_att:
@@ -553,18 +686,80 @@ def _merge_note_memory(
             else:
                 cur_att_ts = _ts_str(cur_att, "ts", "date") or cur_ts
                 inc_att_ts = _ts_str(inc_att, "ts", "date") or inc_ts
-                att_pick_inc = (inc_att_ts >= cur_att_ts) if (cur_att_ts or inc_att_ts) else use_inc
+                if cur_att_ts or inc_att_ts:
+                    att_cmp = _iso_compare(inc_att_ts, cur_att_ts)
+                    if att_cmp != 0:
+                        att_pick_inc = att_cmp > 0
+                    elif inc_att_ts != cur_att_ts:
+                        att_pick_inc = inc_att_ts >= cur_att_ts
+                    else:
+                        att_pick_inc = use_inc
+                else:
+                    att_pick_inc = use_inc
                 att_win = copy.deepcopy(inc_att if att_pick_inc else cur_att)
                 att_lose = cur_att if att_pick_inc else inc_att
                 if not att_win.get("transcript") and att_lose.get("transcript"):
                     att_win["transcript"] = att_lose["transcript"]
                 if not att_win.get("localDiag") and att_lose.get("localDiag"):
                     att_win["localDiag"] = copy.deepcopy(att_lose["localDiag"])
-                if isinstance(att_lose.get("questionAttempts"), dict):
-                    merged_qa = copy.deepcopy(att_lose["questionAttempts"])
-                    if isinstance(att_win.get("questionAttempts"), dict):
-                        merged_qa.update(copy.deepcopy(att_win["questionAttempts"]))
+
+                cur_cs_map, cur_cs_is_dict = _extract_cleared_slots(cur_att, cur_att_ts)
+                inc_cs_map, inc_cs_is_dict = _extract_cleared_slots(inc_att, inc_att_ts)
+                merged_cs_map: dict[str, str] = {}
+                for sk in set(cur_cs_map.keys()) | set(inc_cs_map.keys()):
+                    c_ts_v = cur_cs_map.get(sk, "")
+                    i_ts_v = inc_cs_map.get(sk, "")
+                    best_ts = _max_iso_ts(c_ts_v, i_ts_v) or max(c_ts_v, i_ts_v)
+                    merged_cs_map[sk] = best_ts
+
+                cur_qa = cur_att.get("questionAttempts") if isinstance(cur_att.get("questionAttempts"), dict) else {}
+                inc_qa = inc_att.get("questionAttempts") if isinstance(inc_att.get("questionAttempts"), dict) else {}
+                if cur_qa or inc_qa:
+                    merged_qa: dict[str, Any] = {}
+                    for sk in set(cur_qa.keys()) | set(inc_qa.keys()):
+                        c_q = cur_qa.get(sk)
+                        i_q = inc_qa.get(sk)
+                        c_qts = (_ts_str(c_q, "ts", "updatedAt", "date") if isinstance(c_q, dict) else "") or cur_att_ts
+                        i_qts = (_ts_str(i_q, "ts", "updatedAt", "date") if isinstance(i_q, dict) else "") or inc_att_ts
+                        if c_q is not None and i_q is not None:
+                            q_cmp = _iso_compare(i_qts, c_qts)
+                            if q_cmp != 0:
+                                pick_i = q_cmp > 0
+                            elif i_qts != c_qts:
+                                pick_i = i_qts > c_qts
+                            else:
+                                pick_i = att_pick_inc
+                            chosen_q = i_q if pick_i else c_q
+                            chosen_qts = i_qts if pick_i else c_qts
+                        elif i_q is not None:
+                            chosen_q = i_q
+                            chosen_qts = i_qts
+                        else:
+                            chosen_q = c_q
+                            chosen_qts = c_qts
+
+                        clr_ts = _cleared_ts_for_slot(merged_cs_map, sk)
+                        if clr_ts is not None:
+                            if not chosen_qts:
+                                continue
+                            clr_cmp = _iso_compare(clr_ts, chosen_qts)
+                            if clr_cmp > 0 or (clr_cmp == 0 and clr_ts >= chosen_qts):
+                                continue
+                        merged_qa[sk] = copy.deepcopy(chosen_q)
                     att_win["questionAttempts"] = merged_qa
+
+                if merged_cs_map:
+                    if cur_cs_is_dict or inc_cs_is_dict:
+                        att_win["clearedSlots"] = merged_cs_map
+                    else:
+                        remaining_list = [
+                            sk for sk in sorted(merged_cs_map.keys())
+                            if sk not in (att_win.get("questionAttempts") or {})
+                        ]
+                        if remaining_list:
+                            att_win["clearedSlots"] = remaining_list
+                        else:
+                            att_win.pop("clearedSlots", None)
                 winner["lastAttempt"] = att_win
 
         merged[key] = winner
@@ -891,6 +1086,23 @@ def _merge_ui_memory(
         base["srsTodayTrack"] = copy.deepcopy(i_tr)
     elif c_tr:
         base["srsTodayTrack"] = copy.deepcopy(c_tr)
+    # Deep-merge speakingOralLog (per-day max oral practice count)
+    if isinstance(cur.get("speakingOralLog"), dict) or isinstance(inc.get("speakingOralLog"), dict):
+        c_sol = cur.get("speakingOralLog") if isinstance(cur.get("speakingOralLog"), dict) else {}
+        i_sol = inc.get("speakingOralLog") if isinstance(inc.get("speakingOralLog"), dict) else {}
+        merged_sol: dict[str, int] = {}
+        for day_k in set(c_sol.keys()) | set(i_sol.keys()):
+            if not isinstance(day_k, str) or not day_k.strip():
+                continue
+            cv = c_sol.get(day_k)
+            iv = i_sol.get(day_k)
+            c_int = int(cv) if isinstance(cv, (int, float)) and not isinstance(cv, bool) and cv >= 0 else 0
+            i_int = int(iv) if isinstance(iv, (int, float)) and not isinstance(iv, bool) and iv >= 0 else 0
+            mx = max(c_int, i_int)
+            if mx > 0:
+                merged_sol[day_k.strip()] = mx
+        if merged_sol:
+            base["speakingOralLog"] = merged_sol
     # Deep-merge dictHistory (case-insensitive dedup, newer side first, capped at 30)
     c_dh = cur.get("dictHistory") if isinstance(cur.get("dictHistory"), list) else []
     i_dh = inc.get("dictHistory") if isinstance(inc.get("dictHistory"), list) else []
@@ -1671,9 +1883,24 @@ def _merge_meta_fields(
             updated_meta.get("srs") or {}, inc["srs"], inc_is_newer=inc_is_newer
         )
 
-    if isinstance(inc.get("dailyLog"), dict):
+    if isinstance(inc.get("uiMemory"), dict):
+        updated_meta["uiMemory"] = _merge_ui_memory(
+            updated_meta.get("uiMemory") or {}, inc["uiMemory"], inc_is_newer=inc_is_newer
+        )
+
+    merged_srs_track = (
+        (updated_meta.get("uiMemory") or {}).get("srsTodayTrack")
+        if isinstance(updated_meta.get("uiMemory"), dict)
+        else None
+    )
+    if isinstance(inc.get("dailyLog"), dict) or (
+        isinstance(inc.get("uiMemory"), dict) and isinstance(inc["uiMemory"].get("srsTodayTrack"), dict)
+    ):
         updated_meta["dailyLog"] = _merge_daily_log(
-            updated_meta.get("dailyLog") or {}, inc["dailyLog"], inc_is_newer=inc_is_newer
+            updated_meta.get("dailyLog") or {},
+            inc.get("dailyLog") if isinstance(inc.get("dailyLog"), dict) else {},
+            inc_is_newer=inc_is_newer,
+            srs_today_track=merged_srs_track,
         )
 
     if isinstance(inc.get("noteMemory"), dict):
@@ -1704,11 +1931,6 @@ def _merge_meta_fields(
     if isinstance(inc.get("mockHistory"), list):
         updated_meta["mockHistory"] = _merge_mock_history(
             updated_meta.get("mockHistory"), inc["mockHistory"], inc_is_newer=inc_is_newer
-        )
-
-    if isinstance(inc.get("uiMemory"), dict):
-        updated_meta["uiMemory"] = _merge_ui_memory(
-            updated_meta.get("uiMemory") or {}, inc["uiMemory"], inc_is_newer=inc_is_newer
         )
 
     if isinstance(inc.get("todayStats"), dict):
@@ -2000,8 +2222,10 @@ def sync_meta_fast_path(
         "meta",
         "token",
         "delta",
+        "contentDelta",
         "contentChanged",
         "returnMeta",
+        "baseEtag",
     }:
         inc = inc["meta"]
         if inc.get("delta") is True:
@@ -2147,7 +2371,7 @@ def sync_content_and_meta(
 
     existing_meta = _load_json_dict(meta_path)
     data = payload if isinstance(payload, dict) else {}
-    is_delta = bool(delta or data.get("delta") is True)
+    is_delta = bool(delta or data.get("delta") is True or data.get("contentDelta") is True)
     inc_meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
     inc_notes_list = data.get("notes") if isinstance(data.get("notes"), list) else []
     inc_kb_list = data.get("knowledge") if isinstance(data.get("knowledge"), list) else []
@@ -2546,9 +2770,24 @@ def sync_state(
             updated_meta.get("srs") or {}, inc_meta["srs"], inc_is_newer=inc_is_newer
         )
 
-    if isinstance(inc_meta.get("dailyLog"), dict):
+    if isinstance(inc_meta.get("uiMemory"), dict):
+        updated_meta["uiMemory"] = _merge_ui_memory(
+            updated_meta.get("uiMemory") or {}, inc_meta["uiMemory"], inc_is_newer=inc_is_newer
+        )
+
+    merged_srs_track = (
+        (updated_meta.get("uiMemory") or {}).get("srsTodayTrack")
+        if isinstance(updated_meta.get("uiMemory"), dict)
+        else None
+    )
+    if isinstance(inc_meta.get("dailyLog"), dict) or (
+        isinstance(inc_meta.get("uiMemory"), dict) and isinstance(inc_meta["uiMemory"].get("srsTodayTrack"), dict)
+    ):
         updated_meta["dailyLog"] = _merge_daily_log(
-            updated_meta.get("dailyLog") or {}, inc_meta["dailyLog"], inc_is_newer=inc_is_newer
+            updated_meta.get("dailyLog") or {},
+            inc_meta.get("dailyLog") if isinstance(inc_meta.get("dailyLog"), dict) else {},
+            inc_is_newer=inc_is_newer,
+            srs_today_track=merged_srs_track,
         )
 
     if isinstance(inc_meta.get("noteMemory"), dict):
@@ -2580,11 +2819,6 @@ def sync_state(
     if isinstance(inc_meta.get("mockHistory"), list):
         updated_meta["mockHistory"] = _merge_mock_history(
             updated_meta.get("mockHistory"), inc_meta["mockHistory"], inc_is_newer=inc_is_newer
-        )
-
-    if isinstance(inc_meta.get("uiMemory"), dict):
-        updated_meta["uiMemory"] = _merge_ui_memory(
-            updated_meta.get("uiMemory") or {}, inc_meta["uiMemory"], inc_is_newer=inc_is_newer
         )
 
     if isinstance(inc_meta.get("todayStats"), dict):

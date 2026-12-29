@@ -861,19 +861,21 @@
         .replace(/\u0001/g, ' <span class="sp-slash">/</span> ');
     }
     if (o.phoneticsOn && typeof renderConnectedSpeechHtml === 'function') {
+      const csOpts = { preserveShadowMarkup: true, compact: false, showWeakIpa: false };
+      if (o.phoneticsMode) csOpts.mode = o.phoneticsMode;
       if (/\*\*[^*]+\*\*|__[^_]+__/.test(str)) {
         return str.split(/(\*\*[^*]+\*\*|__[^_]+__)/g).map(seg => {
           if (!seg) return '';
           if (seg.startsWith('**') && seg.endsWith('**') && seg.length > 4) {
-            return `<strong>${renderConnectedSpeechHtml(seg.slice(2, -2), { preserveShadowMarkup: true, compact: false, showWeakIpa: false })}</strong>`;
+            return `<strong>${renderConnectedSpeechHtml(seg.slice(2, -2), csOpts)}</strong>`;
           }
           if (seg.startsWith('__') && seg.endsWith('__') && seg.length > 4) {
-            return `<u class="sp-stress">${renderConnectedSpeechHtml(seg.slice(2, -2), { preserveShadowMarkup: true, compact: false, showWeakIpa: false })}</u>`;
+            return `<u class="sp-stress">${renderConnectedSpeechHtml(seg.slice(2, -2), csOpts)}</u>`;
           }
-          return renderConnectedSpeechHtml(seg, { preserveShadowMarkup: true, compact: false, showWeakIpa: false });
+          return renderConnectedSpeechHtml(seg, csOpts);
         }).join('');
       }
-      return renderConnectedSpeechHtml(str, { preserveShadowMarkup: true, compact: false, showWeakIpa: false });
+      return renderConnectedSpeechHtml(str, csOpts);
     }
     return escapeHtml(str)
       .replace(/\s*\/\s*/g, '\u0001')
@@ -922,8 +924,13 @@
         if (badge) badge.remove();
       });
     }
-    if (o.stopAudio !== false && typeof stopAllAudio === 'function') {
-      stopAllAudio();
+    if (o.stopAudio !== false) {
+      if (typeof spEchoEngine !== 'undefined' && spEchoEngine && typeof spEchoEngine.cancelEcho === 'function') {
+        spEchoEngine.cancelEcho({ keepAllAudio: true });
+      }
+      if (typeof stopAllAudio === 'function') {
+        stopAllAudio();
+      }
     }
   }
 
@@ -933,9 +940,13 @@
     const idx = Math.min(opts.length - 1, Math.max(0, Number(sp.shadowStanceIdx) || 0));
     const cur = opts[idx];
     const isCloze = Boolean(sp.shadowCloze);
-    const shadowPhOn = typeof getSpeakingPhoneticsEnabled === 'function'
-      ? getSpeakingPhoneticsEnabled(sp, 'shadowPhonetics')
-      : (sp.shadowPhonetics !== false);
+    const phMode = typeof getSpeakingPhoneticsMode === 'function'
+      ? getSpeakingPhoneticsMode(sp)
+      : ((typeof getSpeakingPhoneticsEnabled === 'function'
+        ? getSpeakingPhoneticsEnabled(sp, 'shadowPhonetics')
+        : (sp.shadowPhonetics !== false)) ? 'full' : 'clean');
+    const shadowPhOn = phMode !== 'clean';
+    const canSpeak = Boolean(supportsTTS || typeof speakText === 'function');
     const shadowRate = Number(sp.shadowRate) === 0.85 ? 0.85 : 1.0;
     const loopOn = Boolean(sp.shadowLoopSent);
     const peekSet = (sp.shadowPeeked instanceof Set) ? sp.shadowPeeked : new Set();
@@ -954,20 +965,29 @@
       const innerHtml = renderSpeakingShadowSentenceInnerHtml(sentRaw, {
         isCloze,
         phoneticsOn: shadowPhOn,
+        phoneticsMode: phMode,
         clWords,
         usedSet,
         peekSet,
         slotCounter
       });
-      return `<span class="sp-shadow-sent" data-shadow-sent-idx="${si}" data-shadow-sent-text="${escapeHtml(cleanSent)}" data-speak-sent="${escapeHtml(cleanSent)}" role="button" tabindex="0" title="点击单句朗读跟读（再次点击停止）"><span class="sp-sent-ico" aria-hidden="true">🔊</span><span class="sp-sent-body">${innerHtml}</span></span>`;
+      const echoBtnHtml = !isCloze
+        ? `<button type="button" class="sp-sent-echo-btn" data-sp-sent-echo="${si}" data-sp-sent-text="${escapeHtml(cleanSent)}" title="3–6 秒单句秒录并 A/B 对比原声">🎙️ 秒录</button>`
+        : '';
+      return `<span class="sp-shadow-sent" data-shadow-sent-idx="${si}" data-shadow-sent-text="${escapeHtml(cleanSent)}" data-speak-sent="${escapeHtml(cleanSent)}" role="button" tabindex="0" title="点击单句朗读跟读（再次点击停止）"><span class="sp-sent-ico" aria-hidden="true">🔊</span><span class="sp-sent-body">${innerHtml}</span>${echoBtnHtml}</span>`;
     }).join(' ');
     const shadowIpaHtml = (!isCloze && shadowPhOn && typeof renderSpeakingIpaChipsHtml === 'function')
-      ? renderSpeakingIpaChipsHtml(cur.text || normMarked, { variant: 'glossary', maxCount: 8 })
+      ? renderSpeakingIpaChipsHtml(cur.text || normMarked, { variant: 'glossary', maxCount: phMode === 'focus' ? 4 : 8 })
       : '';
     const shadowLegendHtml = (!isCloze && shadowPhOn && typeof renderSpeakingPhoneticLegendHtml === 'function')
       ? renderSpeakingPhoneticLegendHtml({ compact: true, includePause: true })
       : '';
-    return `<div class="cue-card-box sp-shadow-card" id="sp-shadow-card"><div class="sp-between sp-shadow-head" style="margin-bottom:6px;"><div class="sp-row">${tabs}</div><div class="sp-row">${supportsTTS ? `<button type="button" class="btn btn-sm${shadowRate === 0.85 ? ' btn-primary' : ''}" id="btn-sh-tts-slow" title="0.85x 慢速逐句领读（实时高亮当前句）">🔊 0.85x</button><button type="button" class="btn btn-sm${shadowRate !== 0.85 ? ' btn-primary' : ''}" id="btn-sh-tts-norm" title="1.0x 原速逐句领读（实时高亮当前句）">🔊 原速跟读</button><button type="button" class="btn btn-sm${loopOn ? ' btn-accent-soft is-loop-on' : ''}" id="btn-sp-shadow-loop" aria-pressed="${loopOn ? 'true' : 'false'}" title="开启后，点击任意句子播完自动停顿 1.8 秒供跟读并循环重播">🔁 单句循环${loopOn ? ': 开' : ''}</button>` : ''}${!isCloze ? `<button type="button" class="btn btn-sm${shadowPhOn ? ' btn-accent-soft' : ''}" id="btn-sh-phonetics" title="开关连读/弱读/浊化/失爆语流标注">🎵 语流标注: ${shadowPhOn ? '开' : '关'}</button>` : ''}<button type="button" class="btn btn-sm" id="btn-sh-cloze">${isCloze ? '👁 完整' : '🙈 挖空'}</button></div></div><div class="sp-shadow-text">${bodyHtml}</div>${shadowIpaHtml ? `<div class="sp-shadow-ipa-wrap">${shadowIpaHtml}</div>` : ''}${cur.cn ? `<div class="sp-shadow-cn">${escapeHtml(cur.cn)}</div>` : ''}${shadowLegendHtml}<div class="sp-faint" style="margin-top:4px;">💡 点击任意句子单句跟读 · <code>/</code> 为自然换气停顿 · 下划线为重读词 · 点「📤 导出本问」一键复制指令并下载 <code>.wav</code></div></div>`;
+    const phoneticsToggleHtml = !isCloze
+      ? (typeof renderSpeakingPhoneticsModeBarHtml === 'function'
+        ? renderSpeakingPhoneticsModeBarHtml(phMode, { id: 'btn-sh-phonetics', compact: true })
+        : `<button type="button" class="btn btn-sm${shadowPhOn ? ' btn-accent-soft' : ''}" id="btn-sh-phonetics" title="开关连读/弱读/浊化/失爆语流标注">🎵 语流标注: ${shadowPhOn ? '开' : '关'}</button>`)
+      : '';
+    return `<div class="cue-card-box sp-shadow-card" id="sp-shadow-card"><div class="sp-between sp-shadow-head" style="margin-bottom:6px;"><div class="sp-row">${tabs}</div><div class="sp-row">${canSpeak ? `<button type="button" class="btn btn-sm${shadowRate === 0.85 ? ' btn-primary' : ''}" id="btn-sh-tts-slow" title="0.85x 慢速逐句领读（实时高亮当前句）">🔊 0.85x</button><button type="button" class="btn btn-sm${shadowRate !== 0.85 ? ' btn-primary' : ''}" id="btn-sh-tts-norm" title="1.0x 原速逐句领读（实时高亮当前句）">🔊 原速跟读</button><button type="button" class="btn btn-sm${loopOn ? ' btn-accent-soft is-loop-on' : ''}" id="btn-sp-shadow-loop" aria-pressed="${loopOn ? 'true' : 'false'}" title="开启后，点击任意句子播完自动停顿 1.8 秒供跟读并循环重播">🔁 单句循环${loopOn ? ': 开' : ''}</button>` : ''}${phoneticsToggleHtml}<button type="button" class="btn btn-sm" id="btn-sh-cloze">${isCloze ? '👁 完整' : '🙈 挖空'}</button></div></div><div class="sp-shadow-text">${bodyHtml}</div><div class="sp-sent-echo-host" id="sp-sent-echo-host"></div>${shadowIpaHtml ? `<div class="sp-shadow-ipa-wrap">${shadowIpaHtml}</div>` : ''}${cur.cn ? `<div class="sp-shadow-cn">${escapeHtml(cur.cn)}</div>` : ''}${shadowLegendHtml}<div class="sp-faint" style="margin-top:4px;">💡 点击任意句子单句跟读 · 点句尾 🎙️ 秒录可 A/B 对听原声与自录 · <code>/</code> 为自然换气停顿 · 下划线为重读词</div></div>`;
   }
 
   function extractSpeakingSlotParts(card, slotKey) {
@@ -1052,8 +1072,15 @@
         }
         if (laChanged) {
           la.questionAttempts = nextQa;
-          const prevCleared = Array.isArray(la.clearedSlots) ? la.clearedSlots : [];
-          la.clearedSlots = Array.from(new Set([...prevCleared, qTag, ...(slotKey !== qTag ? [slotKey] : [])]));
+          const clearIso = typeof getNowIso === 'function' ? getNowIso() : new Date().toISOString();
+          if (la.clearedSlots && typeof la.clearedSlots === 'object' && !Array.isArray(la.clearedSlots)) {
+            const nextClearedMap = { ...la.clearedSlots, [qTag]: clearIso };
+            if (slotKey !== qTag) nextClearedMap[slotKey] = clearIso;
+            la.clearedSlots = nextClearedMap;
+          } else {
+            const prevCleared = Array.isArray(la.clearedSlots) ? la.clearedSlots : [];
+            la.clearedSlots = Array.from(new Set([...prevCleared, qTag, ...(slotKey !== qTag ? [slotKey] : [])]));
+          }
         }
       }
       const belongsToOtherSlot = Boolean(isMultiQ && hasSibling && ((la.slotKey && la.slotKey !== slotKey) || matchesSibling));
@@ -1187,6 +1214,8 @@
     }
     if (sp.recordedSlots) delete sp.recordedSlots[slotKey];
     if (sp.acousticBySlot) delete sp.acousticBySlot[slotKey];
+    if (sp.envelopeBySlot) delete sp.envelopeBySlot[slotKey];
+    if (sp.uploadedLanBySlot) delete sp.uploadedLanBySlot[slotKey];
     if (typeof deleteTopicAudio === 'function') deleteTopicAudio(slotKey);
 
     // 4. Clear old transcript (memory, DOM textarea, activeDraft if present)
@@ -1242,11 +1271,12 @@
     const prTipsRes = resolveSpeakingPronunciationTipsForQuestion(card, resolvedQIdx);
     const activeQLabel = o.qLabel || verRes.qLabel || '';
 
-    const renderIdiomRow = (id, qTag) => `<div class="sp-idiom-row" data-idiom-speak="${escapeHtml(id.phrase)}"><div>${qTag ? `<span class="sp-idiom-qtag">${escapeHtml(qTag)}</span>` : ''}<strong>${escapeHtml(id.phrase)}</strong>${supportsTTS ? `<button type="button" class="btn btn-sm sp-idiom-tts" data-speak="${escapeHtml(id.phrase)}">🔊</button>` : ''}</div><span>${escapeHtml(id.meaning)}</span></div>`;
+    const canSpeak = Boolean(supportsTTS || typeof speakText === 'function');
+    const renderIdiomRow = (id, qTag) => `<div class="sp-idiom-row" data-idiom-speak="${escapeHtml(id.phrase)}"><div>${qTag ? `<span class="sp-idiom-qtag">${escapeHtml(qTag)}</span>` : ''}<strong>${escapeHtml(id.phrase)}</strong>${canSpeak ? `<button type="button" class="btn btn-sm sp-idiom-tts" data-speak="${escapeHtml(id.phrase)}">🔊</button>` : ''}</div><span>${escapeHtml(id.meaning)}</span></div>`;
 
     let verHtml = '';
     if (verRes.matched.length) {
-      verHtml = `<div class="speaking-box" style="margin:0;">${verRes.matched.map(v => `<div class="ver-entry"><div class="sp-between">${v.tag ? `<div class="ver-tag">${escapeHtml(v.tag)}</div>` : '<span></span>'}${supportsTTS ? `<button type="button" class="btn btn-sm" data-speak-text="${escapeHtml(v.text)}">🔊 整段试听</button>` : ''}</div><div class="en-hero sp-model-sents" style="font-size:13.8px;">${renderClickableModelSentencesHtml(v.text)}</div>${v.note ? `<div class="ver-note">${formatRich(v.note)}</div>` : ''}</div>`).join('')}</div>`;
+      verHtml = `<div class="speaking-box" style="margin:0;">${verRes.matched.map(v => `<div class="ver-entry"><div class="sp-between">${v.tag ? `<div class="ver-tag">${escapeHtml(v.tag)}</div>` : '<span></span>'}${canSpeak ? `<button type="button" class="btn btn-sm" data-speak-text="${escapeHtml(v.text)}">🔊 整段试听</button>` : ''}</div><div class="en-hero sp-model-sents" style="font-size:13.8px;">${renderClickableModelSentencesHtml(v.text)}</div>${v.note ? `<div class="ver-note">${formatRich(v.note)}</div>` : ''}</div>`).join('')}</div>`;
     } else if (verRes.isMultiQ && verRes.otherQVersions.length) {
       const seenSib = new Set();
       const sibChips = verRes.otherQVersions.filter(x => {
@@ -1631,6 +1661,980 @@
     };
   }
 
+  // =========================================================================
+  // V26.2 Calibrated Fluency Meter, Dual Rhythm Envelope, Reusable Micro-Echo
+  // Engine (`spEchoEngine`) & Direct LAN `.wav` Upload
+  // =========================================================================
+  const SP_HESITATION_TICKS = 9; // 0.9s pause threshold (at 100ms tick interval)
+  const SP_SPEECH_RMS_THRESHOLD = 0.018;
+  const _spRefEnvelopeCache = new Map();
+
+  function unlockSpeakingAudioSynchronously() {
+    if (typeof unlockSharedAudioContext === 'function') {
+      try { unlockSharedAudioContext(); } catch (e) {}
+    } else if (typeof getSharedAudioContext === 'function') {
+      try {
+        const sctx = getSharedAudioContext();
+        if (sctx && sctx.state === 'suspended' && typeof sctx.resume === 'function') {
+          sctx.resume().catch(() => {});
+        }
+      } catch (e) {}
+    }
+    if (typeof unlockPersistentAudio === 'function') {
+      try { unlockPersistentAudio(); } catch (e) {}
+    }
+  }
+
+  function acquireMeterAudioContext() {
+    if (typeof getSharedAudioContext === 'function') {
+      try {
+        const shared = getSharedAudioContext();
+        if (shared && typeof shared.createMediaStreamSource === 'function' && typeof shared.createAnalyser === 'function') {
+          if (shared.state === 'suspended' && typeof shared.resume === 'function') {
+            try { shared.resume().catch(() => {}); } catch (e) {}
+          }
+          return { ctx: shared, isShared: true };
+        }
+      } catch (e) {}
+    }
+    const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
+    if (!AC) return { ctx: null, isShared: false };
+    try {
+      const ctx = new AC();
+      if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+        try { ctx.resume().catch(() => {}); } catch (e) {}
+      }
+      return { ctx, isShared: false };
+    } catch (e) {
+      return { ctx: null, isShared: false };
+    }
+  }
+
+  function classifySpeakingFluency(acoustic) {
+    if (!acoustic || acoustic.speechPct === null || acoustic.speechPct === undefined) return null;
+    const speechPct = Math.max(0, Math.min(100, Math.round(Number(acoustic.speechPct) || 0)));
+    const maxSilenceSec = Math.max(0, Math.round((Number(acoustic.maxSilenceSec) || 0) * 10) / 10);
+    const hesitationPauses = Math.max(0, Math.round(Number(acoustic.hesitationPauses) || 0));
+    if (speechPct === 0) {
+      return {
+        level: 'bad',
+        checkStatus: 'warn',
+        badge: '无有效人声',
+        label: '未检测到有效人声 (0%)',
+        detail: '请检查麦克风输入或提高音量重录',
+        speechPct,
+        maxSilenceSec,
+        hesitationPauses
+      };
+    }
+    if (speechPct < 55 || maxSilenceSec > 1.8 || hesitationPauses >= 3) {
+      return {
+        level: 'bad',
+        checkStatus: 'warn',
+        badge: '卡顿偏多',
+        label: `卡顿偏多 · 有效发声 ${speechPct}%，最长静音 ${maxSilenceSec}s，建议先逐句跟读消停顿`,
+        detail: `>0.9s 停顿 ${hesitationPauses} 次（目标有效发声 ≥68%、最长静音 ≤1.2s）`,
+        speechPct,
+        maxSilenceSec,
+        hesitationPauses
+      };
+    }
+    if (speechPct < 68 || maxSilenceSec > 1.2 || hesitationPauses >= 2) {
+      return {
+        level: 'warn',
+        checkStatus: 'warn',
+        badge: '略显迟疑',
+        label: `略显迟疑 · 有效发声 ${speechPct}%（目标 ≥68%），最长静音 ${maxSilenceSec}s（目标 ≤1.2s）`,
+        detail: `>0.9s 停顿 ${hesitationPauses} 次，可先跟读节奏压低句内停顿`,
+        speechPct,
+        maxSilenceSec,
+        hesitationPauses
+      };
+    }
+    return {
+      level: 'good',
+      checkStatus: 'good',
+      badge: '饱满连贯',
+      label: `发声饱满连贯 (${speechPct}%)`,
+      detail: `>0.9s 停顿 ${hesitationPauses} 次，最长静音 ${maxSilenceSec}s`,
+      speechPct,
+      maxSilenceSec,
+      hesitationPauses
+    };
+  }
+
+  function computePcmEnvelopeBars(pcmFloat32, barCount, sampleRate) {
+    const count = Math.max(4, Math.min(64, Math.round(Number(barCount) || 24)));
+    const sr = Math.max(8000, Math.round(Number(sampleRate) || 16000));
+    const n = (pcmFloat32 && typeof pcmFloat32.length === 'number') ? pcmFloat32.length : 0;
+    if (!n) {
+      return {
+        bars: new Array(count).fill(0),
+        speechRatio: 0,
+        speechPct: 0,
+        maxSilenceSec: 0,
+        hesitationPauses: 0,
+        durationSec: 0
+      };
+    }
+    const frameLen = Math.max(1, Math.round(sr * 0.1));
+    let t = 0, s = 0, cs = 0, spoken = false, pauses = 0, maxS = 0;
+    for (let off = 0; off < n; off += frameLen) {
+      const end = Math.min(n, off + frameLen);
+      let sq = 0;
+      for (let i = off; i < end; i++) {
+        const v = Number(pcmFloat32[i]) || 0;
+        sq += v * v;
+      }
+      const rms = Math.sqrt(sq / Math.max(1, end - off));
+      t++;
+      if (rms > SP_SPEECH_RMS_THRESHOLD) {
+        spoken = true;
+        s++;
+        if (cs >= SP_HESITATION_TICKS) pauses++;
+        cs = 0;
+      } else if (spoken) {
+        cs++;
+        if (cs > maxS) maxS = cs;
+      }
+    }
+    if (spoken && cs >= SP_HESITATION_TICKS) pauses++;
+
+    const rawRms = new Array(count);
+    let maxRms = 0;
+    for (let b = 0; b < count; b++) {
+      const start = Math.floor((b * n) / count);
+      const end = Math.max(start + 1, Math.floor(((b + 1) * n) / count));
+      let sq = 0;
+      for (let i = start; i < end && i < n; i++) {
+        const v = Number(pcmFloat32[i]) || 0;
+        sq += v * v;
+      }
+      const rms = Math.sqrt(sq / Math.max(1, Math.min(end, n) - start));
+      rawRms[b] = rms;
+      if (rms > maxRms) maxRms = rms;
+    }
+
+    const bars = new Array(count);
+    if (maxRms < 0.005) {
+      bars.fill(0);
+    } else {
+      const peak = Math.max(maxRms, 0.055);
+      for (let b = 0; b < count; b++) {
+        const r = rawRms[b];
+        if (r < 0.008) bars[b] = Math.min(12, Math.round((r / peak) * 100));
+        else bars[b] = Math.min(100, Math.max(8, Math.round((r / peak) * 100)));
+      }
+    }
+
+    const speechRatio = t > 0 ? Math.round((s / t) * 1000) / 1000 : 0;
+    const speechPct = t > 0 ? Math.round((s / t) * 100) : 0;
+    const maxSilenceSec = Math.round((maxS / 10) * 10) / 10;
+    const durationSec = Math.round((n / sr) * 10) / 10;
+    return { bars, speechRatio, speechPct, maxSilenceSec, hesitationPauses: pauses, durationSec };
+  }
+
+  function computeRmsTraceEnvelopeBars(rmsTrace, barCount, tickSec) {
+    const count = Math.max(4, Math.min(64, Math.round(Number(barCount) || 24)));
+    const dt = Number(tickSec) > 0 ? Number(tickSec) : 0.1;
+    const arr = Array.isArray(rmsTrace) ? rmsTrace : [];
+    const n = arr.length;
+    if (!n) {
+      return { bars: new Array(count).fill(0), speechRatio: 0, speechPct: 0, maxSilenceSec: 0, hesitationPauses: 0, durationSec: 0 };
+    }
+    let s = 0, cs = 0, spoken = false, pauses = 0, maxS = 0;
+    for (let i = 0; i < n; i++) {
+      const rms = Number(arr[i]) || 0;
+      if (rms > SP_SPEECH_RMS_THRESHOLD) {
+        spoken = true;
+        s++;
+        if (cs >= SP_HESITATION_TICKS) pauses++;
+        cs = 0;
+      } else if (spoken) {
+        cs++;
+        if (cs > maxS) maxS = cs;
+      }
+    }
+    if (spoken && cs >= SP_HESITATION_TICKS) pauses++;
+
+    const raw = new Array(count);
+    let maxRms = 0;
+    for (let b = 0; b < count; b++) {
+      const start = Math.floor((b * n) / count);
+      const end = Math.max(start + 1, Math.floor(((b + 1) * n) / count));
+      let sq = 0;
+      for (let i = start; i < end && i < n; i++) {
+        const v = Number(arr[i]) || 0;
+        sq += v * v;
+      }
+      const r = Math.sqrt(sq / Math.max(1, Math.min(end, n) - start));
+      raw[b] = r;
+      if (r > maxRms) maxRms = r;
+    }
+    const bars = new Array(count);
+    if (maxRms < 0.005) {
+      bars.fill(0);
+    } else {
+      const peak = Math.max(maxRms, 0.055);
+      for (let b = 0; b < count; b++) {
+        const r = raw[b];
+        if (r < 0.008) bars[b] = Math.min(12, Math.round((r / peak) * 100));
+        else bars[b] = Math.min(100, Math.max(8, Math.round((r / peak) * 100)));
+      }
+    }
+    const speechRatio = Math.round((s / n) * 1000) / 1000;
+    const speechPct = Math.round((s / n) * 100);
+    const maxSilenceSec = Math.round(maxS * dt * 10) / 10;
+    const durationSec = Math.round(n * dt * 10) / 10;
+    return { bars, speechRatio, speechPct, maxSilenceSec, hesitationPauses: pauses, durationSec };
+  }
+
+  function renderDualRhythmBarsHtml(userBars, refBars, meta) {
+    const m = (meta && typeof meta === 'object') ? meta : {};
+    const extractBars = x => Array.isArray(x) ? x : (x && Array.isArray(x.bars) ? x.bars : []);
+    const uBars = extractBars(userBars);
+    const rBars = extractBars(refBars);
+    if (!uBars.length && !rBars.length) return '';
+
+    const uDurRaw = Number(m.userDurationSec || m.userSec || (userBars && !Array.isArray(userBars) && userBars.durationSec) || 0);
+    const rDurRaw = Number(m.refDurationSec || m.refSec || (refBars && !Array.isArray(refBars) && refBars.durationSec) || 0);
+    const uDur = uDurRaw > 0 ? (Math.round(uDurRaw * 10) / 10) : 0;
+    const rDur = rDurRaw > 0 ? (Math.round(rDurRaw * 10) / 10) : 0;
+    const refLabel = m.refLabel || '原声节奏';
+    const userLabel = m.userLabel || '你的节奏';
+
+    let paceHtml = '';
+    if (uDur > 0 && rDur > 0) {
+      const ratio = uDur / rDur;
+      const tone = (ratio >= 0.78 && ratio <= 1.28) ? 'is-good' : 'is-warn';
+      const hint = ratio > 1.28 ? '略慢' : (ratio < 0.78 ? '略快' : '节奏贴合');
+      paceHtml = `<span class="sp-rhythm-pace ${tone}">原声 ${rDur}s · 你 ${uDur}s（${hint}）</span>`;
+    } else if (uDur > 0) {
+      paceHtml = `<span class="sp-rhythm-pace">时长 ${uDur}s</span>`;
+    }
+
+    const renderBarSpans = arr => arr.map(v => {
+      const h = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+      const visH = Math.max(6, h);
+      const isPause = h <= 8;
+      return `<span class="sp-rhythm-bar${isPause ? ' is-pause' : ''}" style="height:${visH}%"></span>`;
+    }).join('');
+
+    const hasBoth = Boolean(uBars.length && rBars.length);
+    return `<div class="sp-rhythm-compare${m.compact ? ' is-compact' : ''}"><div class="sp-rhythm-head"><span class="sp-rhythm-title">${hasBoth ? '双轨节奏对比' : '语流能量包络'}</span>${paceHtml}</div>${rBars.length ? `<div class="sp-rhythm-row is-ref"><span class="sp-rhythm-lbl">${escapeHtml(refLabel)}${rDur > 0 ? ` <em>${rDur}s</em>` : ''}</span><div class="sp-rhythm-bars is-ref" aria-label="原声节奏">${renderBarSpans(rBars)}</div></div>` : ''}${uBars.length ? `<div class="sp-rhythm-row is-user"><span class="sp-rhythm-lbl">${escapeHtml(userLabel)}${uDur > 0 ? ` <em>${uDur}s</em>` : ''}</span><div class="sp-rhythm-bars is-user" aria-label="你的节奏">${renderBarSpans(uBars)}</div></div>` : ''}</div>`;
+  }
+
+  function renderSpeakingFluencyStripHtml(acoustic, envelope, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const cls = classifySpeakingFluency(acoustic);
+    if (!cls) return '';
+    const envBars = Array.isArray(envelope) ? envelope : (envelope && Array.isArray(envelope.bars) ? envelope.bars : []);
+    const miniBarsHtml = envBars.length
+      ? `<div class="sp-fluency-mini-bars" aria-hidden="true">${envBars.map(v => {
+          const h = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+          return `<span class="sp-fluency-mbar${h <= 8 ? ' is-pause' : ''}" style="height:${Math.max(10, h)}%"></span>`;
+        }).join('')}</div>`
+      : '';
+    const dualHtml = (o.showDual && (envBars.length || (o.refBars && o.refBars.length)))
+      ? renderDualRhythmBarsHtml(envBars, o.refBars || null, {
+          userDurationSec: (acoustic && acoustic.durationSec) || (envelope && envelope.durationSec) || 0,
+          refDurationSec: o.refDurationSec || 0,
+          compact: true
+        })
+      : '';
+    return `<div class="sp-fluency-strip is-${cls.level}" data-fluency-level="${cls.level}"><div class="sp-fluency-head"><span class="sp-fluency-badge is-${cls.level}">${escapeHtml(cls.badge)}</span><div class="sp-fluency-metrics"><span class="sp-fluency-metric">有效发声 <strong>${cls.speechPct}%</strong></span><span class="sp-fluency-sep">·</span><span class="sp-fluency-metric">最长停顿 <strong>${cls.maxSilenceSec}s</strong></span><span class="sp-fluency-sep">·</span><span class="sp-fluency-metric">&gt;0.9s 停顿 <strong>${cls.hesitationPauses} 次</strong></span></div>${miniBarsHtml}</div><div class="sp-fluency-bar-track" title="有效发声占比（目标 ≥68%）"><div class="sp-fluency-bar-fill is-${cls.level}" style="width:${Math.max(3, cls.speechPct)}%"></div><span class="sp-fluency-bar-target" title="流利目标线 68%"></span></div>${dualHtml}</div>`;
+  }
+
+  function resolveSpeakingRefAudioUrl(text, accent) {
+    const clean = cleanSpeakingShadowSentenceForTts(text);
+    if (!clean) return '';
+    if (typeof resolveAutoAudioClipUrl === 'function') {
+      try {
+        const u = resolveAutoAudioClipUrl(clean, accent);
+        if (u) return String(u);
+      } catch (e) {}
+    }
+    if (typeof findAutoAudioEntry === 'function') {
+      try {
+        const hit = findAutoAudioEntry(clean, accent, { allowCrossAccentFallback: true });
+        if (hit && hit.url) return String(hit.url);
+      } catch (e) {}
+    }
+    return '';
+  }
+
+  function loadRefRhythmBarsForText(text, accent) {
+    const url = resolveSpeakingRefAudioUrl(text, accent);
+    if (!url) return Promise.resolve(null);
+    if (_spRefEnvelopeCache.has(url)) return Promise.resolve(_spRefEnvelopeCache.get(url));
+    if (typeof fetch !== 'function' || /^https?:\/\//i.test(url)) return Promise.resolve(null);
+    return fetch(url, { credentials: 'same-origin' })
+      .then(res => (res && res.ok ? res.blob() : null))
+      .then(blob => (blob ? decodeBlobToPcm16kMono(blob) : null))
+      .then(pcm => {
+        if (!pcm || !pcm.length) return null;
+        const env = computePcmEnvelopeBars(pcm, 24, 16000);
+        const entry = { ...env, url };
+        if (_spRefEnvelopeCache.size >= 60) {
+          const oldest = _spRefEnvelopeCache.keys().next().value;
+          if (oldest) _spRefEnvelopeCache.delete(oldest);
+        }
+        _spRefEnvelopeCache.set(url, entry);
+        return entry;
+      })
+      .catch(() => null);
+  }
+
+  function canUploadSpeakingRecordingToLan() {
+    return Boolean(
+      typeof uploadSpeakingRecordingToLan === 'function' &&
+      typeof lanSyncState !== 'undefined' &&
+      lanSyncState &&
+      lanSyncState.online &&
+      lanSyncState.authenticated
+    );
+  }
+
+  async function uploadSpeakingSlotToLan(cardOrId, slotKey, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    if (!canUploadSpeakingRecordingToLan()) {
+      if (!o.silent && typeof showToast === 'function') {
+        showToast('当前未连接局域网同步主机，请先完成同步配对或点击下载 .wav');
+      }
+      return { ok: false, offline: true };
+    }
+    const sp = (typeof trainerState !== 'undefined' && trainerState && trainerState.speaking) ? trainerState.speaking : null;
+    let srcBlob = o.blob || ((sp && sp.recAudioBlob && (!slotKey || !sp.recAudioTopicId || sp.recAudioTopicId === slotKey)) ? sp.recAudioBlob : null);
+    if (!srcBlob && slotKey && typeof loadTopicAudio === 'function') {
+      try {
+        const rec = await loadTopicAudio(slotKey);
+        if (rec && rec.blob) srcBlob = rec.blob;
+      } catch (e) {}
+    }
+    if (!srcBlob) {
+      if (!o.silentMissing && typeof showToast === 'function') showToast('当前题位暂无录音可上传');
+      return { ok: false, hasAudio: false };
+    }
+    const noteId = (cardOrId && typeof cardOrId === 'object' && cardOrId.id)
+      ? String(cardOrId.id)
+      : (typeof cardOrId === 'string' && cardOrId.trim() ? cardOrId.trim() : String(slotKey || '').split('#')[0]);
+    const ts = o.ts || new Date().toISOString();
+    let wavBlob = srcBlob;
+    let ext = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(srcBlob.type) : 'webm';
+    try {
+      const conv = await convertAudioBlobToWav16k(srcBlob);
+      if (conv && conv.blob) {
+        wavBlob = conv.blob;
+        ext = conv.ext || 'wav';
+      }
+    } catch (e) {}
+    try {
+      const res = await uploadSpeakingRecordingToLan(wavBlob, { noteId, slotKey: slotKey || noteId, ts, ext });
+      if (res && res.ok) {
+        if (sp && slotKey) {
+          if (!sp.uploadedLanBySlot) sp.uploadedLanBySlot = {};
+          sp.uploadedLanBySlot[slotKey] = {
+            filename: res.filename || '',
+            relPath: res.relPath || '',
+            recAudioUrl: sp.recAudioUrl || '',
+            savedAt: res.savedAt || ts
+          };
+        }
+        const displayPath = res.relPath || `data/personal/recordings/${res.filename || 'recording.wav'}`;
+        if (!o.silentToast && typeof showToast === 'function') {
+          showToast(`✅ 已直传电脑 ${displayPath}，可直接给 Antigravity 听音精批！`);
+        }
+        return { ok: true, ...res };
+      }
+      if (!o.silentError && typeof showToast === 'function') {
+        showToast('直传电脑失败，请检查局域网同步状态或点击下载 .wav');
+      }
+      return { ok: false, error: (res && res.error) || 'upload-failed' };
+    } catch (err) {
+      if (!o.silentError && typeof showToast === 'function') {
+        showToast('直传电脑出错，请稍后重试或改用本地下载 .wav');
+      }
+      return { ok: false, error: (err && err.message) || 'upload-exception' };
+    }
+  }
+
+  // Reusable Micro-Recorder & [Native -> Self] A/B Echo Engine (Studio per-sentence + Echo Flash)
+  const spEchoEngine = (function createSpEchoEngine() {
+    let _recording = false;
+    let _acquiring = false;
+    let _activeKey = '';
+    let _recSeq = 0;
+    let _mr = null;
+    let _stream = null;
+    let _startedAt = 0;
+    let _tickTimer = null;
+    let _acousticCleanup = null;
+    let _privateCtx = null;
+    let _live = null;
+    let _lastMicStoppedAt = 0;
+
+    let _echoSeq = 0;
+    let _echoStage = 'idle';
+    let _echoKey = '';
+    let _echoTimer = null;
+    let _routeTimer = null;
+    let _echoOnStage = null;
+    let _echoAudioEl = null;
+    let _echoObjUrl = null;
+    let _echoCleanupListeners = null;
+    let _fallbackAudioEl = null;
+
+    function _isIos() {
+      if (typeof isIosTouchDevice === 'function') return Boolean(isIosTouchDevice());
+      if (typeof navigator === 'undefined' || !navigator) return false;
+      return /iPhone|iPad|iPod/i.test(String(navigator.userAgent || ''));
+    }
+
+    function _getAudioEl() {
+      if (typeof getPersistentAudioEl === 'function') {
+        try {
+          const el = getPersistentAudioEl();
+          if (el) return el;
+        } catch (e) {}
+      }
+      if (!_fallbackAudioEl && typeof Audio !== 'undefined') {
+        try {
+          _fallbackAudioEl = new Audio();
+          _fallbackAudioEl.playsInline = true;
+        } catch (e) {}
+      }
+      return _fallbackAudioEl;
+    }
+
+    function _cleanupRecTimersAndNodes() {
+      if (_tickTimer) { clearInterval(_tickTimer); _tickTimer = null; }
+      if (typeof _acousticCleanup === 'function') {
+        try { _acousticCleanup(); } catch (e) {}
+        _acousticCleanup = null;
+      }
+      if (_privateCtx) {
+        try { _privateCtx.close(); } catch (e) {}
+        _privateCtx = null;
+      }
+    }
+
+    function _abortRecInternal() {
+      _recSeq += 1;
+      _cleanupRecTimersAndNodes();
+      if (_mr && _mr.state !== 'inactive') {
+        try {
+          _mr.ondataavailable = null;
+          _mr.onstop = null;
+          _mr.stop();
+        } catch (e) {}
+      }
+      if (_stream) {
+        try { _stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+        _lastMicStoppedAt = Date.now();
+      }
+      _mr = null;
+      _stream = null;
+      _recording = false;
+      _acquiring = false;
+      _activeKey = '';
+      _live = null;
+    }
+
+    function _stopEchoAudioEl() {
+      if (typeof _echoCleanupListeners === 'function') {
+        try { _echoCleanupListeners(); } catch (e) {}
+        _echoCleanupListeners = null;
+      }
+      if (_echoAudioEl) {
+        try { _echoAudioEl.pause(); } catch (e) {}
+        try { _echoAudioEl.currentTime = 0; } catch (e) {}
+        _echoAudioEl = null;
+      }
+      if (_echoObjUrl) {
+        try { URL.revokeObjectURL(_echoObjUrl); } catch (e) {}
+        _echoObjUrl = null;
+      }
+    }
+
+    function cancelEcho(opts) {
+      const o = (opts && typeof opts === 'object') ? opts : {};
+      _echoSeq += 1;
+      if (_echoTimer) { clearTimeout(_echoTimer); _echoTimer = null; }
+      if (_routeTimer) { clearTimeout(_routeTimer); _routeTimer = null; }
+      _stopEchoAudioEl();
+      if (!o.keepAllAudio && typeof stopAllAudio === 'function') {
+        try { stopAllAudio(); } catch (e) {}
+      }
+      const prevStage = _echoStage;
+      const prevCb = _echoOnStage;
+      _echoStage = 'idle';
+      _echoKey = '';
+      _echoOnStage = null;
+      if (prevCb && prevStage !== 'idle') {
+        try { prevCb('idle'); } catch (e) {}
+      }
+    }
+
+    function _withIosRouteSettle(seq, fn) {
+      if (_isIos() && _lastMicStoppedAt > 0) {
+        const remain = 220 - (Date.now() - _lastMicStoppedAt);
+        if (remain > 0) {
+          if (_routeTimer) clearTimeout(_routeTimer);
+          _routeTimer = setTimeout(() => {
+            _routeTimer = null;
+            if (_echoSeq === seq) fn();
+          }, remain);
+          return;
+        }
+      }
+      fn();
+    }
+
+    function _playBlobInternal(seq, userBlob, opts) {
+      const o = (opts && typeof opts === 'object') ? opts : {};
+      if (!userBlob) {
+        if (typeof o.onEnd === 'function') o.onEnd({ ok: false, reason: 'no-blob' });
+        return { ok: false, reason: 'no-blob' };
+      }
+      const effVol = typeof getEffectiveVolume === 'function' ? getEffectiveVolume() : 1;
+      const muted = typeof isMasterMuted === 'function' ? isMasterMuted() : false;
+      if (muted || effVol <= 0) {
+        if (typeof o.onEnd === 'function') o.onEnd({ ok: false, muted: true });
+        return { ok: false, muted: true };
+      }
+      const el = _getAudioEl();
+      if (!el) {
+        if (typeof o.onEnd === 'function') o.onEnd({ ok: false, reason: 'no-audio' });
+        return { ok: false, reason: 'no-audio' };
+      }
+      _stopEchoAudioEl();
+      let url = '';
+      let ownsUrl = false;
+      if (typeof userBlob === 'string') {
+        url = userBlob;
+      } else if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+        url = URL.createObjectURL(userBlob);
+        ownsUrl = true;
+      }
+      if (!url) {
+        if (typeof o.onEnd === 'function') o.onEnd({ ok: false, reason: 'no-url' });
+        return { ok: false, reason: 'no-url' };
+      }
+      const rate = Number(o.rate) > 0 ? Number(o.rate) : 1.0;
+      _echoAudioEl = el;
+      _echoObjUrl = ownsUrl ? url : null;
+
+      let settled = false;
+      const applyRate = () => {
+        try {
+          el.defaultPlaybackRate = rate;
+          el.playbackRate = rate;
+          if ('preservesPitch' in el) el.preservesPitch = true;
+          if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = true;
+        } catch (e) {}
+      };
+      const done = (isErr, reason) => {
+        if (settled) return;
+        settled = true;
+        _stopEchoAudioEl();
+        if (_echoSeq !== seq) return;
+        if (isErr) {
+          if (typeof o.onError === 'function') o.onError({ ok: false, reason: reason || 'error' });
+          else if (typeof o.onEnd === 'function') o.onEnd({ ok: false, reason: reason || 'error' });
+        } else if (typeof o.onEnd === 'function') {
+          o.onEnd({ ok: true });
+        }
+      };
+      const onPlaying = () => {
+        applyRate();
+        if (!settled && _echoSeq === seq && typeof o.onStart === 'function') o.onStart();
+      };
+      const onLoaded = () => applyRate();
+      const onEnded = () => done(false);
+      const onError = () => done(true, 'audio-error');
+      if (typeof el.addEventListener === 'function') {
+        el.addEventListener('playing', onPlaying);
+        el.addEventListener('loadedmetadata', onLoaded);
+        el.addEventListener('ended', onEnded);
+        el.addEventListener('error', onError);
+        _echoCleanupListeners = () => {
+          el.removeEventListener('playing', onPlaying);
+          el.removeEventListener('loadedmetadata', onLoaded);
+          el.removeEventListener('ended', onEnded);
+          el.removeEventListener('error', onError);
+        };
+      }
+      try {
+        el.volume = effVol;
+        el.muted = false;
+        el.src = url;
+        applyRate();
+        const p = el.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(err => done(true, (err && err.name) || 'play-blocked'));
+        }
+        return { ok: true };
+      } catch (e) {
+        done(true, (e && e.name) || 'play-exception');
+        return { ok: false };
+      }
+    }
+
+    function playUserBlob(userBlob, opts) {
+      cancelEcho();
+      const mySeq = ++_echoSeq;
+      const o = (opts && typeof opts === 'object') ? opts : {};
+      _echoKey = String(o.key || '');
+      _echoStage = 'self';
+      _echoOnStage = typeof o.onStage === 'function' ? o.onStage : null;
+      if (_echoOnStage) { try { _echoOnStage('self'); } catch (e) {} }
+      const finishWrap = fn => info => {
+        if (_echoSeq !== mySeq) return;
+        _echoStage = 'idle';
+        _echoKey = '';
+        const cb = _echoOnStage;
+        _echoOnStage = null;
+        if (cb) { try { cb('idle'); } catch (e) {} }
+        if (typeof fn === 'function') fn(info);
+      };
+      _withIosRouteSettle(mySeq, () => {
+        _playBlobInternal(mySeq, userBlob, {
+          rate: o.rate,
+          onStart: o.onStart,
+          onEnd: finishWrap(o.onEnd),
+          onError: finishWrap(o.onError || o.onEnd)
+        });
+      });
+      return { ok: true };
+    }
+
+    function playAbEcho(opts) {
+      const o = (opts && typeof opts === 'object') ? opts : {};
+      cancelEcho();
+      const mySeq = ++_echoSeq;
+      _echoKey = String(o.key || '');
+      _echoOnStage = typeof o.onStage === 'function' ? o.onStage : null;
+      const rate = Number(o.rate) > 0 ? Number(o.rate) : 1.0;
+      const gapMs = Number(o.gapMs) >= 0 ? Number(o.gapMs) : 320;
+      const cleanText = cleanSpeakingShadowSentenceForTts(o.text || '');
+
+      const setStage = st => {
+        if (_echoSeq !== mySeq) return;
+        _echoStage = st;
+        if (_echoOnStage) { try { _echoOnStage(st); } catch (e) {} }
+      };
+      const finishAll = info => {
+        if (_echoSeq !== mySeq) return;
+        _echoStage = 'idle';
+        _echoKey = '';
+        const cb = _echoOnStage;
+        _echoOnStage = null;
+        if (cb) { try { cb('idle'); } catch (e) {} }
+        if (typeof o.onEnd === 'function') o.onEnd(info || { ok: true });
+      };
+      const startSelfStage = () => {
+        if (_echoSeq !== mySeq) return;
+        if (!o.userBlob) {
+          finishAll({ ok: true });
+          return;
+        }
+        setStage('self');
+        _playBlobInternal(mySeq, o.userBlob, {
+          onEnd: info => finishAll(info || { ok: true }),
+          onError: info => finishAll(info || { ok: false })
+        });
+      };
+      const afterNative = () => {
+        if (_echoSeq !== mySeq) return;
+        if (!o.userBlob) {
+          finishAll({ ok: true });
+          return;
+        }
+        if (_echoTimer) clearTimeout(_echoTimer);
+        _echoTimer = setTimeout(() => {
+          _echoTimer = null;
+          startSelfStage();
+        }, gapMs);
+      };
+
+      _withIosRouteSettle(mySeq, () => {
+        if (_echoSeq !== mySeq) return;
+        if (cleanText && typeof speakText === 'function') {
+          setStage('native');
+          let stage1Done = false;
+          const onceAfterNative = info => {
+            if (stage1Done || _echoSeq !== mySeq) return;
+            stage1Done = true;
+            if (info && info.muted) {
+              finishAll({ ok: false, muted: true });
+              return;
+            }
+            afterNative();
+          };
+          const res = speakText(cleanText, {
+            rate,
+            onEnd: () => onceAfterNative({ ok: true }),
+            onError: info => onceAfterNative(info || { ok: false })
+          });
+          if (res && res.ok === false && !stage1Done) {
+            onceAfterNative(res);
+          }
+        } else {
+          startSelfStage();
+        }
+      });
+      return { ok: true };
+    }
+
+    async function startRecord(opts) {
+      const o = (opts && typeof opts === 'object') ? opts : {};
+      const key = String(o.key || 'echo');
+      const maxSec = Math.max(1, Math.min(60, Number(o.maxSec) || 8));
+
+      // Synchronous gesture unlock BEFORE any await (critical for iOS Safari AudioContext + <audio>)
+      cancelEcho();
+      if (_recording || _acquiring) _abortRecInternal();
+      stopSpeakingShadowPlayback(null, { stopAudio: true });
+      unlockSpeakingAudioSynchronously();
+
+      if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+        const err = { code: 'mic-unavailable', message: '当前浏览器环境不支持麦克风录音，请使用本机访问或开启 HTTPS 局域网连接' };
+        if (typeof o.onError === 'function') o.onError(err);
+        return { ok: false, error: err };
+      }
+
+      _acquiring = true;
+      _activeKey = key;
+      const mySeq = ++_recSeq;
+      let stream = null;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (_recSeq !== mySeq) {
+          try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+          return { ok: false, canceled: true };
+        }
+        const preferredMime = pickSupportedAudioMimeType();
+        let mr = null;
+        if (preferredMime) {
+          try { mr = new MediaRecorder(stream, { mimeType: preferredMime }); } catch (e) { mr = null; }
+        }
+        if (!mr) mr = new MediaRecorder(stream);
+
+        const chunks = [];
+        mr.ondataavailable = ev => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+
+        const live = { t: 0, s: 0, cs: 0, spoken: false, pauses: 0, maxS: 0, rmsTrace: [] };
+        _live = live;
+
+        let analyser = null;
+        let analyserBuf = null;
+        const acq = acquireMeterAudioContext();
+        if (acq.ctx) {
+          try {
+            const src = acq.ctx.createMediaStreamSource(stream);
+            analyser = acq.ctx.createAnalyser();
+            analyser.fftSize = 1024;
+            src.connect(analyser);
+            analyserBuf = new Float32Array(1024);
+            _acousticCleanup = () => {
+              try { src.disconnect(); } catch (e) {}
+              try { analyser.disconnect(); } catch (e) {}
+            };
+            _privateCtx = acq.isShared ? null : acq.ctx;
+          } catch (e) {
+            analyser = null;
+          }
+        }
+
+        mr.onstop = () => {
+          _cleanupRecTimersAndNodes();
+          if (stream) {
+            try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
+          }
+          _lastMicStoppedAt = Date.now();
+          const wasCurrent = (_recSeq === mySeq);
+          if (wasCurrent) {
+            _recording = false;
+            _acquiring = false;
+            _mr = null;
+            _stream = null;
+            _activeKey = '';
+            _live = null;
+          }
+          const durationSec = Math.max(0.2, Math.round(((Date.now() - _startedAt) / 1000) * 10) / 10);
+          const blob = chunks.length
+            ? new Blob(chunks, { type: mr.mimeType || preferredMime || 'audio/webm' })
+            : null;
+          if (live.spoken && live.cs >= SP_HESITATION_TICKS) live.pauses++;
+          const liveSpeechPct = live.t > 0 ? Math.round((live.s / live.t) * 100) : null;
+          const baseAcoustic = {
+            durationSec,
+            speechPct: liveSpeechPct,
+            silencePct: liveSpeechPct !== null ? Math.max(0, 100 - liveSpeechPct) : null,
+            hesitationPauses: live.pauses,
+            maxSilenceSec: Math.round((live.maxS / 10) * 10) / 10
+          };
+          const traceEnv = computeRmsTraceEnvelopeBars(live.rmsTrace, 24, 0.1);
+          const emitStop = finalEnv => {
+            const env = finalEnv || traceEnv;
+            const acOut = (baseAcoustic.speechPct === null && env && env.durationSec > 0)
+              ? {
+                  durationSec,
+                  speechPct: env.speechPct,
+                  silencePct: Math.max(0, 100 - env.speechPct),
+                  hesitationPauses: env.hesitationPauses,
+                  maxSilenceSec: env.maxSilenceSec
+                }
+              : baseAcoustic;
+            if (typeof o.onStop === 'function') {
+              o.onStop({
+                key,
+                blob,
+                durationSec,
+                acoustic: acOut,
+                envelopeBars: env.bars,
+                envelope: env
+              });
+            }
+          };
+
+          const canDecode = Boolean(blob && typeof blob.arrayBuffer === 'function' && typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext));
+          if (!canDecode) {
+            emitStop(traceEnv);
+            return;
+          }
+          decodeBlobToPcm16kMono(blob)
+            .then(pcm => {
+              if (pcm && pcm.length) emitStop(computePcmEnvelopeBars(pcm, 24, 16000));
+              else emitStop(traceEnv);
+            })
+            .catch(() => emitStop(traceEnv));
+        };
+
+        mr.start();
+        _mr = mr;
+        _stream = stream;
+        _recording = true;
+        _acquiring = false;
+        _startedAt = Date.now();
+
+        // Fire onReady ONLY after MediaRecorder is genuinely active (prevents iOS cold-start clipping!)
+        if (typeof o.onReady === 'function') {
+          try { o.onReady({ key, maxSec }); } catch (e) {}
+        }
+
+        _tickTimer = setInterval(() => {
+          if (!_recording || _recSeq !== mySeq) return;
+          let rms = 0;
+          if (analyser && analyserBuf) {
+            try {
+              analyser.getFloatTimeDomainData(analyserBuf);
+              let sq = 0;
+              for (let i = 0; i < 1024; i++) sq += analyserBuf[i] * analyserBuf[i];
+              rms = Math.sqrt(sq / 1024);
+              live.t++;
+              if (live.rmsTrace.length < 1200) live.rmsTrace.push(rms);
+              if (rms > SP_SPEECH_RMS_THRESHOLD) {
+                live.spoken = true;
+                live.s++;
+                if (live.cs >= SP_HESITATION_TICKS) live.pauses++;
+                live.cs = 0;
+              } else if (live.spoken) {
+                live.cs++;
+                if (live.cs > live.maxS) live.maxS = live.cs;
+              }
+            } catch (e) {}
+          }
+          const elapsedSec = Math.round(((Date.now() - _startedAt) / 1000) * 10) / 10;
+          const remainingSec = Math.max(0, Math.round((maxSec - elapsedSec) * 10) / 10);
+          const levelPct = Math.min(100, Math.max(4, Math.round(rms * 420)));
+          if (typeof o.onTick === 'function') {
+            try { o.onTick({ key, elapsedSec, remainingSec, maxSec, rms, levelPct }); } catch (e) {}
+          }
+          if (elapsedSec >= maxSec) {
+            stopRecord();
+          }
+        }, 100);
+
+        return { ok: true, key };
+      } catch (err) {
+        if (stream) { try { stream.getTracks().forEach(t => t.stop()); } catch (e) {} }
+        if (_recSeq === mySeq) {
+          _acquiring = false;
+          _recording = false;
+          _activeKey = '';
+        }
+        const errObj = { code: (err && err.name) || 'mic-error', message: '无法访问麦克风（未授权或未检测到设备）' };
+        if (typeof o.onError === 'function') o.onError(errObj);
+        return { ok: false, error: errObj };
+      }
+    }
+
+    function stopRecord() {
+      if (_acquiring) {
+        _abortRecInternal();
+        return true;
+      }
+      if (_recording && _mr && _mr.state !== 'inactive') {
+        try {
+          _mr.stop();
+          return true;
+        } catch (e) {
+          _abortRecInternal();
+          return true;
+        }
+      }
+      return false;
+    }
+
+    return {
+      isRecording: () => Boolean(_recording || _acquiring),
+      getActiveKey: () => _activeKey || _echoKey || '',
+      getStage: () => (_recording ? 'recording' : _echoStage),
+      startRecord,
+      stopRecord,
+      playAbEcho,
+      playUserBlob,
+      cancelEcho
+    };
+  })();
+
+  // Bind delegated click/change handlers once for direct LAN `.wav` upload button & auto-upload toggle
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function' && !document.__spLanUploadBound) {
+    document.__spLanUploadBound = true;
+    document.addEventListener('click', ev => {
+      const btn = ev && ev.target && typeof ev.target.closest === 'function' ? ev.target.closest('[data-sp-upload-lan="1"]') : null;
+      if (!btn || btn.disabled) return;
+      const noteId = btn.dataset ? (btn.dataset.spUploadNote || '') : '';
+      const slotKey = btn.dataset ? (btn.dataset.spUploadSlot || '') : '';
+      const origText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳ 上传中…';
+      uploadSpeakingSlotToLan(noteId, slotKey).then(res => {
+        if (!btn.isConnected) return;
+        btn.disabled = false;
+        if (res && res.ok) {
+          btn.textContent = '✅ 已传电脑';
+          setTimeout(() => { if (btn.isConnected) btn.textContent = origText || '☁️ 传至电脑精批'; }, 2400);
+        } else {
+          btn.textContent = origText || '☁️ 传至电脑精批';
+        }
+      }).catch(() => {
+        if (btn.isConnected) {
+          btn.disabled = false;
+          btn.textContent = origText || '☁️ 传至电脑精批';
+        }
+      });
+    });
+    document.addEventListener('change', ev => {
+      const chk = ev && ev.target && ev.target.matches && ev.target.matches('[data-sp-auto-upload-lan="1"]') ? ev.target : null;
+      if (!chk) return;
+      if (typeof trainerState !== 'undefined' && trainerState && trainerState.speaking) {
+        trainerState.speaking.autoUploadLan = Boolean(chk.checked);
+      }
+    });
+  }
+
   if (typeof window !== 'undefined') {
     window.encodeAudioBufferToWavBlob = encodeAudioBufferToWavBlob;
     window.decodeBlobToPcm16kMono = decodeBlobToPcm16kMono;
@@ -1642,6 +2646,12 @@
     window.resetSpeakingSlotForNewAttempt = resetSpeakingSlotForNewAttempt;
     window.clearSpeakingRecordingSlot = clearSpeakingRecordingSlot;
     window.startSpeakingRecordingSession = startSpeakingRecordingSession;
+    window.computePcmEnvelopeBars = computePcmEnvelopeBars;
+    window.renderDualRhythmBarsHtml = renderDualRhythmBarsHtml;
+    window.renderSpeakingFluencyStripHtml = renderSpeakingFluencyStripHtml;
+    window.loadRefRhythmBarsForText = loadRefRhythmBarsForText;
+    window.spEchoEngine = spEchoEngine;
+    window.uploadSpeakingSlotToLan = uploadSpeakingSlotToLan;
   }
 
   async function triggerSpeakingAudioExport(slotKey, opts) {
@@ -1668,14 +2678,25 @@
   }
 
   function startSpeakingAcousticMeter(stream, sp) {
-    sp._acousticLive = { t: 0, s: 0, cs: 0, spoken: false, pauses: 0, maxS: 0 };
-    const AC = typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext);
-    if (!AC || !stream) return;
+    if (sp && typeof sp._acousticCleanup === 'function') {
+      try { sp._acousticCleanup(); } catch (e) {}
+      sp._acousticCleanup = null;
+    }
+    sp._acousticLive = { t: 0, s: 0, cs: 0, spoken: false, pauses: 0, maxS: 0, rmsTrace: [] };
+    if (!stream) return;
+    const acq = acquireMeterAudioContext();
+    if (!acq.ctx) return;
     try {
-      const ctx = new AC(), src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser();
+      const ctx = acq.ctx;
+      const src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser();
       an.fftSize = 1024; src.connect(an);
       const buf = new Float32Array(1024);
-      sp._audioCtx = ctx;
+      // Only let stopSpeakingTelemetry close a privately created fallback context; NEVER close shared AudioContext
+      sp._audioCtx = acq.isShared ? null : ctx;
+      sp._acousticCleanup = () => {
+        try { src.disconnect(); } catch (e) {}
+        try { an.disconnect(); } catch (e) {}
+      };
       sp._analyserTimer = setInterval(() => {
         const lv = sp._acousticLive;
         if (!lv || !sp.isRecording) return;
@@ -1683,7 +2704,8 @@
         let sq = 0; for (let i = 0; i < 1024; i++) sq += buf[i] * buf[i];
         const rms = Math.sqrt(sq / 1024);
         lv.t++;
-        if (rms > 0.018) { lv.spoken = true; lv.s++; if (lv.cs >= 15) lv.pauses++; lv.cs = 0; }
+        if (lv.rmsTrace && lv.rmsTrace.length < 2400) lv.rmsTrace.push(rms);
+        if (rms > SP_SPEECH_RMS_THRESHOLD) { lv.spoken = true; lv.s++; if (lv.cs >= SP_HESITATION_TICKS) lv.pauses++; lv.cs = 0; }
         else if (lv.spoken) { lv.cs++; if (lv.cs > lv.maxS) lv.maxS = lv.cs; }
         const scope = document.getElementById('cd-exam-overlay') || document.getElementById('content-area');
         const bar = scope ? scope.querySelector('#sp-live-level-bar') : null;
@@ -1693,9 +2715,13 @@
   }
 
   function finalizeSpeakingAcousticStats(sp, dur) {
+    if (sp && typeof sp._acousticCleanup === 'function') {
+      try { sp._acousticCleanup(); } catch (e) {}
+      sp._acousticCleanup = null;
+    }
     const lv = sp && sp._acousticLive, d = Math.max(0, Number(dur) || 0);
     if (!lv || !lv.t) return { durationSec: d, speechPct: null, silencePct: null, hesitationPauses: 0, maxSilenceSec: 0 };
-    if (lv.spoken && lv.cs >= 15) lv.pauses++;
+    if (lv.spoken && lv.cs >= SP_HESITATION_TICKS) lv.pauses++;
     const speechPct = Math.round((lv.s / lv.t) * 100);
     return { durationSec: d, speechPct, silencePct: Math.max(0, 100 - speechPct), hesitationPauses: lv.pauses, maxSilenceSec: Math.round((lv.maxS / 10) * 10) / 10 };
   }
@@ -2049,11 +3075,9 @@
       else if (durationSec > spec.targetMaxSec + 15) pushC('dur', 'FC', 'warn', `时长偏长 (${durationSec}s)`, `${part} 建议 ${spec.targetMinSec}–${spec.targetMaxSec}s`);
       else pushC('dur', 'FC', 'good', `时长达标 (${durationSec}s)`, `契合 ${part} 考场节奏（${spec.targetMinSec}–${spec.targetMaxSec}s）`);
     }
-    if (acoustic && acoustic.speechPct !== null) {
-      if (acoustic.speechPct === 0) pushC('pause', 'FC', 'warn', '未检测到有效人声 (0%)', '请检查麦克风输入或提高音量重录');
-      else if (acoustic.speechPct < 20) pushC('pause', 'FC', 'warn', `有效发声偏低 (${acoustic.speechPct}%)`, `>1.5s 停顿 ${acoustic.hesitationPauses} 次，最长静音 ${acoustic.maxSilenceSec}s`);
-      else if (acoustic.hesitationPauses >= 3 || acoustic.maxSilenceSec >= 3) pushC('pause', 'FC', 'warn', `卡顿 ${acoustic.hesitationPauses} 次`, `最长静音 ${acoustic.maxSilenceSec}s（有效发声 ${acoustic.speechPct}%）`);
-      else pushC('pause', 'FC', 'good', `发声连贯 (${acoustic.speechPct}%)`, `>1.5s 停顿 ${acoustic.hesitationPauses} 次，最长静音 ${acoustic.maxSilenceSec}s`);
+    if (acoustic && acoustic.speechPct !== null && acoustic.speechPct !== undefined) {
+      const fl = classifySpeakingFluency(acoustic);
+      if (fl) pushC('pause', 'FC', fl.checkStatus, fl.label, fl.detail);
     }
     if (wpm !== null) {
       if (wpm < 110) pushC('wpm', 'FC', 'warn', `语速偏慢 (${wpm} WPM)`, '目标 120–160 WPM');
@@ -2132,7 +3156,7 @@
       ? `<div class="sp-pr-check"><span class="sp-check-dim">PR</span><span>自查：${diag.prChecklist.map(t => formatRich(t)).join(' · ')}</span></div>`
       : '';
     const m = (l, v, muted) => `<div class="sp-metric-pill"><span>${l}</span><strong${muted ? ' class="is-muted"' : ''}>${v}</strong></div>`;
-    return `<div class="sp-precheck-card" id="sp-local-precheck-card"><div class="sp-precheck-head"><strong style="font-size:12.5px;">🩺 ${escapeHtml(diag.disclaimer || '本地初步体检（非官方打分）')}</strong><span class="sp-precheck-hint">${escapeHtml(diag.overallBandHint || '')}</span></div><div class="sp-precheck-metrics">${m('时长', durT, !(diag.durationSec > 0))}${m('语速 WPM', wpmT, !hasWpm)}${m('停顿&gt;1.5s', pT, !hasPause)}${m(cLbl, cT, cMuted)}</div>${acousticNoteHtml}${alignHtml}${chkHtml}${prHtml}</div>`;
+    return `<div class="sp-precheck-card" id="sp-local-precheck-card"><div class="sp-precheck-head"><strong style="font-size:12.5px;">🩺 ${escapeHtml(diag.disclaimer || '本地初步体检（非官方打分）')}</strong><span class="sp-precheck-hint">${escapeHtml(diag.overallBandHint || '')}</span></div><div class="sp-precheck-metrics">${m('时长', durT, !(diag.durationSec > 0))}${m('语速 WPM', wpmT, !hasWpm)}${m('停顿&gt;0.9s', pT, !hasPause)}${m(cLbl, cT, cMuted)}</div>${acousticNoteHtml}${alignHtml}${chkHtml}${prHtml}</div>`;
   }
 
   function renderSpeakingPromptStageHtml(card, sp, opts) {
@@ -2145,9 +3169,10 @@
     const peekId = o.peekBtnId || 'btn-sp-peek-text';
     const qAttr = o.qAttr || 'data-sp-qidx';
     const prepId = o.prepId || 'sp-prep-scratchpad';
+    const canSpeak = Boolean(supportsTTS || typeof speakText === 'function');
     if (part === 'P2') {
       const pts = (card.cuePoints && card.cuePoints.length) ? `<div class="ielts-cue-sub">You should say:</div><ul class="cue-list">${card.cuePoints.map(pt => `<li>${formatRich(pt)}</li>`).join('')}</ul>` : '';
-      return `<div class="ielts-cue-frame" id="sp-cue-card-frame"><div class="ielts-cue-kicker"><span>IELTS SPEAKING · PART 2 CUE CARD</span>${supportsTTS ? `<button type="button" class="btn btn-sm" id="${ttsId}">🔊 考官读题</button>` : ''}</div><div class="ielts-cue-title">${escapeHtml(card.cueCardTitle || card.prompt || card.title)}</div>${pts}</div><div class="cue-card-box" style="background:var(--paper);" id="sp-prep-box"><div class="mini-label">📝 Part 2 · 1 分钟关键词速记（只记 6–8 个关键词，不写整句）</div><textarea class="prep-scratchpad" id="${prepId}" placeholder="只记 6–8 个关键词：When / Where / 细节词 / 感受...">${escapeHtml(sp.prepNotes[card.id] || '')}</textarea></div>`;
+      return `<div class="ielts-cue-frame" id="sp-cue-card-frame"><div class="ielts-cue-kicker"><span>IELTS SPEAKING · PART 2 CUE CARD</span>${canSpeak ? `<button type="button" class="btn btn-sm" id="${ttsId}">🔊 考官读题</button>` : ''}</div><div class="ielts-cue-title">${escapeHtml(card.cueCardTitle || card.prompt || card.title)}</div>${pts}</div><div class="cue-card-box" style="background:var(--paper);" id="sp-prep-box"><div class="mini-label">📝 Part 2 · 1 分钟关键词速记（只记 6–8 个关键词，不写整句）</div><textarea class="prep-scratchpad" id="${prepId}" placeholder="只记 6–8 个关键词：When / Where / 细节词 / 感受...">${escapeHtml(sp.prepNotes[card.id] || '')}</textarea></div>`;
     }
     const showText = !sp.blindListen || sp.qTextRevealed || Boolean(o.forceShowText);
     const pills = qs.map((_, qi) => {
@@ -2156,8 +3181,8 @@
       return `<button type="button" class="sp-q-pill ${qi === sp.qIdx ? 'is-active' : ''} ${done ? 'is-done' : ''}" ${qAttr}="${qi}">Q${qi + 1}${done ? ' ✓' : ''}</button>`;
     }).join('');
     const body = !showText
-      ? `<div class="sp-blind-console" id="${o.blindConsoleId || 'sp-blind-console'}"><div class="sp-blind-title">🎧 全真盲听考官提问（Q${sp.qIdx + 1} / ${qs.length}）</div><div class="sp-blind-sub">真实考场 ${part} 不展示题干。先点击考官读题，再立即开口作答！</div><div class="sp-row" style="justify-content:center;margin-top:8px;">${supportsTTS ? `<button type="button" class="btn btn-primary btn-sm" id="${ttsId}">🔊 考官读本题 (Q${sp.qIdx + 1})</button>` : ''}<button type="button" class="btn btn-sm" id="${peekId}">👁 题干</button></div></div>`
-      : `<div class="sp-question-text" id="${o.qTextId || 'sp-question-text'}">Q${sp.qIdx + 1}. ${escapeHtml(activeQ)}</div><div class="sp-row" style="margin-top:8px;">${supportsTTS ? `<button type="button" class="btn btn-primary btn-sm" id="${ttsId}">🔊 考官再读一遍</button>` : ''}${!o.hidePeekBtn ? `<button type="button" class="btn btn-sm" id="${peekId}">${sp.blindListen ? '🙈 隐题干' : '🎧 盲听'}</button>` : ''}</div>`;
+      ? `<div class="sp-blind-console" id="${o.blindConsoleId || 'sp-blind-console'}"><div class="sp-blind-title">🎧 全真盲听考官提问（Q${sp.qIdx + 1} / ${qs.length}）</div><div class="sp-blind-sub">真实考场 ${part} 不展示题干。先点击考官读题，再立即开口作答！</div><div class="sp-row" style="justify-content:center;margin-top:8px;">${canSpeak ? `<button type="button" class="btn btn-primary btn-sm" id="${ttsId}">🔊 考官读本题 (Q${sp.qIdx + 1})</button>` : ''}<button type="button" class="btn btn-sm" id="${peekId}">👁 题干</button></div></div>`
+      : `<div class="sp-question-text" id="${o.qTextId || 'sp-question-text'}">Q${sp.qIdx + 1}. ${escapeHtml(activeQ)}</div><div class="sp-row" style="margin-top:8px;">${canSpeak ? `<button type="button" class="btn btn-primary btn-sm" id="${ttsId}">🔊 考官再读一遍</button>` : ''}${!o.hidePeekBtn ? `<button type="button" class="btn btn-sm" id="${peekId}">${sp.blindListen ? '🙈 隐题干' : '🎧 盲听'}</button>` : ''}</div>`;
     const hints = (!o.hideHints && card.cuePoints && card.cuePoints.length)
       ? `<div class="sp-hints-wrap"><button type="button" class="btn btn-sm" id="btn-sp-toggle-hints">${sp.hintsOpen ? '▾ 收起思路提示' : '💡 思路提示（默认折叠）'}</button>${sp.hintsOpen ? `<ul class="cue-list" style="margin-top:6px;">${card.cuePoints.map(pt => `<li>${formatRich(pt)}</li>`).join('')}</ul>` : ''}</div>`
       : '';
@@ -2381,11 +3406,28 @@
     const trHtml = o.showTranscript !== false
       ? `<details class="sp-local-selfcheck" id="${o.selfCheckId || 'sp-local-selfcheck-details'}"${selfCheckOpen ? ' open' : ''}><summary class="sp-local-selfcheck-summary"><span class="sp-selfcheck-title">本地转写与体检</span><span class="sp-selfcheck-right">${summaryMeta ? `<span class="sp-selfcheck-meta">${escapeHtml(summaryMeta)}</span>` : ''}<span class="sp-selfcheck-toggle${isCompactToggle ? ' is-compact' : ''}" aria-hidden="true"></span></span></summary><div class="sp-local-selfcheck-body">${asrHintHtml}<div class="sp-transcript-wrap"><textarea class="prep-scratchpad sp-transcript-ta" id="${o.transcriptId || 'sp-transcript-input'}" placeholder="${escapeHtml(trPlaceholder)}">${escapeHtml(tr)}</textarea><div class="sp-between sp-selfcheck-foot"><span class="sp-faint">🔒 仅本地自查，不发给 AI 考官</span><div class="sp-row">${fillAiBtnHtml}<button type="button" class="btn btn-sm" id="${o.checkId || 'btn-sp-run-check'}">🩺 本地体检</button></div></div></div>${diagHtml}</div></details>`
       : '';
+    const canLanUpload = canUploadSpeakingRecordingToLan();
+    const lanUploadBtnHtml = (canLanUpload && sp.recAudioUrl)
+      ? `<button type="button" class="btn btn-accent-soft btn-sm sp-lan-upload-btn" id="${o.uploadLanId || 'btn-rec-upload-lan'}" data-sp-upload-lan="1" data-sp-upload-note="${escapeHtml((card && card.id) || '')}" data-sp-upload-slot="${escapeHtml(slotKey)}" title="直传 16kHz .wav 到电脑 data/personal/recordings/ 供 Antigravity 听音精批">☁️ 传至电脑精批</button>`
+      : '';
+    const autoUploadToggleHtml = (canLanUpload && o.showTools !== false)
+      ? `<label class="sp-auto-upload-toggle" title="录完保存时自动将 16kHz .wav 直传到电脑"><input type="checkbox" id="chk-sp-auto-upload-lan" data-sp-auto-upload-lan="1"${sp.autoUploadLan ? ' checked' : ''}><span>自动传电脑</span></label>`
+      : '';
     const audioStripHtml = sp.recAudioUrl
-      ? `<div class="sp-audio-strip"><audio id="speak-rec-audio" controls src="${escapeHtml(sp.recAudioUrl)}"></audio><div class="sp-audio-actions"><span class="sp-audio-meta" title="本地离线 16kHz 单声道 WAV 格式">🔒 16kHz WAV</span><button type="button" class="btn btn-sm sp-wav-btn" id="${o.wavId || 'btn-rec-wav'}" title="导出 16kHz .wav 发给 AI 考官盲听精批">⬇ .wav</button></div></div>`
+      ? `<div class="sp-audio-strip"><audio id="speak-rec-audio" controls src="${escapeHtml(sp.recAudioUrl)}"></audio><div class="sp-audio-actions"><span class="sp-audio-meta" title="本地离线 16kHz 单声道 WAV 格式">🔒 16kHz WAV</span>${lanUploadBtnHtml}<button type="button" class="btn btn-sm sp-wav-btn" id="${o.wavId || 'btn-rec-wav'}" title="导出 16kHz .wav 发给 AI 考官盲听精批">⬇ .wav</button>${autoUploadToggleHtml}</div></div>`
+      : '';
+    const slotAcoustic = (sp.acousticBySlot && sp.acousticBySlot[slotKey]) || (localDiag && localDiag.acoustic) || null;
+    const slotEnvelope = (sp.envelopeBySlot && sp.envelopeBySlot[slotKey]) || null;
+    const visibleFluencyHtml = (!sp.isRecording && slotAcoustic && slotAcoustic.speechPct !== null && slotAcoustic.speechPct !== undefined)
+      ? renderSpeakingFluencyStripHtml(slotAcoustic, slotEnvelope, { showDual: false })
+      : '';
+    const hasEnvBars = Boolean(slotEnvelope && Array.isArray(slotEnvelope.bars) && slotEnvelope.bars.some(v => Number(v) > 0));
+    const hasRefBars = Boolean(slotEnvelope && Array.isArray(slotEnvelope.refBars) && slotEnvelope.refBars.length);
+    const rhythmHostHtml = (!sp.isRecording && (slotEnvelope || sp.recAudioUrl))
+      ? `<div class="sp-rhythm-host" id="sp-rhythm-host">${(hasEnvBars && (hasRefBars || !visibleFluencyHtml)) ? renderDualRhythmBarsHtml(slotEnvelope.bars, hasRefBars ? slotEnvelope.refBars : null, { userDurationSec: slotEnvelope.durationSec || (slotAcoustic && slotAcoustic.durationSec) || 0, refDurationSec: slotEnvelope.refDurationSec || 0, compact: true }) : ''}</div>`
       : '';
     const em = (!sp.recAudioUrl && o.emptyHint) ? `<div class="sp-faint">${o.emptyHint}${o.showTranscript === false ? ' · 🔒 本地 16kHz WAV' : ''}</div>` : '';
-    return `<div class="recorder-box is-unified">${toolbarHtml}${sp.isRecording ? '<div class="sp-level-track"><div class="sp-level-bar" id="sp-live-level-bar" style="width:8%"></div></div>' : ''}${sp.recError ? `<div class="rec-fallback">${escapeHtml(sp.recError)}</div>` : ''}${audioStripHtml || em}${trHtml}</div>`;
+    return `<div class="recorder-box is-unified">${toolbarHtml}${sp.isRecording ? '<div class="sp-level-track"><div class="sp-level-bar" id="sp-live-level-bar" style="width:8%"></div></div>' : ''}${sp.recError ? `<div class="rec-fallback">${escapeHtml(sp.recError)}</div>` : ''}${audioStripHtml || em}${visibleFluencyHtml}${rhythmHostHtml}${trHtml}</div>`;
   }
 
   function renderSpeakingSelfRatingBoxHtml(sp, opts) {
@@ -2403,6 +3445,14 @@
     if (sp.isRecording) return;
     const part = detectSpeakingPart(card);
     sp.recError = '';
+    // Synchronously unlock shared AudioContext + persistent <audio> inside user gesture BEFORE await getUserMedia (iOS Safari fix)
+    unlockSpeakingAudioSynchronously();
+    if (typeof spEchoEngine !== 'undefined' && spEchoEngine) {
+      if (typeof spEchoEngine.cancelEcho === 'function') spEchoEngine.cancelEcho({ keepAllAudio: true });
+      if (typeof spEchoEngine.isRecording === 'function' && spEchoEngine.isRecording() && typeof spEchoEngine.stopRecord === 'function') {
+        spEchoEngine.stopRecord();
+      }
+    }
     stopSpeakingShadowPlayback(sp, { stopAudio: false });
     if (typeof stopAllAudio === 'function') stopAllAudio();
     try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch (e) {}
@@ -2430,6 +3480,7 @@
       mr.ondataavailable = ev => { if (ev.data && ev.data.size > 0) sessionChunks.push(ev.data); };
       mr.onstop = () => {
         if (sp.recTimerHandle) { clearInterval(sp.recTimerHandle); sp.recTimerHandle = null; }
+        const rawTrace = (sp._acousticLive && Array.isArray(sp._acousticLive.rmsTrace)) ? sp._acousticLive.rmsTrace.slice() : [];
         const acStats = finalizeSpeakingAcousticStats(sp, sp.recSeconds);
         if (typeof sp._flushSpeakingAsr === 'function') sp._flushSpeakingAsr();
         if (typeof sp._cancelAsrRestart === 'function') sp._cancelAsrRestart();
@@ -2446,8 +3497,11 @@
           if (!sp.acousticBySlot) sp.acousticBySlot = {};
           if (!sp.recordedSlots) sp.recordedSlots = {};
           if (!sp.localDiagBySlot) sp.localDiagBySlot = {};
+          if (!sp.envelopeBySlot) sp.envelopeBySlot = {};
           sp.acousticBySlot[slotKey] = acStats;
           sp.recordedSlots[slotKey] = { durationSec: sp.recSeconds, hasAudio: true };
+          const initEnv = computeRmsTraceEnvelopeBars(rawTrace, 24, 0.1);
+          sp.envelopeBySlot[slotKey] = initEnv;
           const trTxt = (sp.transcripts && sp.transcripts[slotKey]) || '';
           if (String(trTxt).trim()) {
             setSpeakingAsrState(sp, slotKey, 'ok', '');
@@ -2478,6 +3532,39 @@
             recordTodayActivity(true, 'speaking', Math.max(1, Math.round(sp.recSeconds / 60)), { examDone: true });
           } else {
             recordTodayActivity(true, 'speaking', 1);
+          }
+
+          // Non-blocking PCM envelope decode (plus optional reference shadow clip decode) -> updates rhythm visual smoothly
+          if (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext) && typeof blob.arrayBuffer === 'function') {
+            const refText = (refSc && refSc.text && refSc.text.length <= 280) ? refSc.text : '';
+            Promise.all([
+              decodeBlobToPcm16kMono(blob).then(pcm => (pcm && pcm.length ? computePcmEnvelopeBars(pcm, 24, 16000) : null)).catch(() => null),
+              refText ? loadRefRhythmBarsForText(refText).catch(() => null) : Promise.resolve(null)
+            ]).then(([pcmEnv, refEnv]) => {
+              if (!pcmEnv || sp._recSessionSeq !== myRecSeq) return;
+              const mergedEnv = {
+                ...pcmEnv,
+                refBars: refEnv && Array.isArray(refEnv.bars) ? refEnv.bars : null,
+                refDurationSec: refEnv && refEnv.durationSec ? refEnv.durationSec : 0
+              };
+              sp.envelopeBySlot[slotKey] = mergedEnv;
+              if (typeof document !== 'undefined') {
+                const sc = spScope();
+                const host = sc && typeof sc.querySelector === 'function' ? sc.querySelector('#sp-rhythm-host') : null;
+                if (host && host.isConnected) {
+                  host.innerHTML = renderDualRhythmBarsHtml(mergedEnv.bars, mergedEnv.refBars, {
+                    userDurationSec: mergedEnv.durationSec || acStats.durationSec,
+                    refDurationSec: mergedEnv.refDurationSec,
+                    compact: true
+                  });
+                }
+              }
+            }).catch(() => {});
+          }
+
+          // Optional auto-upload to Windows LAN host when toggled on
+          if (sp.autoUploadLan && canUploadSpeakingRecordingToLan()) {
+            uploadSpeakingSlotToLan(card, slotKey, { blob, silentMissing: true, auto: true });
           }
         }
         if (isCurrentSession && (!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
@@ -2598,7 +3685,11 @@
     }) || 7.0;
     const prevMem = (typeof getMergedData === 'function' && getMergedData().noteMemory && getMergedData().noteMemory[card.id]) || null;
     const prevLa = (prevMem && prevMem.lastAttempt && typeof prevMem.lastAttempt === 'object') ? prevMem.lastAttempt : null;
-    const prevClearedSet = new Set(Array.isArray(prevLa && prevLa.clearedSlots) ? prevLa.clearedSlots : []);
+    const rawPrevCleared = prevLa && prevLa.clearedSlots;
+    const isPrevClearedMap = Boolean(rawPrevCleared && typeof rawPrevCleared === 'object' && !Array.isArray(rawPrevCleared));
+    const prevClearedMap = isPrevClearedMap ? { ...rawPrevCleared } : null;
+    const prevClearedSet = new Set(isPrevClearedMap ? Object.keys(rawPrevCleared) : (Array.isArray(rawPrevCleared) ? rawPrevCleared : []));
+    const saveNowIso = getNowIso();
     const qAttempts = {};
     if (prevLa && prevLa.questionAttempts && typeof prevLa.questionAttempts === 'object') {
       Object.keys(prevLa.questionAttempts).forEach(k => {
@@ -2612,9 +3703,13 @@
       const rec = (sp.recordedSlots && sp.recordedSlots[qk]) || null;
       const dg = (sp.localDiagBySlot && sp.localDiagBySlot[qk]) || null;
       if (tr || rec || dg) {
-        qAttempts[qTag] = { durationSec: rec ? rec.durationSec : 0, transcript: tr, localDiag: dg };
+        qAttempts[qTag] = { durationSec: rec ? rec.durationSec : 0, transcript: tr, localDiag: dg, ts: saveNowIso };
         prevClearedSet.delete(qTag);
         prevClearedSet.delete(qk);
+        if (prevClearedMap) {
+          delete prevClearedMap[qTag];
+          delete prevClearedMap[qk];
+        }
       }
     });
     const actualDur = (sp.recordedSlots && sp.recordedSlots[slotKey] && sp.recordedSlots[slotKey].durationSec)
@@ -2631,15 +3726,18 @@
       if (!sp.localDiagBySlot) sp.localDiagBySlot = {};
       sp.localDiagBySlot[slotKey] = activeDiag;
     }
-    const remainingCleared = Array.from(prevClearedSet);
+    const remainingClearedKeys = Array.from(prevClearedSet);
+    const nextClearedSlots = isPrevClearedMap
+      ? (Object.keys(prevClearedMap).length ? prevClearedMap : null)
+      : (remainingClearedKeys.length ? remainingClearedKeys : null);
     const attemptObj = {
-      date: getTodayIso(), ts: getNowIso(), part: card.part || part,
+      date: getTodayIso(), ts: saveNowIso, part: card.part || part,
       slotKey,
       prepNotes: part === 'P2' ? (sp.prepNotes[card.id] || '') : '',
       transcript: activeTr,
       localDiag: activeDiag,
       questionAttempts: Object.keys(qAttempts).length ? qAttempts : undefined,
-      ...(remainingCleared.length ? { clearedSlots: remainingCleared } : {}),
+      ...(nextClearedSlots ? { clearedSlots: nextClearedSlots } : {}),
       usedPhrases: Array.from(sp.usedPhrases), durationSec: actualDur,
       scores: { ...sp.selfRatings, overall }
     };
@@ -2657,6 +3755,13 @@
     const fresh = getMergedData();
     if (typeof renderSidebar === 'function') renderSidebar(fresh);
     if (typeof refreshModuleCheckpointStrip === 'function') refreshModuleCheckpointStrip('speaking');
+    if (sp.autoUploadLan && canUploadSpeakingRecordingToLan()) {
+      const prevUp = sp.uploadedLanBySlot && sp.uploadedLanBySlot[slotKey];
+      const alreadyUploaded = Boolean(prevUp && sp.recAudioUrl && prevUp.recAudioUrl === sp.recAudioUrl);
+      if (!alreadyUploaded && (sp.recAudioBlob || (sp.recordedSlots && sp.recordedSlots[slotKey]))) {
+        uploadSpeakingSlotToLan(card, slotKey, { silentMissing: true, auto: true });
+      }
+    }
     if (o.onAfterSave) o.onAfterSave(overall);
     showToast(`已保存本次口语记录（自评 Overall ${overall.toFixed(1)}）！`);
   }
@@ -2673,7 +3778,7 @@
       if (sec > 0) parts.push(`时长 ${sec}s`);
       if (ac && ac.speechPct !== null && ac.speechPct !== undefined) {
         parts.push(`发声 ${ac.speechPct}%`);
-        parts.push(`>1.5s 停顿 ${Number(ac.hesitationPauses) || 0} 次`);
+        parts.push(`>0.9s 停顿 ${Number(ac.hesitationPauses) || 0} 次`);
         parts.push(`最长静音 ${Number(ac.maxSilenceSec) || 0}s`);
       }
       return parts.join('，');

@@ -971,6 +971,159 @@
   word-break: break-word;
 }
 
+/* ==========================================================================
+   V26.2 3-Tier Progressive Phonetics Segmented Bar, Personal Trap Spotlight
+   & 0.85x Slow-Audio Tap Coach inside #sp-phon-tip-pop
+   100% Verified Semantic Theme Tokens (Light & Dark)
+   ========================================================================== */
+
+.sp-phon-mode-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--subtle);
+  border: 1px solid var(--line-strong);
+  vertical-align: middle;
+}
+
+.sp-phon-mode-bar.is-compact {
+  padding: 1px 2px;
+}
+
+.sp-phon-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-cn);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: background-color 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.sp-phon-mode-bar.is-compact .sp-phon-mode-btn {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+
+.sp-phon-mode-btn:hover {
+  color: var(--ink);
+  background: var(--paper);
+}
+
+.sp-phon-mode-btn.active {
+  background: var(--accent-solid);
+  color: var(--ink-on-solid);
+  box-shadow: var(--shadow);
+}
+
+.sp-phon-mode-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-border);
+}
+
+.sp-ph-personal {
+  color: var(--clay);
+  background: var(--clay-bg);
+  border-bottom: 1.5px solid var(--clay-border);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sp-phon-tip-tag.is-personal {
+  background: var(--clay-bg);
+  color: var(--clay);
+  border-color: var(--clay-border);
+}
+
+.sp-phon-tip-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--line);
+}
+
+.sp-phon-tip-play {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-bg);
+  color: var(--accent-deep);
+  font-family: var(--font-cn);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.sp-phon-tip-play:hover {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: var(--ink-on-solid);
+}
+
+.sp-phon-tip-play:active {
+  transform: translateY(1px);
+}
+
+.sp-phon-tip-play:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-border);
+}
+
+.sp-phon-tip-sample {
+  font-family: var(--font-en);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+@media (pointer: coarse) {
+  .sp-phon-mode-btn {
+    min-height: 30px;
+    padding: 4px 10px;
+  }
+  .sp-phon-tip-play {
+    min-height: 32px;
+    padding: 5px 12px;
+  }
+  .sp-ph-personal[data-phon-tip] {
+    padding: 2px 3px;
+    margin: -2px -1px;
+  }
+}
+
+@media (max-width: 480px) {
+  .sp-phon-mode-btn {
+    font-size: 11px;
+    padding: 3px 8px;
+  }
+  .sp-phon-tip-foot {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+}
+
 /* ---- Speaking Studio Mode Context Strip (kept visible in touch mode) ---- */
 .sp-studio-mode-hint {
   font-size: 12px;

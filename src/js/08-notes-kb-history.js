@@ -2058,6 +2058,18 @@
     const container = document.getElementById('content-area');
 
     document.body.classList.toggle('is-trainer-focus', isTrainerFocusView);
+    if (!isTrainerFocusView) {
+      if (typeof clearTrainerRemoteBanner === 'function') clearTrainerRemoteBanner();
+      if (typeof window !== 'undefined' && window.spEchoEngine) {
+        try {
+          if (typeof window.spEchoEngine.isRecording === 'function' && window.spEchoEngine.isRecording()) window.spEchoEngine.stopRecord();
+          if (typeof window.spEchoEngine.cancelEcho === 'function') window.spEchoEngine.cancelEcho();
+        } catch (e) {}
+      }
+      if (typeof refreshLanSyncPillUi === 'function') {
+        try { refreshLanSyncPillUi(); } catch (e) {}
+      }
+    }
 
     if (typeof renderExamShell === 'function') renderExamShell(data);
     if (modHeader) modHeader.style.display = isTrainerFocusView ? 'none' : 'flex';

@@ -318,12 +318,190 @@
   const _dirtyNoteMemoryKeys = new Set();
   const _dirtyKbMemoryKeys = new Set();
   const _dirtyDraftKeys = new Set();
+  const _dirtyUiSyncKeys = new Set();
+  let _mutationSeq = 0;
+  const _dirtySrsSeq = new Map();
+  const _dirtyNmSeq = new Map();
+  const _dirtyKbSeq = new Map();
+  const _dirtyDraftSeq = new Map();
+  const _dirtyUiSeq = new Map();
+  let _dirtyMasteredSeq = 0;
+  let _dirtyPlanSeq = 0;
+  let _dirtyMockSeq = 0;
+  let _dirtyContentSeq = 0;
   let _dirtyMastered = false;
   let _dirtyStudyPlan = false;
   let _dirtyMockHistory = false;
   let _lastMasteredRef = null;
   let _lastStudyPlanRef = null;
+  let _lastStudyPlanFp = '';
   let _lastMockHistoryLen = 0;
+  let _lastMockHistoryFp = '0';
+
+  function computeStudyPlanFingerprint(plan) {
+    if (!plan || typeof plan !== 'object') return '';
+    try {
+      const clone = { ...plan };
+      delete clone.updatedAt;
+      const sorted = {};
+      Object.keys(clone).sort().forEach(k => {
+        const v = clone[k];
+        if (v === undefined) return;
+        if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) return;
+        sorted[k] = v;
+      });
+      return JSON.stringify(sorted);
+    } catch (e) {
+      return String(plan.examDate || '') + '|' + String(plan.targetBand || '');
+    }
+  }
+
+  function computeMockHistoryFingerprint(arr) {
+    if (!Array.isArray(arr) || arr.length === 0) return '0';
+    const parts = [String(arr.length)];
+    for (let i = 0; i < arr.length; i++) {
+      const r = arr[i];
+      if (!r || typeof r !== 'object') { parts.push(''); continue; }
+      let sub = '';
+      try {
+        sub = JSON.stringify(r);
+      } catch (e) {
+        sub = `${r.id || ''}|${r.ts || ''}|${r.band || ''}`;
+      }
+      let h = 0x811c9dc5;
+      for (let j = 0; j < sub.length; j++) {
+        h ^= sub.charCodeAt(j);
+        h = Math.imul(h, 0x01000193);
+      }
+      parts.push((h >>> 0).toString(36));
+    }
+    return parts.join(',');
+  }
+
+  function markDirtySrsKey(k) {
+    if (!k) return 0;
+    const key = String(k);
+    const seq = ++_mutationSeq;
+    _dirtySrsSeq.set(key, seq);
+    _dirtySrsKeys.add(key);
+    return seq;
+  }
+
+  function markDirtyNoteMemoryKey(k) {
+    if (!k) return 0;
+    const key = String(k);
+    const seq = ++_mutationSeq;
+    _dirtyNmSeq.set(key, seq);
+    _dirtyNoteMemoryKeys.add(key);
+    return seq;
+  }
+
+  function markDirtyKbMemoryKey(k) {
+    if (!k) return 0;
+    const key = String(k);
+    const seq = ++_mutationSeq;
+    _dirtyKbSeq.set(key, seq);
+    _dirtyKbMemoryKeys.add(key);
+    return seq;
+  }
+
+  function markDirtyDraftKey(k) {
+    if (!k) return 0;
+    const key = String(k);
+    const seq = ++_mutationSeq;
+    _dirtyDraftSeq.set(key, seq);
+    _dirtyDraftKeys.add(key);
+    return seq;
+  }
+
+  function markDirtyUiSyncKey(k) {
+    if (!k) return 0;
+    const key = String(k);
+    const seq = ++_mutationSeq;
+    _dirtyUiSeq.set(key, seq);
+    _dirtyUiSyncKeys.add(key);
+    return seq;
+  }
+
+  function markDirtyMastered() {
+    _dirtyMasteredSeq = ++_mutationSeq;
+    _dirtyMastered = true;
+    return _dirtyMasteredSeq;
+  }
+
+  function markDirtyStudyPlan() {
+    _dirtyPlanSeq = ++_mutationSeq;
+    _dirtyStudyPlan = true;
+    return _dirtyPlanSeq;
+  }
+
+  function markDirtyMockHistory() {
+    _dirtyMockSeq = ++_mutationSeq;
+    _dirtyMockHistory = true;
+    return _dirtyMockSeq;
+  }
+
+  function markDirtyContent() {
+    _dirtyContentSeq = ++_mutationSeq;
+    return _dirtyContentSeq;
+  }
+
+  function hasAnyDirtyTrackedChanges() {
+    return Boolean(
+      _dirtySrsSeq.size > 0 ||
+      _dirtyNmSeq.size > 0 ||
+      _dirtyKbSeq.size > 0 ||
+      _dirtyDraftSeq.size > 0 ||
+      _dirtyUiSeq.size > 0 ||
+      _dirtyMasteredSeq > 0 ||
+      _dirtyPlanSeq > 0 ||
+      _dirtyMockSeq > 0 ||
+      _dirtySrsKeys.size > 0 ||
+      _dirtyNoteMemoryKeys.size > 0 ||
+      _dirtyKbMemoryKeys.size > 0 ||
+      _dirtyDraftKeys.size > 0 ||
+      _dirtyUiSyncKeys.size > 0 ||
+      _dirtyMastered ||
+      _dirtyStudyPlan ||
+      _dirtyMockHistory
+    );
+  }
+
+  function clearDirtyTrackersUpToSeq(maxSeq, sentScope) {
+    const pruneMapAndSet = (seqMap, keySet, allowedKeys) => {
+      for (const [k, seq] of Array.from(seqMap.entries())) {
+        if (seq <= maxSeq && (!allowedKeys || allowedKeys.has(k))) {
+          seqMap.delete(k);
+          keySet.delete(k);
+        }
+      }
+      // Clean any legacy direct Set additions that had no seq entry when allowed
+      for (const k of Array.from(keySet)) {
+        if (!seqMap.has(k) && (!allowedKeys || allowedKeys.has(k))) {
+          keySet.delete(k);
+        }
+      }
+    };
+    if (!sentScope || sentScope.all) {
+      pruneMapAndSet(_dirtySrsSeq, _dirtySrsKeys, null);
+      pruneMapAndSet(_dirtyNmSeq, _dirtyNoteMemoryKeys, null);
+      pruneMapAndSet(_dirtyKbSeq, _dirtyKbMemoryKeys, null);
+      pruneMapAndSet(_dirtyDraftSeq, _dirtyDraftKeys, null);
+      pruneMapAndSet(_dirtyUiSeq, _dirtyUiSyncKeys, null);
+      if (_dirtyMasteredSeq <= maxSeq) { _dirtyMasteredSeq = 0; _dirtyMastered = false; }
+      if (_dirtyPlanSeq <= maxSeq) { _dirtyPlanSeq = 0; _dirtyStudyPlan = false; }
+      if (_dirtyMockSeq <= maxSeq) { _dirtyMockSeq = 0; _dirtyMockHistory = false; }
+      return;
+    }
+    if (sentScope.srsKeys) pruneMapAndSet(_dirtySrsSeq, _dirtySrsKeys, sentScope.srsKeys);
+    if (sentScope.nmKeys) pruneMapAndSet(_dirtyNmSeq, _dirtyNoteMemoryKeys, sentScope.nmKeys);
+    if (sentScope.kbKeys) pruneMapAndSet(_dirtyKbSeq, _dirtyKbMemoryKeys, sentScope.kbKeys);
+    if (sentScope.draftKeys) pruneMapAndSet(_dirtyDraftSeq, _dirtyDraftKeys, sentScope.draftKeys);
+    if (sentScope.uiKeys) pruneMapAndSet(_dirtyUiSeq, _dirtyUiSyncKeys, sentScope.uiKeys);
+    if (sentScope.mastered && _dirtyMasteredSeq <= maxSeq) { _dirtyMasteredSeq = 0; _dirtyMastered = false; }
+    if (sentScope.plan && _dirtyPlanSeq <= maxSeq) { _dirtyPlanSeq = 0; _dirtyStudyPlan = false; }
+    if (sentScope.mock && _dirtyMockSeq <= maxSeq) { _dirtyMockSeq = 0; _dirtyMockHistory = false; }
+  }
 
   let _draftSaveTimer = null;
   let _draftSavePending = false;
@@ -641,7 +819,7 @@
         const tuple = compactSrsEntry(k, v);
         if (tuple) {
           out[k] = tuple;
-          if (trackDirty) _dirtySrsKeys.add(k);
+          if (trackDirty) markDirtySrsKey(k);
           if (!isArr) {
             _compactedSrsCache.set(k, {
               ref: v,
@@ -832,7 +1010,8 @@
       uiMemory: {},
       stateUpdatedAt: '',
       lastMeaningfulEditAt: '',
-      dirty: false
+      dirty: false,
+      bakedHtmlDirty: false
     };
   }
 
@@ -906,7 +1085,12 @@
           : {},
         stateUpdatedAt: savedTs,
         lastMeaningfulEditAt: normalizeIsoTimestamp(parsed.lastMeaningfulEditAt),
-        dirty: Boolean(parsed.dirty)
+        dirty: Boolean(parsed.dirty),
+        bakedHtmlDirty: Boolean(
+          Object.prototype.hasOwnProperty.call(parsed, 'bakedHtmlDirty')
+            ? parsed.bakedHtmlDirty
+            : parsed.dirty
+        )
       };
     } catch (e) {
       return null;
@@ -914,19 +1098,69 @@
   }
 
   const VALID_UI_SHORTCUT_HINT_MODES = ['auto', 'show', 'hide'];
+  const VALID_SPEAKING_PHONETICS_MODES = ['clean', 'focus', 'full'];
+  const SYNCED_UI_MEMORY_KEYS = new Set([
+    'dictHistory',
+    'partLastStudied',
+    'srsTodayTrack',
+    'activeDrafts',
+    'skipReadyLobby',
+    'speakingOralLog'
+  ]);
   function sanitizeUiMemoryPrefs(uiObj) {
     if (!uiObj || typeof uiObj !== 'object') return {};
+    let next = uiObj;
+    const ensureCopy = () => {
+      if (next === uiObj) next = { ...uiObj };
+      return next;
+    };
     if (Object.prototype.hasOwnProperty.call(uiObj, 'shortcutHintMode')) {
       const norm = String(uiObj.shortcutHintMode || '').trim().toLowerCase();
       if (VALID_UI_SHORTCUT_HINT_MODES.includes(norm)) {
-        if (uiObj.shortcutHintMode !== norm) return { ...uiObj, shortcutHintMode: norm };
+        if (uiObj.shortcutHintMode !== norm) ensureCopy().shortcutHintMode = norm;
       } else {
-        const copy = { ...uiObj };
-        delete copy.shortcutHintMode;
-        return copy;
+        delete ensureCopy().shortcutHintMode;
       }
     }
-    return uiObj;
+    if (Object.prototype.hasOwnProperty.call(uiObj, 'speakingPhoneticsMode')) {
+      const norm = String(uiObj.speakingPhoneticsMode || '').trim().toLowerCase();
+      if (VALID_SPEAKING_PHONETICS_MODES.includes(norm)) {
+        if (uiObj.speakingPhoneticsMode !== norm) ensureCopy().speakingPhoneticsMode = norm;
+      } else {
+        delete ensureCopy().speakingPhoneticsMode;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(uiObj, 'speakingQuietMode')) {
+      const bVal = Boolean(uiObj.speakingQuietMode);
+      if (uiObj.speakingQuietMode !== bVal) ensureCopy().speakingQuietMode = bVal;
+    }
+    return next;
+  }
+
+  function mergeSpeakingOralLogMaps(a, b) {
+    const hasObjA = Boolean(a && typeof a === 'object' && !Array.isArray(a));
+    const hasObjB = Boolean(b && typeof b === 'object' && !Array.isArray(b));
+    if (!hasObjA && !hasObjB) return undefined;
+    const out = {};
+    const apply = src => {
+      if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+      Object.keys(src).forEach(k => {
+        const key = String(k || '').trim();
+        if (!key) return;
+        const val = src[k];
+        if (typeof val === 'number' && isFinite(val)) {
+          out[key] = Math.max(Number(out[key]) || 0, Math.max(0, Math.round(val)));
+        } else if (val && typeof val === 'object') {
+          const prev = (out[key] && typeof out[key] === 'object') ? out[key] : {};
+          const prevTs = String(prev.updatedAt || '');
+          const nextTs = String(val.updatedAt || '');
+          out[key] = nextTs >= prevTs ? { ...prev, ...val } : { ...val, ...prev };
+        }
+      });
+    };
+    apply(a);
+    apply(b);
+    return Object.keys(out).length ? out : undefined;
   }
 
   function mergeTipsItemsSimple(baseItems, newerItems) {
@@ -1227,6 +1461,7 @@
       ? { ...(baseUi.trainerTimerMode || {}), ...(newerUi.trainerTimerMode || {}) }
       : undefined;
     const mergedDictHistory = mergeDictHistoryArrays(baseUi.dictHistory, newerUi.dictHistory, 30);
+    const mergedOralLog = mergeSpeakingOralLogMaps(baseUi.speakingOralLog, newerUi.speakingOralLog);
     const mergedUi = sanitizeUiMemoryPrefs({
       ...baseUi,
       ...newerUi,
@@ -1236,6 +1471,7 @@
     if (mergedSrsTrack) mergedUi.srsTodayTrack = mergedSrsTrack;
     if (mergedTimerMode) mergedUi.trainerTimerMode = mergedTimerMode;
     if (mergedDictHistory) mergedUi.dictHistory = mergedDictHistory;
+    if (mergedOralLog) mergedUi.speakingOralLog = mergedOralLog;
 
     return {
       ...createEmptyLocalState(),
@@ -1261,7 +1497,8 @@
       uiMemory: mergedUi,
       stateUpdatedAt: newerTs >= olderTs ? (newerTs || getNowIso()) : olderTs,
       lastMeaningfulEditAt: maxIsoTimestamp(baseLoc.lastMeaningfulEditAt, newerLoc.lastMeaningfulEditAt),
-      dirty: Boolean(baseLoc.dirty || newerLoc.dirty)
+      dirty: Boolean(baseLoc.dirty || newerLoc.dirty),
+      bakedHtmlDirty: Boolean(baseLoc.bakedHtmlDirty || newerLoc.bakedHtmlDirty || baseLoc.dirty || newerLoc.dirty)
     };
   }
 
@@ -1409,7 +1646,9 @@
   }
   _lastMasteredRef = localState ? localState.masteredIds : null;
   _lastStudyPlanRef = localState ? localState.studyPlan : null;
+  _lastStudyPlanFp = computeStudyPlanFingerprint(localState ? localState.studyPlan : null);
   _lastMockHistoryLen = (localState && Array.isArray(localState.mockHistory)) ? localState.mockHistory.length : 0;
+  _lastMockHistoryFp = computeMockHistoryFingerprint(localState ? localState.mockHistory : null);
 
   function showQuotaBanner(errMsg, mirroredToIdb) {
     storageQuotaExceeded = true;
@@ -1516,22 +1755,31 @@
     const trackDirty = !_applyingRemoteStorage && !(effectiveOpts && effectiveOpts.uiOnly);
     if (trackDirty) {
       if (localState.masteredIds !== _lastMasteredRef) {
-        _dirtyMastered = true;
+        markDirtyMastered();
         _lastMasteredRef = localState.masteredIds;
       }
-      if (localState.studyPlan !== _lastStudyPlanRef) {
-        _dirtyStudyPlan = true;
+      const curPlanFp = computeStudyPlanFingerprint(localState.studyPlan);
+      if (localState.studyPlan !== _lastStudyPlanRef || curPlanFp !== _lastStudyPlanFp) {
+        if (localState.studyPlan && typeof localState.studyPlan === 'object') {
+          localState.studyPlan = { ...localState.studyPlan, updatedAt: getNowIso() };
+        }
+        markDirtyStudyPlan();
         _lastStudyPlanRef = localState.studyPlan;
+        _lastStudyPlanFp = curPlanFp;
       }
       const curMockLen = Array.isArray(localState.mockHistory) ? localState.mockHistory.length : 0;
-      if (curMockLen !== _lastMockHistoryLen) {
-        _dirtyMockHistory = true;
+      const curMockFp = computeMockHistoryFingerprint(localState.mockHistory);
+      if (curMockLen !== _lastMockHistoryLen || curMockFp !== _lastMockHistoryFp) {
+        markDirtyMockHistory();
         _lastMockHistoryLen = curMockLen;
+        _lastMockHistoryFp = curMockFp;
       }
     } else if (_applyingRemoteStorage) {
       _lastMasteredRef = localState.masteredIds;
       _lastStudyPlanRef = localState.studyPlan;
+      _lastStudyPlanFp = computeStudyPlanFingerprint(localState.studyPlan);
       _lastMockHistoryLen = Array.isArray(localState.mockHistory) ? localState.mockHistory.length : 0;
+      _lastMockHistoryFp = computeMockHistoryFingerprint(localState.mockHistory);
     }
     const toStore = {
       ...localState,
@@ -1641,23 +1889,78 @@
   }
 
   function updateDirtyBadge() {
+    if (typeof document === 'undefined') return;
     const badge = document.getElementById('dirty-badge');
     const miniDot = document.getElementById('mini-dirty-dot');
     const btn = document.getElementById('btn-export-html');
-    const isDirty = Boolean(localState.dirty);
-    if (badge) badge.style.display = isDirty ? 'inline-flex' : 'none';
+    const labelEl = document.getElementById('btn-export-html-label');
+
+    let isOnlineSynced = false;
+    let hasUnsyncedToServer = false;
+    try {
+      isOnlineSynced = Boolean(
+        lanSyncState &&
+        lanSyncState.online &&
+        lanSyncState.authenticated &&
+        lanSyncState.status !== 'auth_required' &&
+        !lanSyncState.staticWeb
+      );
+      hasUnsyncedToServer = Boolean(
+        lanSyncState && (
+          lanSyncState.hasUnsyncedLocal ||
+          lanSyncState.pendingContentSync ||
+          hasAnyDirtyTrackedChanges()
+        )
+      );
+    } catch (_tdz) {
+      isOnlineSynced = false;
+      hasUnsyncedToServer = false;
+    }
+
+    const isDirty = isOnlineSynced
+      ? hasUnsyncedToServer
+      : Boolean(localState.dirty || localState.bakedHtmlDirty);
+    if (badge) {
+      badge.textContent = isOnlineSynced ? '待同步' : '待固化';
+      badge.style.display = isDirty ? 'inline-flex' : 'none';
+    }
     if (miniDot) miniDot.style.display = isDirty ? 'block' : 'none';
-    if (btn) btn.classList.toggle('has-dirty', isDirty);
+    if (btn) {
+      btn.classList.toggle('has-dirty', isDirty);
+      btn.title = isOnlineSynced
+        ? (isDirty
+          ? '有最新学习变更等待回传电脑；也可点击另存单文件离线 HTML 副本'
+          : '实时进度已自动同步落盘；点击可随时另存一份单文件离线 HTML 便携副本')
+        : '将新增笔记、自定义词条、随手技巧、压缩 SRS 与掌握状态重新打包为单文件离线 HTML';
+    }
+    if (labelEl) {
+      labelEl.textContent = (isOnlineSynced && !isDirty) ? '导出离线本' : '保存离线本';
+    }
   }
 
   function markDirty(opts) {
     const o = (opts && typeof opts === 'object') ? opts : {};
     const nowIso = getNowIso();
     localState.dirty = true;
+    localState.bakedHtmlDirty = true;
     localState.stateUpdatedAt = nowIso;
     localState.lastMeaningfulEditAt = maxIsoTimestamp(localState.lastMeaningfulEditAt, nowIso);
     saveLocalState({ ...o, meaningful: true });
     updateDirtyBadge();
+  }
+
+  function clearLocalDirtyAfterConfirmedSync() {
+    if (!localState || !localState.dirty) return false;
+    localState.dirty = false;
+    const prevApplying = _applyingRemoteStorage;
+    _applyingRemoteStorage = true;
+    try {
+      saveLocalState({ uiOnly: true, localViewPrefOnly: true, immediate: true });
+    } finally {
+      _applyingRemoteStorage = prevApplying;
+    }
+    updateDirtyBadge();
+    return true;
   }
 
   // =========================================================================
@@ -1725,23 +2028,31 @@
   function mergeStudyPlanObjects(olderPlan, newerPlan) {
     if (!newerPlan || typeof newerPlan !== 'object') return olderPlan && typeof olderPlan === 'object' ? { ...olderPlan } : null;
     if (!olderPlan || typeof olderPlan !== 'object') return { ...newerPlan };
-    const out = { ...olderPlan, ...newerPlan };
-    const sameExam = String(newerPlan.examDate || '').trim() === String(olderPlan.examDate || '').trim();
-    if (!String(out.planStartDate || '').trim() && olderPlan.planStartDate && sameExam) {
-      out.planStartDate = olderPlan.planStartDate;
+    let oldP = olderPlan;
+    let newP = newerPlan;
+    const oldTs = String(olderPlan.updatedAt || '').trim();
+    const newTs = String(newerPlan.updatedAt || '').trim();
+    if (oldTs && newTs && compareIsoTimestamps(oldTs, newTs) > 0) {
+      oldP = newerPlan;
+      newP = olderPlan;
     }
-    const sameWindow = sameExam && String(out.planStartDate || '').trim() === String(olderPlan.planStartDate || '').trim();
-    if ((!out.baselineTouched || !Object.keys(out.baselineTouched).length) && olderPlan.baselineTouched && sameWindow) {
-      out.baselineTouched = JSON.parse(JSON.stringify(olderPlan.baselineTouched));
+    const out = { ...oldP, ...newP };
+    const sameExam = String(newP.examDate || '').trim() === String(oldP.examDate || '').trim();
+    if (!String(out.planStartDate || '').trim() && oldP.planStartDate && sameExam) {
+      out.planStartDate = oldP.planStartDate;
     }
-    if (olderPlan.stageOverrides || newerPlan.stageOverrides) {
-      out.stageOverrides = { ...(olderPlan.stageOverrides || {}), ...(newerPlan.stageOverrides || {}) };
+    const sameWindow = sameExam && String(out.planStartDate || '').trim() === String(oldP.planStartDate || '').trim();
+    if ((!out.baselineTouched || !Object.keys(out.baselineTouched).length) && oldP.baselineTouched && sameWindow) {
+      out.baselineTouched = JSON.parse(JSON.stringify(oldP.baselineTouched));
     }
-    if (olderPlan.moduleStages || newerPlan.moduleStages) {
+    if (oldP.stageOverrides || newP.stageOverrides) {
+      out.stageOverrides = { ...(oldP.stageOverrides || {}), ...(newP.stageOverrides || {}) };
+    }
+    if (oldP.moduleStages || newP.moduleStages) {
       const mergedMs = {};
       MODULE_ORDER.forEach(m => {
-        const nv = newerPlan.moduleStages && newerPlan.moduleStages[m];
-        const ov = olderPlan.moduleStages && olderPlan.moduleStages[m];
+        const nv = newP.moduleStages && newP.moduleStages[m];
+        const ov = oldP.moduleStages && oldP.moduleStages[m];
         const chosen = (typeof nv === 'string' && VALID_CAP_STAGES_SET.has(nv))
           ? nv
           : ((typeof ov === 'string' && VALID_CAP_STAGES_SET.has(ov)) ? ov : 'auto');
@@ -1749,19 +2060,22 @@
       });
       out.moduleStages = mergedMs;
     }
-    const sameScope = String(newerPlan.vocabScope || '') === String(olderPlan.vocabScope || '');
-    if (newerPlan.scopeOverrides && typeof newerPlan.scopeOverrides === 'object') {
-      out.scopeOverrides = { ...newerPlan.scopeOverrides };
-    } else if (newerPlan.scopeOverrides === undefined && sameScope && olderPlan.scopeOverrides && typeof olderPlan.scopeOverrides === 'object') {
-      out.scopeOverrides = { ...olderPlan.scopeOverrides };
+    const sameScope = String(newP.vocabScope || '') === String(oldP.vocabScope || '');
+    if (newP.scopeOverrides && typeof newP.scopeOverrides === 'object') {
+      out.scopeOverrides = { ...newP.scopeOverrides };
+    } else if (newP.scopeOverrides === undefined && sameScope && oldP.scopeOverrides && typeof oldP.scopeOverrides === 'object') {
+      out.scopeOverrides = { ...oldP.scopeOverrides };
     } else {
       out.scopeOverrides = {};
     }
-    if (!out.aheadStrategy && olderPlan.aheadStrategy) {
-      out.aheadStrategy = olderPlan.aheadStrategy;
+    if (!out.aheadStrategy && oldP.aheadStrategy) {
+      out.aheadStrategy = oldP.aheadStrategy;
     }
-    if (out.dailyReviewCap === undefined && olderPlan.dailyReviewCap !== undefined) {
-      out.dailyReviewCap = olderPlan.dailyReviewCap;
+    if (out.dailyReviewCap === undefined && oldP.dailyReviewCap !== undefined) {
+      out.dailyReviewCap = oldP.dailyReviewCap;
+    }
+    if (oldTs || newTs) {
+      out.updatedAt = maxIsoTimestamp(oldTs, newTs);
     }
     return out;
   }
@@ -1809,6 +2123,9 @@
       entry.byModExam = normalizeModCountMap(src.byModExam);
       entry.byModNote = normalizeModCountMap(src.byModNote);
     }
+    if (src.byModOral && typeof src.byModOral === 'object') {
+      entry.byModOral = normalizeModCountMap(src.byModOral);
+    }
     const st = normalizeStartTargetsMap(src.startTargets);
     if (st) entry.startTargets = st;
     return entry;
@@ -1851,6 +2168,9 @@
         merged.byModReview = mergeMapMax(bv.byModReview, lv.byModReview);
         merged.byModExam = mergeMapMax(bv.byModExam, lv.byModExam);
         merged.byModNote = mergeMapMax(bv.byModNote, lv.byModNote);
+      }
+      if (bv.byModOral || lv.byModOral) {
+        merged.byModOral = mergeMapMax(bv.byModOral, lv.byModOral);
       }
       if (preferLocalTargets && lv.startTargets) {
         merged.startTargets = { ...lv.startTargets };
@@ -1959,9 +2279,46 @@
               ...attLose.questionAttempts,
               ...(attWin.questionAttempts && typeof attWin.questionAttempts === 'object' ? attWin.questionAttempts : {})
             };
-            if (Array.isArray(attWin.clearedSlots)) {
-              attWin.clearedSlots.forEach(sk => { delete attWin.questionAttempts[sk]; });
+          }
+          // Merge clearedSlots (supports both timestamp map { slotKey: isoTs } and legacy string array)
+          const rawWinCs = attWin.clearedSlots;
+          const rawLoseCs = attLose.clearedSlots;
+          const isMapCs = (rawWinCs && typeof rawWinCs === 'object' && !Array.isArray(rawWinCs)) ||
+            (rawLoseCs && typeof rawLoseCs === 'object' && !Array.isArray(rawLoseCs));
+          if (isMapCs) {
+            const winCsTs = String(attWin.ts || (pickLocalAtt ? entryTs(lv, localTs) : entryTs(bv, bakedTs)) || '');
+            const loseCsTs = String(attLose.ts || (pickLocalAtt ? entryTs(bv, bakedTs) : entryTs(lv, localTs)) || '');
+            const mergedCs = {};
+            const ingestCs = (src, fbTs) => {
+              if (!src) return;
+              if (Array.isArray(src)) {
+                src.forEach(sk => {
+                  const key = String(sk || '').trim();
+                  if (key) mergedCs[key] = maxIsoTimestamp(mergedCs[key], fbTs);
+                });
+              } else if (typeof src === 'object') {
+                Object.keys(src).forEach(sk => {
+                  const key = String(sk || '').trim();
+                  if (key) mergedCs[key] = maxIsoTimestamp(mergedCs[key], String(src[sk] || fbTs || ''));
+                });
+              }
+            };
+            ingestCs(rawLoseCs, loseCsTs);
+            ingestCs(rawWinCs, winCsTs);
+            attWin.clearedSlots = mergedCs;
+            if (attWin.questionAttempts && typeof attWin.questionAttempts === 'object') {
+              Object.keys(mergedCs).forEach(sk => {
+                const qa = attWin.questionAttempts[sk];
+                if (!qa) return;
+                const qaTs = String((qa && qa.ts) || loseCsTs || '');
+                const clrTs = String(mergedCs[sk] || '');
+                if (!qaTs || (clrTs && compareIsoTimestamps(clrTs, qaTs) >= 0)) {
+                  delete attWin.questionAttempts[sk];
+                }
+              });
             }
+          } else if (Array.isArray(rawWinCs) && attWin.questionAttempts && typeof attWin.questionAttempts === 'object') {
+            rawWinCs.forEach(sk => { delete attWin.questionAttempts[sk]; });
           }
         }
         winner.lastAttempt = attWin;
@@ -2129,7 +2486,8 @@
     const mergedDictHistory = localWinsScalar
       ? mergeDictHistoryArrays(bmUi.dictHistory, locUi.dictHistory, 30)
       : mergeDictHistoryArrays(locUi.dictHistory, bmUi.dictHistory, 30);
-    const uiMemory = sanitizeUiMemoryPrefs(localWinsScalar
+    const mergedOralLog = mergeSpeakingOralLogMaps(bmUi.speakingOralLog, locUi.speakingOralLog);
+    const rawUiMerged = localWinsScalar
       ? {
           ...bmUi,
           ...locUi,
@@ -2141,10 +2499,19 @@
           ...bmUi,
           partLastStudied: { ...(locUi.partLastStudied || {}), ...(bmUi.partLastStudied || {}) },
           activeDrafts: mergedDrafts
-        });
+        };
+    // Device-local view prefs stored in localState.uiMemory ALWAYS take precedence over baked defaults
+    // even when localState.stateUpdatedAt was intentionally not advanced by saveUiMemory().
+    Object.keys(locUi).forEach(uk => {
+      if (!SYNCED_UI_MEMORY_KEYS.has(uk)) {
+        rawUiMerged[uk] = locUi[uk];
+      }
+    });
+    const uiMemory = sanitizeUiMemoryPrefs(rawUiMerged);
     if (mergedSrsTrack) uiMemory.srsTodayTrack = mergedSrsTrack;
     if (mergedTimerMode) uiMemory.trainerTimerMode = mergedTimerMode;
     if (mergedDictHistory) uiMemory.dictHistory = mergedDictHistory;
+    if (mergedOralLog) uiMemory.speakingOralLog = mergedOralLog;
 
     // Deleted Notes tombstones (merge baked + local; active local add/edit overrides baked tombstone)
     const deletedNoteSet = new Set();
@@ -2376,11 +2743,27 @@
   }
 
   function saveUiMemory(patch) {
+    if (!patch || typeof patch !== 'object') return;
     if (!localState.uiMemory || typeof localState.uiMemory !== 'object') localState.uiMemory = {};
-    Object.assign(localState.uiMemory, patch);
+    const sanitizedPatch = sanitizeUiMemoryPrefs(patch);
+    Object.assign(localState.uiMemory, sanitizedPatch);
+    const syncedKeys = Object.keys(sanitizedPatch).filter(k => SYNCED_UI_MEMORY_KEYS.has(k));
+    if (syncedKeys.length === 0) {
+      // Pure local-only view preference: persist to localStorage ONLY; NEVER bump stateUpdatedAt,
+      // NEVER set hasUnsyncedLocal, and NEVER schedule a LAN sync push!
+      invalidateMergedCache();
+      saveLocalState({ uiOnly: true, localViewPrefOnly: true });
+      return;
+    }
+    syncedKeys.forEach(k => {
+      markDirtyUiSyncKey(k);
+      if (k === 'activeDrafts' && sanitizedPatch.activeDrafts && typeof sanitizedPatch.activeDrafts === 'object') {
+        Object.keys(sanitizedPatch.activeDrafts).forEach(dk => markDirtyDraftKey(dk));
+      }
+    });
     localState.stateUpdatedAt = getNowIso();
     invalidateMergedCache();
-    saveLocalState({ uiOnly: true });
+    saveLocalState({ uiOnly: true, uiSyncDelta: true, immediate: true });
   }
 
   function flushActiveDrafts() {
@@ -2404,7 +2787,8 @@
     }
     const nowIso = getNowIso();
     localState.uiMemory.activeDrafts[noteId] = { text: String(text || ''), updatedAt: nowIso };
-    _dirtyDraftKeys.add(String(noteId));
+    markDirtyDraftKey(String(noteId));
+    markDirtyUiSyncKey('activeDrafts');
     localState.stateUpdatedAt = nowIso;
     invalidateMergedCache();
     _draftSavePending = true;
@@ -2911,7 +3295,7 @@
     if (recentTypos.length) rec.recentTypos = recentTypos.slice(0, 3);
 
     localState.srs[key] = rec;
-    _dirtySrsKeys.add(key);
+    markDirtySrsKey(key);
     if (!localState.uiMemory || typeof localState.uiMemory !== 'object') {
       localState.uiMemory = merged.uiMemory ? { ...merged.uiMemory } : {};
     }
@@ -2933,6 +3317,7 @@
           creditedReview: Array.from(creditedRevSet),
           untracked: Array.from(untrackedSet)
         };
+        markDirtyUiSyncKey('srsTodayTrack');
         invalidateMergedCache();
         const flags = isNewCredit
           ? { vocabDone: true, vocabNew: true, startTargets: preStartTargets, srsKey: key, _mergedSnapshot: merged }
@@ -2948,6 +3333,7 @@
           creditedReview: Array.from(creditedRevSet),
           untracked: Array.from(untrackedSet)
         };
+        markDirtyUiSyncKey('srsTodayTrack');
         invalidateMergedCache();
       }
       if (!deferSave) markDirty({ srsOnly: true });
@@ -3617,7 +4003,7 @@
         localState.srs[mv.key] = hasPrevTs
           ? { ...mv.entry, due: mv.to }
           : { ...mv.entry, due: mv.to, updated: fallbackPriorDate, updatedAt: fallbackPriorIso };
-        _dirtySrsKeys.add(mv.key);
+        markDirtySrsKey(mv.key);
         if (!creditedAll.has(mv.key)) untrackedSet.add(mv.key);
       }
 
@@ -3627,6 +4013,7 @@
         creditedReview: srsTrack.creditedReview,
         untracked: Array.from(untrackedSet)
       };
+      markDirtyUiSyncKey('srsTodayTrack');
       invalidateMergedCache();
       markDirty();
     }
@@ -3674,17 +4061,17 @@
       updatedAt: now
     });
     localState.noteMemory[noteId] = next;
-    _dirtyNoteMemoryKeys.add(String(noteId));
+    markDirtyNoteMemoryKey(String(noteId));
     if (syncMastery === true) {
       const mSet = new Set(merged.masteredSet);
       mSet.add(noteId);
       localState.masteredIds = Array.from(mSet);
-      _dirtyMastered = true;
+      markDirtyMastered();
     } else if (syncMastery === false) {
       const mSet = new Set(merged.masteredSet);
       mSet.delete(noteId);
       localState.masteredIds = Array.from(mSet);
-      _dirtyMastered = true;
+      markDirtyMastered();
     }
     markDirty();
     return next;
@@ -4020,7 +4407,7 @@
       updatedAt: getNowIso()
     };
     delete localState.kbMemory[kbId]._incReview;
-    _dirtyKbMemoryKeys.add(String(kbId));
+    markDirtyKbMemoryKey(String(kbId));
     markDirty();
   }
 
@@ -4779,7 +5166,7 @@
   if (typeof window !== 'undefined') window.speakingAudioDb = speakingAudioDb;
 
   let _idbRecoveryAttempted = false;
-  async function attemptIdbStateRecovery() {
+  function attemptIdbStateRecovery() {
     if (_idbRecoveryAttempted) return false;
     _idbRecoveryAttempted = true;
     const notifyCorruptFallback = () => {
@@ -4791,62 +5178,64 @@
       notifyCorruptFallback();
       return false;
     }
-    try {
-      const rec = await speakingAudioDb.loadStateBackup(STORAGE_KEY);
-      if (!rec || !rec.data) {
-        notifyCorruptFallback();
-        return false;
-      }
-      const rawStr = typeof rec.data === 'string' ? rec.data : JSON.stringify(rec.data);
-      const idbLoc = parseLocalStateRaw(rawStr);
-      if (!idbLoc) {
-        notifyCorruptFallback();
-        return false;
-      }
-      const idbTs = String(idbLoc.stateUpdatedAt || rec.updatedAt || '');
-      const curTs = String((localState && localState.stateUpdatedAt) || '');
-      const bakedTs = String((baseData && baseData.meta && (baseData.meta.stateUpdatedAt || baseData.meta.lastUpdated)) || '');
-      const hasData = Boolean(
-        (idbLoc.srs && Object.keys(idbLoc.srs).length > 0) ||
-        (idbLoc.dailyLog && Object.keys(idbLoc.dailyLog).length > 0) ||
-        (idbLoc.addedNotes && idbLoc.addedNotes.length > 0) ||
-        (idbLoc.customWords && idbLoc.customWords.length > 0) ||
-        (idbLoc.mockHistory && idbLoc.mockHistory.length > 0) ||
-        idbLoc.studyPlan
-      );
-      const shouldRecover = (
-        ((_localStorageCorruptOnBoot || !_hadLocalStorageOnBoot) && hasData && (_localStorageCorruptOnBoot || !bakedTs || !idbTs || idbTs >= bakedTs)) ||
-        (Boolean(idbTs) && (!curTs || idbTs > curTs))
-      );
-      if (!shouldRecover) {
-        notifyCorruptFallback();
-        return false;
-      }
-
-      _applyingRemoteStorage = true;
+    return (async () => {
       try {
-        localState = mergeTwoLocalStates(localState, idbLoc);
-        resetCompactedSrsCache();
-        checkAndBumpPacksRevFromLocalState(localState);
-        invalidateMergedCache();
-      } finally {
-        _applyingRemoteStorage = false;
-      }
-      saveLocalState();
-      updateDirtyBadge();
-      safeRenderAfterRemoteMerge();
-      if (typeof showToast === 'function') {
-        showToast(
-          _localStorageCorruptOnBoot
-            ? '检测到本地缓存损坏（已隔离备份），已从 IndexedDB 镜像自动恢复最新学习进度！'
-            : '已从 IndexedDB 镜像兜底自动恢复最新学习进度！'
+        const rec = await speakingAudioDb.loadStateBackup(STORAGE_KEY);
+        if (!rec || !rec.data) {
+          notifyCorruptFallback();
+          return false;
+        }
+        const rawStr = typeof rec.data === 'string' ? rec.data : JSON.stringify(rec.data);
+        const idbLoc = parseLocalStateRaw(rawStr);
+        if (!idbLoc) {
+          notifyCorruptFallback();
+          return false;
+        }
+        const idbTs = String(idbLoc.stateUpdatedAt || rec.updatedAt || '');
+        const curTs = String((localState && localState.stateUpdatedAt) || '');
+        const bakedTs = String((baseData && baseData.meta && (baseData.meta.stateUpdatedAt || baseData.meta.lastUpdated)) || '');
+        const hasData = Boolean(
+          (idbLoc.srs && Object.keys(idbLoc.srs).length > 0) ||
+          (idbLoc.dailyLog && Object.keys(idbLoc.dailyLog).length > 0) ||
+          (idbLoc.addedNotes && idbLoc.addedNotes.length > 0) ||
+          (idbLoc.customWords && idbLoc.customWords.length > 0) ||
+          (idbLoc.mockHistory && idbLoc.mockHistory.length > 0) ||
+          idbLoc.studyPlan
         );
+        const shouldRecover = (
+          ((_localStorageCorruptOnBoot || !_hadLocalStorageOnBoot) && hasData && (_localStorageCorruptOnBoot || !bakedTs || !idbTs || idbTs >= bakedTs)) ||
+          (Boolean(idbTs) && (!curTs || idbTs > curTs))
+        );
+        if (!shouldRecover) {
+          notifyCorruptFallback();
+          return false;
+        }
+
+        _applyingRemoteStorage = true;
+        try {
+          localState = mergeTwoLocalStates(localState, idbLoc);
+          resetCompactedSrsCache();
+          checkAndBumpPacksRevFromLocalState(localState);
+          invalidateMergedCache();
+        } finally {
+          _applyingRemoteStorage = false;
+        }
+        saveLocalState();
+        updateDirtyBadge();
+        safeRenderAfterRemoteMerge();
+        if (typeof showToast === 'function') {
+          showToast(
+            _localStorageCorruptOnBoot
+              ? '检测到本地缓存损坏（已隔离备份），已从 IndexedDB 镜像自动恢复最新学习进度！'
+              : '已从 IndexedDB 镜像兜底自动恢复最新学习进度！'
+          );
+        }
+        return true;
+      } catch (e) {
+        notifyCorruptFallback();
+        return false;
       }
-      return true;
-    } catch (e) {
-      notifyCorruptFallback();
-      return false;
-    }
+    })();
   }
   if (typeof window !== 'undefined') window.attemptIdbStateRecovery = attemptIdbStateRecovery;
 
@@ -5139,13 +5528,21 @@
     const bannerEl = clone.querySelector('#demo-banner');
     if (bannerEl) bannerEl.style.display = (payload.meta && payload.meta.profile === 'demo') ? 'flex' : 'none';
     const badgeEl = clone.querySelector('#profile-badge');
-    if (badgeEl) badgeEl.textContent = (payload.meta && payload.meta.profile === 'demo') ? 'Demo 演示' : '离线版';
+    if (badgeEl) {
+      badgeEl.textContent = (payload.meta && payload.meta.profile === 'demo') ? 'Demo 演示' : '离线版';
+      badgeEl.classList.remove('is-online', 'is-warn');
+    }
     const dirtyEl = clone.querySelector('#dirty-badge');
-    if (dirtyEl) dirtyEl.style.display = 'none';
+    if (dirtyEl) {
+      dirtyEl.textContent = '待固化';
+      dirtyEl.style.display = 'none';
+    }
     const miniDirty = clone.querySelector('#mini-dirty-dot');
     if (miniDirty) miniDirty.style.display = 'none';
     const expBtn = clone.querySelector('#btn-export-html');
     if (expBtn) expBtn.classList.remove('has-dirty');
+    const expLabel = clone.querySelector('#btn-export-html-label');
+    if (expLabel) expLabel.textContent = '保存离线本';
 
     const toastEl = clone.querySelector('#toast');
     if (toastEl) { toastEl.classList.remove('show'); toastEl.textContent = ''; }
@@ -5286,8 +5683,9 @@
     exportStandaloneHtml(cleanPayload, `ielts-folio-${today}.html`, '已导出最新精简版单文件离线 HTML（含压缩词库、SRS 与学习记忆）');
     localState.stateUpdatedAt = exportTs;
     localState.dirty = false;
+    localState.bakedHtmlDirty = false;
     invalidateMergedCache();
-    saveLocalState({ uiOnly: true, immediate: true });
+    saveLocalState({ uiOnly: true, localViewPrefOnly: true, immediate: true });
     updateDirtyBadge();
   }
 
@@ -5838,7 +6236,11 @@
   // =========================================================================
   const LAN_TOKEN_KEY = 'ielts_folio_lan_token_v1';
   const LAN_LAST_SYNC_KEY = 'ielts_folio_lan_last_sync_v1';
-  const RECONNECT_PROBE_INTERVAL_MS = 15000;
+  const RECONNECT_PROBE_INTERVAL_MS = 4000;
+  const LIVE_POLL_INTERVAL_MS = 5000;
+  const WAKE_UP_RETRY_DELAYS_MS = [400, 1500, 3500];
+  const PAGEHIDE_MAX_UTF8_BYTES = 60 * 1024;
+  const MAX_SPEAKING_PRECACHE_CLIPS = 600;
   const RECONNECT_DEBOUNCE_MS = 2500;
   const HEALTH_PROBE_TIMEOUT_MS = 5000;
 
@@ -5849,6 +6251,7 @@
     mdnsHost: '',
     lanUrl: '',
     lanIpUrl: '',
+    lanIpUrls: [],
     caInstallUrl: '',
     caQrSvg: '',
     isLoopback: false,
@@ -5872,11 +6275,37 @@
     rerunPushAfterFlight: false,
     syncTimer: null,
     reconnectTimer: null,
+    livePollTimer: null,
+    livePollActive: false,
+    wakeRetryTimer: null,
+    wakeRetryAttempt: 0,
     inFlight: false,
     rebuilding: false,
     syncingNow: false,
     lastContentSig: ''
   };
+
+  function utf8ByteLength(str) {
+    const s = String(str || '');
+    try {
+      if (typeof TextEncoder === 'function') {
+        return new TextEncoder().encode(s).length;
+      }
+    } catch (e) {}
+    let bytes = 0;
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < s.length) {
+        i++;
+        bytes += 4;
+      } else {
+        bytes += 3;
+      }
+    }
+    return bytes;
+  }
 
   const pwaState = {
     supported: false,
@@ -6091,13 +6520,7 @@
     const hasUnsyncedLocal = Boolean(
       lanSyncState.hasUnsyncedLocal ||
       lanSyncState.pendingContentSync ||
-      _dirtySrsKeys.size > 0 ||
-      _dirtyNoteMemoryKeys.size > 0 ||
-      _dirtyKbMemoryKeys.size > 0 ||
-      _dirtyDraftKeys.size > 0 ||
-      _dirtyMastered ||
-      _dirtyStudyPlan ||
-      _dirtyMockHistory
+      hasAnyDirtyTrackedChanges()
     );
     return { srsCount, dailyDays, lastMeaningfulEditAt, hasUnsyncedLocal };
   }
@@ -6174,54 +6597,144 @@
 
   function refreshLanSyncPillUi() {
     if (typeof document === 'undefined') return;
-    const pill = document.getElementById('lan-sync-pill');
-    if (!pill) return;
-    pill.classList.remove('is-synced', 'is-syncing', 'is-lan', 'is-error', 'is-offline-pending', 'is-auth-required');
     const hhmm = formatSyncClockHHMM(lanSyncState.lastSyncedAt);
+    const hasPending = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || hasAnyDirtyTrackedChanges());
+
+    let pillCls = '';
+    let dotClasses = [];
+    let syncStateTag = 'local';
+    let pillText = '💾 本地存储';
+    let dotText = '💾';
+    let pillTitle = '当前为离线本地存储模式（点击查看跨设备同步与轻量同步包）';
 
     if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) {
-      pill.textContent = '💾 本地存储';
-      pill.title = lanSyncState.staticWeb
+      syncStateTag = 'local';
+      dotClasses = ['is-local'];
+      pillText = '💾 本地存储';
+      dotText = '💾';
+      pillTitle = lanSyncState.staticWeb
         ? '当前为静态网页本地存储模式（进度保存在本机浏览器，点击可重试连接或使用轻量同步包跨设备合并）'
         : '当前为离线本地存储模式（点击查看跨设备同步与轻量同步包）';
-      return;
-    }
-    if (lanSyncState.status === 'syncing' || lanSyncState.syncingNow) {
-      pill.classList.add('is-syncing');
-      pill.textContent = '🔄 同步中...';
-      pill.title = '正在与电脑端实时双向同步学习进度';
-      return;
-    }
-    if (lanSyncState.status === 'auth_required' || (lanSyncState.online && lanSyncState.authRequired && !lanSyncState.authenticated)) {
-      const hasPending = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || _dirtySrsKeys.size > 0);
-      pill.classList.add('is-auth-required');
-      pill.textContent = '🔒 需配对';
-      pill.title = hasPending
+    } else if (lanSyncState.status === 'syncing' || lanSyncState.syncingNow) {
+      syncStateTag = 'syncing';
+      pillCls = 'is-syncing';
+      dotClasses = ['is-syncing'];
+      pillText = '🔄 同步中...';
+      dotText = '🔄';
+      pillTitle = '正在与电脑端实时双向同步学习进度';
+    } else if (lanSyncState.status === 'auth_required' || (lanSyncState.online && lanSyncState.authRequired && !lanSyncState.authenticated)) {
+      syncStateTag = 'auth';
+      pillCls = 'is-auth-required';
+      dotClasses = ['is-auth', 'is-auth-required'];
+      pillText = '🔒 需配对';
+      dotText = '🔒';
+      pillTitle = hasPending
         ? '电脑服务在线但需重新配对（本机有待回传进度已安全排队，点击输入 6 位配对码后将立即自动回传）'
         : '电脑服务在线但需输入 6 位配对码完成联机（点击在应用内直接配对）';
-      return;
-    }
-    if (!lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local') {
-      const hasPending = Boolean(lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || _dirtySrsKeys.size > 0);
-      pill.classList.add('is-offline-pending');
-      pill.textContent = hasPending ? '🟠 离线待回传' : '🟠 离线学习中';
-      pill.title = '进度已安全存在本机缓存，连回 Wi-Fi/重启电脑服务后自动双向合并（点击立刻重连并同步）';
-      return;
-    }
-    if (lanSyncState.status === 'error') {
-      pill.classList.add('is-error');
-      pill.textContent = '⚠️ 同步待重试';
-      pill.title = '上次同步异常，点击立即重试双向同步或导出同步包';
-      return;
-    }
-    pill.classList.add('is-synced');
-    pill.textContent = hhmm ? `🟢 已实时同步 ${hhmm}` : '🟢 已实时同步';
-    if (lanSyncState.lanEnabled && !lanSyncState.isLoopback) {
-      pill.title = '已通过局域网与电脑端实时双向同步（点击管理同步与 PWA 离线词典）';
-    } else if (lanSyncState.lanEnabled && lanSyncState.isLoopback) {
-      pill.title = '已开启本机与局域网实时同步（点击显示扫码二维码与证书安装引导）';
+    } else if (!lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local') {
+      syncStateTag = 'offline';
+      pillCls = 'is-offline-pending';
+      dotClasses = ['is-offline', 'is-offline-pending'];
+      pillText = hasPending ? '🟠 离线待回传' : '🟠 离线学习中';
+      dotText = '🟠';
+      pillTitle = '进度已安全存在本机缓存，连回 Wi-Fi/重启电脑服务后自动双向合并（点击立刻重连并同步）';
+    } else if (lanSyncState.status === 'error') {
+      syncStateTag = 'error';
+      pillCls = 'is-error';
+      dotClasses = ['is-error'];
+      pillText = '⚠️ 同步待重试';
+      dotText = '⚠️';
+      pillTitle = '上次同步异常，点击立即重试双向同步或导出同步包';
     } else {
-      pill.title = '已连接本机同步服务，进度自动落盘 data/（点击管理或查看对比）';
+      syncStateTag = 'synced';
+      pillCls = 'is-synced';
+      dotClasses = ['is-synced'];
+      pillText = hhmm ? `🟢 已实时同步 ${hhmm}` : '🟢 已实时同步';
+      dotText = '🟢';
+      if (lanSyncState.lanEnabled && !lanSyncState.isLoopback) {
+        pillTitle = '已通过局域网与电脑端实时双向同步（点击管理同步与 PWA 离线词典）';
+      } else if (lanSyncState.lanEnabled && lanSyncState.isLoopback) {
+        pillTitle = '已开启本机与局域网实时同步（点击显示扫码二维码与证书安装引导）';
+      } else {
+        pillTitle = '已连接本机同步服务，进度自动落盘 data/（点击管理或查看对比）';
+      }
+    }
+
+    const pill = document.getElementById('lan-sync-pill');
+    if (pill) {
+      pill.classList.remove('is-synced', 'is-syncing', 'is-lan', 'is-error', 'is-offline-pending', 'is-auth-required');
+      if (pillCls) pill.classList.add(pillCls);
+      pill.textContent = pillText;
+      pill.title = pillTitle;
+    }
+
+    // Keep top-left #profile-badge aligned with live connection mode (never contradict top-right sync pill!)
+    const profileBadgeEl = document.getElementById('profile-badge');
+    if (profileBadgeEl) {
+      const isDemo = Boolean(baseData && baseData.meta && baseData.meta.profile === 'demo');
+      if (profileBadgeEl.classList && typeof profileBadgeEl.classList.remove === 'function') {
+        profileBadgeEl.classList.remove('is-online', 'is-warn');
+      }
+      if (isDemo) {
+        profileBadgeEl.textContent = 'Demo 演示';
+        profileBadgeEl.title = '当前为公开演示数据档案';
+      } else if (syncStateTag === 'synced' || syncStateTag === 'syncing') {
+        profileBadgeEl.textContent = '联机版';
+        if (profileBadgeEl.classList && typeof profileBadgeEl.classList.add === 'function') {
+          profileBadgeEl.classList.add('is-online');
+        }
+        profileBadgeEl.title = lanSyncState.lanEnabled
+          ? '已连接局域网实时同步服务（进度自动落盘，支持跨设备同步）'
+          : '已连接本机实时同步服务（进度自动落盘 data/）';
+      } else if (syncStateTag === 'auth') {
+        profileBadgeEl.textContent = '待配对';
+        if (profileBadgeEl.classList && typeof profileBadgeEl.classList.add === 'function') {
+          profileBadgeEl.classList.add('is-warn');
+        }
+        profileBadgeEl.title = '已检测到电脑服务，点击右上角输入 6 位配对码即可恢复实时同步';
+      } else if (syncStateTag === 'error') {
+        profileBadgeEl.textContent = '待重试';
+        if (profileBadgeEl.classList && typeof profileBadgeEl.classList.add === 'function') {
+          profileBadgeEl.classList.add('is-warn');
+        }
+        profileBadgeEl.title = '上次同步异常，点击右上角状态胶囊可立即重试';
+      } else {
+        profileBadgeEl.textContent = '离线版';
+        profileBadgeEl.title = isNetworkOriginAvailable() && !lanSyncState.staticWeb
+          ? '当前未连上电脑服务，进度安全存于本机缓存（连回同一 Wi-Fi/热点后自动重连同步）'
+          : '当前为单文件离线本地模式（进度保存在本机浏览器）';
+      }
+    }
+
+    // Keep bottom-left save/export button calm when real-time LAN sync is healthy
+    updateDirtyBadge();
+
+    // Mirror live sync status into any training-bar compact .trainer-sync-dot elements
+    if (typeof document.querySelectorAll === 'function') {
+      try {
+        const dots = document.querySelectorAll('.trainer-sync-dot, .lan-sync-dot-mirror');
+        if (dots && dots.length) {
+          dots.forEach(dot => {
+            if (!dot) return;
+            if (dot.classList && typeof dot.classList.remove === 'function') {
+              dot.classList.remove('is-synced', 'is-syncing', 'is-offline', 'is-offline-pending', 'is-auth', 'is-auth-required', 'is-error', 'is-local');
+              dotClasses.forEach(c => dot.classList.add(c));
+            }
+            if (typeof dot.setAttribute === 'function') {
+              dot.setAttribute('data-sync-state', syncStateTag);
+              dot.setAttribute('aria-label', `同步状态：${pillText}`);
+            }
+            dot.title = `${pillText} · ${pillTitle}`;
+            const labelEl = typeof dot.querySelector === 'function' ? dot.querySelector('.tsd-label') : null;
+            const iconEl = typeof dot.querySelector === 'function' ? dot.querySelector('.tsd-icon') : null;
+            if (iconEl) iconEl.textContent = dotText;
+            if (labelEl) labelEl.textContent = pillText;
+            if (!iconEl && !labelEl && !(typeof dot.querySelector === 'function' && dot.querySelector('.tsd-dot'))) {
+              dot.textContent = dotText;
+            }
+          });
+        }
+      } catch (e) {}
     }
   }
 
@@ -6504,8 +7017,8 @@
       if (titleEl) titleEl.textContent = '📡 暂未检测到电脑服务（点击重试或确认同一 Wi-Fi）';
       if (descEl) {
         descEl.textContent = localStats.hasUnsyncedLocal
-          ? '本机有待回传进度并已安全保存在离线缓存中；当电脑开启服务且处于同一 Wi-Fi 时，应用会在前台每 15 秒及切回时自动重连并回传，也可点击下方按钮立刻重试。'
-          : '当前未检测到电脑同步服务，你仍可照常刷词、记笔记与模考（进度安全存于本机）；电脑开启服务且在同一 Wi-Fi 后将自动重连并双向无损合并。';
+          ? '本机有待回传进度并已安全保存在离线缓存中；当电脑开启服务且处于同一 Wi-Fi/热点时，应用会在前台每 4 秒及切回时自动重连并回传，也可点击下方按钮立刻重试。'
+          : '当前未检测到电脑同步服务，你仍可照常刷词、记笔记与模考（进度安全存于本机）；电脑开启服务且在同一 Wi-Fi/热点后会在前台每 4 秒自动重连并双向无损合并。';
       }
     } else if (lanSyncState.lanEnabled) {
       if (titleEl) titleEl.textContent = '✅ 已连接电脑实时同步';
@@ -6550,9 +7063,12 @@
       }
       if (qrSvgEl) qrSvgEl.innerHTML = lanSyncState.qrSvg;
       if (urlTextEl) urlTextEl.textContent = lanSyncState.lanUrl || '';
-      const hasFallbackIp = Boolean(lanSyncState.lanIpUrl && lanSyncState.lanIpUrl !== lanSyncState.lanUrl);
+      const fallbackIps = Array.isArray(lanSyncState.lanIpUrls) && lanSyncState.lanIpUrls.length
+        ? lanSyncState.lanIpUrls.filter(u => u && u !== lanSyncState.lanUrl)
+        : (lanSyncState.lanIpUrl && lanSyncState.lanIpUrl !== lanSyncState.lanUrl ? [lanSyncState.lanIpUrl] : []);
+      const hasFallbackIp = fallbackIps.length > 0;
       if (ipUrlRow) ipUrlRow.style.display = hasFallbackIp ? 'flex' : 'none';
-      if (ipUrlTextEl) ipUrlTextEl.textContent = hasFallbackIp ? lanSyncState.lanIpUrl : '';
+      if (ipUrlTextEl) ipUrlTextEl.textContent = hasFallbackIp ? fallbackIps.join('  |  ') : '';
       if (pairCodeEl) pairCodeEl.textContent = lanSyncState.pairCode || '免密';
       if (pairCodeRow) pairCodeRow.style.display = lanSyncState.pairCode ? 'block' : 'none';
     }
@@ -6714,7 +7230,7 @@
       clearedCustomPackIds: (merged.meta && merged.meta.clearedCustomPackIds) || [],
       deletedKnowledgeIds: (merged.meta && merged.meta.deletedKnowledgeIds) || []
     };
-    const body = { meta: cleanMeta, contentChanged: Boolean(includeContent) };
+    const body = { meta: cleanMeta, contentChanged: Boolean(includeContent), baseEtag: String(lanSyncState.etag || '') };
     if (includeContent) {
       body.customWords = collectActiveCustomWordsList(merged);
       const changedNotes = [
@@ -6761,7 +7277,17 @@
         }
       }
     });
-    if (dirtySrsCount === 0 && localState && localState.srs && typeof localState.srs === 'object') {
+    if (
+      dirtySrsCount === 0 &&
+      _dirtyNoteMemoryKeys.size === 0 &&
+      _dirtyKbMemoryKeys.size === 0 &&
+      _dirtyDraftKeys.size === 0 &&
+      _dirtyUiSyncKeys.size === 0 &&
+      !_dirtyMastered &&
+      !_dirtyStudyPlan &&
+      !_dirtyMockHistory &&
+      localState && localState.srs && typeof localState.srs === 'object'
+    ) {
       const sinceTs = String(lanSyncState.lastSyncedAt || '');
       const recentCandidates = [];
       Object.keys(localState.srs).forEach(k => {
@@ -6789,7 +7315,8 @@
     if (merged.dailyLog && merged.dailyLog[today]) {
       deltaMeta.dailyLog = { [today]: merged.dailyLog[today] };
     }
-    if (merged.studyPlan && typeof merged.studyPlan === 'object') {
+    // StudyPlan delta guard: ONLY include studyPlan when explicitly edited locally!
+    if (_dirtyStudyPlan && merged.studyPlan && typeof merged.studyPlan === 'object') {
       deltaMeta.studyPlan = merged.studyPlan;
     }
     if (_dirtyMastered && Array.isArray(merged.meta && merged.meta.masteredIds)) {
@@ -6814,13 +7341,20 @@
     }
     if (merged.uiMemory && typeof merged.uiMemory === 'object') {
       const compactUi = {};
-      if (merged.uiMemory.srsTodayTrack) compactUi.srsTodayTrack = merged.uiMemory.srsTodayTrack;
-      if (merged.uiMemory.partLastStudied) compactUi.partLastStudied = merged.uiMemory.partLastStudied;
-      if (VALID_UI_SHORTCUT_HINT_MODES.includes(merged.uiMemory.shortcutHintMode)) {
-        compactUi.shortcutHintMode = merged.uiMemory.shortcutHintMode;
+      if ((dirtySrsCount > 0 || _dirtyUiSyncKeys.has('srsTodayTrack')) && merged.uiMemory.srsTodayTrack) {
+        compactUi.srsTodayTrack = merged.uiMemory.srsTodayTrack;
       }
-      if (Array.isArray(merged.uiMemory.dictHistory) && merged.uiMemory.dictHistory.length) {
+      if (_dirtyUiSyncKeys.has('partLastStudied') && merged.uiMemory.partLastStudied) {
+        compactUi.partLastStudied = merged.uiMemory.partLastStudied;
+      }
+      if (_dirtyUiSyncKeys.has('dictHistory') && Array.isArray(merged.uiMemory.dictHistory) && merged.uiMemory.dictHistory.length) {
         compactUi.dictHistory = merged.uiMemory.dictHistory.slice(0, 30);
+      }
+      if (_dirtyUiSyncKeys.has('skipReadyLobby') && Object.prototype.hasOwnProperty.call(merged.uiMemory, 'skipReadyLobby')) {
+        compactUi.skipReadyLobby = Boolean(merged.uiMemory.skipReadyLobby);
+      }
+      if (_dirtyUiSyncKeys.has('speakingOralLog') && merged.uiMemory.speakingOralLog && typeof merged.uiMemory.speakingOralLog === 'object') {
+        compactUi.speakingOralLog = merged.uiMemory.speakingOralLog;
       }
       if (_dirtyDraftKeys.size > 0 && merged.uiMemory.activeDrafts && typeof merged.uiMemory.activeDrafts === 'object') {
         const draftsSub = {};
@@ -6832,32 +7366,249 @@
       if (Object.keys(compactUi).length > 0) deltaMeta.uiMemory = compactUi;
     }
 
-    const payload = { delta: true, meta: deltaMeta };
+    const payload = { delta: true, baseEtag: String(lanSyncState.etag || ''), meta: deltaMeta };
     if (o.returnMeta) payload.returnMeta = true;
 
-    // Enforce byte budget so pagehide keepalive / sendBeacon never hits the 64 KiB cap
+    // Enforce exact UTF-8 byte budget so pagehide keepalive / sendBeacon never hits the 64 KiB cap (incl. CJK 3-byte chars)
     let serialized = JSON.stringify(payload);
-    if (serialized.length > maxBytes && deltaMeta.mockHistory) {
+    if (utf8ByteLength(serialized) > maxBytes && deltaMeta.mockHistory) {
       delete deltaMeta.mockHistory;
       serialized = JSON.stringify(payload);
     }
-    if (serialized.length > maxBytes && deltaMeta.uiMemory && deltaMeta.uiMemory.activeDrafts) {
+    if (utf8ByteLength(serialized) > maxBytes && deltaMeta.uiMemory && deltaMeta.uiMemory.activeDrafts) {
       delete deltaMeta.uiMemory.activeDrafts;
+      if (Object.keys(deltaMeta.uiMemory).length === 0) delete deltaMeta.uiMemory;
       serialized = JSON.stringify(payload);
     }
-    if (serialized.length > maxBytes && deltaMeta.noteMemory) {
+    if (utf8ByteLength(serialized) > maxBytes && deltaMeta.noteMemory) {
       delete deltaMeta.noteMemory;
       serialized = JSON.stringify(payload);
     }
-    if (serialized.length > maxBytes && deltaMeta.srs) {
+    if (utf8ByteLength(serialized) > maxBytes && deltaMeta.srs) {
       const srsKeys = Object.keys(deltaMeta.srs);
-      if (srsKeys.length > 80) {
+      let cap = Math.min(80, srsKeys.length);
+      while (cap > 10 && utf8ByteLength(serialized) > maxBytes) {
         const trimmed = {};
-        srsKeys.slice(-80).forEach(k => { trimmed[k] = deltaMeta.srs[k]; });
+        srsKeys.slice(-cap).forEach(k => { trimmed[k] = deltaMeta.srs[k]; });
         deltaMeta.srs = trimmed;
+        serialized = JSON.stringify(payload);
+        cap = Math.floor(cap / 2);
       }
     }
     return payload;
+  }
+
+  function buildContentDeltaServerSyncPayload(opts) {
+    const o = opts || {};
+    const maxBytes = (typeof o.maxBytes === 'number' && o.maxBytes > 2048) ? o.maxBytes : (58 * 1024);
+    const merged = getMergedData();
+    const today = getTodayIso();
+    const lme = maxIsoTimestamp(
+      localState && localState.lastMeaningfulEditAt,
+      merged.meta && merged.meta.lastMeaningfulEditAt
+    );
+    const minMeta = {
+      version: '3.0',
+      profile: (merged.meta && merged.meta.profile) || 'personal',
+      notebookId: (merged.meta && merged.meta.notebookId) || bakedNotebookId || '',
+      lastUpdated: today,
+      stateUpdatedAt: String(localState.stateUpdatedAt || (merged.meta && merged.meta.stateUpdatedAt) || getNowIso()),
+      lastMeaningfulEditAt: lme,
+      deletedNoteIds: (merged.meta && merged.meta.deletedNoteIds) || [],
+      deletedTipIds: (merged.meta && merged.meta.deletedTipIds) || [],
+      deletedCustomWords: (merged.meta && merged.meta.deletedCustomWords) || [],
+      clearedCustomPackIds: (merged.meta && merged.meta.clearedCustomPackIds) || [],
+      deletedKnowledgeIds: (merged.meta && merged.meta.deletedKnowledgeIds) || []
+    };
+    if (_dirtyStudyPlan && merged.studyPlan && typeof merged.studyPlan === 'object') {
+      minMeta.studyPlan = merged.studyPlan;
+    }
+    if (_dirtyMastered && Array.isArray(merged.meta && merged.meta.masteredIds)) {
+      minMeta.masteredIds = merged.meta.masteredIds;
+    }
+    if (merged.dailyLog && merged.dailyLog[today]) {
+      minMeta.dailyLog = { [today]: merged.dailyLog[today] };
+    }
+    if (_dirtySrsKeys.size > 0 && merged.srs && typeof merged.srs === 'object') {
+      const dirtySrs = {};
+      _dirtySrsKeys.forEach(k => {
+        if (merged.srs[k]) {
+          const t = compactSrsEntry(k, merged.srs[k]);
+          if (t) dirtySrs[k] = t;
+        }
+      });
+      if (Object.keys(dirtySrs).length > 0) minMeta.srs = dirtySrs;
+    }
+
+    const payload = {
+      contentDelta: true,
+      contentChanged: true,
+      baseEtag: String(lanSyncState.etag || ''),
+      meta: minMeta
+    };
+    const changedNotes = [
+      ...(Array.isArray(localState.addedNotes) ? localState.addedNotes : []),
+      ...Object.values(localState.editedNotes || {})
+    ].filter(n => n && n.id);
+    const changedKb = [
+      ...(Array.isArray(localState.addedKnowledge) ? localState.addedKnowledge : []),
+      ...Object.values(localState.editedKnowledge || {})
+    ].filter(k => k && k.id);
+    const activeCustomWords = collectActiveCustomWordsList(merged);
+    if (changedNotes.length) payload.notes = changedNotes;
+    if (changedKb.length) payload.knowledge = changedKb;
+    if (
+      activeCustomWords.length ||
+      (Array.isArray(localState.deletedCustomWords) && localState.deletedCustomWords.length) ||
+      (Array.isArray(localState.clearedCustomPackIds) && localState.clearedCustomPackIds.length)
+    ) {
+      payload.customWords = activeCustomWords;
+    }
+
+    let serialized = JSON.stringify(payload);
+    if (utf8ByteLength(serialized) > maxBytes && minMeta.srs) {
+      delete minMeta.srs;
+      serialized = JSON.stringify(payload);
+    }
+    if (utf8ByteLength(serialized) > maxBytes && payload.customWords && payload.customWords.length > 0 && (changedNotes.length || changedKb.length)) {
+      delete payload.customWords;
+      serialized = JSON.stringify(payload);
+    }
+    return payload;
+  }
+
+  function _hashCompactStr(str) {
+    const s = String(str || '');
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+  function captureSemanticStateDigest(dataObj) {
+    const d = dataObj || getMergedData();
+    const srs = (d && d.srs && typeof d.srs === 'object') ? d.srs : {};
+    const srsEntries = new Map();
+    const srsByMod = { listening: [], reading: [], writing: [], speaking: [] };
+    Object.keys(srs).sort().forEach(k => {
+      const r = srs[k];
+      if (!r || typeof r !== 'object') return;
+      const sig = `${r.level || 0}|${r.due || ''}|${r.streak || 0}|${r.wrong || 0}|${r.updatedAt || r.updated || ''}`;
+      srsEntries.set(k, { mod: r.mod || '', sig });
+      if (srsByMod[r.mod]) srsByMod[r.mod].push(`${k}=${sig}`);
+    });
+    const modSrsHash = {};
+    MODULE_ORDER.forEach(m => { modSrsHash[m] = _hashCompactStr(srsByMod[m].join(';')); });
+
+    const today = getTodayIso();
+    const dailyRec = (d && d.dailyLog && d.dailyLog[today]) ? d.dailyLog[today] : null;
+    const dailyHash = _hashCompactStr(dailyRec ? JSON.stringify(dailyRec) : '');
+    const dailyModHash = {};
+    MODULE_ORDER.forEach(m => {
+      dailyModHash[m] = dailyRec
+        ? `${(dailyRec.byMod && dailyRec.byMod[m]) || 0}|${(dailyRec.byModExam && dailyRec.byModExam[m]) || 0}|${(dailyRec.byModOral && dailyRec.byModOral[m]) || 0}|${(dailyRec.byModNote && dailyRec.byModNote[m]) || 0}`
+        : '';
+    });
+
+    const planHash = computeStudyPlanFingerprint(d && d.studyPlan);
+    const notesByMod = { listening: [], reading: [], writing: [], speaking: [] };
+    (Array.isArray(d && d.notes) ? d.notes : []).forEach(n => {
+      if (!n || !n.id) return;
+      const nm = d.noteMemory && d.noteMemory[n.id];
+      const nmSig = nm ? `${nm.updatedAt || ''}|${nm.reviewCount || 0}|${nm.bestScore || ''}|${nm.examinerFeedback ? (nm.examinerFeedback.importedAt || nm.examinerFeedback.updatedAt || '1') : ''}|${nm.examinerFeedbackBySlot ? Object.keys(nm.examinerFeedbackBySlot).sort().join(',') : ''}` : '';
+      const entry = `${n.id}|${n.updatedAt || ''}|${n.title || ''}|${nmSig}`;
+      if (notesByMod[n.module]) notesByMod[n.module].push(entry);
+    });
+    const modNotesHash = {};
+    MODULE_ORDER.forEach(m => { modNotesHash[m] = _hashCompactStr(notesByMod[m].sort().join(';')); });
+
+    const kbHash = _hashCompactStr(
+      (Array.isArray(d && d.knowledge) ? d.knowledge : [])
+        .map(k => `${k && k.id}|${k && k.updatedAt}|${k && Array.isArray(k.items) ? k.items.length : 0}|${d.kbMemory && k && d.kbMemory[k.id] ? (d.kbMemory[k.id].updatedAt || '') : ''}`)
+        .sort()
+        .join(';')
+    );
+    const customWordsHash = _hashCompactStr(
+      (Array.isArray(d && d.packs) ? d.packs : [])
+        .filter(p => p && String(p.id || '').endsWith('-CUSTOM'))
+        .map(p => `${p.id}:${(p.items || []).map(it => `${it.w}|${it.m || ''}`).sort().join(',')}`)
+        .sort()
+        .join(';')
+    );
+    const masteredHash = _hashCompactStr(
+      (Array.isArray(d && d.meta && d.meta.masteredIds) ? d.meta.masteredIds : []).slice().sort().join(',')
+    );
+    const mockHash = computeMockHistoryFingerprint(d && d.mockHistory);
+    const uiObj = (d && d.uiMemory && typeof d.uiMemory === 'object') ? d.uiMemory : {};
+    const syncedUiSnap = {};
+    SYNCED_UI_MEMORY_KEYS.forEach(k => {
+      if (Object.prototype.hasOwnProperty.call(uiObj, k)) syncedUiSnap[k] = uiObj[k];
+    });
+    const uiSyncHash = _hashCompactStr(JSON.stringify(syncedUiSnap));
+
+    return {
+      srsEntries,
+      modSrsHash,
+      dailyHash,
+      dailyModHash,
+      planHash,
+      modNotesHash,
+      kbHash,
+      customWordsHash,
+      masteredHash,
+      mockHash,
+      uiSyncHash
+    };
+  }
+
+  function diffSemanticStateDigests(pre, post) {
+    const changedModsSet = new Set();
+    let changedSrsCount = 0;
+    const allSrsKeys = new Set([...pre.srsEntries.keys(), ...post.srsEntries.keys()]);
+    allSrsKeys.forEach(k => {
+      const a = pre.srsEntries.get(k);
+      const b = post.srsEntries.get(k);
+      if (!a || !b || a.sig !== b.sig) {
+        changedSrsCount++;
+        const mod = (b && b.mod) || (a && a.mod) || '';
+        if (MODULE_ORDER.includes(mod)) changedModsSet.add(mod);
+      }
+    });
+    MODULE_ORDER.forEach(m => {
+      if (pre.modSrsHash[m] !== post.modSrsHash[m] || pre.modNotesHash[m] !== post.modNotesHash[m] || pre.dailyModHash[m] !== post.dailyModHash[m]) {
+        changedModsSet.add(m);
+      }
+    });
+    const changedPlan = pre.planHash !== post.planHash;
+    const changedDaily = pre.dailyHash !== post.dailyHash;
+    const changedContent = Boolean(
+      pre.kbHash !== post.kbHash ||
+      pre.customWordsHash !== post.customWordsHash ||
+      pre.masteredHash !== post.masteredHash ||
+      pre.mockHash !== post.mockHash ||
+      MODULE_ORDER.some(m => pre.modNotesHash[m] !== post.modNotesHash[m])
+    );
+    const changedUiSync = pre.uiSyncHash !== post.uiSyncHash;
+    const changedMods = Array.from(changedModsSet);
+    const hasSemanticChange = Boolean(
+      changedSrsCount > 0 ||
+      changedMods.length > 0 ||
+      changedPlan ||
+      changedDaily ||
+      changedContent ||
+      changedUiSync
+    );
+    return {
+      hasSemanticChange,
+      changedMods,
+      changedSrsCount,
+      changedPlan,
+      changedContent,
+      changedDaily,
+      changedUiSync
+    };
   }
 
   function applyAuthoritativeServerSnapshot(serverMeta, serverCustomWords, serverNotes, serverKnowledge) {
@@ -6871,24 +7622,57 @@
     if (Array.isArray(serverNotes) && serverNotes.length > 0) incomingObj.notes = serverNotes;
     if (Array.isArray(serverKnowledge) && serverKnowledge.length > 0) incomingObj.knowledge = serverKnowledge;
 
+    const preMerged = getMergedData();
+    const preDigest = captureSemanticStateDigest(preMerged);
+    const savedLocalViewPrefs = {};
+    const preMergedUi = (preMerged && preMerged.uiMemory && typeof preMerged.uiMemory === 'object') ? preMerged.uiMemory : {};
+    Object.keys(preMergedUi).forEach(k => {
+      if (!SYNCED_UI_MEMORY_KEYS.has(k)) {
+        savedLocalViewPrefs[k] = preMergedUi[k];
+      }
+    });
+    if (localState && localState.uiMemory && typeof localState.uiMemory === 'object') {
+      Object.keys(localState.uiMemory).forEach(k => {
+        if (!SYNCED_UI_MEMORY_KEYS.has(k)) {
+          savedLocalViewPrefs[k] = localState.uiMemory[k];
+        }
+      });
+    }
+
     const incomingLoc = buildIncomingLocalStateFromBackup(incomingObj, {
       isSyncPack: true,
       stampNow: false,
       markDirty: false
     });
+    // Strip remote device's local-only view prefs so another device's tab/volume/compactMode never leaks locally
+    if (incomingLoc && incomingLoc.uiMemory && typeof incomingLoc.uiMemory === 'object') {
+      const syncedOnlyRemoteUi = {};
+      Object.keys(incomingLoc.uiMemory).forEach(k => {
+        if (SYNCED_UI_MEMORY_KEYS.has(k)) syncedOnlyRemoteUi[k] = incomingLoc.uiMemory[k];
+      });
+      incomingLoc.uiMemory = syncedOnlyRemoteUi;
+    }
     const prevSrsCount = localState.srs ? Object.keys(localState.srs).length : 0;
     const prevTs = String(localState.stateUpdatedAt || '');
     const srvTs = String(incomingLoc.stateUpdatedAt || '');
 
     _applyingRemoteStorage = true;
     try {
-      localState = srvTs >= prevTs
+      const mergedNext = srvTs >= prevTs
         ? mergeTwoLocalStates(localState, incomingLoc)
         : mergeTwoLocalStates(incomingLoc, localState);
+      // Preserve THIS device's local-only view prefs (volume, tab, compactMode, phoneticsMode, quietMode, etc.)
+      if (Object.keys(savedLocalViewPrefs).length > 0) {
+        mergedNext.uiMemory = sanitizeUiMemoryPrefs({
+          ...(mergedNext.uiMemory && typeof mergedNext.uiMemory === 'object' ? mergedNext.uiMemory : {}),
+          ...savedLocalViewPrefs
+        });
+      }
+      localState = mergedNext;
       resetCompactedSrsCache();
       checkAndBumpPacksRevFromLocalState(localState);
       invalidateMergedCache();
-      saveLocalState({ uiOnly: true, immediate: true });
+      saveLocalState({ uiOnly: true, localViewPrefOnly: true, immediate: true });
       updateDirtyBadge();
     } finally {
       _applyingRemoteStorage = false;
@@ -6904,13 +7688,30 @@
       setLastSyncedContentSig(nextSig);
     }
 
+    const postDigest = captureSemanticStateDigest(getMergedData());
+    const diffInfo = diffSemanticStateDigests(preDigest, postDigest);
+    refreshLanSyncPillUi();
+
+    if (diffInfo.hasSemanticChange) {
+      const inActiveTrainer = (typeof currentView !== 'undefined' && currentView === 'train');
+      if (inActiveTrainer) {
+        if (typeof renderSidebar === 'function') {
+          try { renderSidebar(getMergedData()); } catch (e) {}
+        }
+        if (typeof window !== 'undefined' && typeof window.__onLanRemoteStateUpdated === 'function') {
+          try { window.__onLanRemoteStateUpdated(diffInfo); } catch (e) {}
+        }
+      } else {
+        safeRenderAfterRemoteMerge();
+      }
+    }
+
     const nextSrsCount = localState.srs ? Object.keys(localState.srs).length : 0;
-    safeRenderAfterRemoteMerge();
     const mergedContent = Boolean(
       (Array.isArray(serverNotes) && serverNotes.length > 0) ||
       (Array.isArray(serverKnowledge) && serverKnowledge.length > 0)
     );
-    return nextSrsCount !== prevSrsCount || srvTs > prevTs || mergedContent;
+    return diffInfo.hasSemanticChange || nextSrsCount !== prevSrsCount || srvTs > prevTs || mergedContent;
   }
 
   function isDocumentVisible() {
@@ -6943,6 +7744,78 @@
     }
   }
 
+  function cancelLanWakeRetry() {
+    if (lanSyncState.wakeRetryTimer !== null) {
+      clearTimeout(lanSyncState.wakeRetryTimer);
+      lanSyncState.wakeRetryTimer = null;
+    }
+    lanSyncState.wakeRetryAttempt = 0;
+  }
+
+  function stopLanLivePoll() {
+    lanSyncState.livePollActive = false;
+    if (lanSyncState.livePollTimer !== null) {
+      clearTimeout(lanSyncState.livePollTimer);
+      lanSyncState.livePollTimer = null;
+    }
+  }
+
+  function startLanLivePoll() {
+    if (
+      !isNetworkOriginAvailable() ||
+      lanSyncState.staticWeb ||
+      !lanSyncState.online ||
+      !lanSyncState.authenticated ||
+      lanSyncState.status === 'auth_required' ||
+      !isDocumentVisible()
+    ) {
+      stopLanLivePoll();
+      return;
+    }
+    if (lanSyncState.livePollActive && lanSyncState.livePollTimer !== null) return;
+    lanSyncState.livePollActive = true;
+    const scheduleNext = () => {
+      if (!lanSyncState.livePollActive) return;
+      if (
+        !isNetworkOriginAvailable() ||
+        lanSyncState.staticWeb ||
+        !lanSyncState.online ||
+        !lanSyncState.authenticated ||
+        lanSyncState.status === 'auth_required' ||
+        !isDocumentVisible()
+      ) {
+        stopLanLivePoll();
+        return;
+      }
+      if (lanSyncState.livePollTimer !== null) clearTimeout(lanSyncState.livePollTimer);
+      lanSyncState.livePollTimer = setTimeout(() => {
+        lanSyncState.livePollTimer = null;
+        if (!lanSyncState.livePollActive) return;
+        if (
+          !isNetworkOriginAvailable() ||
+          lanSyncState.staticWeb ||
+          !lanSyncState.online ||
+          !lanSyncState.authenticated ||
+          lanSyncState.status === 'auth_required' ||
+          !isDocumentVisible()
+        ) {
+          stopLanLivePoll();
+          return;
+        }
+        if (lanSyncState.inFlight || lanSyncState.syncingNow || _reconnectInFlight) {
+          scheduleNext();
+          return;
+        }
+        pullServerState({ force: false, mergeAndPush: false, silentAuthPrompt: true, fromLivePoll: true })
+          .catch(() => {})
+          .finally(() => {
+            if (lanSyncState.livePollActive) scheduleNext();
+          });
+      }, LIVE_POLL_INTERVAL_MS);
+    };
+    scheduleNext();
+  }
+
   function stopLanReconnectProbe() {
     if (lanSyncState.reconnectTimer !== null) {
       clearInterval(lanSyncState.reconnectTimer);
@@ -6973,6 +7846,8 @@
 
   function markLanStaticWeb() {
     stopLanReconnectProbe();
+    stopLanLivePoll();
+    cancelLanWakeRetry();
     if (lanSyncState.syncTimer !== null) {
       clearTimeout(lanSyncState.syncTimer);
       lanSyncState.syncTimer = null;
@@ -6991,6 +7866,8 @@
   function markLanAuthRequired(opts) {
     const o = opts || {};
     stopLanReconnectProbe();
+    stopLanLivePoll();
+    cancelLanWakeRetry();
     if (lanSyncState.syncTimer !== null) {
       clearTimeout(lanSyncState.syncTimer);
       lanSyncState.syncTimer = null;
@@ -7015,6 +7892,7 @@
 
   function markLanServerOffline() {
     if (lanSyncState.staticWeb) return;
+    stopLanLivePoll();
     if (lanSyncState.syncTimer !== null) {
       clearTimeout(lanSyncState.syncTimer);
       lanSyncState.syncTimer = null;
@@ -7045,10 +7923,21 @@
     try {
       const resp = await fetch(reqUrl, { method: 'GET', credentials: 'same-origin', headers, cache: 'no-store' });
       if (resp.status === 304) {
+        cancelLanWakeRetry();
+        const prevClock = formatSyncClockHHMM(lanSyncState.lastSyncedAt);
         lanSyncState.lastSyncedAt = getNowIso();
         lanSyncState.status = 'synced';
-        refreshLanSyncPillUi();
-        refreshLanSyncModalUi();
+        if (!lanSyncState.hasUnsyncedLocal && !lanSyncState.pendingContentSync && !hasAnyDirtyTrackedChanges()) {
+          clearLocalDirtyAfterConfirmedSync();
+        }
+        const nextClock = formatSyncClockHHMM(lanSyncState.lastSyncedAt);
+        if (!o.fromLivePoll || nextClock !== prevClock) {
+          refreshLanSyncPillUi();
+        }
+        if (!o.fromLivePoll) {
+          refreshLanSyncModalUi();
+        }
+        startLanLivePoll();
         return { ok: true, notModified: true };
       }
       if (resp.status === 401 || resp.status === 429) {
@@ -7167,6 +8056,7 @@
         }
       }
 
+      cancelLanWakeRetry();
       lanSyncState.authenticated = true;
       lanSyncState.etag = String(data.etag || '');
       lanSyncState.lastSyncedAt = getNowIso();
@@ -7190,14 +8080,15 @@
       if (needContentPush) {
         lanSyncState.pendingContentSync = true;
       }
+      // NOTE: Never let stale localState.dirty alone force an 82 KiB push when no actual tracked/meaningful
+      // edits exist locally (cleared below once confirmed synced!).
       const shouldPushBack = Boolean(
         hadUnsynced ||
         needContentPush ||
-        hadLocalDirty ||
-        _dirtySrsKeys.size > 0 ||
+        hasAnyDirtyTrackedChanges() ||
         localHasNewerMeaningful ||
         mergedHasMoreWords ||
-        (prevLocalTs && (!srvTs || prevLocalTs > srvTs))
+        (hadLocalDirty && Boolean(prevLocalTs && (!srvTs || prevLocalTs > srvTs)))
       );
 
       if (!shouldPushBack) {
@@ -7206,16 +8097,50 @@
         const cleanSig = computeLocalContentFingerprint();
         lanSyncState.lastContentSig = cleanSig;
         setLastSyncedContentSig(cleanSig);
+        clearLocalDirtyAfterConfirmedSync();
       }
 
       refreshLanSyncPillUi();
       refreshLanSyncModalUi();
+      startLanLivePoll();
 
       if (o.mergeAndPush && shouldPushBack) {
         await pushServerSync({ force: true, includeContent: needContentPush, silentAuthPrompt: Boolean(o.silentAuthPrompt) });
       }
       return { ok: true, data, shouldPushBack, needContentPush };
     } catch (e) {
+      const wakeAttempt = Math.max(0, Number(o._wakeAttempt) || 0);
+      if (
+        o.wakeUpRetry &&
+        wakeAttempt < WAKE_UP_RETRY_DELAYS_MS.length &&
+        isDocumentVisible() &&
+        !lanSyncState.staticWeb
+      ) {
+        const delayMs = WAKE_UP_RETRY_DELAYS_MS[wakeAttempt];
+        cancelLanWakeRetry();
+        lanSyncState.wakeRetryAttempt = wakeAttempt + 1;
+        lanSyncState.wakeRetryTimer = setTimeout(() => {
+          lanSyncState.wakeRetryTimer = null;
+          if (!isDocumentVisible() || lanSyncState.staticWeb || !lanSyncState.online) return;
+          pullServerState({ ...o, _wakeAttempt: wakeAttempt + 1 }).then(res => {
+            if (
+              res && res.ok &&
+              o.pushAfterWake &&
+              lanSyncState.online &&
+              lanSyncState.authenticated &&
+              lanSyncState.status !== 'auth_required' &&
+              (lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || hasAnyDirtyTrackedChanges())
+            ) {
+              pushServerSync({
+                includeContent: Boolean(lanSyncState.pendingContentSync || hasUnsyncedLocalContent()),
+                silentAuthPrompt: true
+              });
+            }
+          });
+        }, delayMs);
+        return { ok: false, offline: false, retrying: true, retryAttempt: wakeAttempt + 1, retryDelayMs: delayMs };
+      }
+      cancelLanWakeRetry();
       markLanServerOffline();
       return { ok: false, offline: true };
     }
@@ -7240,33 +8165,48 @@
     lanSyncState.status = 'syncing';
     refreshLanSyncPillUi();
 
-    const snapDirtySrs = new Set(_dirtySrsKeys);
-    const snapDirtyNm = new Set(_dirtyNoteMemoryKeys);
-    const snapDirtyKb = new Set(_dirtyKbMemoryKeys);
-    const snapDirtyDrafts = new Set(_dirtyDraftKeys);
-    const snapDirtyMastered = _dirtyMastered;
-    const snapDirtyPlan = _dirtyStudyPlan;
-    const snapDirtyMock = _dirtyMockHistory;
-
     try {
+      const baseEtag = String(lanSyncState.etag || '');
       let payload = buildServerSyncPayload(includeContent);
+      payload.baseEtag = baseEtag;
       let bodyStr = JSON.stringify(payload);
       let usedDelta = false;
+      let sentScope = { all: true };
+      const hasNonContentDirty = hasAnyDirtyTrackedChanges();
+
       if (
         !includeContent &&
         !o.force &&
         !o.forceFull &&
-        bodyStr.length > 48 * 1024 &&
-        (snapDirtySrs.size > 0 || snapDirtyNm.size > 0 || snapDirtyKb.size > 0 || snapDirtyDrafts.size > 0 || snapDirtyMastered || snapDirtyPlan || snapDirtyMock)
+        utf8ByteLength(bodyStr) > 48 * 1024 &&
+        hasNonContentDirty
       ) {
         const deltaPayload = buildDeltaServerSyncPayload({ returnMeta: false });
+        deltaPayload.baseEtag = baseEtag;
         const deltaStr = JSON.stringify(deltaPayload);
-        if (deltaStr.length < bodyStr.length) {
+        if (utf8ByteLength(deltaStr) < utf8ByteLength(bodyStr)) {
           payload = deltaPayload;
           bodyStr = deltaStr;
           usedDelta = true;
+          const dm = deltaPayload.meta || {};
+          const dmUi = (dm.uiMemory && typeof dm.uiMemory === 'object') ? dm.uiMemory : {};
+          sentScope = {
+            all: false,
+            srsKeys: new Set(dm.srs ? Object.keys(dm.srs) : []),
+            nmKeys: new Set(dm.noteMemory ? Object.keys(dm.noteMemory) : []),
+            kbKeys: new Set(dm.kbMemory ? Object.keys(dm.kbMemory) : []),
+            draftKeys: new Set(dmUi.activeDrafts ? Object.keys(dmUi.activeDrafts) : []),
+            uiKeys: new Set(Object.keys(dmUi)),
+            mastered: Array.isArray(dm.masteredIds),
+            plan: Boolean(dm.studyPlan && typeof dm.studyPlan === 'object'),
+            mock: Array.isArray(dm.mockHistory)
+          };
         }
       }
+
+      // Snapshot monotonic mutation sequence right before dispatch so any concurrent in-flight edits
+      // (seq > pushSnapSeq) survive the 200 OK cleanup and automatically schedule a follow-up push!
+      const pushSnapSeq = _mutationSeq;
 
       const resp = await fetch('/api/sync', {
         method: 'POST',
@@ -7296,52 +8236,85 @@
       }
       const data = await resp.json();
       if (data && data.ok) {
+        cancelLanWakeRetry();
         const prevEtag = lanSyncState.etag;
-        lanSyncState.etag = String(data.etag || prevEtag || '');
         lanSyncState.lastSyncedAt = String(data.syncedAt || getNowIso());
         lanSyncState.status = 'synced';
         lanSyncState.lastRebuildBlockedError = '';
         updateDiskStatsFromResponse(data);
 
-        snapDirtySrs.forEach(k => _dirtySrsKeys.delete(k));
-        snapDirtyNm.forEach(k => _dirtyNoteMemoryKeys.delete(k));
-        snapDirtyKb.forEach(k => _dirtyKbMemoryKeys.delete(k));
-        snapDirtyDrafts.forEach(k => _dirtyDraftKeys.delete(k));
-        if (snapDirtyMastered && _dirtyMastered) _dirtyMastered = false;
-        if (snapDirtyPlan && _dirtyStudyPlan) _dirtyStudyPlan = false;
-        if (snapDirtyMock && _dirtyMockHistory) _dirtyMockHistory = false;
-
-        if (!lanSyncState.rerunPushAfterFlight) {
-          lanSyncState.hasUnsyncedLocal = false;
-        }
-        if (includeContent) {
+        clearDirtyTrackersUpToSeq(pushSnapSeq, usedDelta ? sentScope : { all: true });
+        if (includeContent && _dirtyContentSeq <= pushSnapSeq) {
           lanSyncState.pendingContentSync = false;
           const nextSig = computeLocalContentFingerprint();
           lanSyncState.lastContentSig = nextSig;
           setLastSyncedContentSig(nextSig);
         }
+
+        const stillHasDirty = Boolean(
+          hasAnyDirtyTrackedChanges() ||
+          lanSyncState.pendingContentSync ||
+          lanSyncState.rerunPushAfterFlight
+        );
+        lanSyncState.hasUnsyncedLocal = stillHasDirty;
+        if (stillHasDirty) {
+          lanSyncState.rerunPushAfterFlight = true;
+        } else {
+          clearLocalDirtyAfterConfirmedSync();
+        }
+
         const syncedLme = maxIsoTimestamp(
           localState && localState.lastMeaningfulEditAt,
           data.lastMeaningfulEditAt || (data.meta && data.meta.lastMeaningfulEditAt)
         );
         if (syncedLme) setLastSyncedMeaningfulAt(syncedLme);
-        if (
+
+        const localSrsCount = getLocalSyncStats().srsCount;
+        const hasRespMeta = Boolean(
           data.meta && typeof data.meta === 'object' &&
           data.etag && data.etag !== prevEtag &&
           o.applyResponseMeta !== false
-        ) {
+        );
+        const hasRespContentArrays = Boolean(Array.isArray(data.notes) || Array.isArray(data.knowledge));
+        const needsRemotePull = Boolean(
+          data.remoteAhead === true ||
+          (usedDelta && typeof data.srsCount === 'number' && data.srsCount > localSrsCount)
+        );
+        const needsContentPullAfterMeta = Boolean(
+          hasRespMeta && data.remoteAhead === true && !hasRespContentArrays
+        );
+
+        if (hasRespMeta) {
+          if (!needsContentPullAfterMeta) {
+            lanSyncState.etag = String(data.etag || prevEtag || '');
+          }
           applyAuthoritativeServerSnapshot(
             data.meta,
             Array.isArray(data.customWords) ? data.customWords : null,
             Array.isArray(data.notes) ? data.notes : null,
             Array.isArray(data.knowledge) ? data.knowledge : null
           );
-        } else if (usedDelta && typeof data.srsCount === 'number' && data.srsCount > getLocalSyncStats().srsCount) {
-          pullServerState({ force: true, mergeAndPush: false, silentAuthPrompt: true });
+          if (needsContentPullAfterMeta) {
+            // Remote was ahead and POST /api/sync returned meta without notes/knowledge/notesMeta;
+            // keep prevEtag until forced GET /api/state pulls peer notes/knowledge cleanly!
+            try {
+              await pullServerState({ force: true, mergeAndPush: false, silentAuthPrompt: true });
+            } catch (_pullErr) {}
+          }
+        } else if (needsRemotePull) {
+          // Do NOT poison lanSyncState.etag with server's merged etag before pulling the remote-ahead
+          // edits, otherwise the next conditional GET /api/state would wrongly get 304 Not Modified!
+          try {
+            await pullServerState({ force: true, mergeAndPush: false, silentAuthPrompt: true });
+          } catch (_pullErr) {}
+        } else {
+          lanSyncState.etag = String(data.etag || prevEtag || '');
         }
+
         refreshLanSyncPillUi();
         refreshLanSyncModalUi();
-        return { ok: true, data, delta: usedDelta };
+        startLanLivePoll();
+        return { ok: true, data, delta: usedDelta, remoteAhead: Boolean(data.remoteAhead === true) };
       }
       lanSyncState.hasUnsyncedLocal = true;
       lanSyncState.status = 'error';
@@ -7374,15 +8347,19 @@
 
   function notifyLanSyncLocalChange(opts) {
     const o = opts || {};
+    // Pure local-only view prefs (tab switch, volume, font size, compact mode, phonetics mode, etc.)
+    // write to localStorage ONLY and NEVER trigger LAN sync push or mark unsynced!
+    if (o.localViewPrefOnly) return;
     let contentChanged = false;
     if (!o.uiOnly && !o.srsOnly) {
       const nextSig = computeLocalContentFingerprint();
       contentChanged = nextSig !== lanSyncState.lastContentSig;
       if (contentChanged) {
+        markDirtyContent();
         lanSyncState.pendingContentSync = true;
       }
     }
-    if (!o.uiOnly || contentChanged) {
+    if (!o.uiOnly || o.uiSyncDelta || contentChanged) {
       lanSyncState.hasUnsyncedLocal = true;
     }
     if (lanSyncState.staticWeb) return;
@@ -7403,21 +8380,23 @@
       lanSyncState.syncTimer = null;
     }
     if (!isNetworkOriginAvailable() || lanSyncState.staticWeb || !lanSyncState.online || !lanSyncState.authenticated) return;
-    if (!lanSyncState.hasUnsyncedLocal && !lanSyncState.pendingContentSync && _dirtySrsKeys.size === 0) return;
+    if (!lanSyncState.hasUnsyncedLocal && !lanSyncState.pendingContentSync && !hasAnyDirtyTrackedChanges()) return;
 
     const tok = getStoredLanToken();
     let body = '';
-    if (lanSyncState.pendingContentSync) {
-      const fullContentBody = JSON.stringify(buildServerSyncPayload(true));
-      if (fullContentBody.length <= 58000) {
-        body = fullContentBody;
+    if (lanSyncState.pendingContentSync || hasUnsyncedLocalContent()) {
+      // Build lightweight contentDelta:true payload (notes/knowledge/customWords/tombstones WITHOUT 82 KiB srs!)
+      const contentDeltaBody = JSON.stringify(buildContentDeltaServerSyncPayload({ maxBytes: 58 * 1024 }));
+      if (utf8ByteLength(contentDeltaBody) <= PAGEHIDE_MAX_UTF8_BYTES) {
+        body = contentDeltaBody;
       } else {
-        body = JSON.stringify(buildDeltaServerSyncPayload({ maxBytes: 56000 }));
+        body = JSON.stringify(buildDeltaServerSyncPayload({ maxBytes: 56 * 1024 }));
       }
     } else {
-      body = JSON.stringify(buildDeltaServerSyncPayload({ maxBytes: 56000 }));
+      body = JSON.stringify(buildDeltaServerSyncPayload({ maxBytes: 56 * 1024 }));
     }
 
+    const bodyUtf8Bytes = utf8ByteLength(body);
     const sendViaBeacon = () => {
       try {
         if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
@@ -7428,7 +8407,7 @@
       return false;
     };
 
-    if (typeof fetch === 'function' && body.length <= 60000) {
+    if (typeof fetch === 'function' && bodyUtf8Bytes <= PAGEHIDE_MAX_UTF8_BYTES) {
       try {
         fetch('/api/sync', {
           method: 'POST',
@@ -7461,7 +8440,7 @@
     try {
       const resp = await fetchWithProbeTimeout(
         '/api/health',
-        { method: 'GET', headers: buildAuthHeaders(), cache: 'no-store' },
+        { method: 'GET', headers: buildAuthHeaders({ 'Cache-Control': 'no-cache' }), cache: 'no-store' },
         HEALTH_PROBE_TIMEOUT_MS
       );
       const ct = (resp && resp.headers && typeof resp.headers.get === 'function')
@@ -7517,6 +8496,7 @@
       lanSyncState.mdnsHost = info.mdnsHost ? String(info.mdnsHost) : '';
       lanSyncState.lanUrl = String(info.lanUrl || '');
       lanSyncState.lanIpUrl = info.lanIpUrl ? String(info.lanIpUrl) : '';
+      lanSyncState.lanIpUrls = Array.isArray(info.lanIpUrls) ? info.lanIpUrls.map(String).filter(Boolean) : (lanSyncState.lanIpUrl ? [lanSyncState.lanIpUrl] : []);
       lanSyncState.caInstallUrl = info.caInstallUrl ? String(info.caInstallUrl) : '';
       lanSyncState.caQrSvg = info.caQrSvg ? String(info.caQrSvg) : '';
       lanSyncState.isLoopback = Boolean(info.isLoopback);
@@ -7535,10 +8515,12 @@
       }
 
       if (lanSyncState.authenticated) {
+        cancelLanWakeRetry();
         lanSyncState.rateLimitRetryAfter = 0;
         lanSyncState.status = 'synced';
         refreshLanSyncPillUi();
         refreshLanSyncModalUi();
+        startLanLivePoll();
         if (!o.skipAutoPull) {
           await pullServerState({ mergeAndPush: true, force: Boolean(o.forcePull), silentAuthPrompt: Boolean(o.silentAuthPrompt) });
         }
@@ -7550,6 +8532,24 @@
     } catch (e) {
       if (o.allowRetryFromStatic && lanSyncState.staticWeb) {
         lanSyncState.staticWeb = false;
+      }
+      const wakeAttempt = Math.max(0, Number(o._wakeAttempt) || 0);
+      if (
+        lanSyncState.online &&
+        o.wakeUpRetry &&
+        wakeAttempt < WAKE_UP_RETRY_DELAYS_MS.length &&
+        isDocumentVisible() &&
+        !lanSyncState.staticWeb
+      ) {
+        const delayMs = WAKE_UP_RETRY_DELAYS_MS[wakeAttempt];
+        cancelLanWakeRetry();
+        lanSyncState.wakeRetryAttempt = wakeAttempt + 1;
+        lanSyncState.wakeRetryTimer = setTimeout(() => {
+          lanSyncState.wakeRetryTimer = null;
+          if (!isDocumentVisible() || lanSyncState.staticWeb) return;
+          probeLanServer({ ...o, _wakeAttempt: wakeAttempt + 1 });
+        }, delayMs);
+        return { ok: false, offline: false, retrying: true, retryAttempt: wakeAttempt + 1, retryDelayMs: delayMs };
       }
       markLanServerOffline();
       return { ok: false, offline: true };
@@ -7577,8 +8577,7 @@
       lanSyncState.hasUnsyncedLocal ||
       lanSyncState.pendingContentSync ||
       hasUnsyncedLocalContent() ||
-      _dirtySrsKeys.size > 0 ||
-      localState.dirty
+      hasAnyDirtyTrackedChanges()
     );
     try {
       const probeRes = await probeLanServer({
@@ -7590,7 +8589,20 @@
         return { ok: false, unauthorized: true, authRequired: true };
       }
       if (!probeRes || !probeRes.ok) {
-        if (!lanSyncState.staticWeb && isDocumentVisible()) startLanReconnectProbe();
+        if (!lanSyncState.staticWeb && isDocumentVisible()) {
+          startLanReconnectProbe();
+          const wakeAttempt = Math.max(0, Number(o._wakeAttempt) || 0);
+          if (o.wakeUpRetry && wakeAttempt < WAKE_UP_RETRY_DELAYS_MS.length) {
+            const delayMs = WAKE_UP_RETRY_DELAYS_MS[wakeAttempt];
+            cancelLanWakeRetry();
+            lanSyncState.wakeRetryAttempt = wakeAttempt + 1;
+            lanSyncState.wakeRetryTimer = setTimeout(() => {
+              lanSyncState.wakeRetryTimer = null;
+              if (!isDocumentVisible() || lanSyncState.staticWeb || lanSyncState.online) return;
+              probeAndReconnectLanServer({ ...o, force: true, _wakeAttempt: wakeAttempt + 1 });
+            }, delayMs);
+          }
+        }
         return { ok: false, offline: true, staticWeb: Boolean(lanSyncState.staticWeb) };
       }
       if (lanSyncState.authRequired && !lanSyncState.authenticated) {
@@ -7612,7 +8624,7 @@
         pullRes.shouldPushBack ||
         lanSyncState.hasUnsyncedLocal ||
         lanSyncState.pendingContentSync ||
-        _dirtySrsKeys.size > 0
+        hasAnyDirtyTrackedChanges()
       );
       if (needPush) {
         const pushRes = await pushServerSync({
@@ -7798,14 +8810,7 @@
         lanSyncState.hasUnsyncedLocal ||
         lanSyncState.pendingContentSync ||
         hasUnsyncedLocalContent() ||
-        _dirtySrsKeys.size > 0 ||
-        _dirtyNoteMemoryKeys.size > 0 ||
-        _dirtyKbMemoryKeys.size > 0 ||
-        _dirtyDraftKeys.size > 0 ||
-        _dirtyMastered ||
-        _dirtyStudyPlan ||
-        _dirtyMockHistory ||
-        localState.dirty
+        hasAnyDirtyTrackedChanges()
       );
       const needContentPush = Boolean(lanSyncState.pendingContentSync || hasUnsyncedLocalContent());
 
@@ -7824,7 +8829,7 @@
         (pullRes && pullRes.shouldPushBack) ||
         lanSyncState.hasUnsyncedLocal ||
         lanSyncState.pendingContentSync ||
-        _dirtySrsKeys.size > 0
+        hasAnyDirtyTrackedChanges()
       ) {
         const pushRes = await pushServerSync({
           includeContent: Boolean(needContentPush || lanSyncState.pendingContentSync || hasUnsyncedLocalContent()),
@@ -7925,6 +8930,10 @@
       }
       if (resp.ok && data && data.ok) {
         lanSyncState.lastRebuildBlockedError = '';
+        if (localState && localState.bakedHtmlDirty) {
+          localState.bakedHtmlDirty = false;
+          updateDirtyBadge();
+        }
         if (pwaState.swActive) {
           requestSwAppCacheRefresh();
         }
@@ -8133,11 +9142,138 @@
     return true;
   }
 
+  // =========================================================================
+  // V26.2 Speaking Audio Direct LAN Upload & List API (/api/speaking/recordings)
+  // =========================================================================
+  async function uploadSpeakingRecordingToLan(blob, meta) {
+    if (!isNetworkOriginAvailable() || lanSyncState.staticWeb || typeof fetch !== 'function' || !lanSyncState.online) {
+      return { ok: false, offline: true, staticWeb: Boolean(lanSyncState.staticWeb) };
+    }
+    if (lanSyncState.status === 'auth_required' || (lanSyncState.authRequired && !lanSyncState.authenticated)) {
+      return { ok: false, unauthorized: true, authRequired: true };
+    }
+    if (!blob) {
+      return { ok: false, error: 'empty-blob' };
+    }
+    const m = (meta && typeof meta === 'object') ? meta : {};
+    const rawMime = String(m.mimeType || (blob && blob.type) || '').trim().toLowerCase();
+    let ext = String(m.ext || '').trim().toLowerCase().replace(/^\.+/, '');
+    if (!ext) {
+      if (rawMime.includes('wav')) ext = 'wav';
+      else if (rawMime.includes('mp4') || rawMime.includes('m4a') || rawMime.includes('aac')) ext = 'm4a';
+      else if (rawMime.includes('webm')) ext = 'webm';
+      else if (rawMime.includes('mpeg') || rawMime.includes('mp3')) ext = 'mp3';
+      else ext = 'wav';
+    }
+    const contentType = rawMime || (ext === 'm4a' ? 'audio/mp4' : (ext === 'webm' ? 'audio/webm' : 'audio/wav'));
+    const qs = new URLSearchParams();
+    if (m.noteId) qs.set('noteId', String(m.noteId).trim());
+    if (m.slotKey) qs.set('slotKey', String(m.slotKey).trim());
+    qs.set('ts', String(m.ts || getNowIso()));
+    qs.set('ext', ext);
+
+    try {
+      const resp = await fetch(`/api/speaking/recordings?${qs.toString()}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: buildAuthHeaders({
+          'Content-Type': contentType,
+          'X-Requested-With': 'XMLHttpRequest'
+        }),
+        body: blob
+      });
+      if (resp.status === 401 || resp.status === 429) {
+        let retryAfter = 0;
+        if (resp.status === 429) {
+          try {
+            const errJson = await resp.json();
+            retryAfter = Number(errJson && errJson.retryAfter) || 0;
+          } catch (_e) {}
+        }
+        markLanAuthRequired({ silentAuthPrompt: Boolean(m.silentAuthPrompt), retryAfter });
+        return { ok: false, unauthorized: true, authRequired: true, rateLimited: resp.status === 429 };
+      }
+      let data = null;
+      try { data = await resp.json(); } catch (_e) { data = null; }
+      if (!resp.ok || !data || !data.ok) {
+        return {
+          ok: false,
+          status: resp.status,
+          error: String((data && data.error) || `HTTP ${resp.status}`)
+        };
+      }
+      return {
+        ok: true,
+        filename: String(data.filename || ''),
+        relPath: String(data.relPath || ''),
+        sizeBytes: Number(data.sizeBytes) || Number(blob && blob.size) || 0,
+        savedAt: String(data.savedAt || getNowIso()),
+        noteId: String(data.noteId || m.noteId || ''),
+        slotKey: String(data.slotKey || m.slotKey || '')
+      };
+    } catch (e) {
+      return { ok: false, offline: true, error: String((e && e.message) || 'network-error') };
+    }
+  }
+
+  async function fetchLanSpeakingRecordings(opts) {
+    if (!isNetworkOriginAvailable() || lanSyncState.staticWeb || typeof fetch !== 'function' || !lanSyncState.online) {
+      return { ok: false, offline: true, staticWeb: Boolean(lanSyncState.staticWeb), recordings: [] };
+    }
+    if (lanSyncState.status === 'auth_required' || (lanSyncState.authRequired && !lanSyncState.authenticated)) {
+      return { ok: false, unauthorized: true, authRequired: true, recordings: [] };
+    }
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    try {
+      const resp = await fetch('/api/speaking/recordings', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: buildAuthHeaders(),
+        cache: 'no-store'
+      });
+      if (resp.status === 401 || resp.status === 429) {
+        markLanAuthRequired({ silentAuthPrompt: Boolean(o.silentAuthPrompt) });
+        return { ok: false, unauthorized: true, authRequired: true, recordings: [] };
+      }
+      if (!resp.ok) {
+        return { ok: false, status: resp.status, recordings: [] };
+      }
+      const data = await resp.json();
+      if (!data || !data.ok) {
+        return { ok: false, error: String((data && data.error) || 'invalid-response'), recordings: [] };
+      }
+      const list = Array.isArray(data.recordings)
+        ? data.recordings
+        : (Array.isArray(data.items) ? data.items : []);
+      return { ok: true, recordings: list };
+    } catch (e) {
+      return { ok: false, offline: true, recordings: [] };
+    }
+  }
+
+  function _splitSpeakingPreCacheSentences(text) {
+    const clean = (typeof stripRich === 'function' ? stripRich(String(text || '')) : String(text || ''))
+      .replace(/\//g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) return [];
+    const protectedStr = clean
+      .replace(/(\d)\.(\d)/g, '$1\u0000$2')
+      .replace(/\b(Mr|Mrs|Ms|Dr|Prof|St|e\.g|i\.e|etc|a\.m|p\.m|U\.S\.A|U\.S|U\.K)\./gi, m => m.replace(/\./g, '\u0000'));
+    const parts = protectedStr.match(/[^.!?]+(?:[.!?]+["'\u201d\u2019)\]]*)?/g) || [protectedStr];
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const s = parts[i].replace(/\u0000/g, '.').trim();
+      if (s && /[A-Za-z]/.test(s)) out.push(s);
+    }
+    return out;
+  }
+
   function collectCurrentStageAudioUrls(accentCode) {
-    if (typeof findAutoAudioEntry !== 'function') return { urls: [], stageLabel: 'T1' };
+    if (typeof findAutoAudioEntry !== 'function') return { urls: [], stageLabel: 'T1', speakingClipCount: 0 };
     const acc = accentCode || (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB');
     const data = typeof getMergedData === 'function' ? getMergedData() : null;
-    if (!data) return { urls: [], stageLabel: 'T1' };
+    if (!data) return { urls: [], stageLabel: 'T1', speakingClipCount: 0 };
 
     let activeTier = 'T1';
     try {
@@ -8155,14 +9291,16 @@
     const seen = new Set();
     const urls = [];
     const pushText = (txt) => {
-      if (!txt) return;
+      if (!txt) return false;
       const hit = findAutoAudioEntry(txt, acc, { allowCrossAccentFallback: true });
-      if (!hit || !hit.url) return;
+      if (!hit || !hit.url) return false;
       const normUrl = hit.url.startsWith('/') ? hit.url : ('/' + hit.url.replace(/^\.?\//, ''));
       if (!seen.has(normUrl)) {
         seen.add(normUrl);
         urls.push(normUrl);
+        return true;
       }
+      return false;
     };
 
     // 1. All packs in current active tier (default T1, ~1,545 words)
@@ -8181,7 +9319,93 @@
       if (k.startsWith('w:') && idx > 2) pushText(k.slice(idx + 1));
     });
 
-    return { urls, stageLabel: activeTier };
+    // 3. Selective Active + Next 10 Speaking Topics (questions, shadow sentences & idioms),
+    //    deduped against autoAudioStore and safely capped at MAX_SPEAKING_PRECACHE_CLIPS (~600 clips / ~18 MB)
+    let speakingClipCount = 0;
+    const pushSpeakingText = (txt) => {
+      if (speakingClipCount >= MAX_SPEAKING_PRECACHE_CLIPS || !txt) return;
+      if (pushText(txt)) speakingClipCount++;
+    };
+    const pushSpeakingParagraph = (txt) => {
+      if (speakingClipCount >= MAX_SPEAKING_PRECACHE_CLIPS || !txt) return;
+      pushSpeakingText(txt);
+      const sents = _splitSpeakingPreCacheSentences(txt);
+      for (let i = 0; i < sents.length && speakingClipCount < MAX_SPEAKING_PRECACHE_CLIPS; i++) {
+        pushSpeakingText(sents[i]);
+      }
+    };
+
+    try {
+      const userSpNotes = (Array.isArray(data.notes) ? data.notes : []).filter(n => n && n.module === 'speaking');
+      const starterSpCards = (typeof SPEAKING_STARTER_CARDS !== 'undefined' && Array.isArray(SPEAKING_STARTER_CARDS))
+        ? SPEAKING_STARTER_CARDS
+        : [];
+      const topicPool = userSpNotes.length >= 11
+        ? userSpNotes
+        : [...userSpNotes, ...starterSpCards];
+
+      if (topicPool.length > 0) {
+        let startIdx = 0;
+        if (typeof trainerState !== 'undefined' && trainerState && trainerState.speaking && typeof trainerState.speaking.cardIdx === 'number') {
+          startIdx = Math.max(0, Math.min(topicPool.length - 1, Math.floor(trainerState.speaking.cardIdx)));
+        }
+        const selectedTopics = [];
+        const takeCount = Math.min(11, topicPool.length);
+        for (let offset = 0; offset < takeCount; offset++) {
+          selectedTopics.push(topicPool[(startIdx + offset) % topicPool.length]);
+        }
+        for (let ti = 0; ti < selectedTopics.length && speakingClipCount < MAX_SPEAKING_PRECACHE_CLIPS; ti++) {
+          const item = selectedTopics[ti];
+          if (!item || typeof item !== 'object') continue;
+          const sc = (item.speakingCard && typeof item.speakingCard === 'object') ? item.speakingCard : item;
+          if (sc.cueCardTitle) pushSpeakingText(sc.cueCardTitle);
+          if (Array.isArray(sc.questions)) {
+            for (let qi = 0; qi < sc.questions.length && speakingClipCount < MAX_SPEAKING_PRECACHE_CLIPS; qi++) {
+              if (typeof sc.questions[qi] === 'string') pushSpeakingText(sc.questions[qi]);
+            }
+          }
+          if (Array.isArray(sc.idioms)) {
+            for (let ii = 0; ii < sc.idioms.length && speakingClipCount < MAX_SPEAKING_PRECACHE_CLIPS; ii++) {
+              const idm = sc.idioms[ii];
+              if (typeof idm === 'string') {
+                pushSpeakingText(idm);
+              } else if (idm && typeof idm === 'object') {
+                if (idm.phrase || idm.w) pushSpeakingText(idm.phrase || idm.w);
+                if (idm.example) pushSpeakingText(idm.example);
+              }
+            }
+          }
+          if (Array.isArray(sc.shadowScripts)) {
+            for (let si = 0; si < sc.shadowScripts.length && speakingClipCount < MAX_SPEAKING_PRECACHE_CLIPS; si++) {
+              const sh = sc.shadowScripts[si];
+              if (!sh || typeof sh !== 'object') continue;
+              if (Array.isArray(sh.stances)) {
+                for (let stI = 0; stI < sh.stances.length && speakingClipCount < MAX_SPEAKING_PRECACHE_CLIPS; stI++) {
+                  const st = sh.stances[stI];
+                  if (!st || typeof st !== 'object') continue;
+                  let stTxt = String(st.text || '').trim();
+                  if (!stTxt && st.marked) {
+                    stTxt = typeof deriveShadowText === 'function'
+                      ? deriveShadowText(st.marked)
+                      : String(st.marked).replace(/\s*\/\s*/g, ' ').replace(/\s+/g, ' ').trim();
+                  }
+                  if (stTxt) pushSpeakingParagraph(stTxt);
+                }
+              }
+              if (sh.en) pushSpeakingParagraph(sh.en);
+            }
+          }
+          if (Array.isArray(sc.versions)) {
+            for (let vi = 0; vi < sc.versions.length && speakingClipCount < MAX_SPEAKING_PRECACHE_CLIPS; vi++) {
+              const ver = sc.versions[vi];
+              if (ver && typeof ver === 'object' && ver.text) pushSpeakingParagraph(ver.text);
+            }
+          }
+        }
+      }
+    } catch (_spErr) {}
+
+    return { urls, stageLabel: activeTier, speakingClipCount };
   }
 
   async function triggerPreCacheStageAudio() {
@@ -8418,25 +9642,30 @@
       if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) return;
       if (!isDocumentVisible()) {
         stopLanReconnectProbe();
+        stopLanLivePoll();
+        cancelLanWakeRetry();
         return;
       }
+      const isWakeTrigger = (triggerName === 'visibilitychange' || triggerName === 'pageshow' || triggerName === 'focus');
       const disconnected = !lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local';
       if (disconnected) {
-        probeAndReconnectLanServer({ silent: !(opts && opts.loud), trigger: triggerName }).then(res => {
+        probeAndReconnectLanServer({ silent: !(opts && opts.loud), trigger: triggerName, wakeUpRetry: isWakeTrigger }).then(res => {
           if (!res || (!res.ok && !res.staticWeb && !res.unauthorized && !res.debounced && !res.busy)) {
             startLanReconnectProbe();
           }
         });
       } else if (lanSyncState.online && lanSyncState.authenticated && lanSyncState.status !== 'auth_required') {
+        startLanLivePoll();
         const now = Date.now();
         if (_lastResumePullAt > 0 && (now - _lastResumePullAt) < RECONNECT_DEBOUNCE_MS) return;
         _lastResumePullAt = now;
-        pullServerState({ silentAuthPrompt: true }).then(() => {
+        pullServerState({ silentAuthPrompt: true, wakeUpRetry: isWakeTrigger, pushAfterWake: true }).then(res => {
           if (
+            res && res.ok &&
             lanSyncState.online &&
             lanSyncState.authenticated &&
             lanSyncState.status !== 'auth_required' &&
-            (lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || _dirtySrsKeys.size > 0)
+            (lanSyncState.hasUnsyncedLocal || lanSyncState.pendingContentSync || hasAnyDirtyTrackedChanges())
           ) {
             pushServerSync({
               includeContent: Boolean(lanSyncState.pendingContentSync || hasUnsyncedLocalContent()),
@@ -8448,7 +9677,7 @@
         lanSyncState.status === 'auth_required' &&
         (triggerName === 'online' || triggerName === 'visibilitychange' || triggerName === 'pageshow')
       ) {
-        probeAndReconnectLanServer({ silent: true, trigger: triggerName });
+        probeAndReconnectLanServer({ silent: true, trigger: triggerName, wakeUpRetry: isWakeTrigger });
       }
     };
 
@@ -8459,6 +9688,10 @@
           handleAppResumeTrigger('visibilitychange');
         } else {
           stopLanReconnectProbe();
+          stopLanLivePoll();
+          cancelLanWakeRetry();
+          // iOS Safari frequently skips pagehide on lock-screen / app switch — flush immediately on hidden!
+          flushLanSyncOnPageHide();
         }
       });
     }
@@ -8477,10 +9710,13 @@
       });
       window.addEventListener('offline', () => {
         if (lanSyncState.staticWeb) return;
+        cancelLanWakeRetry();
         markLanServerOffline();
       });
       window.addEventListener('pagehide', () => {
         stopLanReconnectProbe();
+        stopLanLivePoll();
+        cancelLanWakeRetry();
         flushLanSyncOnPageHide();
       });
     }
@@ -8507,6 +9743,10 @@
     window.bidirectionalSyncNow = bidirectionalSyncNow;
     window.probeAndReconnectLanServer = probeAndReconnectLanServer;
     window.reconnectAndBidirectionalSync = reconnectAndBidirectionalSync;
+    window.startLanLivePoll = startLanLivePoll;
+    window.stopLanLivePoll = stopLanLivePoll;
+    window.uploadSpeakingRecordingToLan = uploadSpeakingRecordingToLan;
+    window.fetchLanSpeakingRecordings = fetchLanSpeakingRecordings;
     window.triggerPreCacheAllDict = triggerPreCacheAllDict;
     window.triggerPreCacheAllPapers = triggerPreCacheAllPapers;
     window.__IELTS_PWA__ = {
@@ -8522,9 +9762,18 @@
       getState: () => ({ ...lanSyncState }),
       getLocalStats: getLocalSyncStats,
       getDirtySrsKeys: () => Array.from(_dirtySrsKeys),
+      getDirtyUiSyncKeys: () => Array.from(_dirtyUiSyncKeys),
+      getMutationSeq: () => _mutationSeq,
+      getReconnectProbeIntervalMs: () => RECONNECT_PROBE_INTERVAL_MS,
+      utf8ByteLength,
       getLastSyncedContentSig,
       buildDeltaPayload: buildDeltaServerSyncPayload,
+      buildContentDeltaPayload: buildContentDeltaServerSyncPayload,
       flushPageHide: flushLanSyncOnPageHide,
+      startLivePoll: startLanLivePoll,
+      stopLivePoll: stopLanLivePoll,
+      uploadSpeakingRecording: uploadSpeakingRecordingToLan,
+      fetchSpeakingRecordings: fetchLanSpeakingRecordings,
       probe: probeLanServer,
       probeAndReconnect: probeAndReconnectLanServer,
       pull: pullServerState,

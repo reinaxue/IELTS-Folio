@@ -13596,14 +13596,14 @@ function loadV10Harness(opts = {}) {
     env.v.initLanSyncClient();
     await env.drain();
 
-    // Booted offline from SW cache -> offline status, clear diagnostic, 15s reconnect probe timer active!
+    // Booted offline from SW cache -> offline status, clear diagnostic, 4s reconnect probe timer active!
     assert.equal(env.v.lanSync.getState().online, false);
     assert.equal(env.v.lanSync.getState().status, 'offline');
     assert.equal(env.v.lanSync.getState().staticWeb, false);
     assert.ok(modalTitle.textContent.includes('暂未检测到电脑服务'), `Offline modal must show clear diagnostic, got: ${modalTitle.textContent}`);
-    assert.equal(env.intervals.size, 1, 'Offline boot while visible must start 15s background reconnect timer');
+    assert.equal(env.intervals.size, 1, 'Offline boot while visible must start 4s background reconnect timer');
     const timerRec = Array.from(env.intervals.values())[0];
-    assert.equal(timerRec.ms, 15000, 'Reconnect probe interval must be 15s');
+    assert.equal(timerRec.ms, 4000, 'Reconnect probe interval must be 4s');
 
     // Study a word offline -> queued locally
     env.v.setSrsRating('listening', 'ubiquitous', 'adj. 无处不在的', 3, true, true);
@@ -13614,7 +13614,7 @@ function loadV10Harness(opts = {}) {
     env.doc.hidden = true;
     env.doc.visibilityState = 'hidden';
     env.fireDoc('visibilitychange');
-    assert.equal(env.intervals.size, 0, 'Backgrounded PWA (document.hidden=true) must stop 15s reconnect timer');
+    assert.equal(env.intervals.size, 0, 'Backgrounded PWA (document.hidden=true) must stop 4s reconnect timer');
 
     // Returning to foreground fires visibilitychange + pageshow + focus burst -> debounced (>= 2s, only 1 probe!)
     env.doc.hidden = false;
@@ -16790,6 +16790,1116 @@ function loadV10Harness(opts = {}) {
   }
 
   console.log('  [PASS] V26.1 (Group 43): Study Plan / Pacing Engine & Modal UI 12-Bug Regression Suite (B1–B12 + Deep Edge-Case Audit)');
+}
+
+// =========================================================================
+// 44. V26.2: Seamless LAN Sync Overhaul + Speaking Pronunciation & Fluency Upgrade
+// =========================================================================
+{
+  // -----------------------------------------------------------------------
+  // 44a: Sync Client Protocol (local-only vs synced uiMemory, studyPlan delta guard,
+  //      baseEtag + remoteAhead pull w/o ETag poisoning, monotonic mutationSeq in-flight guard,
+  //      dirty vs bakedHtmlDirty, visibilitychange(hidden) contentDelta w/ UTF-8 budget,
+  //      wake-up fast retry 400ms/1500ms & _dirtyMockHistory in-place mutation)
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-29';
+    const makeSyncEnv = (opts = {}) => {
+      const storageMap = new Map();
+      const docListeners = Object.create(null);
+      const winListeners = Object.create(null);
+      const pendingTimers = [];
+      let nextTimerId = 1;
+      let fetchCalls = [];
+      let beaconCalls = [];
+      let fetchHandler = opts.fetchHandler || (async () => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true }) }));
+
+      const bulkSrs = {};
+      const srsSeedCount = opts.srsSeedCount !== undefined ? opts.srsSeedCount : 460;
+      for (let i = 1; i <= srsSeedCount; i++) {
+        const w = `sync_seed_word_${String(i).padStart(4, '0')}`;
+        bulkSrs[`w:reading:${w}`] = [3, 20825, 2, 0, null, `n. 同步测试词 ${i} 用于超过48KB增量阈值`, 1798300000];
+      }
+      const basePayload = {
+        meta: {
+          version: '3.0',
+          profile: 'personal',
+          notebookId: 'v262-sync-nb',
+          lastUpdated: '2026-12-28',
+          stateUpdatedAt: '2026-12-28T08:00:00Z',
+          lastMeaningfulEditAt: '2026-12-28T08:00:00Z',
+          srs: bulkSrs,
+          studyPlan: {
+            examDate: '2027-02-20',
+            targetOverall: 7.5,
+            vocabScope: 'T1+T2',
+            weekdayMinutes: 120,
+            weekendMinutes: 240,
+            updatedAt: '2026-12-28T07:00:00Z'
+          }
+        },
+        modules: {
+          writing: { name: '写作', shortName: '写', desc: '' },
+          speaking: { name: '口语', shortName: '说', desc: '' },
+          listening: { name: '听力', shortName: '听', desc: '' },
+          reading: { name: '阅读', shortName: '读', desc: '' }
+        },
+        notes: [
+          {
+            id: 'S-001',
+            module: 'speaking',
+            title: 'Morning Routine',
+            date: today,
+            updatedAt: `${today}T07:30:00Z`,
+            tags: ['Part1'],
+            summary: 'Base speaking note'
+          }
+        ],
+        knowledge: [],
+        packs: []
+      };
+
+      const dotEl = {
+        id: 'btn-trainer-sync-dot',
+        dataset: {},
+        textContent: '',
+        title: '',
+        classList: {
+          _s: new Set(['trainer-sync-dot']),
+          add(...cs) { cs.forEach(c => this._s.add(c)); },
+          remove(...cs) { cs.forEach(c => this._s.delete(c)); },
+          toggle(c, f) { if (f) this._s.add(c); else this._s.delete(c); },
+          contains(c) { return this._s.has(c); }
+        },
+        setAttribute(k, v) { this._attrs = this._attrs || {}; this._attrs[k] = String(v); },
+        getAttribute(k) { return (this._attrs && this._attrs[k]) || ''; },
+        querySelector() { return null; }
+      };
+
+      const mkSimpleEl = (id, initText = '', initClasses = []) => ({
+        id,
+        textContent: initText,
+        title: '',
+        style: {},
+        addEventListener() {},
+        removeEventListener() {},
+        classList: {
+          _s: new Set(initClasses),
+          add(...cs) { cs.forEach(c => this._s.add(c)); },
+          remove(...cs) { cs.forEach(c => this._s.delete(c)); },
+          toggle(c, f) { if (f) this._s.add(c); else this._s.delete(c); },
+          contains(c) { return this._s.has(c); }
+        }
+      });
+      const profileBadgeEl = mkSimpleEl('profile-badge', '离线版', ['brand-tag']);
+      const dirtyBadgeEl = mkSimpleEl('dirty-badge', '待固化', ['dirty-badge']);
+      const miniDirtyDotEl = mkSimpleEl('mini-dirty-dot', '', ['mini-dirty-dot']);
+      const exportBtnEl = mkSimpleEl('btn-export-html', '', ['btn', 'btn-export-wrap']);
+      const exportLabelEl = mkSimpleEl('btn-export-html-label', '保存离线本', []);
+      const syncPillEl = mkSimpleEl('lan-sync-pill', '💾 本地存储', ['lan-sync-pill']);
+
+      const docObj = {
+        hidden: false,
+        visibilityState: 'visible',
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, appendChild() {} },
+        documentElement: { getAttribute: () => '', setAttribute() {}, style: { setProperty() {} } },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (id === 'btn-trainer-sync-dot') return dotEl;
+          if (id === 'profile-badge') return profileBadgeEl;
+          if (id === 'dirty-badge') return dirtyBadgeEl;
+          if (id === 'mini-dirty-dot') return miniDirtyDotEl;
+          if (id === 'btn-export-html') return exportBtnEl;
+          if (id === 'btn-export-html-label') return exportLabelEl;
+          if (id === 'lan-sync-pill') return syncPillEl;
+          return null;
+        },
+        querySelector: () => null,
+        querySelectorAll: sel => (sel && sel.includes('trainer-sync-dot') ? [dotEl] : []),
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+        removeEventListener: () => {}
+      };
+
+      const sandbox = {
+        console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, TypeError, Promise,
+        URLSearchParams, TextEncoder,
+        parseInt, parseFloat, isNaN, isFinite,
+        Blob: class MockBlob { constructor(parts, opt) { this.parts = parts; this.type = (opt && opt.type) || ''; this.size = parts.reduce((a, p) => a + Buffer.byteLength(String(p), 'utf8'), 0); } },
+        setTimeout: (fn, ms) => {
+          const id = nextTimerId++;
+          pendingTimers.push({ id, fn, ms: Number(ms) || 0, cleared: false });
+          return id;
+        },
+        clearTimeout: id => {
+          const t = pendingTimers.find(x => x.id === id);
+          if (t) t.cleared = true;
+        },
+        setInterval: () => 0,
+        clearInterval: () => {},
+        fetch: (url, init) => {
+          fetchCalls.push({ url: String(url), init: init || {} });
+          return fetchHandler(String(url), init || {});
+        },
+        navigator: {
+          onLine: true,
+          sendBeacon: (url, blob) => {
+            beaconCalls.push({ url: String(url), blob });
+            return true;
+          }
+        },
+        location: { protocol: 'https:', host: '127.0.0.1:8765', origin: 'https://127.0.0.1:8765', href: 'https://127.0.0.1:8765/ielts-notes.html', search: '', pathname: '/ielts-notes.html' },
+        localStorage: {
+          getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+          setItem: (k, v) => storageMap.set(k, String(v)),
+          removeItem: k => storageMap.delete(k)
+        },
+        addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+        removeEventListener: () => {},
+        matchMedia: () => ({ matches: false, addEventListener() {} }),
+        renderAll: () => {},
+        renderSidebar: () => {},
+        showToast: () => {},
+        window: null,
+        document: docObj
+      };
+      sandbox.window = sandbox;
+      sandbox.globalThis = sandbox;
+      const ctx = vm.createContext(sandbox);
+      const code = [
+        readJs('00-constants.js'),
+        readJs('00-word-families.js'),
+        readJs('01-state-memory.js'),
+        readJs('02-pacing-engine.js'),
+        readJs('03-utils-shell.js')
+      ].join('\n;\n');
+      vm.runInContext(`(function(){
+        ${code}
+        globalThis.__S44 = {
+          get localState() { return localState; },
+          lanSyncState,
+          saveUiMemory,
+          saveLocalState,
+          saveStudyPlan,
+          setSrsRating,
+          srsKey,
+          getMergedData,
+          invalidateMergedCache,
+          initLanSyncClient,
+          pushServerSync,
+          pullServerState,
+          buildDeltaServerSyncPayload,
+          buildContentDeltaServerSyncPayload,
+          flushLanSyncOnPageHide,
+          refreshLanSyncPillUi,
+          utf8ByteLength,
+          api: window.__IELTS_LAN_SYNC__
+        };
+      })();`, ctx, { filename: 'ielts-folio-v262-44a.js' });
+
+      return {
+        s: sandbox.__S44,
+        docObj,
+        dotEl,
+        storageMap,
+        pendingTimers,
+        fetchCalls,
+        beaconCalls,
+        setFetchHandler: fn => { fetchHandler = fn; },
+        fireDoc: ev => { (docListeners[ev] || []).forEach(fn => fn()); },
+        fireWin: ev => { (winListeners[ev] || []).forEach(fn => fn()); }
+      };
+    };
+
+    // 44a-1: Local-only uiMemory prefs do NOT bump stateUpdatedAt, do NOT mark unsynced, trigger 0 POST /api/sync;
+    //        synced uiMemory keys (speakingOralLog) DO travel in delta; studyPlan excluded unless dirty.
+    const env1 = makeSyncEnv();
+    const { s } = env1;
+    s.lanSyncState.online = true;
+    s.lanSyncState.authenticated = true;
+    s.lanSyncState.status = 'synced';
+    s.lanSyncState.etag = 'etag-v1';
+    s.lanSyncState.hasUnsyncedLocal = false;
+    const tsBeforePref = s.localState.stateUpdatedAt;
+
+    s.saveUiMemory({
+      lastModule: 'speaking',
+      lastView: 'train',
+      masterVolume: 0.65,
+      speakingPhoneticsMode: 'focus',
+      speakingQuietMode: true,
+      compactMode: true
+    });
+    assert.equal(s.localState.stateUpdatedAt, tsBeforePref, '44a: local-only uiMemory prefs must NOT advance stateUpdatedAt');
+    assert.equal(s.lanSyncState.hasUnsyncedLocal, false, '44a: local-only uiMemory prefs must NOT mark hasUnsyncedLocal');
+    assert.equal(s.lanSyncState.syncTimer, null, '44a: local-only uiMemory prefs must NOT schedule LAN push');
+    assert.equal(env1.fetchCalls.filter(c => c.url.includes('/api/sync')).length, 0, '44a: local-only prefs must trigger 0 /api/sync POSTs');
+    assert.equal(s.getMergedData().uiMemory.speakingPhoneticsMode, 'focus');
+    assert.equal(s.getMergedData().uiMemory.speakingQuietMode, true);
+
+    // Synced uiMemory key (speakingOralLog) DOES mark dirty & travels in delta, while non-dirty studyPlan is EXCLUDED!
+    s.saveUiMemory({ speakingOralLog: { [today]: 4 } });
+    assert.equal(s.lanSyncState.hasUnsyncedLocal, true, '44a: synced speakingOralLog must mark hasUnsyncedLocal');
+    assert.ok(s.api.getDirtyUiSyncKeys().includes('speakingOralLog'), '44a: speakingOralLog must enter dirtyUiSyncKeys');
+    const deltaNoPlan = s.buildDeltaServerSyncPayload();
+    assert.equal(deltaNoPlan.delta, true);
+    assert.equal(deltaNoPlan.baseEtag, 'etag-v1');
+    assert.equal(deltaNoPlan.meta.studyPlan, undefined, '44a: non-dirty studyPlan MUST be excluded from delta payload');
+    assert.deepEqual(plain(deltaNoPlan.meta.uiMemory.speakingOralLog), { [today]: 4 });
+
+    // Editing studyPlan marks _dirtyStudyPlan and includes studyPlan + updatedAt in delta!
+    s.saveStudyPlan({ examDate: '2027-03-15', weekdayMinutes: 150, weekendMinutes: 300, vocabScope: 'T1' });
+    const deltaWithPlan = s.buildDeltaServerSyncPayload();
+    assert.ok(deltaWithPlan.meta.studyPlan && deltaWithPlan.meta.studyPlan.examDate === '2027-03-15', '44a: dirty studyPlan must be included in delta');
+    assert.ok(deltaWithPlan.meta.studyPlan.updatedAt, '44a: edited studyPlan must stamp updatedAt');
+
+    // 44a-2: baseEtag + remoteAhead:true on delta push triggers forced GET /api/state pull WITHOUT ETag poisoning!
+    const pullHeadersSeen = [];
+    let postBodiesSeen = [];
+    env1.setFetchHandler(async (url, init) => {
+      if (url.startsWith('/api/sync')) {
+        postBodiesSeen.push(JSON.parse(init.body));
+        return {
+          ok: true, status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true, delta: true, mode: 'delta',
+            remoteAhead: true,
+            etag: 'etag-merged-remote-ahead',
+            srsCount: 462,
+            syncedAt: `${today}T10:00:00Z`
+          })
+        };
+      }
+      if (url.startsWith('/api/state')) {
+        pullHeadersSeen.push(init.headers || {});
+        return {
+          ok: true, status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true,
+            etag: 'etag-merged-remote-ahead',
+            stateUpdatedAt: `${today}T10:00:00Z`,
+            lastMeaningfulEditAt: `${today}T10:00:00Z`,
+            srsCount: 462,
+            meta: {
+              version: '3.0',
+              profile: 'personal',
+              notebookId: 'v262-sync-nb',
+              stateUpdatedAt: `${today}T10:00:00Z`,
+              srs: {
+                'w:speaking:remote_peer_word': [3, 20826, 2, 0, null, 'v. 远端同步词', 1798301000]
+              }
+            }
+          })
+        };
+      }
+      return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true }) };
+    });
+    s.setSrsRating('speaking', 'local_delta_word', 'n. 本端词', 2, true);
+    const pushRes1 = await s.pushServerSync();
+    assert.equal(pushRes1.ok, true);
+    assert.equal(pushRes1.delta, true, '44a: >48 KiB payload must use compact delta');
+    assert.equal(pushRes1.remoteAhead, true);
+    assert.equal(postBodiesSeen[0].baseEtag, 'etag-v1', '44a: POST /api/sync must send baseEtag');
+    assert.equal(pullHeadersSeen.length, 1, '44a: remoteAhead=true must trigger forced GET /api/state pull');
+    assert.equal(pullHeadersSeen[0]['If-None-Match'], undefined, '44a: forced pull after remoteAhead must NOT send poisoned If-None-Match');
+    assert.equal(s.lanSyncState.etag, 'etag-merged-remote-ahead');
+    assert.ok(s.getMergedData().srs['w:speaking:remote_peer_word'], '44a: forced pull must merge remote peer SRS');
+    assert.equal(s.localState.dirty, false, '44a: confirmed LAN sync must clear localState.dirty');
+    assert.equal(s.localState.bakedHtmlDirty, true, '44a: localState.bakedHtmlDirty remains true until HTML export/rebuild');
+
+    // Also verify full push (small profile <= 48 KiB) with remoteAhead: true + meta (no notes) STILL pulls peer note!
+    const envFull = makeSyncEnv({ srsSeedCount: 5 });
+    const sf = envFull.s;
+    sf.lanSyncState.online = true;
+    sf.lanSyncState.authenticated = true;
+    sf.lanSyncState.status = 'synced';
+    sf.lanSyncState.etag = 'etag-small-1';
+    const fullPullUrls = [];
+    envFull.setFetchHandler(async (url, init) => {
+      if (url.startsWith('/api/sync')) {
+        return {
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true, mode: 'meta', remoteAhead: true, etag: 'etag-small-2', srsCount: 6,
+            meta: { version: '3.0', profile: 'personal', notebookId: 'v262-sync-nb', stateUpdatedAt: `${today}T10:02:00Z`, srs: {} }
+          })
+        };
+      }
+      if (url.startsWith('/api/state?includeContent=1')) {
+        fullPullUrls.push(url);
+        return {
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true,
+            notes: [{ id: 'W-888', module: 'writing', title: 'Peer Writing Note', date: today, updatedAt: `${today}T10:01:00Z`, tags: ['Task2'], summary: 'From peer' }],
+            knowledge: []
+          })
+        };
+      }
+      if (url === '/api/state') {
+        fullPullUrls.push(url);
+        assert.equal(init.headers && init.headers['If-None-Match'], undefined, '44a: full-push remoteAhead forced pull must not send If-None-Match');
+        return {
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true, etag: 'etag-small-2', stateUpdatedAt: `${today}T10:02:00Z`,
+            meta: { version: '3.0', profile: 'personal', notebookId: 'v262-sync-nb', stateUpdatedAt: `${today}T10:02:00Z`, srs: {} },
+            notesMeta: [{ id: 'W-888', module: 'writing', title: 'Peer Writing Note', updatedAt: `${today}T10:01:00Z` }],
+            knowledgeMeta: []
+          })
+        };
+      }
+      return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true }) };
+    });
+    sf.setSrsRating('reading', 'small_profile_word', 'n. 小档案词', 3, true);
+    await sf.pushServerSync();
+    assert.ok(fullPullUrls.includes('/api/state'), '44a: full push w/ remoteAhead=true + meta (no notes) must pull /api/state');
+    assert.ok(sf.getMergedData().notes.some(n => n.id === 'W-888'), '44a: remote peer note W-888 must be merged after full-push remoteAhead');
+
+    // 44a-3: Monotonic _mutationSeq preserves concurrent in-flight edit across 200 OK cleanup!
+    let resolveInFlight;
+    const inFlightPromise = new Promise(r => { resolveInFlight = r; });
+    env1.setFetchHandler(async (url) => {
+      if (url.startsWith('/api/sync')) {
+        await inFlightPromise;
+        return {
+          ok: true, status: 200, headers: { get: () => 'application/json' },
+          json: async () => ({ ok: true, delta: true, mode: 'delta', remoteAhead: false, etag: 'etag-inflight-1', srsCount: 463, syncedAt: `${today}T10:05:00Z` })
+        };
+      }
+      return { ok: true, status: 304, headers: { get: () => '' } };
+    });
+    s.setSrsRating('speaking', 'before_flight_w', 'n. 发送前词', 2, true);
+    const seqBefore = s.api.getMutationSeq();
+    const pushInFlight = s.pushServerSync();
+    // Concurrent edit while POST /api/sync is in flight!
+    s.setSrsRating('speaking', 'during_flight_w', 'n. 并发编辑词', 3, true);
+    assert.ok(s.api.getMutationSeq() > seqBefore, '44a: concurrent edit must advance monotonic _mutationSeq');
+    resolveInFlight();
+    await pushInFlight;
+    const dirtyAfterFlight = s.api.getDirtySrsKeys();
+    assert.ok(!dirtyAfterFlight.includes(s.srsKey('speaking', 'before_flight_w')), '44a: sent pre-flight key must clear on 200 OK');
+    assert.ok(dirtyAfterFlight.includes(s.srsKey('speaking', 'during_flight_w')), '44a: concurrent in-flight key MUST survive 200 OK cleanup');
+    assert.equal(s.lanSyncState.hasUnsyncedLocal, true, '44a: hasUnsyncedLocal must stay true while concurrent edit remains dirty');
+
+    // 44a-4: _dirtyMockHistory detects in-place mutation (identical .length)
+    s.localState.mockHistory = [{ id: 'mk-44a', module: 'speaking', band: 6.5, date: today, aiFeedback: null }];
+    s.saveLocalState({ immediate: true });
+    // Clear dirty via a clean sync
+    env1.setFetchHandler(async () => ({
+      ok: true, status: 200, headers: { get: () => 'application/json' },
+      json: async () => ({ ok: true, delta: true, mode: 'delta', remoteAhead: false, etag: 'etag-mk-1', srsCount: 464, syncedAt: `${today}T10:06:00Z` })
+    }));
+    await s.pushServerSync();
+    assert.equal(s.buildDeltaServerSyncPayload().meta.mockHistory, undefined, '44a: clean mockHistory should not re-send in delta');
+    // Mutate aiFeedback IN PLACE keeping length === 1!
+    s.localState.mockHistory[0].aiFeedback = { overallBand: 7.5, note: 'in-place AI feedback import' };
+    s.saveLocalState({ immediate: true });
+    const deltaAfterInPlace = s.buildDeltaServerSyncPayload();
+    assert.ok(Array.isArray(deltaAfterInPlace.meta.mockHistory) && deltaAfterInPlace.meta.mockHistory[0].aiFeedback.overallBand === 7.5,
+      '44a: in-place mockHistory mutation (same length) must trigger _dirtyMockHistory and travel in delta');
+
+    // 44a-5: visibilitychange(hidden) flushes contentDelta:true with exact UTF-8 byte budget (no 82 KiB srs!)
+    assert.equal(s.utf8ByteLength('你好A'), 7, '44a: utf8ByteLength must count 3-byte CJK chars accurately');
+    env1.setFetchHandler(async () => ({
+      ok: true, status: 200, headers: { get: () => 'application/json' },
+      json: async () => ({ ok: true, etag: 'etag-init-ok', authenticated: true, authRequired: false, lanEnabled: true })
+    }));
+    s.initLanSyncClient();
+    await new Promise(r => setImmediate(r));
+    s.lanSyncState.online = true;
+    s.lanSyncState.authenticated = true;
+    s.lanSyncState.status = 'synced';
+    // Add a CJK note edit so content sync is pending
+    s.localState.addedNotes = [{ id: 'S-999', module: 'speaking', title: '中文口语笔记同步测试', date: today, updatedAt: `${today}T10:15:00Z`, tags: ['Part2'], summary: '验证锁屏 contentDelta 轻量落盘' }];
+    s.lanSyncState.pendingContentSync = true;
+    s.lanSyncState.hasUnsyncedLocal = true;
+    const pageHidePosts = [];
+    env1.setFetchHandler(async (url, init) => {
+      if (url.startsWith('/api/sync')) pageHidePosts.push({ url, init, parsed: JSON.parse(init.body), bytes: s.utf8ByteLength(init.body) });
+      return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true }) };
+    });
+    env1.docObj.hidden = true;
+    env1.docObj.visibilityState = 'hidden';
+    env1.fireDoc('visibilitychange');
+    assert.equal(pageHidePosts.length, 1, '44a: visibilitychange(hidden) must flush immediately without waiting for pagehide');
+    assert.equal(pageHidePosts[0].init.keepalive, true, '44a: hidden flush must use keepalive:true');
+    assert.equal(pageHidePosts[0].parsed.contentDelta, true, '44a: hidden content flush must emit contentDelta:true');
+    assert.ok(pageHidePosts[0].parsed.notes.some(n => n.id === 'S-999'), '44a: contentDelta must include modified note');
+    assert.ok(!pageHidePosts[0].parsed.meta.srs || Object.keys(pageHidePosts[0].parsed.meta.srs).length < 10, '44a: contentDelta must NOT carry 460-word full srs');
+    assert.ok(pageHidePosts[0].bytes <= 60 * 1024, `44a: contentDelta UTF-8 bytes (${pageHidePosts[0].bytes}) must stay within 60 KiB budget`);
+
+    // 44a-6: Wake-up fast retry (400ms, 1500ms) on visibilitychange(visible) transient network failure
+    let wakePullAttempts = 0;
+    env1.pendingTimers.length = 0;
+    env1.setFetchHandler(async (url) => {
+      if (url.startsWith('/api/state')) {
+        wakePullAttempts++;
+        if (wakePullAttempts <= 2) throw new TypeError('Load failed');
+        return { ok: true, status: 304, headers: { get: () => '' } };
+      }
+      return { ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ok: true }) };
+    });
+    env1.docObj.hidden = false;
+    env1.docObj.visibilityState = 'visible';
+    env1.fireDoc('visibilitychange');
+    await new Promise(r => setImmediate(r));
+    assert.equal(wakePullAttempts, 1);
+    assert.equal(s.lanSyncState.online, true, '44a: 1st wake-up TypeError must NOT mark server offline yet');
+    const retry1 = env1.pendingTimers.find(t => !t.cleared && t.ms === 400);
+    assert.ok(retry1, '44a: 1st wake-up failure must schedule 400ms fast retry');
+    retry1.fn();
+    await new Promise(r => setImmediate(r));
+    assert.equal(wakePullAttempts, 2);
+    assert.equal(s.lanSyncState.online, true, '44a: 2nd wake-up TypeError must still retry at 1500ms before offline');
+    const retry2 = env1.pendingTimers.find(t => !t.cleared && t.ms === 1500);
+    assert.ok(retry2, '44a: 2nd wake-up failure must schedule 1500ms fast retry');
+    retry2.fn();
+    await new Promise(r => setImmediate(r));
+    assert.equal(wakePullAttempts, 3);
+    assert.equal(s.lanSyncState.online, true);
+    assert.equal(s.lanSyncState.status, 'synced', '44a: 3rd attempt succeeding must restore synced status cleanly');
+
+    // 44a-7: Fast 4s offline reconnect probe + top-left #profile-badge & bottom-left #btn-export-html alignment!
+    assert.equal(s.api.getReconnectProbeIntervalMs(), 4000, '44a: foreground offline reconnect probe must be 4000ms');
+    s.localState.bakedHtmlDirty = true;
+    s.lanSyncState.online = true;
+    s.lanSyncState.authenticated = true;
+    s.lanSyncState.staticWeb = false;
+    s.lanSyncState.status = 'synced';
+    s.lanSyncState.hasUnsyncedLocal = false;
+    s.lanSyncState.pendingContentSync = false;
+    // Clear any leftover dirty tracker from earlier sub-checks to verify steady-state synced UI
+    s.api.getDirtySrsKeys().forEach(() => {});
+    const envBadge = makeSyncEnv({ srsSeedCount: 2 });
+    const sb = envBadge.s;
+    sb.localState.bakedHtmlDirty = true;
+    sb.lanSyncState.online = true;
+    sb.lanSyncState.authenticated = true;
+    sb.lanSyncState.staticWeb = false;
+    sb.lanSyncState.status = 'synced';
+    sb.lanSyncState.hasUnsyncedLocal = false;
+    sb.lanSyncState.pendingContentSync = false;
+    sb.refreshLanSyncPillUi();
+    assert.equal(envBadge.docObj.getElementById('profile-badge').textContent, '联机版', '44a: top-left #profile-badge must say 联机版 when synced');
+    assert.equal(envBadge.docObj.getElementById('profile-badge').classList.contains('is-online'), true);
+    assert.equal(envBadge.docObj.getElementById('dirty-badge').style.display, 'none', '44a: bottom-left 待固化 badge must hide when synced cleanly');
+    assert.equal(envBadge.docObj.getElementById('btn-export-html').classList.contains('has-dirty'), false, '44a: bottom-left export button must NOT glow yellow when synced cleanly');
+    assert.equal(envBadge.docObj.getElementById('btn-export-html-label').textContent, '导出离线本', '44a: bottom-left button must say 导出离线本 when synced cleanly');
+
+    // Switch to auth_required -> top-left says 待配对
+    sb.lanSyncState.authenticated = false;
+    sb.lanSyncState.authRequired = true;
+    sb.lanSyncState.status = 'auth_required';
+    sb.refreshLanSyncPillUi();
+    assert.equal(envBadge.docObj.getElementById('profile-badge').textContent, '待配对');
+    assert.equal(envBadge.docObj.getElementById('profile-badge').classList.contains('is-warn'), true);
+
+    // Switch to offline with bakedHtmlDirty -> top-left says 离线版 & bottom-left restores 待固化 warning
+    sb.lanSyncState.online = false;
+    sb.lanSyncState.authRequired = false;
+    sb.lanSyncState.status = 'offline';
+    sb.refreshLanSyncPillUi();
+    assert.equal(envBadge.docObj.getElementById('profile-badge').textContent, '离线版', '44a: top-left #profile-badge must say 离线版 when offline');
+    assert.equal(envBadge.docObj.getElementById('dirty-badge').style.display, 'inline-flex', '44a: offline with bakedHtmlDirty must show 待固化 badge');
+    assert.equal(envBadge.docObj.getElementById('dirty-badge').textContent, '待固化');
+    assert.equal(envBadge.docObj.getElementById('btn-export-html').classList.contains('has-dirty'), true);
+    assert.equal(envBadge.docObj.getElementById('btn-export-html-label').textContent, '保存离线本');
+  }
+
+  // -----------------------------------------------------------------------
+  // 44b: Speaking Pacing Realignment (examDoneToday>=1 or oralShadowToday>=3
+  //      satisfies Speaking todayCompleted) & Focus Direct `🎙️ 开口跟读` CTA
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-29';
+    const navCalls = [];
+    const storageMap = new Map();
+    const clickHandlers = new Map();
+    const mkHostEl = () => {
+      const el = {
+        innerHTML: '',
+        querySelectorAll(sel) {
+          if (sel === '[data-cp-jump-speaking-studio]') {
+            return el.innerHTML.includes('data-cp-jump-speaking-studio="1"')
+              ? [{ dataset: { cpJumpSpeakingStudio: '1' }, addEventListener: (ev, fn) => { if (ev === 'click') clickHandlers.set('cp-studio', fn); } }]
+              : [];
+          }
+          return [];
+        },
+        querySelector: () => null
+      };
+      return el;
+    };
+    const contentHost = mkHostEl();
+    const speakingPack = {
+      id: 'PK-S-T1-01', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'Speaking Core T1',
+      items: Array.from({ length: 40 }, (_, i) => ({ w: `sp_core_${i + 1}`, m: `释义 ${i + 1}`, k: 'phrase', t: 'T1', f: '高频' }))
+    };
+    const baseData = {
+      meta: {
+        version: '3.0', profile: 'demo', notebookId: 'v262-44b-nb',
+        lastUpdated: today, stateUpdatedAt: `${today}T08:00:00Z`, srs: {},
+        studyPlan: { examDate: '2027-02-15', planStartDate: today, vocabScope: 'T1', weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 6 }
+      },
+      modules: {
+        writing: { name: '写作', shortName: '写', desc: '' },
+        speaking: { name: '口语', shortName: '说', desc: '' },
+        listening: { name: '听力', shortName: '听', desc: '' },
+        reading: { name: '阅读', shortName: '读', desc: '' }
+      },
+      notes: [], knowledge: [], packs: [speakingPack]
+    };
+
+    const FakeDate44b = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [`${today}T10:00:00`])); }
+      static now() { return new Date(`${today}T10:00:00`).getTime(); }
+    };
+    const mockTrainerState = {
+      speaking: { mode: 'flash', previewOpen: true, flashPreviewOpen: true, _isReadyLobby: true, _pendingLobby: true },
+      listening: {}, reading: {}, writing: {}
+    };
+    const sb44b = {
+      console, Date: FakeDate44b, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise, URLSearchParams,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: fn => { fn(); return 1; }, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+      localStorage: { getItem: k => storageMap.get(k) || null, setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
+      location: { protocol: 'file:', href: 'file:///demo/index.html', search: '', pathname: '/demo/index.html' },
+      navigator: { onLine: true },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      trainerState: mockTrainerState,
+      navigateTo: (mod, view, opts) => { navCalls.push({ mod, view, opts }); },
+      renderAll: () => {}, showToast: () => {},
+      window: null,
+      document: {
+        hidden: false, visibilityState: 'visible',
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false } },
+        documentElement: { getAttribute: () => '', setAttribute() {}, style: { setProperty() {} } },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(baseData) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (id === 'content-area') return contentHost;
+          return null;
+        },
+        querySelector: () => null, querySelectorAll: () => [], addEventListener: () => {}
+      }
+    };
+    sb44b.window = sb44b;
+    sb44b.globalThis = sb44b;
+    const ctx44b = vm.createContext(sb44b);
+    vm.runInContext(`(function(){
+      ${['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js'].map(readJs).join('\n;\n')}
+      globalThis.__P44 = {
+        localState, trainerState, getMergedData, invalidateMergedCache, saveUiMemory,
+        computeAdaptivePacingSnapshot, computeStreakDays, renderFocusDashboard, bindFocusDashboard,
+        getNavState: () => ({ currentModule, currentView })
+      };
+    })();`, ctx44b, { filename: 'ielts-folio-v262-44b.js' });
+    const p44 = sb44b.__P44;
+
+    // Baseline: 0 oral, 0 exam, 40 untouched T1 words -> todayCompleted === false
+    const snap0 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
+    assert.equal(snap0.checkpoints.speaking.todayCompleted, false);
+    assert.equal(snap0.checkpoints.speaking.speakingOralGoalMet, false);
+
+    // oralShadowToday = 2 -> not yet met
+    p44.localState.dailyLog = { [today]: { done: 0, correct: 0, minutes: 2, byModOral: { speaking: 2 } } };
+    p44.invalidateMergedCache();
+    const snapOral2 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
+    assert.equal(snapOral2.checkpoints.speaking.oralShadowToday, 2);
+    assert.equal(snapOral2.checkpoints.speaking.speakingOralGoalMet, false);
+    assert.equal(snapOral2.checkpoints.speaking.todayCompleted, false);
+
+    // oralShadowToday = 3 -> satisfies Speaking todayCompleted & streak!
+    p44.localState.dailyLog[today].byModOral.speaking = 3;
+    p44.invalidateMergedCache();
+    const snapOral3 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
+    assert.equal(snapOral3.checkpoints.speaking.oralShadowToday, 3);
+    assert.equal(snapOral3.checkpoints.speaking.speakingOralGoalMet, true);
+    assert.equal(snapOral3.checkpoints.speaking.todayCompleted, true, '44b: oralShadowToday >= 3 must satisfy Speaking todayCompleted');
+    assert.ok(p44.computeStreakDays(p44.getMergedData().dailyLog, p44.getMergedData().uiMemory.speakingOralLog) >= 1, '44b: oral shadow activity must count for streak');
+
+    // uiMemory.speakingOralLog[today] = 3 alone also satisfies Speaking todayCompleted!
+    p44.localState.dailyLog = {};
+    p44.saveUiMemory({ speakingOralLog: { [today]: 3 } });
+    const snapUiOral = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
+    assert.equal(snapUiOral.checkpoints.speaking.oralShadowToday, 3);
+    assert.equal(snapUiOral.checkpoints.speaking.todayCompleted, true, '44b: uiMemory.speakingOralLog >= 3 must satisfy Speaking todayCompleted');
+
+    // examDoneToday >= 1 alone satisfies Speaking todayCompleted!
+    p44.saveUiMemory({ speakingOralLog: { [today]: 0 } });
+    p44.localState.dailyLog = { [today]: { done: 1, correct: 1, minutes: 5, examDone: 1, byModExam: { speaking: 1 } } };
+    p44.invalidateMergedCache();
+    const snapExam1 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
+    assert.equal(snapExam1.checkpoints.speaking.examDoneToday, 1);
+    assert.equal(snapExam1.checkpoints.speaking.speakingOralGoalMet, true);
+    assert.equal(snapExam1.checkpoints.speaking.todayCompleted, true, '44b: examDoneToday >= 1 must satisfy Speaking todayCompleted');
+
+    // Focus Dashboard renders direct `🎙️ 开口跟读` primary CTA + oral progress, and clicking launches studio mode!
+    contentHost.innerHTML = p44.renderFocusDashboard(p44.getMergedData());
+    p44.bindFocusDashboard(contentHost);
+    assert.ok(contentHost.innerHTML.includes('data-cp-jump-speaking-studio="1"'), '44b: Focus must render direct Studio CTA attribute');
+    assert.ok(contentHost.innerHTML.includes('🎙️ 开口跟读'), '44b: Focus Speaking row must render 🎙️ 开口跟读 CTA');
+    assert.ok(contentHost.innerHTML.includes('今日录音'), '44b: Focus Speaking row must display oral progress status');
+    assert.ok(clickHandlers.has('cp-studio'), '44b: Direct Studio CTA click handler must be bound');
+    clickHandlers.get('cp-studio')();
+    assert.equal(p44.trainerState.speaking.mode, 'studio', '44b: Clicking 🎙️ 开口跟读 must switch Speaking directly to studio mode');
+    assert.equal(p44.getNavState().currentModule, 'speaking');
+    assert.equal(p44.getNavState().currentView, 'train');
+  }
+
+  // -----------------------------------------------------------------------
+  // 44c: 3-Tier Phonetics (clean / focus<=3 prioritizing personal clinic / full),
+  //      #sp-phon-tip-pop `0.85x` slow play button & collectPersonalPronunciationClinic
+  // -----------------------------------------------------------------------
+  {
+    const speakCalls = [];
+    let tipPopEl = null;
+    const mkTipEl = id => {
+      const el = {
+        id: id || '',
+        className: '',
+        hidden: true,
+        style: {},
+        dataset: {},
+        innerHTML: '',
+        classList: {
+          _s: new Set(),
+          add(...cs) { cs.forEach(c => this._s.add(c)); },
+          remove(...cs) { cs.forEach(c => this._s.delete(c)); },
+          toggle(c, f) { if (f) this._s.add(c); else this._s.delete(c); },
+          contains(c) { return this._s.has(c); }
+        },
+        setAttribute(k, v) { this._attrs = this._attrs || {}; this._attrs[k] = String(v); },
+        getAttribute(k) { return (this._attrs && this._attrs[k]) || ''; },
+        removeAttribute(k) { if (this._attrs) delete this._attrs[k]; },
+        getBoundingClientRect: () => ({ top: 120, bottom: 150, left: 100, width: 220, height: 70 }),
+        querySelector(sel) {
+          if (sel === '[data-phon-play-text]') {
+            const m = el.innerHTML.match(/data-phon-play-text="([^"]+)"/);
+            if (!m) return null;
+            if (!el._playBtn) {
+              el._playBtn = {
+                dataset: { phonPlayText: m[1] },
+                _listeners: [],
+                addEventListener(ev, fn) { if (ev === 'click') this._listeners.push(fn); },
+                click() { this._listeners.forEach(fn => fn({ stopPropagation() {} })); }
+              };
+            }
+            return el._playBtn;
+          }
+          return null;
+        }
+      };
+      return el;
+    };
+
+    const sb44c = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      innerWidth: 1280, innerHeight: 720,
+      localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) || null; }, setItem(k, v) { this._m.set(k, String(v)); }, removeItem(k) { this._m.delete(k); } },
+      speakText: (txt, opts) => { speakCalls.push({ txt, opts }); return { ok: true }; },
+      window: null,
+      document: {
+        body: { appendChild(ch) { if (ch && ch.id === 'sp-phon-tip-pop') tipPopEl = ch; return ch; } },
+        documentElement: { clientWidth: 1280, clientHeight: 720 },
+        getElementById: id => (id === 'sp-phon-tip-pop' ? tipPopEl : null),
+        createElement: () => mkTipEl(''),
+        addEventListener: () => {}
+      }
+    };
+    sb44c.window = sb44c;
+    sb44c.globalThis = sb44c;
+    const ctx44c = vm.createContext(sb44c);
+    vm.runInContext(`(function(){
+      ${readJs('05-speaking-phonetics.js')}
+    })();`, ctx44c, { filename: 'ielts-folio-v262-44c.js' });
+
+    const clinicData = {
+      noteMemory: {
+        'S-101': {
+          examinerFeedbackBySlot: {
+            'S-101#Q1': {
+              importedAt: '2026-12-28T09:00:00Z',
+              pronunciationFixes: [
+                'quiet vs quite — keep quiet two syllables /ˈkwaɪət/',
+                { target: 'wind down', issue: 'final d release', tip: '轻失爆自然过渡到 down', ipa: '/waɪnd daʊn/' }
+              ]
+            },
+            'S-101#Q2': {
+              importedAt: '2026-12-29T10:00:00Z',
+              pronunciationFixes: [
+                "I'd like to — weaken to as /tə/"
+              ]
+            }
+          },
+          examinerFeedback: {
+            importedAt: '2026-12-27T08:00:00Z',
+            pronunciationFixes: [
+              'quiet vs quite — older duplicate must dedupe'
+            ]
+          }
+        }
+      }
+    };
+
+    const clinicItems = sb44c.collectPersonalPronunciationClinic(clinicData);
+    assert.equal(clinicItems.length, 3, `44c: expected 3 deduped clinic items, got ${clinicItems.length}`);
+    assert.ok(clinicItems[0].updatedAt >= clinicItems[1].updatedAt, '44c: clinic items must be sorted newest-first');
+    assert.ok(clinicItems.some(c => c.speakText.toLowerCase().includes('wind down') && c.ipa.includes('waɪnd')), '44c: structured object fix must extract speakText & ipa');
+    assert.ok(clinicItems.some(c => c.speakText.toLowerCase().includes('quiet')), '44c: string contrast fix must extract speakable target');
+
+    const personalTargets = sb44c.getPersonalPronunciationTargetWords(clinicData);
+    assert.ok(personalTargets instanceof Set && personalTargets.size >= 3);
+    assert.ok(personalTargets.has('quiet') || personalTargets.has('wind down'));
+
+    const sampleSent = 'Honestly, I *like* to / keep it *quiet* and wind down for a bit in the evening.';
+    const countPhonMarks = html => (html.match(/data-phon-tip="/g) || []).length;
+
+    const cleanHtml = sb44c.renderConnectedSpeechHtml(sampleSent, { mode: 'clean', preserveShadowMarkup: true, personalTargets });
+    assert.equal(countPhonMarks(cleanHtml), 0, `44c: clean mode MUST emit 0 phonetic clutter marks, got ${countPhonMarks(cleanHtml)}`);
+    assert.ok(cleanHtml.includes('sp-stress') && cleanHtml.includes('/'), '44c: clean mode must preserve breath slashes and stress underlines');
+
+    const focusHtml = sb44c.renderConnectedSpeechHtml(sampleSent, { mode: 'focus', preserveShadowMarkup: true, personalTargets });
+    const focusCount = countPhonMarks(focusHtml);
+    assert.ok(focusCount >= 1 && focusCount <= 3, `44c: focus mode must emit 1..3 marks per sentence, got ${focusCount}`);
+    assert.ok(focusHtml.includes('sp-ph-personal'), '44c: focus mode must prioritize personal pronunciationFixes targets (.sp-ph-personal)');
+
+    const fullHtml = sb44c.renderConnectedSpeechHtml(sampleSent, { mode: 'full', preserveShadowMarkup: true, personalTargets });
+    const fullCount = countPhonMarks(fullHtml);
+    assert.ok(fullCount > focusCount, `44c: full mode (${fullCount}) must render complete connected-speech marks (> focus ${focusCount})`);
+
+    // #sp-phon-tip-pop renders inline 0.85x slow play button and clicking it calls speakText(phrase, { rate: 0.85 })
+    const fakeAnchor = mkTipEl('anchor-1');
+    fakeAnchor.dataset = { phonTip: '弱读 /tə/', phonTag: '弱读 /tə/', phonKind: 'weak', phonPlayText: 'like to keep' };
+    assert.equal(sb44c.showSpeakingPhoneticTip(fakeAnchor), true);
+    assert.ok(tipPopEl && tipPopEl.innerHTML.includes('0.85x'), '44c: #sp-phon-tip-pop must render 0.85x slow play button');
+    const playBtn = tipPopEl.querySelector('[data-phon-play-text]');
+    assert.ok(playBtn, '44c: #sp-phon-tip-pop must expose [data-phon-play-text] button');
+    playBtn.click();
+    assert.equal(speakCalls.length, 1);
+    assert.equal(speakCalls[0].txt, 'like to keep');
+    assert.equal(speakCalls[0].opts.rate, 0.85, '44c: #sp-phon-tip-pop play button must invoke speakText at rate 0.85');
+  }
+
+  // -----------------------------------------------------------------------
+  // 44d: Calibrated Fluency Meter, computePcmEnvelopeBars, spEchoEngine,
+  //      supportsTTS=false offline MP3 controls, Speaking Echo Flash audio-first +
+  //      Quiet toggle + phrases.js hydration + training-bar .trainer-sync-dot
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-29';
+    const storageMap = new Map();
+    const speakCalls = [];
+    let audioPlayCalls = 0;
+
+    class MockMediaRecorder {
+      constructor(stream, opts) {
+        this.stream = stream;
+        this.mimeType = (opts && opts.mimeType) || 'audio/webm';
+        this.state = 'inactive';
+        this.ondataavailable = null;
+        this.onstop = null;
+      }
+      start() { this.state = 'recording'; }
+      stop() {
+        if (this.state === 'inactive') return;
+        this.state = 'inactive';
+        if (typeof this.ondataavailable === 'function') {
+          this.ondataavailable({ data: new MockBlob44(['fake-pcm-chunk'], { type: this.mimeType }) });
+        }
+        if (typeof this.onstop === 'function') this.onstop();
+      }
+    }
+    MockMediaRecorder.isTypeSupported = () => true;
+    class MockBlob44 {
+      constructor(parts, opt) { this.parts = parts || []; this.type = (opt && opt.type) || 'audio/webm'; this.size = 128; }
+      async arrayBuffer() { return new ArrayBuffer(16); }
+    }
+    class MockAudio44 {
+      constructor(src) {
+        this.src = src || '';
+        this.paused = true;
+        this.playbackRate = 1;
+        this.defaultPlaybackRate = 1;
+        this.preservesPitch = true;
+        this._listeners = Object.create(null);
+      }
+      addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+      removeEventListener(ev, fn) { if (this._listeners[ev]) this._listeners[ev] = this._listeners[ev].filter(f => f !== fn); }
+      load() {}
+      pause() { this.paused = true; }
+      play() {
+        audioPlayCalls++;
+        this.paused = false;
+        setImmediate(() => {
+          (this._listeners.playing || []).slice().forEach(fn => fn());
+          (this._listeners.ended || []).slice().forEach(fn => fn());
+        });
+        return Promise.resolve();
+      }
+    }
+    class MockAudioCtx44 {
+      constructor() { this.state = 'running'; this.currentTime = 0; }
+      resume() { this.state = 'running'; return Promise.resolve(); }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      createAnalyser() {
+        return {
+          fftSize: 512,
+          disconnect() {},
+          getByteTimeDomainData(arr) { for (let i = 0; i < arr.length; i++) arr[i] = i % 2 === 0 ? 180 : 80; }
+        };
+      }
+    }
+
+    const bannerHost = { id: 'trainer-remote-banner-host', innerHTML: '', querySelector: () => null };
+    const syncDotEl = {
+      id: 'btn-trainer-sync-dot', dataset: {}, textContent: '', title: '',
+      classList: { _s: new Set(['trainer-sync-dot']), add(...c) { c.forEach(x => this._s.add(x)); }, remove(...c) { c.forEach(x => this._s.delete(x)); }, toggle(c, f) { if (f) this._s.add(c); else this._s.delete(c); }, contains(c) { return this._s.has(c); } },
+      setAttribute() {}, getAttribute: () => '', querySelector: () => null
+    };
+    const baseData = {
+      meta: { version: '3.0', profile: 'demo', notebookId: 'v262-44d-nb', lastUpdated: today, stateUpdatedAt: `${today}T08:00:00Z`, srs: {} },
+      modules: { writing: { name: '写作', shortName: '写', desc: '' }, speaking: { name: '口语', shortName: '说', desc: '' }, listening: { name: '听力', shortName: '听', desc: '' }, reading: { name: '阅读', shortName: '读', desc: '' } },
+      notes: [],
+      knowledge: [],
+      packs: [{
+        id: 'PK-S-T1-01', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'Daily Speaking',
+        items: [
+          { w: 'wind down', m: 'v. 放松下来', k: 'phrase', t: 'T1', f: '高频' },
+          { w: 'morning person', m: 'n. 早起型的人', k: 'phrase', t: 'T1', f: '高频' }
+        ]
+      }]
+    };
+
+    const sb44d = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      Float32Array, Uint8Array, ArrayBuffer, URLSearchParams,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: (fn, ms) => { if (ms <= 400) setImmediate(fn); return 1; },
+      clearTimeout: () => {},
+      setInterval: () => 0,
+      clearInterval: () => {},
+      Audio: MockAudio44,
+      AudioContext: MockAudioCtx44,
+      MediaRecorder: MockMediaRecorder,
+      Blob: MockBlob44,
+      URL: { createObjectURL: () => 'blob:mock-echo', revokeObjectURL: () => {} },
+      // Deliberately omit speechSynthesis -> supportsTTS MUST be false!
+      navigator: {
+        onLine: true,
+        userAgent: 'Mozilla/5.0 (Windows NT 10.0)',
+        maxTouchPoints: 0,
+        mediaDevices: {
+          getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] })
+        }
+      },
+      location: { protocol: 'https:', host: '127.0.0.1:8765', origin: 'https://127.0.0.1:8765', href: 'https://127.0.0.1:8765/index.html', search: '', pathname: '/index.html' },
+      localStorage: { getItem: k => storageMap.get(k) || null, setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      addEventListener: () => {}, removeEventListener: () => {},
+      renderAll: () => {}, renderSidebar: () => {}, showToast: () => {},
+      currentModule: 'speaking', currentView: 'train',
+      window: null,
+      document: {
+        hidden: false, visibilityState: 'visible',
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, appendChild() {} },
+        documentElement: { getAttribute: () => '', setAttribute() {}, style: { setProperty() {} } },
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(baseData) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (id === 'trainer-remote-banner-host') return bannerHost;
+          if (id === 'btn-trainer-sync-dot') return syncDotEl;
+          return null;
+        },
+        querySelector: () => null,
+        querySelectorAll: sel => (sel && sel.includes('trainer-sync-dot') ? [syncDotEl] : []),
+        addEventListener: () => {}
+      }
+    };
+    sb44d.window = sb44d;
+    sb44d.globalThis = sb44d;
+    // Seed phrases.js before booting trainers
+    sb44d.__IELTS_DICT_PHRASES__ = [
+      ['wind down', 'Daily', '放松下来', 'relax after work', 'I usually read a book to wind down before going to sleep.', 'Daily Life Speaking']
+    ];
+    const ctx44d = vm.createContext(sb44d);
+    vm.runInContext(`(function(){
+      ${[
+        '00-constants.js', '00-word-families.js', '01-state-memory.js',
+        '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js',
+        '05-speaking-phonetics.js', '05-exam-shell.js', '07-trainers.js'
+      ].map(readJs).join('\n;\n')}
+      // Wrap speakText so spEchoEngine A/B echo resolves deterministically in VM without OS audio
+      const _origSpeakText = speakText;
+      speakText = function(txt, opts) {
+        globalThis.__SPEAK_CALLS_44D.push({ txt, opts });
+        if (opts && typeof opts.onEnd === 'function') setTimeout(() => opts.onEnd({ ok: true }), 0);
+        return { ok: true };
+      };
+      globalThis.__T44 = {
+        supportsTTS,
+        localState,
+        lanSyncState,
+        trainerState,
+        getMergedData,
+        srsKey,
+        classifySpeakingFluency,
+        analyzeSpeakingLocalCheck,
+        computePcmEnvelopeBars,
+        renderDualRhythmBarsHtml,
+        renderSpeakingShadowCardHtml,
+        renderSpeakingPromptStageHtml,
+        renderTrainerCompactHead,
+        refreshLanSyncPillUi,
+        spEchoEngine: window.spEchoEngine,
+        resolveSpeakingFlashCarrierSentence: window.resolveSpeakingFlashCarrierSentence,
+        recordSpeakingOralPractice: window.recordSpeakingOralPractice,
+        initSpeakingFlashQueue,
+        renderSpeakingFlashTrack,
+        renderSpeakingFlashStageHtml,
+        setSpeakingQuietMode,
+        rateSpeakingFlashCard,
+        setNav: (m, v) => { currentModule = m; currentView = v; },
+        onRemote: window.__onLanRemoteStateUpdated
+      };
+    })();`, ctx44d, { filename: 'ielts-folio-v262-44d.js' });
+    sb44d.__SPEAK_CALLS_44D = speakCalls;
+    const t44 = sb44d.__T44;
+
+    // 1. supportsTTS === false STILL renders offline MP3 controls in Speaking Studio!
+    assert.equal(t44.supportsTTS, false, '44d setup: supportsTTS must be false in this VM');
+    const cardSample = {
+      id: 'S-44D', part: 'Part 1 · Routine', questions: ['Do you prefer mornings or nights?'],
+      shadowScripts: [{ qIdx: 0, stances: [{ label: '早起派', text: 'I am *definitely* a morning person. / I wind down early.' }] }],
+      idioms: [{ qIdx: 0, phrase: 'wind down', meaning: '放松' }]
+    };
+    const shadowHtml = t44.renderSpeakingShadowCardHtml(cardSample, t44.trainerState.speaking, {});
+    assert.ok(shadowHtml.includes('0.85x'), '44d: supportsTTS=false must STILL render 0.85x slow shadow button');
+    assert.ok(shadowHtml.includes('data-sp-sent-echo='), '44d: Studio shadow card must render per-sentence 🎙️ 秒录 button');
+    const promptHtml = t44.renderSpeakingPromptStageHtml(cardSample, t44.trainerState.speaking, { questions: cardSample.questions, activeQ: cardSample.questions[0] });
+    assert.ok(promptHtml.includes('btn-sp-play-q') || promptHtml.includes('考官读题') || promptHtml.includes('data-speak'), '44d: supportsTTS=false must STILL render examiner prompt play button');
+
+    // 2. Calibrated Fluency Meter: 50%/2.3s -> warn (NEVER good); 62%/1.4s -> warn; >=68% & <=1.2s -> good!
+    const flBad = t44.classifySpeakingFluency({ speechPct: 50, maxSilenceSec: 2.3, hesitationPauses: 1 });
+    assert.equal(flBad.checkStatus, 'warn', '44d: 50% speech / 2.3s pause MUST be warn, NEVER good');
+    assert.equal(flBad.level, 'bad');
+    const chkBad = t44.analyzeSpeakingLocalCheck({
+      card: cardSample, part: 'P1', slotKey: 'S-44D#Q1', qIdx: 0, transcript: '', durationSec: 20,
+      acousticStats: { speechPct: 50, maxSilenceSec: 2.3, hesitationPauses: 1 }
+    });
+    assert.equal(chkBad.checks.find(c => c.id === 'pause').status, 'warn', '44d: analyzeSpeakingLocalCheck 50%/2.3s must be warn');
+
+    const flMid = t44.classifySpeakingFluency({ speechPct: 62, maxSilenceSec: 1.4, hesitationPauses: 1 });
+    assert.equal(flMid.checkStatus, 'warn', '44d: 62% speech / 1.4s pause must be warn (略显迟疑)');
+    const flGood = t44.classifySpeakingFluency({ speechPct: 74, maxSilenceSec: 0.8, hesitationPauses: 0 });
+    assert.equal(flGood.checkStatus, 'good', '44d: >=68% speech & <=1.2s pause must be good');
+
+    // 3. computePcmEnvelopeBars: 3.0s PCM with 1.0s middle silence -> 24 bars & 1 pause (>0.9s threshold!)
+    const sr = 16000;
+    const pcm = new Float32Array(sr * 3);
+    for (let i = 0; i < sr; i++) pcm[i] = 0.25 * Math.sin((2 * Math.PI * 220 * i) / sr);
+    // [sr .. 2*sr) stays 0.0 (exact 1.0s silence > 0.9s threshold!)
+    for (let i = sr * 2; i < sr * 3; i++) pcm[i] = 0.25 * Math.sin((2 * Math.PI * 220 * i) / sr);
+    const envBars = t44.computePcmEnvelopeBars(pcm, 24, sr);
+    assert.equal(envBars.bars.length, 24);
+    assert.ok(envBars.bars.every(b => b >= 0 && b <= 100));
+    assert.equal(envBars.hesitationPauses, 1, '44d: 0.9s hesitation threshold must detect a 1.0s silence gap as 1 pause');
+    assert.ok(envBars.maxSilenceSec >= 0.9 && envBars.maxSilenceSec <= 1.1, `44d: expected ~1.0s maxSilenceSec, got ${envBars.maxSilenceSec}`);
+    const dualHtml = t44.renderDualRhythmBarsHtml(envBars, { bars: new Array(24).fill(50), durationSec: 2.9 });
+    assert.ok(dualHtml.includes('sp-rhythm-compare') && dualHtml.includes('is-ref') && dualHtml.includes('is-user'));
+
+    // 4. spEchoEngine micro-record + [Native -> Self] A/B Echo state machine
+    let readyFired = false;
+    let stopPayload = null;
+    const recStartRes = await t44.spEchoEngine.startRecord({
+      key: 'echo-44d',
+      maxSec: 6,
+      onReady: () => { readyFired = true; },
+      onStop: payload => { stopPayload = payload; }
+    });
+    assert.equal(recStartRes.ok, true);
+    assert.equal(readyFired, true, '44d: spEchoEngine must fire onReady after mic activates');
+    assert.equal(t44.spEchoEngine.isRecording(), true);
+    t44.spEchoEngine.stopRecord();
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(t44.spEchoEngine.isRecording(), false);
+    assert.ok(stopPayload && stopPayload.blob && Array.isArray(stopPayload.envelopeBars), '44d: spEchoEngine onStop must provide blob & envelopeBars');
+
+    const echoStages = [];
+    await new Promise(resolve => {
+      t44.spEchoEngine.playAbEcho({
+        key: 'echo-44d',
+        text: 'wind down',
+        userBlob: stopPayload.blob,
+        rate: 0.85,
+        gapMs: 10,
+        onStage: st => echoStages.push(st),
+        onEnd: () => resolve()
+      });
+    });
+    assert.ok(echoStages.includes('native') && echoStages.includes('self') && echoStages[echoStages.length - 1] === 'idle',
+      `44d: playAbEcho must transition native -> self -> idle, got ${JSON.stringify(echoStages)}`);
+    assert.ok(audioPlayCalls >= 1, '44d: playAbEcho must play user recording');
+
+    // 5. Speaking Echo Flash audio-first + phrases.js hydration + Quiet toggle + 2/3 ratings + training-bar sync dot
+    const carrier = t44.resolveSpeakingFlashCarrierSentence({ w: 'wind down', m: 'v. 放松下来' }, t44.getMergedData());
+    const carrierSent = (carrier && (carrier.en || carrier.text)) || '';
+    assert.ok(carrierSent.includes('wind down before going to sleep'), `44d: phrases.js hydration must resolve spoken carrier sentence, got ${JSON.stringify(carrier)}`);
+
+    t44.trainerState.speaking.mode = 'flash';
+    t44.trainerState.speaking.flashSource = 'pack';
+    t44.trainerState.speaking.flashPackId = 'PK-S-T1-01';
+    t44.initSpeakingFlashQueue(t44.getMergedData());
+    t44.trainerState.speaking.flashPreviewOpen = false;
+    t44.trainerState.speaking.flashRevealed = true;
+    t44.setSpeakingQuietMode(t44.trainerState.speaking, false);
+    const vocalFlashTrackHtml = t44.renderSpeakingFlashTrack(t44.getMergedData(), t44.getMergedData().packs, null, null);
+    const vocalFlashHtml = t44.renderSpeakingFlashStageHtml(t44.getMergedData(), t44.getMergedData().packs);
+    assert.ok(vocalFlashHtml.includes('btn-sp-flash-echo-rec'), '44d: Echo Flash Vocal Mode must render mic echo button');
+    assert.ok(vocalFlashTrackHtml.includes('btn-sp-flash-quiet'), '44d: Echo Flash must render Quiet/Commute toggle');
+    assert.ok(vocalFlashHtml.includes('wind down before going to sleep'), '44d: Echo Flash must render hydrated phrases.js carrier sentence');
+
+    // Quiet toggle hides mic without bumping stateUpdatedAt!
+    const tsBeforeQuiet = t44.localState.stateUpdatedAt;
+    t44.setSpeakingQuietMode(t44.trainerState.speaking, true);
+    assert.equal(t44.localState.stateUpdatedAt, tsBeforeQuiet, '44d: Quiet toggle is local-only and must NOT advance stateUpdatedAt');
+    const quietFlashHtml = t44.renderSpeakingFlashStageHtml(t44.getMergedData(), t44.getMergedData().packs);
+    assert.ok(!quietFlashHtml.includes('btn-sp-flash-echo-rec'), '44d: Quiet Mode must hide mic echo button cleanly');
+
+    // Rating 2 ("略生硬") increments persisted wrong + pronWeakCount; Rating 3 after mic logs oral practice!
+    t44.setSpeakingQuietMode(t44.trainerState.speaking, false);
+    const curItem0 = t44.trainerState.speaking.flashItems[0];
+    const k0 = t44.srsKey('speaking', curItem0.w);
+    t44.rateSpeakingFlashCard(2);
+    const recAfter2 = t44.getMergedData().srs[k0];
+    assert.ok(recAfter2 && recAfter2.wrong >= 1, '44d: rating 2 (略生硬) must increment persisted SRS wrong');
+    assert.ok(t44.trainerState.speaking.flashRoundStats.pronWeakCount >= 1 && t44.localState.srs[k0].pronWeakCount >= 1, '44d: rating 2 (略生硬) must record pronWeakCount');
+
+    const curItem1 = t44.trainerState.speaking.flashItems[1];
+    const echoKey1 = `flash:${t44.trainerState.speaking.flashSource}:1:${curItem1.w.toLowerCase()}`;
+    t44.trainerState.speaking._flashMicUsedKeys = new Set([echoKey1]);
+    t44.rateSpeakingFlashCard(3);
+    assert.ok((t44.getMergedData().dailyLog[today]?.byModOral?.speaking || 0) >= 1, '44d: vocal Echo Flash rating 3 must log speaking oral practice');
+
+    // Training-bar .trainer-sync-dot & non-intrusive .trainer-remote-banner
+    t44.lanSyncState.online = true;
+    t44.lanSyncState.authenticated = true;
+    t44.lanSyncState.status = 'synced';
+    const headHtml = t44.renderTrainerCompactHead(t44.getMergedData(), 'speaking', null);
+    assert.ok(headHtml.includes('btn-trainer-sync-dot') && headHtml.includes('trainer-sync-dot'), '44d: renderTrainerCompactHead must render .trainer-sync-dot');
+    t44.refreshLanSyncPillUi();
+    assert.ok(syncDotEl.classList.contains('is-synced'), '44d: refreshLanSyncPillUi must mirror is-synced into .trainer-sync-dot');
+    t44.setNav('speaking', 'train');
+    t44.onRemote({ changedMods: ['speaking'], changedSrsCount: 4, changedPlan: false });
+    assert.ok(bannerHost.innerHTML.includes('trainer-remote-banner') && bannerHost.innerHTML.includes('4 词'), '44d: __onLanRemoteStateUpdated must render non-intrusive .trainer-remote-banner');
+  }
+
+  console.log('  [PASS] V26.2 (Group 44): Seamless LAN Sync Protocol (44a), Speaking Oral Pacing & Focus CTA (44b), 3-Tier Phonetics + 0.85x Tip + Clinic (44c) & Calibrated Fluency + spEchoEngine + Echo Flash + Sync Dot (44d)');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

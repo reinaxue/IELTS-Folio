@@ -271,10 +271,55 @@ def _collect_speaking_starter_texts(src_dir: Path, out: list[str]) -> None:
                             out.extend(split_sentences(txt))
 
 
+def _collect_speaking_phrase_examples(
+    phrases_js_path: Path,
+    speaking_pack_keys: set[str],
+    out: list[str],
+) -> int:
+    """Optionally read dist/<profile>/dict/phrases.js and collect clean spoken English example sentences
+    matching speaking.json pack items into PACK_EXAMPLES."""
+    if not speaking_pack_keys or not phrases_js_path.is_file():
+        return 0
+    try:
+        raw_js = phrases_js_path.read_text(encoding="utf-8-sig")
+    except OSError:
+        return 0
+    m = re.search(r"window\.__IELTS_DICT_PHRASES__\(\s*(\[[\s\S]*\])\s*\)", raw_js)
+    if not m:
+        return 0
+    try:
+        rows = json.loads(m.group(1))
+    except json.JSONDecodeError:
+        return 0
+    if not isinstance(rows, list):
+        return 0
+
+    added = 0
+    for row in rows:
+        if not isinstance(row, list) or len(row) < 5:
+            continue
+        phrase = str(row[0] or "").strip()
+        example = str(row[4] or "").strip()
+        if not phrase or not example:
+            continue
+        # Skip Chinese-only teaching notes; keep clean spoken English carrier sentences
+        if re.search(r"[\u4e00-\u9fff]", example):
+            continue
+        if len(re.findall(r"[A-Za-z]{2,}", example)) < 3:
+            continue
+        low = phrase.lower()
+        nk = normalize_auto_audio_key(phrase)
+        if low in speaking_pack_keys or (nk and nk in speaking_pack_keys):
+            out.append(example)
+            added += 1
+    return added
+
+
 def collect_corpus_entries(
     profile: str,
     include_tiers: set[str] | None = None,
     include_speaking_scripts: bool = True,
+    phrases_js_path: Path | None = None,
 ) -> list[tuple[str, str, str]]:
     """Collect deduplicated (hash, spoken_text, norm_key) in priority order."""
     pdir = DATA_DIR / profile
@@ -289,6 +334,7 @@ def collect_corpus_entries(
         "T3": [],
         "OTHER": [],
     }
+    speaking_pack_keys: set[str] = set()
 
     for mod in ("speaking", "listening", "reading", "writing"):
         mod_file = pdir / f"{mod}.json"
@@ -301,6 +347,11 @@ def collect_corpus_entries(
                 w = str(it.get("w") or "").strip()
                 if not w:
                     continue
+                if mod == "speaking":
+                    speaking_pack_keys.add(w.lower())
+                    wnk = normalize_auto_audio_key(w)
+                    if wnk:
+                        speaking_pack_keys.add(wnk)
                 t = str(it.get("t") or pk_tier or "OTHER").upper()
                 if t not in ("T1", "T2", "T3"):
                     t = "OTHER"
@@ -332,6 +383,12 @@ def collect_corpus_entries(
                 sc = note.get("speakingCard") or {}
                 if isinstance(sc, dict):
                     _collect_speaking_card_texts(sc, buckets["SPEAKING_SCRIPTS"])
+
+    resolved_phrases_js = phrases_js_path
+    if resolved_phrases_js is None and not isinstance(profile, Path):
+        resolved_phrases_js = DIST_DIR / str(profile) / "dict" / "phrases.js"
+    if resolved_phrases_js is not None and speaking_pack_keys:
+        _collect_speaking_phrase_examples(resolved_phrases_js, speaking_pack_keys, buckets["PACK_EXAMPLES"])
 
     if include_speaking_scripts and not isinstance(profile, Path):
         _collect_speaking_starter_texts(SRC_DIR, buckets["SPEAKING_SCRIPTS"])
