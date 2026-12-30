@@ -60,6 +60,8 @@ VALID_MOCK_MODULES = {"listening", "reading", "writing", "speaking", "full"}
 VALID_MOCK_MODES = {"exam", "practice"}
 VALID_MOCK_STAGES = {"foundation", "consolidation", "sprint"}
 VALID_AHEAD_STRATEGIES = {"rebalance", "keep_pace"}
+VALID_DAY_OVERRIDES = {"off", "light"}
+VALID_WEEKEND_NEW_PACES = {"mock", "uniform"}
 VALID_SUBQUESTION_KINDS = {"question", "drill"}
 VALID_TIMER_MODES = {"off", "standard", "sprint"}
 
@@ -1029,7 +1031,31 @@ def validate_meta_and_modules(
                 cap_v = sp["dailyReviewCap"]
                 if not isinstance(cap_v, int) or isinstance(cap_v, bool) or not (8 <= cap_v <= 40):
                     errors.append(f"{sctx}.dailyReviewCap: must be an integer in [8, 40], got {cap_v!r}")
+            if "dayOverrides" in sp and sp["dayOverrides"] is not None:
+                dov = sp["dayOverrides"]
+                if not isinstance(dov, dict):
+                    errors.append(f"{sctx}.dayOverrides: must be an object")
+                else:
+                    for dk, dv in dov.items():
+                        if not isinstance(dk, str) or not DATE_RE.match(dk):
+                            errors.append(f"{sctx}.dayOverrides[{dk!r}]: key must match YYYY-MM-DD")
+                        else:
+                            try:
+                                datetime.strptime(dk, "%Y-%m-%d")
+                            except ValueError:
+                                errors.append(f"{sctx}.dayOverrides[{dk!r}]: '{dk}' is not a valid calendar date")
+                        if not isinstance(dv, str) or dv not in VALID_DAY_OVERRIDES:
+                            errors.append(
+                                f"{sctx}.dayOverrides[{dk!r}]: must be one of {sorted(VALID_DAY_OVERRIDES)}, got {dv!r}"
+                            )
+            if "weekendNewPace" in sp and sp["weekendNewPace"] is not None:
+                wp = sp["weekendNewPace"]
+                if not isinstance(wp, str) or wp not in VALID_WEEKEND_NEW_PACES:
+                    errors.append(
+                        f"{sctx}.weekendNewPace: must be one of {sorted(VALID_WEEKEND_NEW_PACES)}, got {wp!r}"
+                    )
             _check_optional_str(sp, "dismissedAdviceSig", sctx, errors)
+            _check_optional_str(sp, "updatedAt", sctx, errors)
             for map_k in ("targets", "currentScores"):
                 if map_k in sp and sp[map_k] is not None:
                     if not isinstance(sp[map_k], dict):
@@ -1050,10 +1076,10 @@ def validate_meta_and_modules(
         else:
             for sk, sv in srs_obj.items():
                 if isinstance(sv, list):
-                    # V3 compact tuple SRS: [level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?]
-                    if not (4 <= len(sv) <= 7):
+                    # V3 compact tuple SRS: [level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?, pronWeakCount?, dueShiftSec?]
+                    if not (4 <= len(sv) <= 9):
                         errors.append(
-                            f"{ctx}.srs[{sk!r}]: compact tuple must have 4..7 elements, got {len(sv)}"
+                            f"{ctx}.srs[{sk!r}]: compact tuple must have 4..9 elements, got {len(sv)}"
                         )
                         continue
                     lv, due_ep, streak, wrong = sv[0], sv[1], sv[2], sv[3]
@@ -1074,12 +1100,28 @@ def validate_meta_and_modules(
                         upd = sv[6]
                         if not isinstance(upd, (int, str)) or isinstance(upd, bool) or (isinstance(upd, int) and upd < 0):
                             errors.append(f"{ctx}.srs[{sk!r}][6] (updated): must be non-negative int, string, or null")
+                    if len(sv) >= 8 and sv[7] is not None:
+                        pw = sv[7]
+                        if not isinstance(pw, int) or isinstance(pw, bool) or pw < 0:
+                            errors.append(f"{ctx}.srs[{sk!r}][7] (pronWeakCount): must be non-negative int or null, got {pw!r}")
+                    if len(sv) >= 9 and sv[8] is not None:
+                        ds = sv[8]
+                        if not isinstance(ds, int) or isinstance(ds, bool) or ds < 0:
+                            errors.append(f"{ctx}.srs[{sk!r}][8] (dueShiftSec): must be non-negative int or null, got {ds!r}")
                 elif isinstance(sv, dict):
                     lv = sv.get("level")
                     if lv is not None and (not isinstance(lv, int) or isinstance(lv, bool) or not (1 <= lv <= 6)):
                         errors.append(f"{ctx}.srs[{sk!r}].level: must be integer in [1, 6], got {lv!r}")
                     if "recentTypos" in sv and not isinstance(sv["recentTypos"], list):
                         errors.append(f"{ctx}.srs[{sk!r}].recentTypos: must be a list")
+                    if "pronWeakCount" in sv and sv["pronWeakCount"] is not None:
+                        pw_d = sv["pronWeakCount"]
+                        if not isinstance(pw_d, int) or isinstance(pw_d, bool) or pw_d < 0:
+                            errors.append(f"{ctx}.srs[{sk!r}].pronWeakCount: must be non-negative int, got {pw_d!r}")
+                    if "dueShiftSec" in sv and sv["dueShiftSec"] is not None:
+                        ds_d = sv["dueShiftSec"]
+                        if not isinstance(ds_d, int) or isinstance(ds_d, bool) or ds_d < 0:
+                            errors.append(f"{ctx}.srs[{sk!r}].dueShiftSec: must be non-negative int, got {ds_d!r}")
                 else:
                     errors.append(f"{ctx}.srs[{sk!r}]: must be an object or V3 compact tuple array")
 
@@ -1097,7 +1139,17 @@ def validate_meta_and_modules(
                         nv = day_v[nk]
                         if not isinstance(nv, (int, float)) or isinstance(nv, bool) or nv < 0:
                             errors.append(f"{ctx}.dailyLog[{day_k!r}].{nk}: must be non-negative number")
-                for mod_map_k in ("byMod", "byModNew", "byModReview", "byModExam", "byModNote", "startTargets"):
+                for mod_map_k in (
+                    "byMod",
+                    "byModNew",
+                    "byModReview",
+                    "byModExam",
+                    "byModNote",
+                    "byModOral",
+                    "byModOralWord",
+                    "byModOralSent",
+                    "startTargets",
+                ):
                     if mod_map_k in day_v and day_v[mod_map_k] is not None:
                         mm_val = day_v[mod_map_k]
                         if not isinstance(mm_val, dict):
@@ -1170,6 +1222,9 @@ def validate_meta_and_modules(
             dh = ui_mem["dictHistory"]
             if _check_str_list(dh, f"{uctx}.dictHistory", errors, non_empty_items=True) and len(dh) > 30:
                 errors.append(f"{uctx}.dictHistory: must have at most 30 items, got {len(dh)}")
+        for echo_bk in ("speakingEchoAutoStop", "speakingEchoAutoAb", "speakingEchoAutoPlay"):
+            if echo_bk in ui_mem and ui_mem[echo_bk] is not None and not isinstance(ui_mem[echo_bk], bool):
+                errors.append(f"{uctx}.{echo_bk}: must be a boolean, got {ui_mem[echo_bk]!r}")
 
     if "examHistory" in meta and meta["examHistory"] is not None:
         eh = meta["examHistory"]

@@ -186,18 +186,33 @@
               "maximum": 40,
               "description": "Optional per-module soft daily SRS review cap (default 16; urgent L1/L2 items are never dropped)."
             },
-            "dismissedAdviceSig": { "type": "string" }
+            "dayOverrides": {
+              "type": "object",
+              "description": "Optional per-date leave/light-day overrides keyed by ISO YYYY-MM-DD ('off' | 'light'), pruned after 60 days.",
+              "propertyNames": { "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+              "additionalProperties": { "type": "string", "enum": ["off", "light"] }
+            },
+            "weekendNewPace": {
+              "type": "string",
+              "enum": ["mock", "uniform"],
+              "description": "Optional weekend new-word pacing mode: 'mock' (default 0.35x new words + mock focus) or 'uniform' (1.0x full-week uniform pace)."
+            },
+            "dismissedAdviceSig": { "type": "string" },
+            "updatedAt": {
+              "type": "string",
+              "description": "Optional ISO-8601 timestamp of the last explicit studyPlan edit for field-level cross-device merge."
+            }
           }
         },
         "srs": {
           "type": "object",
-          "description": "6-tier Ebbinghaus SRS map keyed by w:<mod>:<word_lower>. Supports both V3 compact tuples [level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?] and legacy objects.",
+          "description": "6-tier Ebbinghaus SRS map keyed by w:<mod>:<word_lower>. Supports both V3 compact tuples [level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?, pronWeakCount?, dueShiftSec?] and legacy objects.",
           "additionalProperties": {
             "oneOf": [
               {
                 "type": "array",
                 "minItems": 4,
-                "maxItems": 7,
+                "maxItems": 9,
                 "prefixItems": [
                   { "type": "integer", "minimum": 1, "maximum": 6 },
                   { "type": ["integer", "null"], "minimum": 0 },
@@ -211,7 +226,9 @@
                     ]
                   },
                   { "type": ["string", "null"] },
-                  { "type": ["integer", "string", "null"] }
+                  { "type": ["integer", "string", "null"] },
+                  { "type": ["integer", "null"], "minimum": 0 },
+                  { "type": ["integer", "null"], "minimum": 0 }
                 ]
               },
               {
@@ -221,6 +238,8 @@
                   "due": { "type": "string" },
                   "streak": { "type": "integer", "minimum": 0 },
                   "wrong": { "type": "integer", "minimum": 0 },
+                  "pronWeakCount": { "type": "integer", "minimum": 0 },
+                  "dueShiftSec": { "type": "integer", "minimum": 0 },
                   "mod": { "type": "string", "enum": ["writing", "speaking", "listening", "reading"] },
                   "w": { "type": "string" },
                   "m": { "type": "string" },
@@ -247,6 +266,9 @@
               "byModReview": { "type": "object" },
               "byModExam": { "type": "object" },
               "byModNote": { "type": "object" },
+              "byModOral": { "type": "object" },
+              "byModOralWord": { "type": "object" },
+              "byModOralSent": { "type": "object" },
               "startTargets": { "type": "object" },
               "examDone": { "type": "integer", "minimum": 0 },
               "vocabDone": { "type": "integer", "minimum": 0 },
@@ -347,7 +369,10 @@
               "type": "array",
               "maxItems": 30,
               "items": { "type": "string", "minLength": 1 }
-            }
+            },
+            "speakingEchoAutoStop": { "type": "boolean" },
+            "speakingEchoAutoAb": { "type": "boolean" },
+            "speakingEchoAutoPlay": { "type": "boolean" }
           }
         },
         "deletedCustomWords": {

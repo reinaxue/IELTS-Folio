@@ -629,11 +629,354 @@
     return '';
   }
 
+  // Curated modern Oxford/Cambridge IPA overrides for high-frequency short speaking words
+  // where legacy ECDICT DJ63 entries emit outdated ASCII short vowels (e.g. /bit/, /buk/, /gud/, /θis/)
+  const SP_CURATED_SHORT_IPA_MAP = Object.freeze({
+    a: 'ə',
+    an: 'ən',
+    the: 'ðə',
+    bit: 'bɪt',
+    big: 'bɪɡ',
+    book: 'bʊk',
+    good: 'ɡʊd',
+    look: 'lʊk',
+    put: 'pʊt',
+    full: 'fʊl',
+    pull: 'pʊl',
+    push: 'pʊʃ',
+    foot: 'fʊt',
+    cook: 'kʊk',
+    took: 'tʊk',
+    wood: 'wʊd',
+    could: 'kʊd',
+    would: 'wʊd',
+    should: 'ʃʊd',
+    this: 'ðɪs',
+    with: 'wɪð',
+    it: 'ɪt',
+    is: 'ɪz',
+    in: 'ɪn',
+    if: 'ɪf',
+    his: 'hɪz',
+    him: 'hɪm',
+    did: 'dɪd',
+    kid: 'kɪd',
+    sit: 'sɪt',
+    fit: 'fɪt',
+    hit: 'hɪt',
+    give: 'ɡɪv',
+    live: 'lɪv',
+    think: 'θɪŋk',
+    thing: 'θɪŋ',
+    drink: 'drɪŋk',
+    quick: 'kwɪk',
+    still: 'stɪl',
+    will: 'wɪl',
+    fill: 'fɪl',
+    skill: 'skɪl',
+    ill: 'ɪl',
+    trip: 'trɪp',
+    slip: 'slɪp',
+    ship: 'ʃɪp',
+    pick: 'pɪk',
+    sick: 'sɪk',
+    thick: 'θɪk',
+    stick: 'stɪk',
+    click: 'klɪk',
+    trick: 'trɪk',
+    rich: 'rɪtʃ',
+    which: 'wɪtʃ',
+    win: 'wɪn',
+    thin: 'θɪn',
+    skin: 'skɪn',
+    gym: 'dʒɪm',
+    skip: 'skɪp',
+    begin: 'bɪˈɡɪn',
+    little: 'ˈlɪtl',
+    city: 'ˈsɪti',
+    pretty: 'ˈprɪti',
+    busy: 'ˈbɪzi',
+    build: 'bɪld',
+    since: 'sɪns',
+    into: 'ˈɪntuː',
+    list: 'lɪst',
+    miss: 'mɪs',
+    wish: 'wɪʃ',
+    dish: 'dɪʃ',
+    fish: 'fɪʃ',
+    fix: 'fɪks',
+    mix: 'mɪks',
+    six: 'sɪks',
+    risk: 'rɪsk',
+    gift: 'ɡɪft',
+    lift: 'lɪft',
+    shift: 'ʃɪft',
+    film: 'fɪlm',
+    bring: 'brɪŋ',
+    spring: 'sprɪŋ',
+    king: 'kɪŋ',
+    ring: 'rɪŋ',
+    sing: 'sɪŋ',
+    wing: 'wɪŋ',
+    time: 'taɪm',
+    take: 'teɪk',
+    make: 'meɪk',
+    day: 'deɪ',
+    way: 'weɪ',
+    say: 'seɪ',
+    stay: 'steɪ',
+    play: 'pleɪ',
+    pay: 'peɪ',
+    down: 'daʊn',
+    out: 'aʊt',
+    now: 'naʊ',
+    how: 'haʊ',
+    about: 'əˈbaʊt',
+    like: 'laɪk',
+    right: 'raɪt',
+    night: 'naɪt',
+    light: 'laɪt',
+    might: 'maɪt',
+    find: 'faɪnd',
+    mind: 'maɪnd',
+    kind: 'kaɪnd',
+    life: 'laɪf',
+    side: 'saɪd',
+    while: 'waɪl',
+    lot: 'lɒt',
+    not: 'nɒt',
+    got: 'ɡɒt',
+    hot: 'hɒt',
+    job: 'dʒɒb',
+    off: 'ɒf',
+    of: 'ɒv',
+    on: 'ɒn',
+    long: 'lɒŋ',
+    strong: 'strɒŋ',
+    wrong: 'rɒŋ',
+    back: 'bæk',
+    bad: 'bæd',
+    man: 'mæn',
+    hand: 'hænd',
+    plan: 'plæn',
+    have: 'hæv',
+    has: 'hæz',
+    had: 'hæd',
+    that: 'ðæt',
+    well: 'wel',
+    best: 'best',
+    next: 'nekst',
+    help: 'help',
+    left: 'left',
+    less: 'les',
+    tell: 'tel',
+    end: 'end',
+    friend: 'frend',
+    spend: 'spend',
+    feel: 'fiːl',
+    keep: 'kiːp',
+    sleep: 'sliːp',
+    meet: 'miːt',
+    need: 'niːd',
+    week: 'wiːk',
+    free: 'friː',
+    see: 'siː',
+    real: 'rɪəl',
+    here: 'hɪə',
+    near: 'nɪə',
+    clear: 'klɪə',
+    year: 'jɪə',
+    there: 'ðeə',
+    where: 'weə',
+    care: 'keə',
+    share: 'ʃeə',
+    so: 'səʊ',
+    no: 'nəʊ',
+    know: 'nəʊ',
+    show: 'ʃəʊ',
+    grow: 'ɡrəʊ',
+    slow: 'sləʊ',
+    low: 'ləʊ',
+    own: 'əʊn',
+    home: 'həʊm',
+    most: 'məʊst',
+    hold: 'həʊld',
+    old: 'əʊld',
+    cold: 'kəʊld',
+    whole: 'həʊl',
+    both: 'bəʊθ',
+    hope: 'həʊp',
+    open: 'ˈəʊpən',
+    over: 'ˈəʊvə',
+    only: 'ˈəʊnli',
+    more: 'mɔː',
+    for: 'fɔː',
+    short: 'ʃɔːt',
+    sport: 'spɔːt',
+    call: 'kɔːl',
+    all: 'ɔːl',
+    small: 'smɔːl',
+    talk: 'tɔːk',
+    walk: 'wɔːk',
+    start: 'stɑːt',
+    part: 'pɑːt',
+    hard: 'hɑːd',
+    park: 'pɑːk',
+    fast: 'fɑːst',
+    last: 'lɑːst',
+    just: 'dʒʌst',
+    much: 'mʌtʃ',
+    such: 'sʌtʃ',
+    love: 'lʌv',
+    come: 'kʌm',
+    comes: 'kʌmz',
+    goes: 'ɡəʊz',
+    does: 'dʌz',
+    says: 'sez',
+    gets: 'ɡets',
+    makes: 'meɪks',
+    takes: 'teɪks',
+    gives: 'ɡɪvz',
+    looks: 'lʊks',
+    feels: 'fiːlz',
+    seems: 'siːmz',
+    seem: 'siːm',
+    works: 'wɜːks',
+    means: 'miːnz',
+    keeps: 'kiːps',
+    turn: 'tɜːn',
+    turns: 'tɜːnz',
+    runs: 'rʌnz',
+    puts: 'pʊts',
+    set: 'set',
+    sets: 'sets',
+    brings: 'brɪŋz',
+    holds: 'həʊldz',
+    plays: 'pleɪz',
+    pays: 'peɪz',
+    stays: 'steɪz',
+    helps: 'helps',
+    needs: 'niːdz',
+    want: 'wɒnt',
+    wants: 'wɒnts',
+    likes: 'laɪks',
+    lives: 'lɪvz',
+    things: 'θɪŋz',
+    days: 'deɪz',
+    times: 'taɪmz',
+    years: 'jɪəz',
+    ways: 'weɪz',
+    friends: 'frendz',
+    lots: 'lɒts',
+    bits: 'bɪts',
+    some: 'sʌm',
+    one: 'wʌn',
+    once: 'wʌns',
+    fun: 'fʌn',
+    cut: 'kʌt',
+    up: 'ʌp',
+    but: 'bʌt',
+    bus: 'bʌs',
+    must: 'mʌst',
+    under: 'ˈʌndə',
+    to: 'tuː',
+    too: 'tuː',
+    two: 'tuː',
+    do: 'duː',
+    who: 'huː',
+    you: 'juː',
+    new: 'njuː',
+    few: 'fjuː',
+    true: 'truː',
+    food: 'fuːd',
+    cool: 'kuːl',
+    school: 'skuːl',
+    room: 'ruːm',
+    soon: 'suːn',
+    move: 'muːv',
+    group: 'ɡruːp',
+    use: 'juːz',
+    very: 'ˈveri',
+    from: 'frɒm',
+    at: 'æt',
+    and: 'ænd',
+    or: 'ɔː',
+    as: 'æz',
+    can: 'kæn',
+    are: 'ɑː',
+    was: 'wɒz',
+    were: 'wɜː',
+    by: 'baɪ',
+    my: 'maɪ',
+    your: 'jɔː',
+    our: 'aʊə',
+    their: 'ðeə',
+    they: 'ðeɪ',
+    we: 'wiː',
+    he: 'hiː',
+    she: 'ʃiː',
+    me: 'miː',
+    be: 'biː',
+    her: 'hɜː',
+    us: 'ʌs',
+    them: 'ðem',
+    what: 'wɒt',
+    when: 'wen',
+    why: 'waɪ',
+    yes: 'jes',
+    yet: 'jet'
+  });
+
+  function _normalizeSpeakingIpaStr(ipaRaw) {
+    if (typeof formatDictIpaText === 'function') return formatDictIpaText(ipaRaw);
+    const raw = String(ipaRaw || '').trim();
+    if (!raw) return '';
+    const isBracket = raw.startsWith('[') && raw.endsWith(']');
+    let core = isBracket ? raw.slice(1, -1).trim() : raw.replace(/^\/+|\/+$/g, '').trim();
+    if (!core) return '';
+    const hasModernShortI = core.includes('ɪ');
+    const hasModernShortU = core.includes('ʊ');
+    core = core
+      .replace(/\u04d9/g, 'ə')
+      .replace(/\u0454(?=ə)/g, 'e')
+      .replace(/[\u0454\u03b5]/g, 'ɛ')
+      .replace(/\^/g, 'g')
+      .replace(/:/g, 'ː')
+      .replace(/['\u02ca]/g, 'ˈ')
+      .replace(/,(?=\S)/g, 'ˌ')
+      .replace(/\.\s+/g, '; ')
+      .replace(/əː/g, 'ɜː')
+      .replace(/ɒː/g, 'ɔː')
+      .replace(/aː/g, 'ɑː')
+      .replace(/əj(?=[bcdfghklmnpqrstvwxzθðʃʒ])/g, 'əʊ')
+      .replace(/au/g, 'aʊ')
+      .replace(/ai/g, 'aɪ')
+      .replace(/ei/g, 'eɪ')
+      .replace(/[ɔɒ]i/g, 'ɔɪ')
+      .replace(/əu/g, 'əʊ');
+    if (core.includes('.')) {
+      core = core.includes('ˈ')
+        ? core.replace(/\.(?=\S)/g, 'ˌ')
+        : core.replace(/(\S)\.(?=\S)/g, '$1; ');
+    }
+    if (!hasModernShortI) {
+      core = core.replace(/i(?![ː\s,;.\]\)\/-]|$|[ˈˌ]?[aeæɑɒɔʌʊuɜɛ])/g, 'ɪ');
+    }
+    if (!hasModernShortU) {
+      core = core.replace(/u(?![ː\s,;.\]\)\/-]|$|[ˈˌ]?[aeæɑɒɔʌʊɜɛiɪ])/g, 'ʊ');
+    }
+    return isBracket ? `[${core}]` : `/${core}/`;
+  }
+
   function lookupSpeakingIpaMeta(word, opts) {
     const accent = getActivePhoneticAccent(opts);
+    const cleanW = String(word || '').trim().toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
+    if (cleanW && Object.prototype.hasOwnProperty.call(SP_CURATED_SHORT_IPA_MAP, cleanW)) {
+      return { ipa: `/${SP_CURATED_SHORT_IPA_MAP[cleanW]}/`, source: 'curated' };
+    }
     if (typeof lookupDictIpaSync === 'function') {
       const fromDict = lookupDictIpaSync(word);
-      if (fromDict) return { ipa: fromDict, source: 'dict' };
+      if (fromDict) return { ipa: _normalizeSpeakingIpaStr(fromDict), source: 'dict' };
     }
     const fb = _lookupFallbackIpa(word, accent);
     if (fb) return { ipa: fb, source: 'fallback' };
@@ -1333,7 +1676,9 @@
     if (!d || typeof d !== 'object') return [];
     const nmMap = (d.noteMemory && typeof d.noteMemory === 'object') ? d.noteMemory : {};
     const noteIds = Object.keys(nmMap);
-    if (!noteIds.length) return [];
+    const srsMap = (d.srs && typeof d.srs === 'object') ? d.srs : {};
+    const srsKeys = Object.keys(srsMap);
+    if (!noteIds.length && !srsKeys.length) return [];
 
     const candidates = [];
     let seq = 0;
@@ -1351,6 +1696,8 @@
         });
         if (!parsed) continue;
         parsed._isSlot = Boolean(isSlotSpecific);
+        parsed._isSrsWeak = false;
+        parsed._weakCount = 0;
         parsed._seq = seq++;
         candidates.push(parsed);
       }
@@ -1374,24 +1721,68 @@
       }
     }
 
+    // Feed Speaking SRS items flagged with pronWeakCount > 0 (from Echo assessment / 略生硬 self-rating)
+    for (let si = 0; si < srsKeys.length; si++) {
+      const sk = srsKeys[si];
+      const rec = srsMap[sk];
+      if (!rec || typeof rec !== 'object') continue;
+      const isSp = rec.mod === 'speaking' || String(sk).startsWith('speaking::');
+      if (!isSp) continue;
+      const pwCnt = Math.max(0, Math.round(Number(rec.pronWeakCount) || 0));
+      if (pwCnt <= 0) continue;
+      const rawWord = String(rec.w || (String(sk).includes('::') ? String(sk).split('::').slice(1).join('::') : sk) || '').trim();
+      if (!rawWord) continue;
+      const cleanSpeak = (typeof formatPhraseForTts === 'function' ? (formatPhraseForTts(rawWord) || rawWord) : rawWord).trim();
+      if (!cleanSpeak || !/[A-Za-z]/.test(cleanSpeak)) continue;
+      const ipaVal = (typeof lookupSpeakingIpa === 'function' ? (lookupSpeakingIpa(rawWord) || '') : '');
+      const wordToks = (cleanSpeak.toLowerCase().match(/[a-z]+(?:'[a-z]+)?/g) || []).filter(w => w.length >= 2);
+      const safeId = `srs-pron-${rawWord.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || seq}`;
+      candidates.push({
+        id: safeId,
+        title: rawWord,
+        speakText: cleanSpeak,
+        ipa: ipaVal,
+        tip: `Echo 跟读待打磨 ×${pwCnt} · 建议慢听原声并做 A/B 对听纠音`,
+        raw: rawWord,
+        targets: Array.from(new Set(wordToks)).slice(0, 5),
+        noteId: '',
+        slotKey: 'echo-clinic',
+        updatedAt: String(rec.updatedAt || rec.updated || '').trim(),
+        pronWeakCount: pwCnt,
+        source: 'srs_pron_weak',
+        _isSlot: false,
+        _isSrsWeak: true,
+        _weakCount: pwCnt,
+        _seq: seq++
+      });
+    }
+
     if (!candidates.length) return [];
 
-    // Sort newest-first; on equal timestamps prefer specific slotKey (#Q) then original order
+    // Sort: explicit examiner pronunciationFixes newest-first, followed by SRS pronWeakCount items (highest weak count / newest first)
     candidates.sort((a, b) => {
+      if (a._isSrsWeak !== b._isSrsWeak) return a._isSrsWeak ? 1 : -1;
+      if (a._isSrsWeak && b._isSrsWeak && b._weakCount !== a._weakCount) return b._weakCount - a._weakCount;
       if (b.updatedAt !== a.updatedAt) return b.updatedAt.localeCompare(a.updatedAt);
       if (a._isSlot !== b._isSlot) return a._isSlot ? -1 : 1;
       return a._seq - b._seq;
     });
 
-    // Dedupe by normalized speakText / title keeping newest entry
+    // Dedupe by normalized speakText / title keeping newest entry (examiner fix wins if both exist)
     const deduped = [];
-    const seen = new Set();
+    const seen = new Map();
     for (let i = 0; i < candidates.length; i++) {
       const it = candidates[i];
       const key = it.speakText.toLowerCase().replace(/[^a-z0-9']+/g, ' ').trim();
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      deduped.push({
+      if (!key) continue;
+      if (seen.has(key)) {
+        const existing = seen.get(key);
+        if (it.pronWeakCount && (!existing.pronWeakCount || it.pronWeakCount > existing.pronWeakCount)) {
+          existing.pronWeakCount = it.pronWeakCount;
+        }
+        continue;
+      }
+      const entry = {
         id: it.id,
         title: it.title,
         speakText: it.speakText,
@@ -1401,8 +1792,12 @@
         targets: it.targets,
         noteId: it.noteId,
         slotKey: it.slotKey,
-        updatedAt: it.updatedAt
-      });
+        updatedAt: it.updatedAt,
+        ...(it.pronWeakCount ? { pronWeakCount: it.pronWeakCount } : {}),
+        ...(it.source ? { source: it.source } : {})
+      };
+      seen.set(key, entry);
+      deduped.push(entry);
     }
     return deduped;
   }
@@ -1845,6 +2240,42 @@
     return `<div class="${wrapCls}${hasVisible ? '' : ' is-empty'}">${chipsHtml}</div>`;
   }
 
+  function renderSpeakingInlinePhraseIpaHtml(text, opts) {
+    const o = opts || {};
+    const raw = String(text || '').trim();
+    if (!raw) return '';
+    const words = raw.match(/[a-zA-Z]+(?:'[a-zA-Z]+)?/g) || [];
+    const maxWords = Math.max(1, Number(o.maxWords) || 5);
+    if (!words.length || words.length > maxWords) return '';
+    const accent = getActivePhoneticAccent(o);
+    const isMulti = words.length > 1;
+    let resolvedCount = 0;
+
+    const partsHtml = words.map((wRaw, idx) => {
+      const low = wRaw.replace(/’/g, "'").toLowerCase();
+      let ipaBare = '';
+      let src = 'none';
+      if (isMulti && idx < words.length - 1 && Object.prototype.hasOwnProperty.call(SP_WEAK_FORMS, low)) {
+        ipaBare = SP_WEAK_FORMS[low].replace(/^\/+|\/+$/g, '');
+        src = 'curated';
+      } else {
+        const meta = lookupSpeakingIpaMeta(low, { accent });
+        if (meta && meta.ipa) {
+          ipaBare = meta.ipa.replace(/^\/+|\/+$/g, '').replace(/^\[+|\]+$/g, '');
+          src = meta.source || 'fallback';
+        }
+      }
+      if (ipaBare) resolvedCount++;
+      const pendingCls = ipaBare ? '' : ' is-pending';
+      return `<span class="sp-ipa-inline-part${pendingCls}" data-ipa-word="${_spEscHtml(low)}" data-ipa-src="${_spEscHtml(src)}" data-ipa-bare="1">${_spEscHtml(ipaBare)}</span>`;
+    }).join(' ');
+
+    const allResolved = resolvedCount === words.length;
+    const emptyCls = allResolved ? '' : ' is-empty';
+    const extraCls = o.className ? ` ${_spEscHtml(o.className)}` : '';
+    return `<span class="sp-flash-ipa-inline${extraCls}${emptyCls}" data-ipa-require-all="1" aria-label="国际音标"><span class="sp-ipa-slash">/</span>${partsHtml}<span class="sp-ipa-slash">/</span></span>`;
+  }
+
   // ---- Phrase Chip Helper (preserves markup on click/ASR toggle!) ----
 
   function renderSpeakingPhraseEnHtml(phrase, used, showPhonetics, opts) {
@@ -1868,12 +2299,20 @@
 
   function _applyIpaToNode(el, ipa, src) {
     if (!el || !ipa) return;
+    const norm = _normalizeSpeakingIpaStr(ipa);
+    const isBare = Boolean((el.dataset && el.dataset.ipaBare === '1') || (typeof el.getAttribute === 'function' && el.getAttribute('data-ipa-bare') === '1'));
+    const displayIpa = isBare ? norm.replace(/^\/+|\/+$/g, '').replace(/^\[+|\]+$/g, '') : norm;
     const valEl = (typeof el.querySelector === 'function' ? el.querySelector('.sp-ipa-val') : null) || el;
-    valEl.textContent = ipa;
+    valEl.textContent = displayIpa;
     if (el.setAttribute) el.setAttribute('data-ipa-src', src || 'dict');
     if (el.classList) el.classList.remove('is-pending');
     const parent = el.parentElement || el.parentNode;
-    if (parent && parent.classList) parent.classList.remove('is-empty');
+    if (parent && parent.classList) {
+      const reqAll = Boolean((parent.dataset && parent.dataset.ipaRequireAll === '1') || (typeof parent.getAttribute === 'function' && parent.getAttribute('data-ipa-require-all') === '1'));
+      if (!reqAll || (typeof parent.querySelectorAll === 'function' && parent.querySelectorAll('.is-pending').length === 0)) {
+        parent.classList.remove('is-empty');
+      }
+    }
   }
 
   function hydrateSpeakingIpaDom(rootEl) {
@@ -1886,7 +2325,7 @@
       const el = nodes[i];
       const w = (el.dataset && el.dataset.ipaWord) || (el.getAttribute && el.getAttribute('data-ipa-word')) || '';
       const src = (el.dataset && el.dataset.ipaSrc) || (el.getAttribute && el.getAttribute('data-ipa-src')) || '';
-      if (!w || src === 'dict') continue;
+      if (!w || src === 'dict' || src === 'curated') continue;
       if (typeof lookupDictIpaSync === 'function') {
         const hit = lookupDictIpaSync(w);
         if (hit) {
@@ -1906,7 +2345,7 @@
         const el = freshNodes[i];
         const w = (el.dataset && el.dataset.ipaWord) || (el.getAttribute && el.getAttribute('data-ipa-word')) || '';
         const src = (el.dataset && el.dataset.ipaSrc) || (el.getAttribute && el.getAttribute('data-ipa-src')) || '';
-        if (!w || src === 'dict') continue;
+        if (!w || src === 'dict' || src === 'curated') continue;
         const hit = lookupDictIpaSync(w);
         if (hit) _applyIpaToNode(el, hit, 'dict');
       }
@@ -2409,6 +2848,7 @@
     window.renderSpeakingPhoneticLegendHtml = renderSpeakingPhoneticLegendHtml;
     window.extractKeyPronunciationWords = extractKeyPronunciationWords;
     window.renderSpeakingIpaChipsHtml = renderSpeakingIpaChipsHtml;
+    window.renderSpeakingInlinePhraseIpaHtml = renderSpeakingInlinePhraseIpaHtml;
     window.hydrateSpeakingIpaDom = hydrateSpeakingIpaDom;
     window.lookupSpeakingIpa = lookupSpeakingIpa;
     window.showSpeakingPhoneticTip = showSpeakingPhoneticTip;

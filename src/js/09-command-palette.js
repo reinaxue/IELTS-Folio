@@ -477,8 +477,42 @@
   function formatDictIpaText(ipaRaw) {
     const raw = String(ipaRaw || '').trim();
     if (!raw) return '';
-    if ((raw.startsWith('/') && raw.endsWith('/')) || (raw.startsWith('[') && raw.endsWith(']'))) return raw;
-    return `/${raw.replace(/^\/+|\/+$/g, '')}/`;
+    const isBracket = raw.startsWith('[') && raw.endsWith(']');
+    let core = isBracket ? raw.slice(1, -1).trim() : raw.replace(/^\/+|\/+$/g, '').trim();
+    if (!core) return '';
+    const hasModernShortI = core.includes('ɪ');
+    const hasModernShortU = core.includes('ʊ');
+    // Normalize ECDICT DJ63 / Cyrillic / OCR / ASCII pseudo-IPA symbols into clean Oxford/Cambridge IPA
+    core = core
+      .replace(/\u04d9/g, 'ə')          // Cyrillic schwa ә -> IPA ə
+      .replace(/\u0454(?=ə)/g, 'e')     // Cyrillic єә -> eə
+      .replace(/[\u0454\u03b5]/g, 'ɛ')  // Cyrillic є / Greek ε -> IPA ɛ
+      .replace(/\^/g, 'g')              // ECDICT OCR caret ^ -> g (e.g. engrossed)
+      .replace(/:/g, 'ː')               // ASCII colon -> IPA length mark ː
+      .replace(/['\u02ca]/g, 'ˈ')       // ASCII apostrophe / acute -> primary stress ˈ
+      .replace(/,(?=\S)/g, 'ˌ')         // Secondary stress comma before non-space -> ˌ
+      .replace(/\.\s+/g, '; ')          // Dot + space -> alternate pronunciation separator
+      .replace(/əː/g, 'ɜː')             // DJ63 ə: -> ɜː
+      .replace(/ɒː/g, 'ɔː')             // DJ63 ɒ: -> ɔː
+      .replace(/aː/g, 'ɑː')             // ASCII a: -> ɑː
+      .replace(/əj(?=[bcdfghklmnpqrstvwxzθðʃʒ])/g, 'əʊ') // ECDICT OCR əj -> əʊ
+      .replace(/au/g, 'aʊ')             // DJ63 diphthongs -> standard IPA
+      .replace(/ai/g, 'aɪ')
+      .replace(/ei/g, 'eɪ')
+      .replace(/[ɔɒ]i/g, 'ɔɪ')
+      .replace(/əu/g, 'əʊ');
+    if (core.includes('.')) {
+      core = core.includes('ˈ')
+        ? core.replace(/\.(?=\S)/g, 'ˌ')
+        : core.replace(/(\S)\.(?=\S)/g, '$1; ');
+    }
+    if (!hasModernShortI) {
+      core = core.replace(/i(?![ː\s,;.\]\)\/-]|$|[ˈˌ]?[aeæɑɒɔʌʊuɜɛ])/g, 'ɪ');
+    }
+    if (!hasModernShortU) {
+      core = core.replace(/u(?![ː\s,;.\]\)\/-]|$|[ˈˌ]?[aeæɑɒɔʌʊɜɛiɪ])/g, 'ʊ');
+    }
+    return isBracket ? `[${core}]` : `/${core}/`;
   }
 
   function getIpaInflectionCandidates(wordLow) {
@@ -624,6 +658,7 @@
   }
 
   if (typeof window !== 'undefined') {
+    window.formatDictIpaText = formatDictIpaText;
     window.lookupDictIpaSync = lookupDictIpaSync;
     window.ensureDictIpaWords = ensureDictIpaWords;
   }
@@ -631,8 +666,7 @@
   function dictEntryFromTuple(wordKey, tuple, extra) {
     const arr = Array.isArray(tuple) ? tuple : [];
     const displayWord = (arr[5] && String(arr[5]).trim()) ? String(arr[5]).trim() : String(wordKey || '').trim();
-    const ipaRaw = String(arr[0] || '').trim();
-    const ipa = ipaRaw ? (ipaRaw.startsWith('/') ? ipaRaw : `/${ipaRaw}/`) : '';
+    const ipa = formatDictIpaText(arr[0] || '');
     const enDef = String(arr[1] || '').replace(/\\n/g, '\n').trim();
     const cnDef = String(arr[2] || '').replace(/\\n/g, '\n').trim();
     const tagsCsv = String(arr[3] || '').trim();
@@ -1799,8 +1833,8 @@
         id: 'cmd-train-listening',
         icon: '🎧',
         title: '听力专项训练',
-        meta: '盲拼纠错 · 离线英/美/澳朗读 · 6 档 SRS（Alt+3）',
-        keywords: 'listening train 听力 专项 盲拼 拼写 训练 alt+3',
+        meta: '盲拼纠错 · 离线英/美/澳朗读 · 6 档 SRS（Alt+1）',
+        keywords: 'listening train 听力 专项 盲拼 拼写 训练 alt+1',
         featured: true,
         run: () => jumpToModuleCheckpoint('listening', 'train')
       },
@@ -1808,8 +1842,8 @@
         id: 'cmd-train-reading',
         icon: '📖',
         title: '阅读专项训练',
-        meta: '语境 4 选 1 秒选 · 极速翻卡 · 词形/派生词族（Alt+4）',
-        keywords: 'reading train vocab 阅读 专项 识词 翻卡 训练 alt+4',
+        meta: '语境 4 选 1 秒选 · 极速翻卡 · 词形/派生词族（Alt+2）',
+        keywords: 'reading train vocab 阅读 专项 识词 翻卡 训练 alt+2',
         featured: true,
         run: () => jumpToModuleCheckpoint('reading', 'train')
       },
@@ -1817,8 +1851,8 @@
         id: 'cmd-train-writing',
         icon: '✍️',
         title: '写作专项训练',
-        meta: 'Band 8.0+ 高分搭配手敲 · 语境填空（Alt+1）',
-        keywords: 'writing train collocation 写作 专项 搭配 翻译 训练 alt+1',
+        meta: 'Band 8.0+ 高分搭配手敲 · 语境填空（Alt+3）',
+        keywords: 'writing train collocation 写作 专项 搭配 翻译 训练 alt+3',
         featured: true,
         run: () => jumpToModuleCheckpoint('writing', 'train')
       },
@@ -1826,8 +1860,8 @@
         id: 'cmd-train-speaking',
         icon: '🗣️',
         title: '口语专项训练',
-        meta: '地道词块脱口抽卡 · 计时开口（Alt+2）',
-        keywords: 'speaking train chunks 口语 专项 词块 开口 训练 alt+2',
+        meta: '地道词块脱口抽卡 · 计时开口（Alt+4）',
+        keywords: 'speaking train chunks 口语 专项 词块 开口 训练 alt+4',
         featured: true,
         run: () => jumpToModuleCheckpoint('speaking', 'train')
       },

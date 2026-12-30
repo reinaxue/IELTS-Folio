@@ -349,7 +349,7 @@
   }
 
   function inferModuleFromObj(obj, fallbackMod) {
-    const valid = ['writing', 'speaking', 'listening', 'reading'];
+    const valid = ['listening', 'reading', 'writing', 'speaking'];
     if (obj && typeof obj.module === 'string' && valid.includes(obj.module.toLowerCase())) {
       return obj.module.toLowerCase();
     }
@@ -2207,7 +2207,21 @@
   }
 
   const promptStudioModal = document.getElementById('prompt-studio-modal');
-  const psState = { tplId: 'writing', scenarioId: '' };
+  const psState = { tplId: 'listening', scenarioId: '' };
+
+  function getOrderedPromptTemplates(spec) {
+    const raw = Array.isArray(spec && spec.templates) ? spec.templates : [];
+    const rank = t => {
+      if (!t) return 999;
+      const key = MODULE_ORDER.includes(t.id) ? t.id : (MODULE_ORDER.includes(t.module) ? t.module : '');
+      const idx = key ? MODULE_ORDER.indexOf(key) : -1;
+      return idx >= 0 ? idx : 100;
+    };
+    return raw
+      .map((t, i) => ({ t, i, r: rank(t) }))
+      .sort((a, b) => (a.r !== b.r ? a.r - b.r : a.i - b.i))
+      .map(x => x.t);
+  }
 
   function renderPromptStudio() {
     const spec = getActivePromptSpec();
@@ -2221,7 +2235,7 @@
     const attArea = document.getElementById('ps-user-attempt');
     const previewArea = document.getElementById('ps-preview');
 
-    const templates = Array.isArray(spec.templates) ? spec.templates : [];
+    const templates = getOrderedPromptTemplates(spec);
     const tpl = templates.find(t => t.id === psState.tplId) || templates[0];
     if (!tpl) return;
     psState.tplId = tpl.id;
@@ -2292,10 +2306,10 @@
 
   function openPromptStudioModal(preferredMod) {
     const spec = getActivePromptSpec();
-    const templates = Array.isArray(spec.templates) ? spec.templates : [];
+    const templates = getOrderedPromptTemplates(spec);
     const targetMod = preferredMod || currentModule;
     const match = templates.find(t => t.id === targetMod || t.module === targetMod);
-    psState.tplId = match ? match.id : (templates[0] ? templates[0].id : 'writing');
+    psState.tplId = match ? match.id : (templates[0] ? templates[0].id : 'listening');
     psState.scenarioId = '';
     if (typeof closeQuickEntryMenu === 'function') closeQuickEntryMenu();
     const hasMergedPromptsTab = Boolean(
@@ -2917,7 +2931,7 @@
     clearNoteModalFields();
     syncNoteModelFieldHint();
     if (fModule) {
-      fModule.value = MODULE_ORDER.includes(currentModule) ? currentModule : 'writing';
+      fModule.value = MODULE_ORDER.includes(currentModule) ? currentModule : 'listening';
       fModule.disabled = false;
     }
     if (addModalTitle) addModalTitle.textContent = '手动新增离线笔记';
@@ -3803,7 +3817,7 @@
   })();
 
   // =========================================================================
-  // 9H. Global Keyboard Shortcuts (Esc, Ctrl+K, Alt+D, /, Alt+N, Alt+0~4, Trainer Hotkeys)
+  // 9H. Global Keyboard Shortcuts (Esc, Ctrl+K, Alt+D, /, Alt+N, Alt+0~5, Trainer Hotkeys)
   //     + Non-Intrusive Text-Selection Floating Lookup Pill (#dict-sel-pill)
   // =========================================================================
   let dictSelPendingText = '';
@@ -4186,14 +4200,14 @@
       return;
     }
 
-    // Alt+0~4 quick module switch (safe via navigateTo, zero mic leak)
+    // Alt+0~5 quick module switch (safe via navigateTo, zero mic leak; 1-4 follow CD-IELTS L/R/W/S order)
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       const altModMap = {
         '0': 'focus', Digit0: 'focus',
-        '1': 'writing', Digit1: 'writing',
-        '2': 'speaking', Digit2: 'speaking',
-        '3': 'listening', Digit3: 'listening',
-        '4': 'reading', Digit4: 'reading',
+        '1': 'listening', Digit1: 'listening',
+        '2': 'reading', Digit2: 'reading',
+        '3': 'writing', Digit3: 'writing',
+        '4': 'speaking', Digit4: 'speaking',
         '5': 'mock', Digit5: 'mock'
       };
       const targetMod = altModMap[e.key] || altModMap[e.code];

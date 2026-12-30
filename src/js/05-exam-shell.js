@@ -1710,23 +1710,60 @@
     }
   }
 
-  function classifySpeakingFluency(acoustic) {
+  function classifySpeakingFluency(acoustic, opts) {
     if (!acoustic || acoustic.speechPct === null || acoustic.speechPct === undefined) return null;
+    const o = (opts && typeof opts === 'object') ? opts : {};
     const speechPct = Math.max(0, Math.min(100, Math.round(Number(acoustic.speechPct) || 0)));
     const maxSilenceSec = Math.max(0, Math.round((Number(acoustic.maxSilenceSec) || 0) * 10) / 10);
     const hesitationPauses = Math.max(0, Math.round(Number(acoustic.hesitationPauses) || 0));
-    if (speechPct === 0) {
+    const activeSpeechSec = Math.max(0, Math.round((Number(acoustic.activeSpeechSec != null ? acoustic.activeSpeechSec : acoustic.durationSec) || 0) * 10) / 10);
+    const isShortPhrase = Boolean(o.shortPhrase || acoustic.isShortPhrase);
+
+    if (speechPct === 0 || acoustic.hasSpeech === false) {
       return {
         level: 'bad',
         checkStatus: 'warn',
         badge: '无有效人声',
         label: '未检测到有效人声 (0%)',
         detail: '请检查麦克风输入或提高音量重录',
-        speechPct,
+        speechPct: 0,
         maxSilenceSec,
-        hesitationPauses
+        hesitationPauses,
+        activeSpeechSec: 0,
+        shortPhrase: isShortPhrase
       };
     }
+
+    // Short-phrase evaluation (1–4 words / <3s active chunk): judge internal cohesion, not monologue talk-ratio
+    if (isShortPhrase) {
+      if (hesitationPauses >= 1 || maxSilenceSec > 0.7) {
+        return {
+          level: 'warn',
+          checkStatus: 'warn',
+          badge: '短语内停顿',
+          label: `短语内停顿 ${maxSilenceSec}s，试着一口气连读`,
+          detail: `有效发声 ${activeSpeechSec}s · 句内停顿 ${maxSilenceSec}s`,
+          speechPct,
+          maxSilenceSec,
+          hesitationPauses,
+          activeSpeechSec,
+          shortPhrase: true
+        };
+      }
+      return {
+        level: 'good',
+        checkStatus: 'good',
+        badge: '收音连贯',
+        label: `收音连贯 · 有效发声 ${activeSpeechSec}s`,
+        detail: '一口气连贯输出，建议点 A/B 对听核对重音与尾音',
+        speechPct,
+        maxSilenceSec,
+        hesitationPauses,
+        activeSpeechSec,
+        shortPhrase: true
+      };
+    }
+
     if (speechPct < 55 || maxSilenceSec > 1.8 || hesitationPauses >= 3) {
       return {
         level: 'bad',
@@ -1736,7 +1773,9 @@
         detail: `>0.9s 停顿 ${hesitationPauses} 次（目标有效发声 ≥68%、最长静音 ≤1.2s）`,
         speechPct,
         maxSilenceSec,
-        hesitationPauses
+        hesitationPauses,
+        activeSpeechSec,
+        shortPhrase: false
       };
     }
     if (speechPct < 68 || maxSilenceSec > 1.2 || hesitationPauses >= 2) {
@@ -1748,7 +1787,9 @@
         detail: `>0.9s 停顿 ${hesitationPauses} 次，可先跟读节奏压低句内停顿`,
         speechPct,
         maxSilenceSec,
-        hesitationPauses
+        hesitationPauses,
+        activeSpeechSec,
+        shortPhrase: false
       };
     }
     return {
@@ -1759,11 +1800,303 @@
       detail: `>0.9s 停顿 ${hesitationPauses} 次，最长静音 ${maxSilenceSec}s`,
       speechPct,
       maxSilenceSec,
-      hesitationPauses
+      hesitationPauses,
+      activeSpeechSec,
+      shortPhrase: false
     };
   }
 
-  function computePcmEnvelopeBars(pcmFloat32, barCount, sampleRate) {
+  function _computeAdaptiveVadThreshold(frameRms, baseThresh) {
+    const base = Number(baseThresh) > 0 ? Number(baseThresh) : SP_SPEECH_RMS_THRESHOLD;
+    const total = Array.isArray(frameRms) ? frameRms.length : 0;
+    if (total < 6) return base;
+    let peakRms = 0;
+    const sorted = new Array(total);
+    for (let i = 0; i < total; i++) {
+      const v = Math.max(0, Number(frameRms[i]) || 0);
+      sorted[i] = v;
+      if (v > peakRms) peakRms = v;
+    }
+    sorted.sort((a, b) => a - b);
+    const floorIdx = Math.min(total - 1, Math.floor(total * 0.15));
+    const noiseFloor = sorted[floorIdx];
+    // Noisy ambient room (e.g. steady fan/AC hum > 0.015) with clear speech rising above floor
+    if (noiseFloor > base * 0.85 && peakRms > noiseFloor * 2.2) {
+      return Math.min(peakRms * 0.38, Math.max(base, noiseFloor * 1.85));
+    }
+    // Quiet room + soft microphone/whisper voice clearly above silence floor
+    if (noiseFloor < 0.005 && peakRms >= 0.010 && peakRms < base * 1.4 && peakRms >= noiseFloor * 3.0) {
+      return Math.max(0.008, Math.max(noiseFloor * 3.0, peakRms * 0.35));
+    }
+    return base;
+  }
+
+  function _analyzeVadFrameRuns(frameRms, frameSec, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const totalFrames = Array.isArray(frameRms) ? frameRms.length : 0;
+    const dt = Number(frameSec) > 0 ? Number(frameSec) : 0.05;
+    const baseThresh = Number(o.threshold) > 0 ? Number(o.threshold) : SP_SPEECH_RMS_THRESHOLD;
+    const coreThresh = Number(o.threshold) > 0 ? baseThresh : _computeAdaptiveVadThreshold(frameRms, baseThresh);
+    const clickGuard = o.clickGuard !== false;
+    if (!totalFrames) {
+      return {
+        hasSpeech: false,
+        firstSpeechFrame: 0,
+        lastSpeechFrame: -1,
+        activeFrames: 0,
+        spanFrames: 0,
+        speechRatio: 0,
+        speechPct: 0,
+        maxSilenceSec: 0,
+        hesitationPauses: 0,
+        activeSpeechSec: 0
+      };
+    }
+
+    let peakRms = 0;
+    for (let i = 0; i < totalFrames; i++) {
+      if (frameRms[i] > peakRms) peakRms = frameRms[i];
+    }
+    if (peakRms < Math.min(0.010, coreThresh)) {
+      return {
+        hasSpeech: false,
+        firstSpeechFrame: 0,
+        lastSpeechFrame: -1,
+        activeFrames: 0,
+        spanFrames: 0,
+        speechRatio: 0,
+        speechPct: 0,
+        maxSilenceSec: 0,
+        hesitationPauses: 0,
+        activeSpeechSec: 0
+      };
+    }
+
+    // Collect contiguous core-active islands
+    const islands = [];
+    let i = 0;
+    while (i < totalFrames) {
+      if (frameRms[i] > coreThresh) {
+        const start = i;
+        while (i < totalFrames && frameRms[i] > coreThresh) i++;
+        islands.push({ start, end: i - 1, len: i - start });
+      } else {
+        i++;
+      }
+    }
+
+    const startGuardLimit = Math.ceil(0.25 / dt); // first 250ms
+    const endGuardLimit = Math.max(0, totalFrames - Math.ceil(0.25 / dt)); // final 250ms
+    const isolationGapFrames = Math.max(2, Math.round(0.25 / dt)); // >=250ms silence gap
+    const shortClickMaxFrames = Math.max(1, Math.round(0.10 / dt)); // <=100ms transient
+    const minSustainedFrames = Math.max(2, Math.round(0.10 / dt)); // >=100ms sustained voice
+
+    const validIslands = [];
+    for (let k = 0; k < islands.length; k++) {
+      const isl = islands[k];
+      const prevEnd = k > 0 ? islands[k - 1].end : -9999;
+      const nextStart = k + 1 < islands.length ? islands[k + 1].start : 999999;
+      const gapBefore = isl.start - prevEnd - 1;
+      const gapAfter = nextStart - isl.end - 1;
+      const isStrongSustained = isl.len >= Math.max(3, Math.round(0.15 / dt));
+
+      if (clickGuard && !isStrongSustained) {
+        // Reject start button click transient in first 250ms followed by >=250ms silence (or alone)
+        if (isl.start < startGuardLimit && isl.len <= shortClickMaxFrames && (k === islands.length - 1 || gapAfter >= isolationGapFrames)) {
+          continue;
+        }
+        // Reject stop button click transient in final 250ms preceded by >=250ms silence (or alone)
+        if (isl.end >= endGuardLimit && isl.len <= shortClickMaxFrames && (k === 0 || gapBefore >= isolationGapFrames)) {
+          continue;
+        }
+        // Reject isolated 1-frame transient spikes surrounded by >=250ms silence
+        if (isl.len < minSustainedFrames && gapBefore >= isolationGapFrames && gapAfter >= isolationGapFrames) {
+          continue;
+        }
+      } else if (!clickGuard) {
+        // Even on clean reference audio, ignore isolated single-frame clicks < 50ms when surrounded by silence
+        if (isl.len < 2 && dt < 0.08 && gapBefore >= isolationGapFrames && gapAfter >= isolationGapFrames) {
+          continue;
+        }
+      }
+      validIslands.push(isl);
+    }
+
+    if (!validIslands.length) {
+      return {
+        hasSpeech: false,
+        firstSpeechFrame: 0,
+        lastSpeechFrame: -1,
+        activeFrames: 0,
+        spanFrames: 0,
+        speechRatio: 0,
+        speechPct: 0,
+        maxSilenceSec: 0,
+        hesitationPauses: 0,
+        activeSpeechSec: 0
+      };
+    }
+
+    // Soft hysteresis edge expansion (up to 2 frames on outer edges to preserve quiet fricatives /s/, /f/, /t/)
+    const edgeThresh = Math.max(0.009, coreThresh * 0.55);
+    let firstSpeechFrame = validIslands[0].start;
+    let lastSpeechFrame = validIslands[validIslands.length - 1].end;
+    for (let step = 0; step < 2 && firstSpeechFrame > 0 && frameRms[firstSpeechFrame - 1] > edgeThresh; step++) {
+      firstSpeechFrame--;
+    }
+    for (let step = 0; step < 2 && lastSpeechFrame + 1 < totalFrames && frameRms[lastSpeechFrame + 1] > edgeThresh; step++) {
+      lastSpeechFrame++;
+    }
+
+    // Build active mask strictly within [firstSpeechFrame .. lastSpeechFrame]
+    const activeMask = new Uint8Array(totalFrames);
+    for (let k = 0; k < validIslands.length; k++) {
+      for (let f = validIslands[k].start; f <= validIslands[k].end; f++) activeMask[f] = 1;
+    }
+    for (let f = firstSpeechFrame; f < validIslands[0].start; f++) activeMask[f] = 1;
+    for (let f = validIslands[validIslands.length - 1].end + 1; f <= lastSpeechFrame; f++) activeMask[f] = 1;
+
+    // Measure internal fluency metrics strictly inside [firstSpeechFrame .. lastSpeechFrame]
+    // Leading pre-speech silence & trailing stop-button silence are NEVER counted as hesitation pauses!
+    const hesitationFrames = Math.max(1, Math.round(0.9 / dt));
+    let activeFrames = 0;
+    let curSilent = 0;
+    let maxSilent = 0;
+    let pauses = 0;
+    for (let f = firstSpeechFrame; f <= lastSpeechFrame; f++) {
+      if (activeMask[f] || frameRms[f] > coreThresh) {
+        activeFrames++;
+        if (curSilent >= hesitationFrames) pauses++;
+        curSilent = 0;
+      } else {
+        curSilent++;
+        if (curSilent > maxSilent) maxSilent = curSilent;
+      }
+    }
+
+    const spanFrames = Math.max(1, lastSpeechFrame - firstSpeechFrame + 1);
+    const speechRatio = Math.round((activeFrames / spanFrames) * 1000) / 1000;
+    const speechPct = Math.round((activeFrames / spanFrames) * 100);
+    const maxSilenceSec = Math.round((maxSilent * dt) * 10) / 10;
+    const activeSpeechSec = Math.round((activeFrames * dt) * 10) / 10;
+    return {
+      hasSpeech: true,
+      firstSpeechFrame,
+      lastSpeechFrame,
+      activeFrames,
+      spanFrames,
+      speechRatio,
+      speechPct,
+      maxSilenceSec,
+      hesitationPauses: pauses,
+      activeSpeechSec
+    };
+  }
+
+  function trimPcmSilenceBounds(pcmFloat32, sampleRate, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const sr = Math.max(8000, Math.round(Number(sampleRate) || 16000));
+    const n = (pcmFloat32 && typeof pcmFloat32.length === 'number') ? pcmFloat32.length : 0;
+    const padSec = Number(o.padSec) >= 0 ? Number(o.padSec) : 0.10;
+    const frameSec = 0.05; // 50ms frames for crisp VAD bounds & click rejection
+    const frameLen = Math.max(1, Math.round(sr * frameSec));
+    if (!n) {
+      return {
+        hasSpeech: false,
+        speechStartSample: 0,
+        speechEndSample: 0,
+        trimStartSample: 0,
+        trimEndSample: 0,
+        rawDurationSec: 0,
+        durationSec: 0,
+        trimmedDurationSec: 0,
+        activeSpeechSec: 0,
+        speechRatio: 0,
+        speechPct: 0,
+        maxSilenceSec: 0,
+        hesitationPauses: 0
+      };
+    }
+
+    const frameRms = [];
+    for (let off = 0; off < n; off += frameLen) {
+      const end = Math.min(n, off + frameLen);
+      let sq = 0;
+      for (let i = off; i < end; i++) {
+        const v = Number(pcmFloat32[i]) || 0;
+        sq += v * v;
+      }
+      frameRms.push(Math.sqrt(sq / Math.max(1, end - off)));
+    }
+
+    const vad = _analyzeVadFrameRuns(frameRms, frameSec, {
+      threshold: o.threshold,
+      clickGuard: o.clickGuard !== false
+    });
+    const rawDurationSec = Math.round((n / sr) * 10) / 10;
+    if (!vad.hasSpeech) {
+      return {
+        hasSpeech: false,
+        speechStartSample: 0,
+        speechEndSample: 0,
+        trimStartSample: 0,
+        trimEndSample: 0,
+        rawDurationSec,
+        durationSec: 0,
+        trimmedDurationSec: 0,
+        activeSpeechSec: 0,
+        speechRatio: 0,
+        speechPct: 0,
+        maxSilenceSec: 0,
+        hesitationPauses: 0
+      };
+    }
+
+    const speechStartSample = Math.max(0, vad.firstSpeechFrame * frameLen);
+    const speechEndSample = Math.min(n, (vad.lastSpeechFrame + 1) * frameLen);
+    const padSamples = Math.round(sr * padSec);
+    const trimStartSample = Math.max(0, speechStartSample - padSamples);
+    const trimEndSample = Math.min(n, speechEndSample + padSamples);
+    const durationSec = Math.max(0.1, Math.round(((speechEndSample - speechStartSample) / sr) * 10) / 10);
+    const trimmedDurationSec = Math.max(0.1, Math.round(((trimEndSample - trimStartSample) / sr) * 10) / 10);
+
+    return {
+      hasSpeech: true,
+      speechStartSample,
+      speechEndSample,
+      trimStartSample,
+      trimEndSample,
+      rawDurationSec,
+      durationSec,
+      trimmedDurationSec,
+      activeSpeechSec: Math.max(0.1, vad.activeSpeechSec),
+      speechRatio: vad.speechRatio,
+      speechPct: vad.speechPct,
+      maxSilenceSec: vad.maxSilenceSec,
+      hesitationPauses: vad.hesitationPauses
+    };
+  }
+
+  function slicePcmWithEdgeFade(pcmFloat32, startSample, endSample, sampleRate) {
+    if (!pcmFloat32 || !pcmFloat32.length) return new Float32Array(0);
+    const sr = Math.max(8000, Math.round(Number(sampleRate) || 16000));
+    const s = Math.max(0, Math.min(pcmFloat32.length, Math.floor(Number(startSample) || 0)));
+    const e = Math.max(s, Math.min(pcmFloat32.length, Math.ceil(Number(endSample) || pcmFloat32.length)));
+    const len = e - s;
+    if (len <= 0) return new Float32Array(0);
+    const out = new Float32Array(len);
+    for (let i = 0; i < len; i++) out[i] = Number(pcmFloat32[s + i]) || 0;
+    const fadeLen = Math.min(Math.floor(len / 4), Math.round(sr * 0.01)); // 10ms anti-click edge fade
+    for (let i = 0; i < fadeLen; i++) {
+      const g = i / Math.max(1, fadeLen);
+      out[i] *= g;
+      out[len - 1 - i] *= g;
+    }
+    return out;
+  }
+
+  function computePcmEnvelopeBars(pcmFloat32, barCount, sampleRate, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
     const count = Math.max(4, Math.min(64, Math.round(Number(barCount) || 24)));
     const sr = Math.max(8000, Math.round(Number(sampleRate) || 16000));
     const n = (pcmFloat32 && typeof pcmFloat32.length === 'number') ? pcmFloat32.length : 0;
@@ -1774,37 +2107,56 @@
         speechPct: 0,
         maxSilenceSec: 0,
         hesitationPauses: 0,
-        durationSec: 0
+        durationSec: 0,
+        rawDurationSec: 0,
+        trimmedDurationSec: 0,
+        activeSpeechSec: 0,
+        hasSpeech: false,
+        trimStartSample: 0,
+        trimEndSample: 0,
+        speechStartSample: 0,
+        speechEndSample: 0
       };
     }
-    const frameLen = Math.max(1, Math.round(sr * 0.1));
-    let t = 0, s = 0, cs = 0, spoken = false, pauses = 0, maxS = 0;
-    for (let off = 0; off < n; off += frameLen) {
-      const end = Math.min(n, off + frameLen);
-      let sq = 0;
-      for (let i = off; i < end; i++) {
-        const v = Number(pcmFloat32[i]) || 0;
-        sq += v * v;
-      }
-      const rms = Math.sqrt(sq / Math.max(1, end - off));
-      t++;
-      if (rms > SP_SPEECH_RMS_THRESHOLD) {
-        spoken = true;
-        s++;
-        if (cs >= SP_HESITATION_TICKS) pauses++;
-        cs = 0;
-      } else if (spoken) {
-        cs++;
-        if (cs > maxS) maxS = cs;
-      }
+
+    const trimSilence = o.trimSilence !== false;
+    const bounds = trimPcmSilenceBounds(pcmFloat32, sr, {
+      threshold: o.threshold,
+      clickGuard: o.clickGuard !== false,
+      padSec: Number(o.padSec) >= 0 ? Number(o.padSec) : 0.10
+    });
+
+    if (!bounds.hasSpeech) {
+      return {
+        bars: new Array(count).fill(0),
+        speechRatio: 0,
+        speechPct: 0,
+        maxSilenceSec: 0,
+        hesitationPauses: 0,
+        durationSec: 0,
+        rawDurationSec: bounds.rawDurationSec,
+        trimmedDurationSec: 0,
+        activeSpeechSec: 0,
+        hasSpeech: false,
+        trimStartSample: 0,
+        trimEndSample: 0,
+        speechStartSample: 0,
+        speechEndSample: 0
+      };
     }
-    if (spoken && cs >= SP_HESITATION_TICKS) pauses++;
+
+    // Visual bar range: tight speech span (VAD already expanded outer consonant edges via hysteresis)
+    const speechSpanSec = Math.max(0, (bounds.speechEndSample - bounds.speechStartSample) / sr);
+    const barPad = Math.round(sr * (speechSpanSec < 1.2 ? 0.005 : 0.02));
+    const barStart = trimSilence ? Math.max(0, bounds.speechStartSample - barPad) : 0;
+    const barEnd = trimSilence ? Math.min(n, bounds.speechEndSample + barPad) : n;
+    const barLen = Math.max(1, barEnd - barStart);
 
     const rawRms = new Array(count);
     let maxRms = 0;
     for (let b = 0; b < count; b++) {
-      const start = Math.floor((b * n) / count);
-      const end = Math.max(start + 1, Math.floor(((b + 1) * n) / count));
+      const start = barStart + Math.floor((b * barLen) / count);
+      const end = Math.max(start + 1, barStart + Math.floor(((b + 1) * barLen) / count));
       let sq = 0;
       for (let i = start; i < end && i < n; i++) {
         const v = Number(pcmFloat32[i]) || 0;
@@ -1827,44 +2179,73 @@
       }
     }
 
-    const speechRatio = t > 0 ? Math.round((s / t) * 1000) / 1000 : 0;
-    const speechPct = t > 0 ? Math.round((s / t) * 100) : 0;
-    const maxSilenceSec = Math.round((maxS / 10) * 10) / 10;
-    const durationSec = Math.round((n / sr) * 10) / 10;
-    return { bars, speechRatio, speechPct, maxSilenceSec, hesitationPauses: pauses, durationSec };
+    return {
+      bars,
+      speechRatio: bounds.speechRatio,
+      speechPct: bounds.speechPct,
+      maxSilenceSec: bounds.maxSilenceSec,
+      hesitationPauses: bounds.hesitationPauses,
+      durationSec: trimSilence ? bounds.durationSec : bounds.rawDurationSec,
+      rawDurationSec: bounds.rawDurationSec,
+      trimmedDurationSec: bounds.trimmedDurationSec,
+      activeSpeechSec: bounds.activeSpeechSec,
+      hasSpeech: true,
+      trimStartSample: bounds.trimStartSample,
+      trimEndSample: bounds.trimEndSample,
+      speechStartSample: bounds.speechStartSample,
+      speechEndSample: bounds.speechEndSample
+    };
   }
 
-  function computeRmsTraceEnvelopeBars(rmsTrace, barCount, tickSec) {
+  function computeRmsTraceEnvelopeBars(rmsTrace, barCount, tickSec, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
     const count = Math.max(4, Math.min(64, Math.round(Number(barCount) || 24)));
     const dt = Number(tickSec) > 0 ? Number(tickSec) : 0.1;
-    const arr = Array.isArray(rmsTrace) ? rmsTrace : [];
+    const arr = Array.isArray(rmsTrace) ? rmsTrace.map(v => Number(v) || 0) : [];
     const n = arr.length;
     if (!n) {
-      return { bars: new Array(count).fill(0), speechRatio: 0, speechPct: 0, maxSilenceSec: 0, hesitationPauses: 0, durationSec: 0 };
+      return {
+        bars: new Array(count).fill(0),
+        speechRatio: 0,
+        speechPct: 0,
+        maxSilenceSec: 0,
+        hesitationPauses: 0,
+        durationSec: 0,
+        rawDurationSec: 0,
+        activeSpeechSec: 0,
+        hasSpeech: false
+      };
     }
-    let s = 0, cs = 0, spoken = false, pauses = 0, maxS = 0;
-    for (let i = 0; i < n; i++) {
-      const rms = Number(arr[i]) || 0;
-      if (rms > SP_SPEECH_RMS_THRESHOLD) {
-        spoken = true;
-        s++;
-        if (cs >= SP_HESITATION_TICKS) pauses++;
-        cs = 0;
-      } else if (spoken) {
-        cs++;
-        if (cs > maxS) maxS = cs;
-      }
+
+    const rawDurationSec = Math.round(n * dt * 10) / 10;
+    const vad = _analyzeVadFrameRuns(arr, dt, { clickGuard: o.clickGuard !== false });
+    if (!vad.hasSpeech) {
+      return {
+        bars: new Array(count).fill(0),
+        speechRatio: 0,
+        speechPct: 0,
+        maxSilenceSec: 0,
+        hesitationPauses: 0,
+        durationSec: 0,
+        rawDurationSec,
+        activeSpeechSec: 0,
+        hasSpeech: false
+      };
     }
-    if (spoken && cs >= SP_HESITATION_TICKS) pauses++;
+
+    const trimSilence = o.trimSilence !== false;
+    const bStart = trimSilence ? vad.firstSpeechFrame : 0;
+    const bEnd = trimSilence ? (vad.lastSpeechFrame + 1) : n;
+    const bLen = Math.max(1, bEnd - bStart);
 
     const raw = new Array(count);
     let maxRms = 0;
     for (let b = 0; b < count; b++) {
-      const start = Math.floor((b * n) / count);
-      const end = Math.max(start + 1, Math.floor(((b + 1) * n) / count));
+      const start = bStart + Math.floor((b * bLen) / count);
+      const end = Math.max(start + 1, bStart + Math.floor(((b + 1) * bLen) / count));
       let sq = 0;
       for (let i = start; i < end && i < n; i++) {
-        const v = Number(arr[i]) || 0;
+        const v = arr[i];
         sq += v * v;
       }
       const r = Math.sqrt(sq / Math.max(1, Math.min(end, n) - start));
@@ -1882,11 +2263,18 @@
         else bars[b] = Math.min(100, Math.max(8, Math.round((r / peak) * 100)));
       }
     }
-    const speechRatio = Math.round((s / n) * 1000) / 1000;
-    const speechPct = Math.round((s / n) * 100);
-    const maxSilenceSec = Math.round(maxS * dt * 10) / 10;
-    const durationSec = Math.round(n * dt * 10) / 10;
-    return { bars, speechRatio, speechPct, maxSilenceSec, hesitationPauses: pauses, durationSec };
+    const durationSec = trimSilence ? Math.max(0.1, Math.round((vad.spanFrames * dt) * 10) / 10) : rawDurationSec;
+    return {
+      bars,
+      speechRatio: vad.speechRatio,
+      speechPct: vad.speechPct,
+      maxSilenceSec: vad.maxSilenceSec,
+      hesitationPauses: vad.hesitationPauses,
+      durationSec,
+      rawDurationSec,
+      activeSpeechSec: Math.max(0.1, vad.activeSpeechSec),
+      hasSpeech: true
+    };
   }
 
   function renderDualRhythmBarsHtml(userBars, refBars, meta) {
@@ -1906,30 +2294,64 @@
     let paceHtml = '';
     if (uDur > 0 && rDur > 0) {
       const ratio = uDur / rDur;
-      const tone = (ratio >= 0.78 && ratio <= 1.28) ? 'is-good' : 'is-warn';
-      const hint = ratio > 1.28 ? '略慢' : (ratio < 0.78 ? '略快' : '节奏贴合');
+      const isShort = Boolean(m.shortPhrase || rDur < 1.2);
+      const isGood = isShort
+        ? ((ratio >= 0.65 && ratio <= 1.45) || Math.abs(uDur - rDur) <= 0.35)
+        : (ratio >= 0.78 && ratio <= 1.28);
+      const tone = isGood ? 'is-good' : 'is-warn';
+      const hint = isGood ? '节奏贴合' : (uDur > rDur ? '略慢' : '略快');
       paceHtml = `<span class="sp-rhythm-pace ${tone}">原声 ${rDur}s · 你 ${uDur}s（${hint}）</span>`;
     } else if (uDur > 0) {
-      paceHtml = `<span class="sp-rhythm-pace">时长 ${uDur}s</span>`;
+      paceHtml = `<span class="sp-rhythm-pace">发声 ${uDur}s</span>`;
     }
 
-    const renderBarSpans = arr => arr.map(v => {
-      const h = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
-      const visH = Math.max(6, h);
-      const isPause = h <= 8;
-      return `<span class="sp-rhythm-bar${isPause ? ' is-pause' : ''}" style="height:${visH}%"></span>`;
-    }).join('');
+    const renderBarSpans = (arr, durSec) => {
+      const len = arr.length;
+      const barSec = (durSec > 0 && len > 0) ? (durSec / len) : 0;
+      // Only color contiguous low-energy runs >= 0.22s as red pauses so 40-80ms English stop closures (/t/, /b/, /k/)
+      // inside short clips like "a bit" (0.5s) are never painted as red hesitation errors.
+      const minPauseRun = barSec > 0 ? Math.max(1, Math.round(0.22 / barSec)) : 1;
+      const pauseFlags = new Array(len).fill(false);
+      let idx = 0;
+      while (idx < len) {
+        const h0 = Math.max(0, Math.min(100, Math.round(Number(arr[idx]) || 0)));
+        if (h0 <= 8) {
+          const runStart = idx;
+          while (idx < len && Math.max(0, Math.min(100, Math.round(Number(arr[idx]) || 0))) <= 8) idx++;
+          if (idx - runStart >= minPauseRun) {
+            for (let k = runStart; k < idx; k++) pauseFlags[k] = true;
+          }
+        } else {
+          idx++;
+        }
+      }
+      return arr.map((v, i) => {
+        const h = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+        const visH = Math.max(6, h);
+        return `<span class="sp-rhythm-bar${pauseFlags[i] ? ' is-pause' : ''}" style="height:${visH}%"></span>`;
+      }).join('');
+    };
 
     const hasBoth = Boolean(uBars.length && rBars.length);
-    return `<div class="sp-rhythm-compare${m.compact ? ' is-compact' : ''}"><div class="sp-rhythm-head"><span class="sp-rhythm-title">${hasBoth ? '双轨节奏对比' : '语流能量包络'}</span>${paceHtml}</div>${rBars.length ? `<div class="sp-rhythm-row is-ref"><span class="sp-rhythm-lbl">${escapeHtml(refLabel)}${rDur > 0 ? ` <em>${rDur}s</em>` : ''}</span><div class="sp-rhythm-bars is-ref" aria-label="原声节奏">${renderBarSpans(rBars)}</div></div>` : ''}${uBars.length ? `<div class="sp-rhythm-row is-user"><span class="sp-rhythm-lbl">${escapeHtml(userLabel)}${uDur > 0 ? ` <em>${uDur}s</em>` : ''}</span><div class="sp-rhythm-bars is-user" aria-label="你的节奏">${renderBarSpans(uBars)}</div></div>` : ''}</div>`;
+    return `<div class="sp-rhythm-compare${m.compact ? ' is-compact' : ''}"><div class="sp-rhythm-head"><span class="sp-rhythm-title">${hasBoth ? '双轨节奏对比' : '语流能量包络'}</span>${paceHtml}</div>${rBars.length ? `<div class="sp-rhythm-row is-ref"><span class="sp-rhythm-lbl">${escapeHtml(refLabel)}${rDur > 0 ? ` <em>${rDur}s</em>` : ''}</span><div class="sp-rhythm-bars is-ref" aria-label="原声节奏">${renderBarSpans(rBars, rDur)}</div></div>` : ''}${uBars.length ? `<div class="sp-rhythm-row is-user"><span class="sp-rhythm-lbl">${escapeHtml(userLabel)}${uDur > 0 ? ` <em>${uDur}s</em>` : ''}</span><div class="sp-rhythm-bars is-user" aria-label="你的节奏">${renderBarSpans(uBars, uDur)}</div></div>` : ''}</div>`;
   }
 
   function renderSpeakingFluencyStripHtml(acoustic, envelope, opts) {
     const o = (opts && typeof opts === 'object') ? opts : {};
-    const cls = classifySpeakingFluency(acoustic);
+    const cls = classifySpeakingFluency(acoustic, { shortPhrase: Boolean(o.shortPhrase) });
     if (!cls) return '';
     const envBars = Array.isArray(envelope) ? envelope : (envelope && Array.isArray(envelope.bars) ? envelope.bars : []);
-    const miniBarsHtml = envBars.length
+    if (cls.shortPhrase) {
+      const activeSec = cls.activeSpeechSec > 0
+        ? cls.activeSpeechSec
+        : Math.round(Math.max(0, Number(o.durationSec || (envelope && envelope.activeSpeechSec) || (envelope && envelope.durationSec) || 0)) * 10) / 10;
+      const metricsHtml = cls.level === 'bad'
+        ? `<span class="sp-fluency-metric">${escapeHtml(cls.detail)}</span>`
+        : `<span class="sp-fluency-metric">有效发声 <strong>${activeSec}s</strong></span><span class="sp-fluency-sep">·</span><span class="sp-fluency-metric">${cls.maxSilenceSec > 0.3 ? `句内停顿 <strong>${cls.maxSilenceSec}s</strong>` : '一口气连贯'}</span>`;
+      return `<div class="sp-fluency-strip is-${cls.level} is-short-echo" data-fluency-level="${cls.level}"><div class="sp-fluency-head"><span class="sp-fluency-badge is-${cls.level}">${escapeHtml(cls.badge)}</span><div class="sp-fluency-metrics">${metricsHtml}</div></div></div>`;
+    }
+    const showMiniBars = !o.hideMiniBars && envBars.length > 0;
+    const miniBarsHtml = showMiniBars
       ? `<div class="sp-fluency-mini-bars" aria-hidden="true">${envBars.map(v => {
           const h = Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
           return `<span class="sp-fluency-mbar${h <= 8 ? ' is-pause' : ''}" style="height:${Math.max(10, h)}%"></span>`;
@@ -1942,7 +2364,7 @@
           compact: true
         })
       : '';
-    return `<div class="sp-fluency-strip is-${cls.level}" data-fluency-level="${cls.level}"><div class="sp-fluency-head"><span class="sp-fluency-badge is-${cls.level}">${escapeHtml(cls.badge)}</span><div class="sp-fluency-metrics"><span class="sp-fluency-metric">有效发声 <strong>${cls.speechPct}%</strong></span><span class="sp-fluency-sep">·</span><span class="sp-fluency-metric">最长停顿 <strong>${cls.maxSilenceSec}s</strong></span><span class="sp-fluency-sep">·</span><span class="sp-fluency-metric">&gt;0.9s 停顿 <strong>${cls.hesitationPauses} 次</strong></span></div>${miniBarsHtml}</div><div class="sp-fluency-bar-track" title="有效发声占比（目标 ≥68%）"><div class="sp-fluency-bar-fill is-${cls.level}" style="width:${Math.max(3, cls.speechPct)}%"></div><span class="sp-fluency-bar-target" title="流利目标线 68%"></span></div>${dualHtml}</div>`;
+    return `<div class="sp-fluency-strip is-${cls.level}${o.compact ? ' is-compact' : ''}" data-fluency-level="${cls.level}"><div class="sp-fluency-head"><span class="sp-fluency-badge is-${cls.level}">${escapeHtml(cls.badge)}</span><div class="sp-fluency-metrics"><span class="sp-fluency-metric">有效发声 <strong>${cls.speechPct}%</strong></span><span class="sp-fluency-sep">·</span><span class="sp-fluency-metric">最长停顿 <strong>${cls.maxSilenceSec}s</strong></span><span class="sp-fluency-sep">·</span><span class="sp-fluency-metric">&gt;0.9s 停顿 <strong>${cls.hesitationPauses} 次</strong></span></div>${miniBarsHtml}</div><div class="sp-fluency-bar-track" title="有效发声占比（目标 ≥68%）"><div class="sp-fluency-bar-fill is-${cls.level}" style="width:${Math.max(3, cls.speechPct)}%"></div><span class="sp-fluency-bar-target" title="流利目标线 68%"></span></div>${dualHtml}</div>`;
   }
 
   function resolveSpeakingRefAudioUrl(text, accent) {
@@ -1973,8 +2395,16 @@
       .then(blob => (blob ? decodeBlobToPcm16kMono(blob) : null))
       .then(pcm => {
         if (!pcm || !pcm.length) return null;
-        const env = computePcmEnvelopeBars(pcm, 24, 16000);
-        const entry = { ...env, url };
+        // Trim leading/trailing edge-tts padding (e.g. 1.872s clips with 1.24s dead tail)
+        const env = computePcmEnvelopeBars(pcm, 24, 16000, { trimSilence: true, clickGuard: false, padSec: 0.09 });
+        let trimmedBlob = null;
+        if (env.hasSpeech && env.trimEndSample > env.trimStartSample) {
+          try {
+            const sliced = slicePcmWithEdgeFade(pcm, env.trimStartSample, env.trimEndSample, 16000);
+            if (sliced.length) trimmedBlob = encodeAudioBufferToWavBlob(sliced, 16000);
+          } catch (e) {}
+        }
+        const entry = { ...env, url, trimmedBlob };
         if (_spRefEnvelopeCache.size >= 60) {
           const oldest = _spRefEnvelopeCache.keys().next().value;
           if (oldest) _spRefEnvelopeCache.delete(oldest);
@@ -2062,7 +2492,9 @@
   const spEchoEngine = (function createSpEchoEngine() {
     let _recording = false;
     let _acquiring = false;
+    let _decoding = false;
     let _activeKey = '';
+    let _onAbort = null;
     let _recSeq = 0;
     let _mr = null;
     let _stream = null;
@@ -2119,6 +2551,9 @@
     }
 
     function _abortRecInternal() {
+      const prevKey = _activeKey;
+      const prevAbort = _onAbort;
+      _onAbort = null;
       _recSeq += 1;
       _cleanupRecTimersAndNodes();
       if (_mr && _mr.state !== 'inactive') {
@@ -2136,8 +2571,12 @@
       _stream = null;
       _recording = false;
       _acquiring = false;
+      _decoding = false;
       _activeKey = '';
       _live = null;
+      if (typeof prevAbort === 'function') {
+        try { prevAbort({ key: prevKey }); } catch (e) {}
+      }
     }
 
     function _stopEchoAudioEl() {
@@ -2282,6 +2721,7 @@
 
     function playUserBlob(userBlob, opts) {
       cancelEcho();
+      unlockSpeakingAudioSynchronously();
       const mySeq = ++_echoSeq;
       const o = (opts && typeof opts === 'object') ? opts : {};
       _echoKey = String(o.key || '');
@@ -2311,12 +2751,18 @@
     function playAbEcho(opts) {
       const o = (opts && typeof opts === 'object') ? opts : {};
       cancelEcho();
+      unlockSpeakingAudioSynchronously();
       const mySeq = ++_echoSeq;
       _echoKey = String(o.key || '');
       _echoOnStage = typeof o.onStage === 'function' ? o.onStage : null;
       const rate = Number(o.rate) > 0 ? Number(o.rate) : 1.0;
-      const gapMs = Number(o.gapMs) >= 0 ? Number(o.gapMs) : 320;
+      const gapMs = Number(o.gapMs) >= 0 ? Number(o.gapMs) : 280;
       const cleanText = cleanSpeakingShadowSentenceForTts(o.text || '');
+      const accent = o.accent || (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB');
+      const refUrl = cleanText ? resolveSpeakingRefAudioUrl(cleanText, accent) : '';
+      const cachedRef = refUrl ? _spRefEnvelopeCache.get(refUrl) : null;
+      const refTrimBlob = o.refBlob || (cachedRef && cachedRef.trimmedBlob) || null;
+      const selfBlob = o.userTrimmedBlob || o.userBlob || null;
 
       const setStage = st => {
         if (_echoSeq !== mySeq) return;
@@ -2334,19 +2780,29 @@
       };
       const startSelfStage = () => {
         if (_echoSeq !== mySeq) return;
-        if (!o.userBlob) {
+        if (!selfBlob) {
           finishAll({ ok: true });
           return;
         }
         setStage('self');
-        _playBlobInternal(mySeq, o.userBlob, {
+        _playBlobInternal(mySeq, selfBlob, {
           onEnd: info => finishAll(info || { ok: true }),
-          onError: info => finishAll(info || { ok: false })
+          onError: info => {
+            // Fallback to raw userBlob if trimmed WAV somehow fails
+            if (o.userTrimmedBlob && o.userBlob && o.userBlob !== o.userTrimmedBlob && _echoSeq === mySeq) {
+              _playBlobInternal(mySeq, o.userBlob, {
+                onEnd: i2 => finishAll(i2 || { ok: true }),
+                onError: i2 => finishAll(i2 || { ok: false })
+              });
+              return;
+            }
+            finishAll(info || { ok: false });
+          }
         });
       };
       const afterNative = () => {
         if (_echoSeq !== mySeq) return;
-        if (!o.userBlob) {
+        if (!selfBlob) {
           finishAll({ ok: true });
           return;
         }
@@ -2359,26 +2815,54 @@
 
       _withIosRouteSettle(mySeq, () => {
         if (_echoSeq !== mySeq) return;
-        if (cleanText && typeof speakText === 'function') {
-          setStage('native');
-          let stage1Done = false;
-          const onceAfterNative = info => {
-            if (stage1Done || _echoSeq !== mySeq) return;
-            stage1Done = true;
-            if (info && info.muted) {
-              finishAll({ ok: false, muted: true });
-              return;
+        let stage1Done = false;
+        const onceAfterNative = info => {
+          if (stage1Done || _echoSeq !== mySeq) return;
+          stage1Done = true;
+          if (info && info.muted) {
+            finishAll({ ok: false, muted: true });
+            return;
+          }
+          afterNative();
+        };
+        const runSpeakTextFallback = () => {
+          if (stage1Done || _echoSeq !== mySeq) return;
+          if (cleanText && typeof speakText === 'function') {
+            const res = speakText(cleanText, {
+              rate,
+              accent,
+              onEnd: () => onceAfterNative({ ok: true }),
+              onError: info => onceAfterNative(info || { ok: false })
+            });
+            if (res && res.ok === false && !stage1Done) {
+              onceAfterNative(res);
             }
-            afterNative();
-          };
-          const res = speakText(cleanText, {
+          } else {
+            onceAfterNative({ ok: true });
+          }
+        };
+
+        if (refTrimBlob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+          setStage('native');
+          const played = _playBlobInternal(mySeq, refTrimBlob, {
             rate,
             onEnd: () => onceAfterNative({ ok: true }),
-            onError: info => onceAfterNative(info || { ok: false })
+            onError: info => {
+              if (info && info.muted) { onceAfterNative(info); return; }
+              runSpeakTextFallback();
+            }
           });
-          if (res && res.ok === false && !stage1Done) {
-            onceAfterNative(res);
+          if (!played || played.ok === false) {
+            if (played && played.muted) onceAfterNative(played);
+            else runSpeakTextFallback();
           }
+        } else if (cleanText && typeof speakText === 'function') {
+          setStage('native');
+          // Pre-warm trimmed ref cache asynchronously for subsequent tight A/B replays
+          if (refUrl && !cachedRef) {
+            try { loadRefRhythmBarsForText(cleanText, accent); } catch (e) {}
+          }
+          runSpeakTextFallback();
         } else {
           startSelfStage();
         }
@@ -2390,10 +2874,13 @@
       const o = (opts && typeof opts === 'object') ? opts : {};
       const key = String(o.key || 'echo');
       const maxSec = Math.max(1, Math.min(60, Number(o.maxSec) || 8));
+      const autoStopOnSilence = Boolean(o.autoStopOnSilence);
+      const silenceStopMs = Math.max(350, Math.min(3500, Number(o.silenceStopMs) || 850));
+      const minSpeechBeforeAutoStopMs = Math.max(100, Math.min(2000, Number(o.minSpeechBeforeAutoStopMs) || 200));
 
       // Synchronous gesture unlock BEFORE any await (critical for iOS Safari AudioContext + <audio>)
       cancelEcho();
-      if (_recording || _acquiring) _abortRecInternal();
+      if (_recording || _acquiring || _decoding) _abortRecInternal();
       stopSpeakingShadowPlayback(null, { stopAudio: true });
       unlockSpeakingAudioSynchronously();
 
@@ -2404,8 +2891,13 @@
       }
 
       _acquiring = true;
+      _decoding = false;
       _activeKey = key;
+      _onAbort = typeof o.onAbort === 'function' ? o.onAbort : null;
       const mySeq = ++_recSeq;
+      if (typeof o.onAcquiring === 'function') {
+        try { o.onAcquiring({ key, maxSec }); } catch (e) {}
+      }
       let stream = null;
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -2423,19 +2915,38 @@
         const chunks = [];
         mr.ondataavailable = ev => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
 
-        const live = { t: 0, s: 0, cs: 0, spoken: false, pauses: 0, maxS: 0, rmsTrace: [] };
+        const POLL_MS = 50; // 50ms polling (~85% audio coverage with fftSize=2048) for crisp VAD & click rejection
+        const live = {
+          t: 0,
+          s: 0,
+          cs: 0,
+          consecActive: 0,
+          totalActiveTicks: 0,
+          postSpeechSilentTicks: 0,
+          spoken: false,
+          autoStopped: false,
+          pauses: 0,
+          maxS: 0,
+          rmsTrace: []
+        };
         _live = live;
 
         let analyser = null;
-        let analyserBuf = null;
+        let analyserFloatBuf = null;
+        let analyserByteBuf = null;
         const acq = acquireMeterAudioContext();
         if (acq.ctx) {
           try {
             const src = acq.ctx.createMediaStreamSource(stream);
             analyser = acq.ctx.createAnalyser();
-            analyser.fftSize = 1024;
+            analyser.fftSize = 2048;
             src.connect(analyser);
-            analyserBuf = new Float32Array(1024);
+            const bufLen = analyser.fftSize || 2048;
+            if (typeof analyser.getFloatTimeDomainData === 'function') {
+              analyserFloatBuf = new Float32Array(bufLen);
+            } else if (typeof analyser.getByteTimeDomainData === 'function') {
+              analyserByteBuf = new Uint8Array(bufLen);
+            }
             _acousticCleanup = () => {
               try { src.disconnect(); } catch (e) {}
               try { analyser.disconnect(); } catch (e) {}
@@ -2452,45 +2963,75 @@
             try { stream.getTracks().forEach(t => t.stop()); } catch (e) {}
           }
           _lastMicStoppedAt = Date.now();
-          const wasCurrent = (_recSeq === mySeq);
-          if (wasCurrent) {
-            _recording = false;
-            _acquiring = false;
-            _mr = null;
-            _stream = null;
-            _activeKey = '';
-            _live = null;
-          }
-          const durationSec = Math.max(0.2, Math.round(((Date.now() - _startedAt) / 1000) * 10) / 10);
+          if (_recSeq !== mySeq) return;
+          _recording = false;
+          _acquiring = false;
+          _mr = null;
+          _stream = null;
+          _activeKey = '';
+          _live = null;
+          const rawDurationSec = Math.max(0.2, Math.round(((Date.now() - _startedAt) / 1000) * 10) / 10);
           const blob = chunks.length
             ? new Blob(chunks, { type: mr.mimeType || preferredMime || 'audio/webm' })
             : null;
-          if (live.spoken && live.cs >= SP_HESITATION_TICKS) live.pauses++;
-          const liveSpeechPct = live.t > 0 ? Math.round((live.s / live.t) * 100) : null;
-          const baseAcoustic = {
-            durationSec,
-            speechPct: liveSpeechPct,
-            silencePct: liveSpeechPct !== null ? Math.max(0, 100 - liveSpeechPct) : null,
-            hesitationPauses: live.pauses,
-            maxSilenceSec: Math.round((live.maxS / 10) * 10) / 10
-          };
-          const traceEnv = computeRmsTraceEnvelopeBars(live.rmsTrace, 24, 0.1);
-          const emitStop = finalEnv => {
+          const traceEnv = computeRmsTraceEnvelopeBars(live.rmsTrace, 24, POLL_MS / 1000, { trimSilence: true, clickGuard: true });
+          const hasLiveTrace = live.rmsTrace.length > 0;
+          const emitStop = (finalEnv, isPcmSource, trimmedBlob) => {
+            if (_recSeq !== mySeq) return;
+            _decoding = false;
+            _onAbort = null;
             const env = finalEnv || traceEnv;
-            const acOut = (baseAcoustic.speechPct === null && env && env.durationSec > 0)
-              ? {
-                  durationSec,
-                  speechPct: env.speechPct,
-                  silencePct: Math.max(0, 100 - env.speechPct),
-                  hesitationPauses: env.hesitationPauses,
-                  maxSilenceSec: env.maxSilenceSec
-                }
-              : baseAcoustic;
+            let acOut;
+            if (isPcmSource && env) {
+              // ALWAYS prefer decoded full-PCM trimmed metrics over live AnalyserNode samples
+              acOut = {
+                durationSec: env.hasSpeech && env.durationSec > 0 ? env.durationSec : rawDurationSec,
+                rawDurationSec,
+                activeSpeechSec: env.activeSpeechSec || 0,
+                trimmedDurationSec: env.trimmedDurationSec || 0,
+                hasSpeech: Boolean(env.hasSpeech),
+                speechPct: env.speechPct,
+                silencePct: Math.max(0, 100 - env.speechPct),
+                hesitationPauses: env.hesitationPauses,
+                maxSilenceSec: env.maxSilenceSec,
+                source: 'pcm'
+              };
+            } else if (hasLiveTrace && env) {
+              acOut = {
+                durationSec: env.hasSpeech && env.durationSec > 0 ? env.durationSec : rawDurationSec,
+                rawDurationSec,
+                activeSpeechSec: env.activeSpeechSec || 0,
+                hasSpeech: Boolean(env.hasSpeech),
+                speechPct: env.speechPct,
+                silencePct: Math.max(0, 100 - env.speechPct),
+                hesitationPauses: env.hesitationPauses,
+                maxSilenceSec: env.maxSilenceSec,
+                source: 'trace'
+              };
+            } else {
+              acOut = {
+                durationSec: rawDurationSec,
+                rawDurationSec,
+                activeSpeechSec: 0,
+                hasSpeech: true,
+                speechPct: null,
+                silencePct: null,
+                hesitationPauses: 0,
+                maxSilenceSec: 0,
+                source: 'none'
+              };
+            }
+            const outDurSec = (env && env.hasSpeech && env.durationSec > 0) ? env.durationSec : rawDurationSec;
             if (typeof o.onStop === 'function') {
               o.onStop({
                 key,
                 blob,
-                durationSec,
+                trimmedBlob: trimmedBlob || null,
+                durationSec: outDurSec,
+                rawDurationSec,
+                activeSpeechSec: acOut.activeSpeechSec || 0,
+                hasSpeech: acOut.hasSpeech !== false,
+                autoStopped: Boolean(live.autoStopped),
                 acoustic: acOut,
                 envelopeBars: env.bars,
                 envelope: env
@@ -2500,15 +3041,28 @@
 
           const canDecode = Boolean(blob && typeof blob.arrayBuffer === 'function' && typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext));
           if (!canDecode) {
-            emitStop(traceEnv);
+            emitStop(traceEnv, false, null);
             return;
           }
+          _decoding = true;
           decodeBlobToPcm16kMono(blob)
             .then(pcm => {
-              if (pcm && pcm.length) emitStop(computePcmEnvelopeBars(pcm, 24, 16000));
-              else emitStop(traceEnv);
+              if (_recSeq !== mySeq) return;
+              if (pcm && pcm.length) {
+                const pcmEnv = computePcmEnvelopeBars(pcm, 24, 16000, { trimSilence: true, clickGuard: true, padSec: 0.10 });
+                let trimmedBlob = null;
+                if (pcmEnv.hasSpeech && pcmEnv.trimEndSample > pcmEnv.trimStartSample) {
+                  try {
+                    const sliced = slicePcmWithEdgeFade(pcm, pcmEnv.trimStartSample, pcmEnv.trimEndSample, 16000);
+                    if (sliced.length) trimmedBlob = encodeAudioBufferToWavBlob(sliced, 16000);
+                  } catch (e) {}
+                }
+                emitStop(pcmEnv, true, trimmedBlob);
+              } else {
+                emitStop(traceEnv, false, null);
+              }
             })
-            .catch(() => emitStop(traceEnv));
+            .catch(() => emitStop(traceEnv, false, null));
         };
 
         mr.start();
@@ -2523,38 +3077,95 @@
           try { o.onReady({ key, maxSec }); } catch (e) {}
         }
 
+        const minActiveTicksForAutoStop = Math.max(2, Math.ceil(minSpeechBeforeAutoStopMs / POLL_MS));
+        const silenceStopTicks = Math.max(4, Math.ceil(silenceStopMs / POLL_MS));
+        let lastUiTickAt = 0;
+
         _tickTimer = setInterval(() => {
           if (!_recording || _recSeq !== mySeq) return;
           let rms = 0;
-          if (analyser && analyserBuf) {
+          if (analyser && (analyserFloatBuf || analyserByteBuf)) {
             try {
-              analyser.getFloatTimeDomainData(analyserBuf);
               let sq = 0;
-              for (let i = 0; i < 1024; i++) sq += analyserBuf[i] * analyserBuf[i];
-              rms = Math.sqrt(sq / 1024);
+              if (analyserFloatBuf) {
+                analyser.getFloatTimeDomainData(analyserFloatBuf);
+                for (let i = 0; i < analyserFloatBuf.length; i++) sq += analyserFloatBuf[i] * analyserFloatBuf[i];
+                rms = Math.sqrt(sq / analyserFloatBuf.length);
+              } else {
+                analyser.getByteTimeDomainData(analyserByteBuf);
+                for (let i = 0; i < analyserByteBuf.length; i++) {
+                  const v = (analyserByteBuf[i] - 128) / 128;
+                  sq += v * v;
+                }
+                rms = Math.sqrt(sq / analyserByteBuf.length);
+              }
               live.t++;
-              if (live.rmsTrace.length < 1200) live.rmsTrace.push(rms);
-              if (rms > SP_SPEECH_RMS_THRESHOLD) {
-                live.spoken = true;
-                live.s++;
-                if (live.cs >= SP_HESITATION_TICKS) live.pauses++;
-                live.cs = 0;
-              } else if (live.spoken) {
-                live.cs++;
-                if (live.cs > live.maxS) live.maxS = live.cs;
+              if (live.rmsTrace.length < 2400) live.rmsTrace.push(rms);
+              const effThresh = live.rmsTrace.length >= 10
+                ? _computeAdaptiveVadThreshold(live.rmsTrace, SP_SPEECH_RMS_THRESHOLD)
+                : SP_SPEECH_RMS_THRESHOLD;
+              if (rms > effThresh) {
+                live.consecActive++;
+                // Click-transient guard: require >=2 consecutive 50ms active frames (100ms sustained voice)
+                // before declaring speech onset or crediting active ticks, so isolated 20ms clicks never trigger VAD!
+                if (live.consecActive >= 2) {
+                  live.spoken = true;
+                  live.totalActiveTicks += (live.consecActive === 2 ? 2 : 1);
+                  live.postSpeechSilentTicks = 0;
+                  live.s++;
+                  if (live.cs >= SP_HESITATION_TICKS * 2) live.pauses++;
+                  live.cs = 0;
+                } else if (live.spoken && rms > effThresh * 1.5) {
+                  // Preserve brief strong final consonant bursts (/t/, /k/) after speech already began
+                  live.postSpeechSilentTicks = 0;
+                } else if (live.spoken) {
+                  live.cs++;
+                  live.postSpeechSilentTicks++;
+                  if (live.cs > live.maxS) live.maxS = live.cs;
+                }
+              } else {
+                live.consecActive = 0;
+                if (live.spoken) {
+                  live.cs++;
+                  live.postSpeechSilentTicks++;
+                  if (live.cs > live.maxS) live.maxS = live.cs;
+                }
               }
             } catch (e) {}
           }
-          const elapsedSec = Math.round(((Date.now() - _startedAt) / 1000) * 10) / 10;
+          const now = Date.now();
+          const elapsedSec = Math.round(((now - _startedAt) / 1000) * 10) / 10;
           const remainingSec = Math.max(0, Math.round((maxSec - elapsedSec) * 10) / 10);
           const levelPct = Math.min(100, Math.max(4, Math.round(rms * 420)));
-          if (typeof o.onTick === 'function') {
-            try { o.onTick({ key, elapsedSec, remainingSec, maxSec, rms, levelPct }); } catch (e) {}
+          const silenceAfterSpeechSec = Math.round(((live.postSpeechSilentTicks * POLL_MS) / 1000) * 10) / 10;
+
+          if (now - lastUiTickAt >= 90 || live.t <= 1) {
+            lastUiTickAt = now;
+            if (typeof o.onTick === 'function') {
+              try {
+                o.onTick({
+                  key,
+                  elapsedSec,
+                  remainingSec,
+                  maxSec,
+                  rms,
+                  levelPct,
+                  spoken: live.spoken,
+                  silenceAfterSpeechSec
+                });
+              } catch (e) {}
+            }
+          }
+
+          if (autoStopOnSilence && live.spoken && live.totalActiveTicks >= minActiveTicksForAutoStop && live.postSpeechSilentTicks >= silenceStopTicks) {
+            live.autoStopped = true;
+            stopRecord();
+            return;
           }
           if (elapsedSec >= maxSec) {
             stopRecord();
           }
-        }, 100);
+        }, POLL_MS);
 
         return { ok: true, key };
       } catch (err) {
@@ -2562,7 +3173,9 @@
         if (_recSeq === mySeq) {
           _acquiring = false;
           _recording = false;
+          _decoding = false;
           _activeKey = '';
+          _onAbort = null;
         }
         const errObj = { code: (err && err.name) || 'mic-error', message: '无法访问麦克风（未授权或未检测到设备）' };
         if (typeof o.onError === 'function') o.onError(errObj);
@@ -2587,12 +3200,22 @@
       return false;
     }
 
+    function abortRecord() {
+      if (_recording || _acquiring || _decoding) {
+        _abortRecInternal();
+        return true;
+      }
+      return false;
+    }
+
     return {
       isRecording: () => Boolean(_recording || _acquiring),
+      isAcquiring: () => Boolean(_acquiring),
       getActiveKey: () => _activeKey || _echoKey || '',
-      getStage: () => (_recording ? 'recording' : _echoStage),
+      getStage: () => (_acquiring ? 'acquiring' : (_recording ? 'recording' : _echoStage)),
       startRecord,
       stopRecord,
+      abortRecord,
       playAbEcho,
       playUserBlob,
       cancelEcho
@@ -2646,12 +3269,18 @@
     window.resetSpeakingSlotForNewAttempt = resetSpeakingSlotForNewAttempt;
     window.clearSpeakingRecordingSlot = clearSpeakingRecordingSlot;
     window.startSpeakingRecordingSession = startSpeakingRecordingSession;
+    window.trimPcmSilenceBounds = trimPcmSilenceBounds;
+    window.slicePcmWithEdgeFade = slicePcmWithEdgeFade;
     window.computePcmEnvelopeBars = computePcmEnvelopeBars;
     window.renderDualRhythmBarsHtml = renderDualRhythmBarsHtml;
     window.renderSpeakingFluencyStripHtml = renderSpeakingFluencyStripHtml;
     window.loadRefRhythmBarsForText = loadRefRhythmBarsForText;
     window.spEchoEngine = spEchoEngine;
     window.uploadSpeakingSlotToLan = uploadSpeakingSlotToLan;
+    window.matchPhraseInTranscript = matchPhraseInTranscript;
+    window.normalizeSpeakingAssessResult = normalizeSpeakingAssessResult;
+    window.renderSpeakingAssessStripHtml = renderSpeakingAssessStripHtml;
+    window.computeVerbatimAsrMetrics = computeVerbatimAsrMetrics;
   }
 
   async function triggerSpeakingAudioExport(slotKey, opts) {
@@ -2682,15 +3311,35 @@
       try { sp._acousticCleanup(); } catch (e) {}
       sp._acousticCleanup = null;
     }
-    sp._acousticLive = { t: 0, s: 0, cs: 0, spoken: false, pauses: 0, maxS: 0, rmsTrace: [] };
+    const POLL_MS = 50;
+    const HESITATION_TICKS = Math.max(1, Math.round(0.9 / (POLL_MS / 1000)));
+    sp._acousticLive = {
+      t: 0,
+      s: 0,
+      cs: 0,
+      consecActive: 0,
+      spoken: false,
+      pauses: 0,
+      maxS: 0,
+      tickSec: POLL_MS / 1000,
+      rmsTrace: []
+    };
     if (!stream) return;
     const acq = acquireMeterAudioContext();
     if (!acq.ctx) return;
     try {
       const ctx = acq.ctx;
       const src = ctx.createMediaStreamSource(stream), an = ctx.createAnalyser();
-      an.fftSize = 1024; src.connect(an);
-      const buf = new Float32Array(1024);
+      an.fftSize = 2048;
+      src.connect(an);
+      const bufLen = an.fftSize || 2048;
+      let floatBuf = null;
+      let byteBuf = null;
+      if (typeof an.getFloatTimeDomainData === 'function') {
+        floatBuf = new Float32Array(bufLen);
+      } else if (typeof an.getByteTimeDomainData === 'function') {
+        byteBuf = new Uint8Array(bufLen);
+      }
       // Only let stopSpeakingTelemetry close a privately created fallback context; NEVER close shared AudioContext
       sp._audioCtx = acq.isShared ? null : ctx;
       sp._acousticCleanup = () => {
@@ -2699,18 +3348,48 @@
       };
       sp._analyserTimer = setInterval(() => {
         const lv = sp._acousticLive;
-        if (!lv || !sp.isRecording) return;
-        an.getFloatTimeDomainData(buf);
-        let sq = 0; for (let i = 0; i < 1024; i++) sq += buf[i] * buf[i];
-        const rms = Math.sqrt(sq / 1024);
+        if (!lv || !sp.isRecording || (!floatBuf && !byteBuf)) return;
+        let sq = 0;
+        if (floatBuf) {
+          an.getFloatTimeDomainData(floatBuf);
+          for (let i = 0; i < floatBuf.length; i++) sq += floatBuf[i] * floatBuf[i];
+          sq /= floatBuf.length;
+        } else {
+          an.getByteTimeDomainData(byteBuf);
+          for (let i = 0; i < byteBuf.length; i++) {
+            const v = (byteBuf[i] - 128) / 128;
+            sq += v * v;
+          }
+          sq /= byteBuf.length;
+        }
+        const rms = Math.sqrt(sq);
         lv.t++;
-        if (lv.rmsTrace && lv.rmsTrace.length < 2400) lv.rmsTrace.push(rms);
-        if (rms > SP_SPEECH_RMS_THRESHOLD) { lv.spoken = true; lv.s++; if (lv.cs >= SP_HESITATION_TICKS) lv.pauses++; lv.cs = 0; }
-        else if (lv.spoken) { lv.cs++; if (lv.cs > lv.maxS) lv.maxS = lv.cs; }
+        if (lv.rmsTrace && lv.rmsTrace.length < 4800) lv.rmsTrace.push(rms);
+        const effThresh = lv.rmsTrace.length >= 10
+          ? _computeAdaptiveVadThreshold(lv.rmsTrace, SP_SPEECH_RMS_THRESHOLD)
+          : SP_SPEECH_RMS_THRESHOLD;
+        if (rms > effThresh) {
+          lv.consecActive++;
+          if (lv.consecActive >= 2) {
+            lv.spoken = true;
+            lv.s++;
+            if (lv.cs >= HESITATION_TICKS) lv.pauses++;
+            lv.cs = 0;
+          } else if (lv.spoken) {
+            lv.cs++;
+            if (lv.cs > lv.maxS) lv.maxS = lv.cs;
+          }
+        } else {
+          lv.consecActive = 0;
+          if (lv.spoken) {
+            lv.cs++;
+            if (lv.cs > lv.maxS) lv.maxS = lv.cs;
+          }
+        }
         const scope = document.getElementById('cd-exam-overlay') || document.getElementById('content-area');
         const bar = scope ? scope.querySelector('#sp-live-level-bar') : null;
         if (bar) bar.style.width = Math.min(100, Math.max(4, Math.round(rms * 420))) + '%';
-      }, 100);
+      }, POLL_MS);
     } catch (e) {}
   }
 
@@ -2720,10 +3399,34 @@
       sp._acousticCleanup = null;
     }
     const lv = sp && sp._acousticLive, d = Math.max(0, Number(dur) || 0);
-    if (!lv || !lv.t) return { durationSec: d, speechPct: null, silencePct: null, hesitationPauses: 0, maxSilenceSec: 0 };
-    if (lv.spoken && lv.cs >= SP_HESITATION_TICKS) lv.pauses++;
+    if (!lv || !lv.t) return { durationSec: d, rawDurationSec: d, activeSpeechSec: 0, hasSpeech: true, speechPct: null, silencePct: null, hesitationPauses: 0, maxSilenceSec: 0, source: 'none' };
+    const tickSec = Number(lv.tickSec) > 0 ? Number(lv.tickSec) : 0.05;
+    if (Array.isArray(lv.rmsTrace) && lv.rmsTrace.length > 0) {
+      const traceEnv = computeRmsTraceEnvelopeBars(lv.rmsTrace, 24, tickSec, { trimSilence: true, clickGuard: true });
+      return {
+        durationSec: d || traceEnv.durationSec,
+        rawDurationSec: d || traceEnv.rawDurationSec,
+        activeSpeechSec: traceEnv.activeSpeechSec || 0,
+        hasSpeech: Boolean(traceEnv.hasSpeech),
+        speechPct: traceEnv.speechPct,
+        silencePct: Math.max(0, 100 - traceEnv.speechPct),
+        hesitationPauses: traceEnv.hesitationPauses,
+        maxSilenceSec: traceEnv.maxSilenceSec,
+        source: 'trace'
+      };
+    }
     const speechPct = Math.round((lv.s / lv.t) * 100);
-    return { durationSec: d, speechPct, silencePct: Math.max(0, 100 - speechPct), hesitationPauses: lv.pauses, maxSilenceSec: Math.round((lv.maxS / 10) * 10) / 10 };
+    return {
+      durationSec: d,
+      rawDurationSec: d,
+      activeSpeechSec: Math.round((lv.s * tickSec) * 10) / 10,
+      hasSpeech: Boolean(lv.spoken && speechPct > 0),
+      speechPct,
+      silencePct: Math.max(0, 100 - speechPct),
+      hesitationPauses: lv.pauses,
+      maxSilenceSec: Math.round((lv.maxS * tickSec) * 10) / 10,
+      source: 'live'
+    };
   }
 
   const SP_ASR_FATAL_ERRORS = new Set(['network', 'not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported']);
@@ -2756,9 +3459,292 @@
     return { status: 'idle', errorCode: '' };
   }
 
+  // =========================================================================
+  // V26.4 Pronunciation Assessment Normalizer/Renderer & Verbatim ASR Metrics
+  // =========================================================================
+  function normalizeSpeakingAssessResult(raw) {
+    if (!raw || typeof raw !== 'object' || raw.ok === false) return null;
+    const rawScore = raw.score != null ? raw.score : (raw.overallScore != null ? raw.overallScore : (raw.pronunciationScore != null ? raw.pronunciationScore : null));
+    const score = rawScore !== null && !isNaN(Number(rawScore))
+      ? Math.max(0, Math.min(100, Math.round(Number(rawScore))))
+      : 0;
+    const speechDetected = raw.speechDetected !== false;
+    const rawSug = Number(raw.suggestedRating);
+    const suggestedRating = !speechDetected
+      ? 0
+      : ((rawSug === 1 || rawSug === 2 || rawSug === 3)
+        ? rawSug
+        : (score >= 82 ? 3 : (score >= 65 ? 2 : 1)));
+    const level = !speechDetected ? 'bad' : (suggestedRating === 3 ? 'good' : (suggestedRating === 2 ? 'warn' : 'bad'));
+    const verdictRaw = String(raw.verdict || raw.verdictLabel || raw.verdictCn || raw.label || '').trim();
+    const verdict = verdictRaw || (!speechDetected ? '未检测到有效人声' : (suggestedRating === 3 ? '发音清晰' : (suggestedRating === 2 ? '略生硬' : '需纠音')));
+
+    const normalizePhone = p => {
+      if (!p) return null;
+      if (typeof p === 'string') {
+        const clean = p.trim();
+        if (!clean) return null;
+        return { phone: clean, score: null, status: 'bad', weak: true };
+      }
+      if (typeof p !== 'object') return null;
+      const phone = String(p.ipa || p.phone || p.expected || p.symbol || '').trim();
+      if (!phone) return null;
+      const pScore = (p.score != null && !isNaN(Number(p.score))) ? Math.max(0, Math.min(100, Math.round(Number(p.score)))) : null;
+      const stRaw = String(p.status || '').trim().toLowerCase();
+      const weak = Boolean(
+        p.weak === true ||
+        p.ok === false ||
+        stRaw === 'bad' || stRaw === 'weak' || stRaw === 'error' || stRaw === 'miss' || stRaw === 'missing' || stRaw === 'substituted' ||
+        (pScore !== null && pScore < 70)
+      );
+      const status = stRaw === 'good' || stRaw === 'ok'
+        ? 'good'
+        : (stRaw === 'warn' || stRaw === 'fair'
+          ? 'warn'
+          : (weak ? 'bad' : (pScore !== null ? (pScore >= 80 ? 'good' : (pScore >= 65 ? 'warn' : 'bad')) : 'good')));
+      return {
+        phone,
+        heard: String(p.heard || p.heardAs || p.actual || '').trim(),
+        score: pScore,
+        status,
+        weak: weak || status === 'bad'
+      };
+    };
+
+    const rawWords = Array.isArray(raw.words) ? raw.words : (Array.isArray(raw.wordScores) ? raw.wordScores : []);
+    const words = [];
+    const collectedWeakPhones = [];
+    const pushWeakPhone = ph => {
+      const clean = String(ph || '').trim();
+      if (!clean) return;
+      const wrapped = (clean.startsWith('/') && clean.endsWith('/')) ? clean : `/${clean.replace(/^\/|\/$/g, '')}/`;
+      if (!collectedWeakPhones.includes(wrapped)) collectedWeakPhones.push(wrapped);
+    };
+
+    for (let i = 0; i < rawWords.length && i < 24; i++) {
+      const w = rawWords[i];
+      if (!w) continue;
+      if (typeof w === 'string') {
+        words.push({ word: w, score: score, status: level, phones: [] });
+        continue;
+      }
+      const wordText = String(w.word || w.text || w.target || '').trim();
+      if (!wordText) continue;
+      const wScore = (w.score != null && !isNaN(Number(w.score))) ? Math.max(0, Math.min(100, Math.round(Number(w.score)))) : null;
+      const rawPhones = Array.isArray(w.phones) ? w.phones : (Array.isArray(w.phonemes) ? w.phonemes : []);
+      const phones = rawPhones.map(normalizePhone).filter(Boolean);
+      phones.forEach(ph => { if (ph.weak) pushWeakPhone(ph.phone); });
+      const stRaw = String(w.status || '').trim().toLowerCase();
+      let wStatus = 'good';
+      if (stRaw === 'bad' || stRaw === 'weak' || stRaw === 'miss' || stRaw === 'missing' || stRaw === 'error' || stRaw === 'wrong') wStatus = 'bad';
+      else if (stRaw === 'warn' || stRaw === 'fair' || stRaw === 'fuzzy') wStatus = 'warn';
+      else if (stRaw === 'good' || stRaw === 'ok' || stRaw === 'pass') wStatus = 'good';
+      else if (wScore !== null) wStatus = wScore >= 80 ? 'good' : (wScore >= 65 ? 'warn' : 'bad');
+      else if (phones.some(ph => ph.weak)) wStatus = 'bad';
+      words.push({
+        word: wordText,
+        score: wScore,
+        status: wStatus,
+        ipa: String(w.ipa || w.expectedIpa || '').trim(),
+        heardIpa: String(w.heardIpa || w.actualIpa || '').trim(),
+        phones
+      });
+    }
+
+    const rawWeakPhones = Array.isArray(raw.weakPhones)
+      ? raw.weakPhones
+      : (Array.isArray(raw.weakPhonemes) ? raw.weakPhonemes : []);
+    rawWeakPhones.forEach(item => {
+      if (typeof item === 'string') pushWeakPhone(item);
+      else if (item && typeof item === 'object') pushWeakPhone(item.ipa || item.phone || item.expected || item.symbol || '');
+    });
+
+    const rawTips = Array.isArray(raw.tips)
+      ? raw.tips
+      : (Array.isArray(raw.chineseTips)
+        ? raw.chineseTips
+        : (typeof raw.tip === 'string' && raw.tip.trim()
+          ? [raw.tip.trim()]
+          : (typeof raw.feedback === 'string' && raw.feedback.trim() ? [raw.feedback.trim()] : [])));
+    const tips = rawTips.map(t => String(t || '').trim()).filter(Boolean).slice(0, 2);
+
+    const isWeak = speechDetected
+      ? Boolean(score < 75 || suggestedRating <= 2 || collectedWeakPhones.length > 0)
+      : false;
+    return {
+      ok: true,
+      speechDetected,
+      score,
+      verdict,
+      level,
+      suggestedRating,
+      words,
+      weakPhones: collectedWeakPhones.slice(0, 8),
+      heardText: String(raw.heardText || raw.recognizedText || raw.transcript || '').trim(),
+      tips,
+      engine: String(raw.engine || raw.model || '').trim(),
+      isWeak
+    };
+  }
+
+  function renderSpeakingAssessStripHtml(assess, opts) {
+    if (!assess || typeof assess !== 'object') return '';
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    if (assess.status === 'loading') {
+      return '<div class="sp-assess-strip is-loading" data-assess-state="loading"><span class="sp-assess-dot" aria-hidden="true"></span><span>本地发音引擎分析音素中…</span></div>';
+    }
+    if (!assess.ok) return '';
+    const isSilent = assess.speechDetected === false;
+    const lvl = isSilent ? 'bad' : (assess.level || (assess.suggestedRating === 3 ? 'good' : (assess.suggestedRating === 2 ? 'warn' : 'bad')));
+    const sugLabel = assess.suggestedRating === 3 ? '推荐 3' : (assess.suggestedRating === 2 ? '推荐 2' : (assess.suggestedRating === 1 ? '推荐 1' : ''));
+    const sugHtml = (!isSilent && sugLabel) ? `<span class="sp-assess-sug-pill">${escapeHtml(sugLabel)}</span>` : '';
+    const scoreHtml = !isSilent ? `<span class="sp-assess-score"><strong>${assess.score}</strong>分</span>` : '';
+    const wordsHtml = (Array.isArray(assess.words) && assess.words.length)
+      ? `<div class="sp-assess-words" aria-label="逐词与音素诊断">${assess.words.slice(0, 12).map(w => {
+          const weakPhs = (Array.isArray(w.phones) ? w.phones : []).filter(ph => ph && (ph.weak || ph.status === 'bad' || ph.status === 'warn')).slice(0, 3);
+          const phHtml = weakPhs.length
+            ? weakPhs.map(ph => {
+                const sym = ph.phone.startsWith('/') ? ph.phone : `/${ph.phone}/`;
+                const titleStr = ph.heard ? `目标 ${sym}，实听 /${ph.heard.replace(/^\/|\/$/g, '')}/` : `需留意音素 ${sym}`;
+                return `<span class="sp-assess-phone is-${escapeHtml(ph.status || 'bad')}" title="${escapeHtml(titleStr)}">${escapeHtml(sym)}</span>`;
+              }).join('')
+            : '';
+          const wTitle = w.score != null ? `${w.word}：${w.score}分` : w.word;
+          return `<span class="sp-assess-word is-${escapeHtml(w.status || 'good')}" title="${escapeHtml(wTitle)}"><span class="sp-assess-word-txt">${escapeHtml(w.word)}</span>${phHtml}</span>`;
+        }).join('')}</div>`
+      : '';
+    const hasWordPhones = Boolean(Array.isArray(assess.words) && assess.words.some(w => Array.isArray(w.phones) && w.phones.some(ph => ph && ph.weak)));
+    const extraWeakPhonesHtml = (!hasWordPhones && Array.isArray(assess.weakPhones) && assess.weakPhones.length)
+      ? `<div class="sp-assess-phones-row"><span class="sp-assess-phones-lbl">重点音素</span>${assess.weakPhones.slice(0, 6).map(ph => `<span class="sp-assess-phone is-bad">${escapeHtml(ph)}</span>`).join('')}</div>`
+      : '';
+    const tipsHtml = (Array.isArray(assess.tips) && assess.tips.length)
+      ? `<div class="sp-assess-tips">${escapeHtml(assess.tips.slice(0, o.compact ? 1 : 2).join(' · '))}</div>`
+      : '';
+    return `<div class="sp-assess-strip is-${escapeHtml(lvl)}${o.compact ? ' is-compact' : ''}" data-assess-state="ready" data-assess-score="${assess.score}" data-suggested-rating="${assess.suggestedRating}"><div class="sp-assess-head"><span class="sp-assess-badge is-${escapeHtml(lvl)}">${escapeHtml(assess.verdict)}</span>${scoreHtml}${sugHtml}${assess.engine ? `<span class="sp-assess-engine">${escapeHtml(assess.engine)}</span>` : ''}</div>${wordsHtml}${extraWeakPhonesHtml}${tipsHtml}</div>`;
+  }
+
+  function computeVerbatimAsrMetrics(asrData, fallbackDurSec) {
+    if (!asrData || typeof asrData !== 'object') return null;
+    const rawText = String(asrData.verbatimTranscript || asrData.transcript || asrData.text || '').trim();
+    const wordsArr = Array.isArray(asrData.words) ? asrData.words : [];
+    const cleanSpokenWords = rawText
+      ? (rawText.replace(/\[pause[^\]]*\]/gi, ' ').match(/[a-zA-Z]+(?:['’][a-zA-Z]+)?/g) || [])
+      : [];
+    let hesitationPauses = (asrData.hesitationPauses != null && !isNaN(Number(asrData.hesitationPauses)))
+      ? Math.max(0, Math.round(Number(asrData.hesitationPauses)))
+      : null;
+    let maxSilenceSec = (asrData.maxSilenceSec != null && !isNaN(Number(asrData.maxSilenceSec)))
+      ? Math.max(0, Math.round(Number(asrData.maxSilenceSec) * 10) / 10)
+      : null;
+    let netWpm = (asrData.netWpm != null && !isNaN(Number(asrData.netWpm)) && Number(asrData.netWpm) > 0)
+      ? Math.round(Number(asrData.netWpm))
+      : null;
+    const rawActiveSec = asrData.activeSpeechSec != null ? asrData.activeSpeechSec : asrData.speechSec;
+    let activeSpeechSec = (rawActiveSec != null && !isNaN(Number(rawActiveSec)) && Number(rawActiveSec) > 0)
+      ? Math.round(Number(rawActiveSec) * 10) / 10
+      : 0;
+
+    if (wordsArr.length >= 2) {
+      let calcPauses = 0;
+      let calcMaxGap = 0;
+      let activeDur = 0;
+      let validTimedWords = 0;
+      let prevEnd = null;
+      for (let i = 0; i < wordsArr.length; i++) {
+        const w = wordsArr[i];
+        if (!w || typeof w !== 'object') continue;
+        const st = Number(w.start);
+        const en = Number(w.end);
+        if (!isFinite(st) || !isFinite(en) || en < st) continue;
+        validTimedWords++;
+        activeDur += Math.max(0.04, en - st);
+        if (prevEnd !== null) {
+          const gap = Math.max(0, st - prevEnd);
+          if (gap > calcMaxGap) calcMaxGap = gap;
+          if (gap >= 0.9) calcPauses++;
+          else activeDur += gap;
+        }
+        prevEnd = en;
+      }
+      if (validTimedWords >= 2) {
+        if (hesitationPauses === null) hesitationPauses = calcPauses;
+        if (maxSilenceSec === null) maxSilenceSec = Math.round(calcMaxGap * 10) / 10;
+        if (!activeSpeechSec && activeDur > 0.2) activeSpeechSec = Math.round(activeDur * 10) / 10;
+        if (netWpm === null && activeDur >= 1.0 && validTimedWords >= 4) {
+          netWpm = Math.round((validTimedWords / activeDur) * 60);
+        }
+      }
+    }
+
+    // Parse explicit [pause Xs] markers if word timestamps were absent
+    if (hesitationPauses === null && rawText) {
+      let markerPauses = 0;
+      let markerMax = 0;
+      const pRe = /\[pause\s+([0-9]+(?:\.[0-9]+)?)\s*s?\]/gi;
+      let pm;
+      while ((pm = pRe.exec(rawText)) !== null) {
+        const sec = Number(pm[1]) || 0;
+        if (sec >= 0.9) markerPauses++;
+        if (sec > markerMax) markerMax = sec;
+      }
+      if (markerPauses > 0 || markerMax > 0) {
+        hesitationPauses = markerPauses;
+        if (maxSilenceSec === null) maxSilenceSec = Math.round(markerMax * 10) / 10;
+      }
+    }
+
+    const totalDur = Number(asrData.durationSec) > 0 ? Number(asrData.durationSec) : (Number(fallbackDurSec) || 0);
+    const wordCount = cleanSpokenWords.length;
+    const isShortBurstClip = (totalDur > 0 && totalDur < 4.0) || wordCount < 8;
+    if (isShortBurstClip) {
+      // V26.4 WPM Guard: ultra-short clips (<4s or <8 words) spike burst articulation rate (~300+ WPM);
+      // suppress misleading netWpm rather than flashing false "语速偏快" warnings.
+      netWpm = null;
+    } else if (netWpm === null && wordCount >= 8) {
+      const denom = activeSpeechSec >= 2 ? activeSpeechSec : totalDur;
+      if (denom >= 4.0) netWpm = Math.round((wordCount / denom) * 60);
+    }
+
+    return {
+      verbatimTranscript: rawText,
+      wordCount,
+      netWpm,
+      wpmSuppressedShortClip: isShortBurstClip,
+      hesitationPauses: hesitationPauses !== null ? hesitationPauses : 0,
+      maxSilenceSec: maxSilenceSec !== null ? maxSilenceSec : 0,
+      activeSpeechSec,
+      durationSec: totalDur,
+      words: wordsArr,
+      engine: String(asrData.engine || asrData.model || 'local-asr'),
+      source: 'local-asr'
+    };
+  }
+
   function buildSpeakingAsrHintInfo(status, errorCode, opts) {
     const o = opts || {};
     const isRec = Boolean(o.isRecording);
+    if (status === 'local-asr-armed') {
+      if (!isRec) return null;
+      return {
+        tone: 'live',
+        badge: '本地离线 ASR 就绪',
+        text: '正在录制 16kHz 原声，停止录音后将自动通过局域网本地 ASR 生成原声逐字稿（保留 um/uh 与停顿）。'
+      };
+    }
+    if (status === 'local-asr-loading') {
+      return {
+        tone: 'live',
+        badge: '本地转写中',
+        text: '正在调用本地离线 ASR 生成原声逐字稿与词级语速体检…'
+      };
+    }
+    if (status === 'local-asr-ok' && o.hasText && !isRec) {
+      return {
+        tone: 'good',
+        badge: '本地离线逐字稿',
+        text: '已由本地离线 ASR 忠实还原原声逐字稿（含 um/uh 与停顿），词块命中与语速体检已自动刷新。'
+      };
+    }
     if (o.hasText && !isRec) return null;
     const asrFallback = typeof getAsrFallbackHint === 'function'
       ? getAsrFallbackHint()
@@ -2994,7 +3980,7 @@
     ['you know', /\byou\s+know\b/gi], ['basically', /\bbasically\b/gi]
   ];
   const SP_DISCOURSE_MARKERS = 'honestly|to be honest|that said|on the flip side|by and large|personally|if i had to|when it comes to|for instance|as a result|having said that|in fact|to be fair|generally speaking'.split('|');
-  const SP_ESSAY_CLICHES = 'furthermore|moreover|in conclusion|every coin has two sides|with the rapid development of|last but not least|in a nutshell|nowadays|as far as i am concerned'.split('|');
+  const SP_ESSAY_CLICHES = 'furthermore|moreover|in conclusion|every coin has two sides|with the rapid development of|in a nutshell|nowadays'.split('|');
   const SP_CHINGLISH_RULES = [
     [/\bi\s+very\s+like\b/i, 'I very like', '用 I really like / quite fond of'],
     [/\bdepend\s+in\b/i, 'depend in', '用 depend on'],
@@ -3008,28 +3994,230 @@
   ];
   const SP_IRREG_PAST_SET = new Set('was|were|had|did|went|got|made|took|came|saw|knew|thought|found|gave|told|felt|became|left|kept|began|learned|learnt|spent|built|bought|chose|met|read|said|spoke|tried|started|decided|used|visited|realised|realized|discovered'.split('|'));
 
-  const SP_IRREG_MAP = { lose: 'lost', pay: 'paid', stick: 'stuck', take: 'took', get: 'got', make: 'made', come: 'came', go: 'went', feel: 'felt', find: 'found', keep: 'kept', build: 'built', spend: 'spent' };
+  const SP_IRREG_MAP = {
+    be: 'be|am|is|are|was|were|been|being',
+    am: 'be|am|is|are|was|were|been|being',
+    is: 'be|am|is|are|was|were|been|being',
+    are: 'be|am|is|are|was|were|been|being',
+    have: 'have|has|had|having',
+    do: 'do|does|did|done|doing',
+    bring: 'bring|brings|brought|bringing',
+    give: 'give|gives|gave|given|giving',
+    run: 'run|runs|ran|running',
+    wake: 'wake|wakes|woke|woken|waking',
+    get: 'get|gets|got|gotten|getting',
+    go: 'go|goes|went|gone|going',
+    make: 'make|makes|made|making',
+    take: 'take|takes|took|taken|taking',
+    keep: 'keep|keeps|kept|keeping',
+    put: 'put|puts|putting',
+    set: 'set|sets|setting',
+    find: 'find|finds|found|finding',
+    hold: 'hold|holds|held|holding',
+    grow: 'grow|grows|grew|grown|growing',
+    fall: 'fall|falls|fell|fallen|falling',
+    cut: 'cut|cuts|cutting',
+    break: 'break|breaks|broke|broken|breaking',
+    turn: 'turn|turns|turned|turning',
+    lose: 'lose|loses|lost|losing',
+    pay: 'pay|pays|paid|paying',
+    stick: 'stick|sticks|stuck|sticking',
+    come: 'come|comes|came|coming',
+    feel: 'feel|feels|felt|feeling',
+    build: 'build|builds|built|building',
+    spend: 'spend|spends|spent|spending',
+    see: 'see|sees|saw|seen|seeing',
+    know: 'know|knows|knew|known|knowing',
+    think: 'think|thinks|thought|thinking',
+    say: 'say|says|said|saying',
+    tell: 'tell|tells|told|telling',
+    leave: 'leave|leaves|left|leaving',
+    begin: 'begin|begins|began|begun|beginning',
+    become: 'become|becomes|became|becoming',
+    meet: 'meet|meets|met|meeting',
+    speak: 'speak|speaks|spoke|spoken|speaking',
+    choose: 'choose|chooses|chose|chosen|choosing',
+    buy: 'buy|buys|bought|buying',
+    catch: 'catch|catches|caught|catching',
+    stand: 'stand|stands|stood|standing',
+    lead: 'lead|leads|led|leading',
+    hear: 'hear|hears|heard|hearing',
+    wear: 'wear|wears|wore|worn|wearing',
+    hang: 'hang|hangs|hung|hanging',
+    blow: 'blow|blows|blew|blown|blowing',
+    draw: 'draw|draws|drew|drawn|drawing',
+    drive: 'drive|drives|drove|driven|driving',
+    eat: 'eat|eats|ate|eaten|eating',
+    win: 'win|wins|won|winning',
+    write: 'write|writes|wrote|written|writing',
+    sit: 'sit|sits|sat|sitting',
+    show: 'show|shows|showed|shown|showing',
+    bear: 'bear|bears|bore|borne|bearing',
+    strike: 'strike|strikes|struck|striking',
+    throw: 'throw|throws|threw|thrown|throwing'
+  };
+
+  function _expandTranscriptContractions(text) {
+    const raw = String(text || '').toLowerCase().replace(/[’‘]/g, "'");
+    if (!raw) return '';
+    const ppRe = '(?:been|had|got|gotten|done|made|taken|given|come|gone|seen|known|found|kept|run|brought|grown|fallen|broken|turned|held|put|set|cut|left|felt|spent|built|stuck|lost|paid|woken|woke|become|begun|chosen|spoken|tried|started|decided|visited|worked|picked|sorted|figured|carried|complained|changed)';
+    return raw
+      .replace(/\bi'm\b/g, 'i am')
+      .replace(/\b(you|we|they)'re\b/g, '$1 are')
+      .replace(new RegExp(`\\b(he|she|it|that|there|here|what|who)'s(?=\\s+${ppRe}\\b)`, 'g'), '$1 has')
+      .replace(/\b(he|she|it|that|there|here|what|who)'s\b/g, '$1 is')
+      .replace(/\b(i|you|we|they)'ve\b/g, '$1 have')
+      .replace(new RegExp(`\\b(i|you|he|she|we|they)'d(?=\\s+(?:${ppRe}|better)\\b)`, 'g'), '$1 had')
+      .replace(/\b(i|you|he|she|we|they)'d\b/g, '$1 would')
+      .replace(/\b(i|you|he|she|it|we|they|that|there)'ll\b/g, '$1 will')
+      .replace(/\bwon't\b/g, 'will not')
+      .replace(/\bcan't\b/g, 'can not')
+      .replace(/\bcannot\b/g, 'can not')
+      .replace(/\bshan't\b/g, 'shall not')
+      .replace(/\b(do|does|did|is|are|was|were|have|has|had|could|would|should|must|might|need)n't\b/g, '$1 not')
+      .replace(/\blet's\b/g, 'let us');
+  }
 
   function matchPhraseInTranscript(phrase, transcriptLower) {
-    const p = String(phrase || '').trim().toLowerCase();
-    if (!p || !transcriptLower) return false;
+    const rawPhrase = String(phrase || '').trim().toLowerCase().replace(/[’‘]/g, "'");
+    const rawTr = String(transcriptLower || '').toLowerCase().replace(/[’‘]/g, "'");
+    if (!rawPhrase || !rawTr) return false;
     const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    if (new RegExp(`\\b${esc(p)}\\b`, 'i').test(transcriptLower)) return true;
-    const rawParts = p.split(/\s+/);
-    if (rawParts.length < 2) return false;
-    const hasArt = ['a', 'an', 'the'].includes(rawParts[0]) && rawParts.length >= 3;
-    const parts = hasArt ? rawParts.slice(1) : rawParts;
-    const flex = parts.map((tok, i) => {
-      if (['my', 'your', 'his', 'her', 'our', 'their', "one's"].includes(tok)) return '(?:my|your|his|her|our|their|the)';
-      if (i === 0 && tok.length >= 3 && /^[a-z]+$/.test(tok)) {
-        const stem = esc(tok.endsWith('e') ? tok.slice(0, -1) : tok);
-        const dbl = /[bcdfghjklmnpqrstvwxz]$/.test(tok) ? `|${esc(tok)}${tok.slice(-1)}(?:ed|ing)` : '';
-        const irr = SP_IRREG_MAP[tok] ? `|${SP_IRREG_MAP[tok]}` : '';
-        return `(?:${stem}(?:e|es|s|ed|d|ing)?${dbl}${irr})`;
+    const expTr = _expandTranscriptContractions(rawTr);
+    const testBoth = re => re.test(expTr) || re.test(rawTr);
+
+    // Fast exact hit (supports hyphenated words like "easy-going" or "easy going")
+    const exactPat = esc(rawPhrase).replace(/-/g, '[\\s-]+');
+    if (!/[\/….]|\b(?:sth|sb|someone|something|somebody|one's)\b/.test(rawPhrase)) {
+      if (testBoth(new RegExp(`\\b${exactPat}\\b`, 'i'))) return true;
+    }
+
+    // Normalize dictionary placeholders & ellipsis wildcards into internal markers
+    let cleaned = rawPhrase
+      .replace(/\s*(?:\u2026|\.{2,})\s*/g, ' __GAP__ ')
+      .replace(/\b(?:sb\.?|sth\.?|someone|something|somebody)\s*\/\s*(?:doing\s+(?:sth\.?|something)|sb\.?|sth\.?|someone|something|somebody)\b/g, ' __SLOT__ ')
+      .replace(/\bdoing\s+(?:sth\.?|something)\b/g, ' __SLOT__ ')
+      .replace(/\b(?:sb\.?|sth\.?|someone|something|somebody)(?:'s)\b/g, " one's ")
+      .replace(/\b(?:sb\.?|sth\.?|someone|something|somebody)\b/g, ' __SLOT__ ')
+      .replace(/[()[\],;:!?]/g, ' ')
+      .replace(/\s*\/\s*/g, '/')
+      .replace(/__SLOT__\/__SLOT__/g, '__SLOT__')
+      .replace(/(?:__SLOT__\/|\/__SLOT__)/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleaned) return false;
+
+    // Strip leading/trailing empty slots & gaps; strip trailing dictionary placeholder "to do" -> "to"
+    let rawTokens = cleaned.split(' ').filter(Boolean).map(t => t.replace(/^\/+|\/+$/g, '')).filter(Boolean);
+    while (rawTokens.length && (rawTokens[0] === '__SLOT__' || rawTokens[0] === '__GAP__')) rawTokens.shift();
+    while (rawTokens.length && (rawTokens[rawTokens.length - 1] === '__SLOT__' || rawTokens[rawTokens.length - 1] === '__GAP__')) rawTokens.pop();
+    if (rawTokens.length >= 3 && rawTokens[rawTokens.length - 1] === 'do' && rawTokens[rawTokens.length - 2] === 'to') {
+      rawTokens.pop();
+    }
+    // Collapse consecutive __SLOT__ / __GAP__ markers
+    const tokens = [];
+    for (let i = 0; i < rawTokens.length; i++) {
+      const tk = rawTokens[i];
+      if ((tk === '__SLOT__' || tk === '__GAP__') && tokens.length && (tokens[tokens.length - 1] === '__SLOT__' || tokens[tokens.length - 1] === '__GAP__')) {
+        if (tk === '__GAP__') tokens[tokens.length - 1] = '__GAP__';
+        continue;
       }
-      return esc(tok);
-    }).join('\\s+');
-    return new RegExp(`\\b${hasArt ? '(?:(?:a|an|the)\\s+)?' : ''}${flex}\\b`, 'i').test(transcriptLower);
+      tokens.push(tk);
+    }
+    const contentTokens = tokens.filter(t => t !== '__SLOT__' && t !== '__GAP__');
+    if (!contentTokens.length) return false;
+
+    const buildVerbPattern = (word, allowRegular) => {
+      if (SP_IRREG_MAP[word]) return `(?:${SP_IRREG_MAP[word]})`;
+      if (!allowRegular || word.length < 3 || !/^[a-z]+$/.test(word)) {
+        return esc(word).replace(/-/g, '[\\s-]+');
+      }
+      if (/[bcdfghjklmnpqrstvwxz]y$/.test(word)) {
+        const stem = esc(word.slice(0, -1));
+        return `(?:${stem}(?:y|ies|ied|ying))`;
+      }
+      if (word.endsWith('e') && !word.endsWith('ee')) {
+        const stem = esc(word.slice(0, -1));
+        return `(?:${stem}(?:e|es|ed|ing))`;
+      }
+      const dbl = /[bcdfghjklmnpqrstvwxz][aeiou][bcdfghjklmnpqrstvwxz]$/.test(word) && !/[wxy]$/.test(word)
+        ? `|${esc(word)}${word.slice(-1)}(?:ed|ing)`
+        : '';
+      return `(?:${esc(word)}(?:es|s|ed|d|ing)?${dbl})`;
+    };
+
+    const buildTokenPattern = (tok, isVerbPos, isFinalContent) => {
+      if (['my', 'your', 'his', 'her', 'our', 'their', "one's"].includes(tok)) {
+        return "(?:my|your|his|her|our|their|its|the|[a-z]+'s)";
+      }
+      if (tok.includes('/')) {
+        const alts = tok.split('/').map(a => a.trim()).filter(Boolean)
+          .filter(a => !['sth', 'sb', 'sth.', 'sb.', 'something', 'somebody', 'someone'].includes(a));
+        if (!alts.length) return '';
+        return `(?:${alts.map(a => buildVerbPattern(a, isVerbPos)).join('|')})`;
+      }
+      if (isVerbPos) return buildVerbPattern(tok, true);
+      if (isFinalContent && tok.length >= 4 && /^[a-z]+$/.test(tok)) {
+        if (tok.endsWith('y') && /[bcdfghjklmnpqrstvwxz]y$/.test(tok)) {
+          return `(?:${esc(tok)}|${esc(tok.slice(0, -1))}ies)`;
+        }
+        return `(?:${esc(tok)}(?:es|s)?)`;
+      }
+      return esc(tok).replace(/-/g, '[\\s-]+');
+    };
+
+    // Single content word (e.g. "celebrate", "easy-going", "appreciate")
+    if (contentTokens.length === 1) {
+      const w0 = contentTokens[0];
+      const pat0 = buildTokenPattern(w0, w0.length >= 4 || Boolean(SP_IRREG_MAP[w0]), true);
+      return Boolean(pat0) && testBoth(new RegExp(`\\b${pat0}\\b`, 'i'));
+    }
+
+    // Multi-word phrase: optional leading article, verb inflection (incl. 2-letter be/go/do),
+    // slash expansion, and 0-2 intervening object/adverb units (never crossing sentence punctuation)
+    const hasLeadingArt = ['a', 'an', 'the'].includes(tokens[0]) && contentTokens.length >= 3;
+    const workTokens = hasLeadingArt ? tokens.slice(1) : tokens.slice();
+    const lastContentIdx = (() => {
+      for (let i = workTokens.length - 1; i >= 0; i--) {
+        if (workTokens[i] !== '__SLOT__' && workTokens[i] !== '__GAP__') return i;
+      }
+      return workTokens.length - 1;
+    })();
+
+    const INTERVENE_UNIT = "(?:a\\s+lot\\s+of|lots\\s+of|plenty\\s+of|a\\s+bit\\s+of|a\\s+couple\\s+of|a\\s+great\\s+deal\\s+of|[a-z']+(?:-[a-z']+)*)";
+    const SEP_0_2 = `(?:\\s+${INTERVENE_UNIT}){0,2}\\s+`;
+    const SEP_SLOT = `(?:\\s+${INTERVENE_UNIT}){0,4}\\s+`;
+    const SEP_GAP = `(?:\\s+(?:[a-z']+(?:-[a-z']+)*[,]*)){0,6}\\s+`;
+
+    let pattern = '';
+    let prevWasMarker = false;
+    for (let i = 0; i < workTokens.length; i++) {
+      const tk = workTokens[i];
+      if (tk === '__SLOT__') {
+        pattern += SEP_SLOT;
+        prevWasMarker = true;
+        continue;
+      }
+      if (tk === '__GAP__') {
+        pattern += SEP_GAP;
+        prevWasMarker = true;
+        continue;
+      }
+      const isVerbPos = (i === 0) || (i > 0 && workTokens[i - 1] === '__GAP__' && Boolean(SP_IRREG_MAP[tk]));
+      const isOptionalMidArt = i > 0 && i < lastContentIdx && (tk === 'a' || tk === 'an');
+      const tokPat = buildTokenPattern(tk, isVerbPos, i === lastContentIdx);
+      if (!tokPat) continue;
+      if (pattern && !prevWasMarker) {
+        pattern += isOptionalMidArt ? '(?:\\s+(?:a|an))?' : SEP_0_2;
+      }
+      if (!isOptionalMidArt) {
+        pattern += tokPat;
+      }
+      prevWasMarker = false;
+    }
+    if (!pattern) return false;
+    const prefix = hasLeadingArt ? '(?:(?:a|an|the)\\s+)?' : '';
+    return testBoth(new RegExp(`\\b${prefix}${pattern}\\b`, 'i'));
   }
 
   function analyzeSpeakingLocalCheck(p) {
@@ -3038,12 +4226,34 @@
     const part = p.part || detectSpeakingPart(card);
     const spec = getSpeakingTimerSpec(card);
     const transcript = String(p.transcript || '').trim();
-    const tLower = transcript.toLowerCase();
+    const cleanTranscriptForWords = transcript.replace(/\[pause[^\]]*\]/gi, ' ').replace(/\s+/g, ' ').trim();
+    const tLower = cleanTranscriptForWords.toLowerCase();
     const durationSec = Math.max(0, Math.round(Number(p.durationSec) || 0));
-    const acoustic = p.acousticStats || { durationSec, speechPct: null, silencePct: null, hesitationPauses: 0, maxSilenceSec: 0 };
-    const words = transcript ? (transcript.match(/[a-zA-Z]+(?:['’][a-zA-Z]+)?/g) || []) : [];
+    const asrMetrics = (p.asrMetrics && typeof p.asrMetrics === 'object') ? p.asrMetrics : null;
+    const rawAcoustic = p.acousticStats || { durationSec, speechPct: null, silencePct: null, hesitationPauses: 0, maxSilenceSec: 0 };
+    const acoustic = asrMetrics
+      ? {
+          ...rawAcoustic,
+          hesitationPauses: (rawAcoustic.speechPct === null || rawAcoustic.speechPct === undefined)
+            ? Math.max(Number(rawAcoustic.hesitationPauses) || 0, Number(asrMetrics.hesitationPauses) || 0)
+            : Number(rawAcoustic.hesitationPauses) || 0,
+          maxSilenceSec: (rawAcoustic.speechPct === null || rawAcoustic.speechPct === undefined)
+            ? Math.max(Number(rawAcoustic.maxSilenceSec) || 0, Number(asrMetrics.maxSilenceSec) || 0)
+            : Number(rawAcoustic.maxSilenceSec) || 0
+        }
+      : rawAcoustic;
+    const words = cleanTranscriptForWords ? (cleanTranscriptForWords.match(/[a-zA-Z]+(?:['’][a-zA-Z]+)?/g) || []) : [];
     const wordCount = words.length;
-    const wpm = (wordCount >= 5 && durationSec >= 3) ? Math.round((wordCount / durationSec) * 60) : null;
+    const effWpmDur = (asrMetrics && Number(asrMetrics.durationSec) > 0)
+      ? Number(asrMetrics.durationSec)
+      : (Number(p.durationSec) || durationSec);
+    const suppressShortClipWpm = (effWpmDur > 0 && effWpmDur < 4.0) || wordCount < 8;
+    const netWpm = (!suppressShortClipWpm && asrMetrics && Number(asrMetrics.netWpm) > 0)
+      ? Math.round(Number(asrMetrics.netWpm))
+      : null;
+    const wpm = suppressShortClipWpm
+      ? null
+      : (netWpm !== null ? netWpm : ((wordCount >= 8 && effWpmDur >= 4.0) ? Math.round((wordCount / effWpmDur) * 60) : null));
     const ttr = wordCount >= 10 ? Math.round((new Set(words.map(w => w.toLowerCase())).size / wordCount) * 100) / 100 : null;
 
     const fillerItems = [];
@@ -3123,7 +4333,7 @@
           : (issueCnt ? '发现书面腔/中式表达 · 建议先微调再精批' : (warnCnt >= 2 ? '基础达标 · 优化节奏后发考官精批' : '初步体检良好 · 导出 .wav 发给 Antigravity 精批'))));
     return {
       disclaimer: '本地初步体检（非官方打分）', part, durationSec, targetRange: [spec.targetMinSec, spec.targetMaxSec],
-      wordCount, acousticOnly, wpm, ttr, acoustic, fillers: { count: fillerTotal, items: fillerItems },
+      wordCount, acousticOnly, wpm, netWpm, asrSource: asrMetrics ? (asrMetrics.source || 'local-asr') : '', ttr, acoustic, fillers: { count: fillerTotal, items: fillerItems },
       discourseMarkers, matchedChunks, cliches, chinglishFlags, pastTenseCheck, shadowAlign,
       referenceLabel: p.referenceScript ? `${p.referenceScript.label} (${p.referenceScript.band || '7.0–7.5'})` : '',
       prChecklist, checks, overallBandHint
@@ -3449,7 +4659,8 @@
     unlockSpeakingAudioSynchronously();
     if (typeof spEchoEngine !== 'undefined' && spEchoEngine) {
       if (typeof spEchoEngine.cancelEcho === 'function') spEchoEngine.cancelEcho({ keepAllAudio: true });
-      if (typeof spEchoEngine.isRecording === 'function' && spEchoEngine.isRecording() && typeof spEchoEngine.stopRecord === 'function') {
+      if (typeof spEchoEngine.abortRecord === 'function') spEchoEngine.abortRecord();
+      else if (typeof spEchoEngine.isRecording === 'function' && spEchoEngine.isRecording() && typeof spEchoEngine.stopRecord === 'function') {
         spEchoEngine.stopRecord();
       }
     }
@@ -3500,14 +4711,22 @@
           if (!sp.envelopeBySlot) sp.envelopeBySlot = {};
           sp.acousticBySlot[slotKey] = acStats;
           sp.recordedSlots[slotKey] = { durationSec: sp.recSeconds, hasAudio: true };
-          const initEnv = computeRmsTraceEnvelopeBars(rawTrace, 24, 0.1);
+          const initEnv = computeRmsTraceEnvelopeBars(rawTrace, 24, 0.05, { trimSilence: true, clickGuard: true });
           sp.envelopeBySlot[slotKey] = initEnv;
           const trTxt = (sp.transcripts && sp.transcripts[slotKey]) || '';
-          if (String(trTxt).trim()) {
+          const shouldRunLocalAsr = Boolean(
+            typeof isLocalSpeechAssessAvailable === 'function' &&
+            isLocalSpeechAssessAvailable() &&
+            typeof transcribeSpeakingAudioViaLan === 'function' &&
+            acStats.hasSpeech !== false
+          );
+          if (shouldRunLocalAsr) {
+            setSpeakingAsrState(sp, slotKey, 'local-asr-loading', '');
+          } else if (String(trTxt).trim()) {
             setSpeakingAsrState(sp, slotKey, 'ok', '');
           } else {
             const curAsr = getSpeakingSlotAsrState(sp, slotKey);
-            if (curAsr.status === 'listening' || curAsr.status === 'idle') {
+            if (curAsr.status === 'listening' || curAsr.status === 'idle' || curAsr.status === 'local-asr-armed') {
               const hasSR = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
               if (!hasSR) setSpeakingAsrState(sp, slotKey, 'unsupported', 'unsupported');
               else if (sp.asrEnabled) setSpeakingAsrState(sp, slotKey, 'no-speech', 'no-speech');
@@ -3527,39 +4746,117 @@
             sp.recAudioExt = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(blob.type) : 'webm';
             sp.recAudioTopicId = slotKey;
           }
-          if (sp.recSeconds >= 10) {
-            sp._recExamLoggedKey = `${slotKey}|${sp.recAudioUrl || myRecSeq}`;
-            recordTodayActivity(true, 'speaking', Math.max(1, Math.round(sp.recSeconds / 60)), { examDone: true });
-          } else {
-            recordTodayActivity(true, 'speaking', 1);
+          if (acStats.hasSpeech !== false) {
+            if (sp.recSeconds >= 10) {
+              sp._recExamLoggedKey = `${slotKey}|${sp.recAudioUrl || myRecSeq}`;
+              recordTodayActivity(true, 'speaking', Math.max(1, Math.round(sp.recSeconds / 60)), { examDone: true });
+            } else {
+              recordTodayActivity(true, 'speaking', 1);
+            }
           }
 
-          // Non-blocking PCM envelope decode (plus optional reference shadow clip decode) -> updates rhythm visual smoothly
+          // Non-blocking full-PCM decode -> prefer trimmed full-PCM acoustic stats & update rhythm visual smoothly
           if (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext) && typeof blob.arrayBuffer === 'function') {
             const refText = (refSc && refSc.text && refSc.text.length <= 280) ? refSc.text : '';
             Promise.all([
-              decodeBlobToPcm16kMono(blob).then(pcm => (pcm && pcm.length ? computePcmEnvelopeBars(pcm, 24, 16000) : null)).catch(() => null),
+              decodeBlobToPcm16kMono(blob).then(pcm => (pcm && pcm.length ? computePcmEnvelopeBars(pcm, 24, 16000, { trimSilence: true, clickGuard: true }) : null)).catch(() => null),
               refText ? loadRefRhythmBarsForText(refText).catch(() => null) : Promise.resolve(null)
             ]).then(([pcmEnv, refEnv]) => {
               if (!pcmEnv || sp._recSessionSeq !== myRecSeq) return;
+              const pcmAcStats = {
+                durationSec: pcmEnv.hasSpeech && pcmEnv.durationSec > 0 ? pcmEnv.durationSec : (sp.recSeconds || acStats.durationSec),
+                rawDurationSec: pcmEnv.rawDurationSec || sp.recSeconds || acStats.durationSec,
+                activeSpeechSec: pcmEnv.activeSpeechSec || 0,
+                trimmedDurationSec: pcmEnv.trimmedDurationSec || 0,
+                hasSpeech: Boolean(pcmEnv.hasSpeech),
+                speechPct: pcmEnv.speechPct,
+                silencePct: Math.max(0, 100 - pcmEnv.speechPct),
+                hesitationPauses: pcmEnv.hesitationPauses,
+                maxSilenceSec: pcmEnv.maxSilenceSec,
+                source: 'pcm'
+              };
+              sp.acousticBySlot[slotKey] = pcmAcStats;
               const mergedEnv = {
                 ...pcmEnv,
                 refBars: refEnv && Array.isArray(refEnv.bars) ? refEnv.bars : null,
                 refDurationSec: refEnv && refEnv.durationSec ? refEnv.durationSec : 0
               };
               sp.envelopeBySlot[slotKey] = mergedEnv;
+              const latestTr = (sp.transcripts && sp.transcripts[slotKey]) || '';
+              const slotAsrMetrics = (sp.asrMetricsBySlot && sp.asrMetricsBySlot[slotKey]) || null;
+              sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({
+                card, part, slotKey, qIdx: sp.qIdx, transcript: latestTr, durationSec: sp.recSeconds || pcmAcStats.durationSec,
+                acousticStats: pcmAcStats,
+                asrMetrics: slotAsrMetrics,
+                targetPhrases: o.targetPhrases || sp.activePhrases || card.idioms || [],
+                referenceScript: refSc
+              });
               if (typeof document !== 'undefined') {
                 const sc = spScope();
                 const host = sc && typeof sc.querySelector === 'function' ? sc.querySelector('#sp-rhythm-host') : null;
                 if (host && host.isConnected) {
                   host.innerHTML = renderDualRhythmBarsHtml(mergedEnv.bars, mergedEnv.refBars, {
-                    userDurationSec: mergedEnv.durationSec || acStats.durationSec,
+                    userDurationSec: mergedEnv.durationSec || pcmAcStats.durationSec,
                     refDurationSec: mergedEnv.refDurationSec,
                     compact: true
                   });
                 }
               }
+              if ((!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
             }).catch(() => {});
+          }
+
+          // V26.4 Local LAN Verbatim Offline ASR (POST /api/speaking/asr) when configured
+          if (shouldRunLocalAsr) {
+            const targetList = o.targetPhrases || sp.activePhrases || card.idioms || [];
+            const accent = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
+            Promise.resolve(convertAudioBlobToWav16k(blob))
+              .then(conv => transcribeSpeakingAudioViaLan((conv && conv.blob) || blob, {
+                accent,
+                preserveDisfluencies: true,
+                targetPhrases: targetList
+              }))
+              .then(asrRes => {
+                if (sp._recSessionSeq !== myRecSeq) return;
+                if (asrRes && asrRes.ok) {
+                  const metrics = computeVerbatimAsrMetrics(asrRes, sp.recSeconds);
+                  const verbatim = metrics ? metrics.verbatimTranscript : '';
+                  if (verbatim) {
+                    if (!sp.transcripts) sp.transcripts = {};
+                    if (!sp.asrMetricsBySlot) sp.asrMetricsBySlot = {};
+                    sp.transcripts[slotKey] = verbatim;
+                    sp.asrMetricsBySlot[slotKey] = metrics;
+                    setSpeakingAsrState(sp, slotKey, 'local-asr-ok', '');
+                    if (typeof document !== 'undefined' && o.transcriptId) {
+                      const ta = document.getElementById(o.transcriptId);
+                      if (ta && document.activeElement !== ta) ta.value = verbatim;
+                    }
+                    if (o.onTranscriptLive) o.onTranscriptLive(verbatim);
+                    const latestAc = (sp.acousticBySlot && sp.acousticBySlot[slotKey]) || acStats;
+                    sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({
+                      card, part, slotKey, qIdx: sp.qIdx, transcript: verbatim,
+                      durationSec: sp.recSeconds || (latestAc && latestAc.durationSec) || 0,
+                      acousticStats: latestAc,
+                      asrMetrics: metrics,
+                      targetPhrases: targetList,
+                      referenceScript: refSc
+                    });
+                    if ((!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
+                    return;
+                  }
+                }
+                // Graceful fallback to honest acoustic-only (ZERO error popups on 503/offline)
+                const existingTr = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
+                setSpeakingAsrState(sp, slotKey, existingTr ? 'ok' : 'no-speech', existingTr ? '' : 'local-asr-unavailable');
+                updateSpeakingAsrHintDom(sp, slotKey);
+                if ((!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
+              })
+              .catch(() => {
+                if (sp._recSessionSeq !== myRecSeq) return;
+                const existingTr = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
+                setSpeakingAsrState(sp, slotKey, existingTr ? 'ok' : 'no-speech', existingTr ? '' : 'local-asr-unavailable');
+                updateSpeakingAsrHintDom(sp, slotKey);
+              });
           }
 
           // Optional auto-upload to Windows LAN host when toggled on
@@ -3579,11 +4876,16 @@
       });
       sp.mediaStream = stream; sp.mediaRecorder = mr; sp.recChunks = sessionChunks; sp.recSeconds = 0; sp.isRecording = true;
       startSpeakingAcousticMeter(stream, sp);
-      startSpeakingLiveAsr(sp, slotKey, txt => {
-        const ta = o.transcriptId ? document.getElementById(o.transcriptId) : null;
-        if (ta && document.activeElement !== ta) ta.value = txt;
-        if (o.onTranscriptLive) o.onTranscriptLive(txt);
-      });
+      if (typeof isLocalSpeechAssessAvailable === 'function' && isLocalSpeechAssessAvailable()) {
+        setSpeakingAsrState(sp, slotKey, 'local-asr-armed', '');
+        updateSpeakingAsrHintDom(sp, slotKey);
+      } else {
+        startSpeakingLiveAsr(sp, slotKey, txt => {
+          const ta = o.transcriptId ? document.getElementById(o.transcriptId) : null;
+          if (ta && document.activeElement !== ta) ta.value = txt;
+          if (o.onTranscriptLive) o.onTranscriptLive(txt);
+        });
+      }
       startSpeakingClock(card, { badgeId: o.badgeId, isExam: Boolean(o.isExam), linkedToRec: true, resetFresh: true });
       const baseEl = getSpeakingTimerElapsedSec(sp);
       sp.recTimerHandle = setInterval(() => {

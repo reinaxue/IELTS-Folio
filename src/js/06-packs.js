@@ -891,6 +891,7 @@
     const cpPartId = (cp && cp.activePart && cp.activePart.id) || (cp && cp.activePartId) || null;
     const isDiverged = Boolean(cpPartId && packId !== cpPartId);
     if (trainerState && trainerState[mod]) {
+      trainerState[mod].dueAheadDays = 0;
       trainerState[mod]._cpAutoAligned = true;
       trainerState[mod]._cpNeedsRefresh = false;
       trainerState[mod].manualSourceLock = isDiverged;

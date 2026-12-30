@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import gzip
 import http.client
 import json
@@ -17,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.parse
 import zlib
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -2839,6 +2842,816 @@ def test_v263_visual_lexicon_ukus_inflections_and_coverage() -> None:
     print("  [PASS] V26.3 visual lexicon UK/US + inflection indexing, collision guards, multi-file audit & CI-safe per-module coverage")
 
 
+def test_v264_speech_assess_proxy_and_echo_weak_retention() -> None:
+    """Verify V26.4 SpeechAssessWorkerManager (lazy-start, warm reuse, crash restart, clean shutdown),
+    /api/health non-blocking speech fields, /api/speaking/assess & /api/speaking/asr auth/CSRF/15MiB/503/proxy,
+    echo_weak 40-file rolling retention, .gitignore .cache/, and launcher hints."""
+    # 1. Static repo hygiene: .gitignore ignores .cache/, launchers detect folio-asr, CLI parser flags work
+    gitignore_txt = (ROOT / ".gitignore").read_text(encoding="utf-8")
+    assert any(line.strip() == ".cache/" for line in gitignore_txt.splitlines()), ".gitignore must ignore .cache/"
+
+    for launcher_name in ("start_ielts_exam.bat", "start_ielts_exam.sh"):
+        l_txt = (ROOT / launcher_name).read_text(encoding="utf-8")
+        assert "--asr-python" in l_txt, f"{launcher_name} must pass --asr-python"
+        assert "FOLIO_SPEECH_PYTHON" in l_txt, f"{launcher_name} must check FOLIO_SPEECH_PYTHON"
+        assert "[ASR] Ready:" in l_txt and "[ASR] Optional local worker not installed" in l_txt, (
+            f"{launcher_name} missing crisp [ASR] startup status hints"
+        )
+
+    parser = srv_mod.build_arg_parser()
+    parsed_args = parser.parse_args(["--asr-python", "X:/custom/python.exe", "--asr-cache-dir", "X:/custom/cache"])
+    assert parsed_args.asr_python == "X:/custom/python.exe"
+    assert parsed_args.asr_cache_dir == "X:/custom/cache"
+
+    # Env resolution for FOLIO_SPEECH_PYTHON & FOLIO_SPEECH_CACHE_DIR (incl. sibling models_cache preference)
+    old_py_env = os.environ.get("FOLIO_SPEECH_PYTHON")
+    old_cache_env = os.environ.get("FOLIO_SPEECH_CACHE_DIR")
+    try:
+        os.environ["FOLIO_SPEECH_PYTHON"] = "none"
+        assert srv_mod.resolve_default_asr_python() is None
+        os.environ["FOLIO_SPEECH_PYTHON"] = sys.executable
+        assert srv_mod.resolve_default_asr_python() == Path(sys.executable).resolve()
+        os.environ.pop("FOLIO_SPEECH_CACHE_DIR", None)
+        with tempfile.TemporaryDirectory() as env_tmp:
+            fake_env_dir = Path(env_tmp) / "fake_asr_env"
+            fake_env_dir.mkdir(parents=True)
+            fake_py = fake_env_dir / "python.exe"
+            fake_py.write_bytes(b"")
+            # Without sibling models_cache -> falls back to <ROOT_DIR>/.cache/speech-models
+            assert srv_mod.resolve_default_asr_cache_dir(fake_py) == (ROOT / ".cache" / "speech-models").resolve()
+            # With sibling models_cache -> prefers <env>/models_cache
+            sib_cache = fake_env_dir / "models_cache"
+            sib_cache.mkdir()
+            assert srv_mod.resolve_default_asr_cache_dir(fake_py) == sib_cache.resolve()
+            mgr_sib = srv_mod.SpeechAssessWorkerManager(asr_python=fake_py, cache_dir=None)
+            assert mgr_sib.cache_dir == sib_cache.resolve()
+            # Explicit FOLIO_SPEECH_CACHE_DIR overrides sibling models_cache
+            os.environ["FOLIO_SPEECH_CACHE_DIR"] = str(ROOT / ".cache" / "custom-speech-test")
+            assert srv_mod.resolve_default_asr_cache_dir(fake_py) == (ROOT / ".cache" / "custom-speech-test").resolve()
+    finally:
+        if old_py_env is None:
+            os.environ.pop("FOLIO_SPEECH_PYTHON", None)
+        else:
+            os.environ["FOLIO_SPEECH_PYTHON"] = old_py_env
+        if old_cache_env is None:
+            os.environ.pop("FOLIO_SPEECH_CACHE_DIR", None)
+        else:
+            os.environ["FOLIO_SPEECH_CACHE_DIR"] = old_cache_env
+
+    fake_wav = b"RIFF" + b"\x24\x01\x00\x00" + b"WAVEfmt " + (b"\x5A" * 256)
+    fake_wav_b64 = base64.b64encode(fake_wav).decode("ascii")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        data_root = tmp_root / "data"
+        pdir = _create_temp_profile(data_root, "personal")
+        serve_dir = tmp_root / "dist_personal"
+        serve_dir.mkdir(parents=True, exist_ok=True)
+        (serve_dir / "ielts-notes.html").write_text("<!doctype html><html><body>v264</body></html>", encoding="utf-8")
+
+        def make_req_fn(port: int):
+            def _req(method: str, path: str, *, headers=None, body: bytes | None = None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+                try:
+                    conn.request(method, path, body=body, headers=headers or {})
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                    return resp.status, hdrs, raw
+                finally:
+                    conn.close()
+
+            return _req
+
+        class SimLanV264Handler(srv_mod.RangeExamRequestHandler):
+            def _client_ip(self) -> str:
+                sim = (self.headers.get("X-Test-Peer-IP") or "").strip()
+                return sim if sim else super()._client_ip()
+
+            def _client_is_loopback(self) -> bool:
+                sim = (self.headers.get("X-Test-Peer-IP") or "").strip()
+                return srv_mod.is_loopback_ip(sim) if sim else super()._client_is_loopback()
+
+        # 2. Disabled worker mode (CI / fresh machine) + echo_weak rolling 40-file retention
+        port_off = srv_mod.find_free_port("127.0.0.1", 19310)
+        cfg_off = srv_mod.FolioServerConfig(
+            serve_dir=serve_dir,
+            entry_file="ielts-notes.html",
+            profile="personal",
+            data_dir=data_root,
+            host="127.0.0.1",
+            port=port_off,
+            lan_enabled=True,
+            pair_code="264888",
+            https_enabled=False,
+            lan_ip="192.168.50.20",
+            asr_python=None,
+        )
+        httpd_off = srv_mod.FolioHTTPServer(
+            ("127.0.0.1", port_off),
+            lambda *a, **kw: SimLanV264Handler(*a, directory=str(serve_dir), **kw),
+            config=cfg_off,
+        )
+        t_off = threading.Thread(target=httpd_off.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t_off.start()
+        req_off = make_req_fn(port_off)
+        lan_hdr = {"X-Test-Peer-IP": "192.168.50.90"}
+        auth_lan = {"X-Test-Peer-IP": "192.168.50.90", "X-Folio-Token": "264888"}
+        same_origin = {"Origin": f"http://127.0.0.1:{port_off}", "Sec-Fetch-Site": "same-origin"}
+        try:
+            # 2a. Unauthenticated LAN /api/health still returns strictly 6 minimal keys (zero leak)
+            st, _h, raw = req_off("GET", "/api/health", headers=lan_hdr)
+            h_unauth = json.loads(raw.decode("utf-8"))
+            assert st == 200 and set(h_unauth.keys()) == {"ok", "lanEnabled", "authRequired", "authenticated", "https", "port"}
+
+            # 2b. Authenticated /api/health exposes disabled speechAssess fields cleanly
+            st, _h, raw = req_off("GET", "/api/health", headers=auth_lan)
+            h_off = json.loads(raw.decode("utf-8"))
+            assert st == 200 and h_off["ok"] is True
+            assert h_off["speechAssessConfigured"] is False
+            assert h_off["speechAssessReady"] is False
+            assert h_off["speechAssessEngines"] is None
+            assert h_off["speechAssessError"] is None
+
+            # 2c. Auth 401, CSRF 403 (Origin, Sec-Fetch-Site, Referer), MIME 415, 15 MiB 413, graceful 503
+            for ep in ("/api/speaking/assess?targetText=hello", "/api/speaking/asr?accent=en-GB"):
+                # Unauth raw audio -> 401
+                st, _h, _d = req_off(
+                    "POST", ep, headers={**lan_hdr, **same_origin, "Content-Type": "audio/wav"}, body=fake_wav
+                )
+                assert st == 401, f"Unauth raw {ep} must return 401, got {st}"
+                # Unauth JSON -> 401
+                st, _h, _d = req_off(
+                    "POST",
+                    ep,
+                    headers={**lan_hdr, **same_origin, "Content-Type": "application/json"},
+                    body=json.dumps({"audioBase64": fake_wav_b64, "targetText": "hello"}).encode("utf-8"),
+                )
+                assert st == 401, f"Unauth JSON {ep} must return 401, got {st}"
+                # Cross-site CSRF (Origin + Sec-Fetch-Site) -> 403
+                st, _h, _d = req_off(
+                    "POST",
+                    ep,
+                    headers={
+                        **auth_lan,
+                        "Origin": "https://evil.example",
+                        "Sec-Fetch-Site": "cross-site",
+                        "Content-Type": "audio/wav",
+                    },
+                    body=fake_wav,
+                )
+                assert st == 403, f"Cross-site CSRF {ep} must return 403, got {st}"
+                # Cross-origin Referer without Origin -> 403
+                st, _h, _d = req_off(
+                    "POST",
+                    ep,
+                    headers={**auth_lan, "Referer": "https://evil.example/page", "Content-Type": "audio/wav"},
+                    body=fake_wav,
+                )
+                assert st == 403, f"Cross-origin Referer {ep} must return 403, got {st}"
+                # Bad MIME -> 415
+                st, _h, _d = req_off(
+                    "POST",
+                    ep,
+                    headers={**auth_lan, **same_origin, "Content-Type": "text/html"},
+                    body=b"<html>nope</html>",
+                )
+                assert st == 415, f"Unsupported MIME {ep} must return 415, got {st}"
+                # > 15 MiB size cap -> 413 (header-only check without uploading 16 MiB)
+                conn_big = http.client.HTTPConnection("127.0.0.1", port_off, timeout=5)
+                conn_big.putrequest("POST", ep)
+                for hk, hv in {
+                    **auth_lan,
+                    **same_origin,
+                    "Content-Type": "audio/wav",
+                    "Content-Length": str(srv_mod.MAX_SPEECH_AUDIO_BYTES + 1024),
+                }.items():
+                    conn_big.putheader(hk, hv)
+                conn_big.endheaders()
+                r_big = conn_big.getresponse()
+                r_big.read()
+                conn_big.close()
+                assert r_big.status == 413, f"Oversized upload on {ep} must return 413, got {r_big.status}"
+
+                # Disabled worker -> clean 503 with speech_worker_unavailable
+                st, _h, raw = req_off(
+                    "POST", ep, headers={**auth_lan, **same_origin, "Content-Type": "audio/wav"}, body=fake_wav
+                )
+                res_503 = json.loads(raw.decode("utf-8"))
+                assert st == 503, f"Disabled {ep} must return 503, got {st} {res_503}"
+                assert res_503.get("ok") is False and res_503.get("error") == "speech_worker_unavailable"
+                assert isinstance(res_503.get("detail"), str) and len(res_503["detail"]) > 0
+
+            # 2d. Weak Echo .wav rolling retention (cap = 40, traversal rejected, backward-compatible normal list)
+            for bad_qs in (
+                "scope=echo_weak&topicId=../escape&ext=wav",
+                "scope=echo_weak&word=..%2Fescape&ext=wav",
+                "scope=../echo&ext=wav",
+                "scope=echo_weak&filename=sub/clip.wav",
+            ):
+                st, _h, _d = req_off(
+                    "POST",
+                    f"/api/speaking/recordings?{bad_qs}",
+                    headers={**auth_lan, **same_origin, "Content-Type": "audio/wav"},
+                    body=fake_wav,
+                )
+                assert st in (400, 403), f"Traversal echo_weak upload {bad_qs} must return 400/403, got {st}"
+
+            # Save one normal recording to confirm echo_weak pruning never touches normal speaking recordings
+            st, _h, raw = req_off(
+                "POST",
+                "/api/speaking/recordings?noteId=S-264&slotKey=Q1&ext=wav",
+                headers={**auth_lan, **same_origin, "Content-Type": "audio/wav"},
+                body=fake_wav,
+            )
+            norm_res = json.loads(raw.decode("utf-8"))
+            assert st == 200 and norm_res["ok"] is True
+            norm_fn = norm_res["filename"]
+
+            # Upload 45 weak-echo clips (mix scope=echo_weak & topicId=echo-weak-... with reverse-alpha names)
+            uploaded_echo_fns: list[str] = []
+            for idx in range(45):
+                # Deliberately use reverse-alpha stem (z44..z00) to prove pruning is strictly chronological oldest-first
+                tag = f"z{99 - idx:02d}"
+                if idx % 2 == 0:
+                    qs = f"scope=echo_weak&word={tag}&slotKey=PK-S-01&ext=wav"
+                else:
+                    qs = f"topicId=echo-weak-{tag}&slotKey=PK-S-02&ext=wav"
+                clip_bytes = fake_wav[:32] + f"CLIP-{idx:02d}".encode("ascii") + (b"\x00" * 64)
+                st, _h, raw = req_off(
+                    "POST",
+                    f"/api/speaking/recordings?{qs}",
+                    headers={**auth_lan, **same_origin, "Content-Type": "audio/wav"},
+                    body=clip_bytes,
+                )
+                up = json.loads(raw.decode("utf-8"))
+                assert st == 200 and up["ok"] is True, f"echo_weak upload #{idx} failed: {st} {up}"
+                assert up["scope"] == "echo_weak"
+                assert up["relPath"].startswith("data/personal/recordings/echo/")
+                assert up["playbackUrl"] == f"/api/speaking/recordings/echo/{up['filename']}"
+                assert up["echoMax"] == srv_mod.MAX_ECHO_WEAK_RECORDINGS == 40
+                if idx >= 40:
+                    assert up["prunedCount"] == 1 and up["echoCount"] == 40, (
+                        f"Expected rolling prune to 40 on upload #{idx}, got {up}"
+                    )
+                uploaded_echo_fns.append(up["filename"])
+
+            echo_dir = pdir / "recordings" / "echo"
+            on_disk = sorted(p.name for p in echo_dir.iterdir() if p.is_file())
+            assert len(on_disk) == 40, f"Expected exactly 40 weak echo files on disk, got {len(on_disk)}"
+            for old_fn in uploaded_echo_fns[:5]:
+                assert old_fn not in on_disk, f"Oldest echo_weak file {old_fn} should have been pruned"
+            for kept_fn in uploaded_echo_fns[5:]:
+                assert kept_fn in on_disk, f"Recent echo_weak file {kept_fn} should have been retained"
+
+            # Normal GET /api/speaking/recordings lists ONLY normal recording (100% backward-compatible)
+            st, _h, raw = req_off("GET", "/api/speaking/recordings", headers=auth_lan)
+            norm_list = json.loads(raw.decode("utf-8"))
+            assert st == 200 and [it["filename"] for it in norm_list["recordings"]] == [norm_fn]
+
+            # Scoped GET /api/speaking/recordings?scope=echo_weak lists all 40 newest-first
+            st, _h, raw = req_off("GET", "/api/speaking/recordings?scope=echo_weak", headers=auth_lan)
+            echo_list = json.loads(raw.decode("utf-8"))
+            assert st == 200 and echo_list["ok"] is True and echo_list["scope"] == "echo_weak"
+            assert echo_list["count"] == 40 and len(echo_list["recordings"]) == 40
+            assert echo_list["recordings"][0]["filename"] == uploaded_echo_fns[-1]
+            assert echo_list["recordings"][0]["playbackUrl"] == f"/api/speaking/recordings/echo/{uploaded_echo_fns[-1]}"
+
+            # Range 206 playback for echo_weak clip + traversal rejection under echo/
+            latest_fn = uploaded_echo_fns[-1]
+            st, hdrs, part = req_off(
+                "GET",
+                f"/api/speaking/recordings/echo/{latest_fn}",
+                headers={**auth_lan, "Range": "bytes=0-38"},
+            )
+            assert st == 206 and hdrs.get("accept-ranges") == "bytes"
+            assert part.endswith(b"CLIP-44"), f"Unexpected Range slice for latest echo clip: {part!r}"
+
+            for bad_echo_get in ("echo/..%2Fmeta.json", "echo/sub%2Fclip.wav", "echo/.hidden.wav"):
+                st, _h, _d = req_off("GET", f"/api/speaking/recordings/{bad_echo_get}", headers=auth_lan)
+                assert st in (400, 403), f"Traversal GET /api/speaking/recordings/{bad_echo_get} must fail: {st}"
+        finally:
+            httpd_off.shutdown()
+            httpd_off.server_close()
+
+        # 3. Mock stdlib loopback worker: lazy-start, auth bearer token, warm reuse, raw & JSON modes, crash auto-restart once, clean shutdown
+        crash_sentinel = tmp_root / "crashed_once.flag"
+        mock_worker_script = tmp_root / "mock_speech_worker.py"
+        mock_worker_script.write_text(
+            f"""#!/usr/bin/env python3
+import argparse, json, os, sys, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+SENTINEL = {str(crash_sentinel)!r}
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--cache-dir", default="")
+    args = p.parse_args()
+    expected_tok = os.environ.get("FOLIO_SPEECH_WORKER_TOKEN", "")
+    parent_pid = int(os.environ.get("FOLIO_PARENT_PID", "0") or "0")
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, fmt, *a):
+            pass
+        def _send_json(self, code, obj):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+        def _auth_ok(self):
+            return (self.headers.get("Authorization") or "") == ("Bearer " + expected_tok)
+        def do_GET(self):
+            if not self._auth_ok():
+                self._send_json(401, {{"ok": False, "error": "unauthorized"}})
+                return
+            if urllib.parse.urlsplit(self.path).path == "/health":
+                self._send_json(200, {{
+                    "ok": True,
+                    "ready": True,
+                    "pid": os.getpid(),
+                    "cacheDir": args.cache_dir,
+                    "engines": {{"pron": "mock-wav2vec2", "asr": "mock-whisper"}},
+                }})
+                return
+            self._send_json(404, {{"ok": False, "error": "not_found"}})
+        def do_POST(self):
+            if not self._auth_ok():
+                self._send_json(401, {{"ok": False, "error": "unauthorized"}})
+                return
+            sp = urllib.parse.urlsplit(self.path)
+            qs = urllib.parse.parse_qs(sp.query)
+            cl = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(cl) if cl > 0 else b""
+            if sp.path == "/assess":
+                mode = (qs.get("mode") or [""])[0]
+                if mode == "crash_once" and not os.path.exists(SENTINEL):
+                    with open(SENTINEL, "w", encoding="utf-8") as fh:
+                        fh.write("1")
+                    os._exit(1)
+                self._send_json(200, {{
+                    "ok": True,
+                    "pid": os.getpid(),
+                    "parentPid": parent_pid,
+                    "cacheDir": args.cache_dir,
+                    "pythonNoUserSite": os.environ.get("PYTHONNOUSERSITE", ""),
+                    "hasPythonHome": "PYTHONHOME" in os.environ,
+                    "hasPythonPath": "PYTHONPATH" in os.environ,
+                    "wavBytes": len(body),
+                    "targetText": (qs.get("targetText") or [""])[0],
+                    "accent": (qs.get("accent") or [""])[0],
+                    "targetIpa": (qs.get("targetIpa") or [""])[0],
+                    "mode": mode,
+                    "score": 88,
+                    "suggestedRating": 3,
+                }})
+                return
+            if sp.path == "/asr":
+                tp_list = [v.strip() for v in (qs.get("targetPhrases") or []) if v.strip()]
+                self._send_json(200, {{
+                    "ok": True,
+                    "pid": os.getpid(),
+                    "wavBytes": len(body),
+                    "accent": (qs.get("accent") or [""])[0],
+                    "prompt": (qs.get("prompt") or [""])[0],
+                    "targetPhrases": tp_list,
+                    "preserveDisfluencies": (qs.get("preserveDisfluencies") or ["1"])[0] == "1",
+                    "transcript": "uh I usually wind down after work",
+                }})
+                return
+            self._send_json(404, {{"ok": False, "error": "not_found"}})
+
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    srv.serve_forever(poll_interval=0.05)
+
+if __name__ == "__main__":
+    main()
+""",
+            encoding="utf-8",
+        )
+
+        cache_dir = tmp_root / "speech_cache"
+        httpd_on, cfg_on = srv_mod.create_server(
+            serve_dir=serve_dir,
+            entry_file="ielts-notes.html",
+            profile="personal",
+            data_dir=data_root,
+            host="127.0.0.1",
+            port=19330,
+            lan_enabled=True,
+            pair_code="264999",
+            enable_mdns=False,
+            enable_lan_watcher=False,
+            asr_python=sys.executable,
+            asr_cache_dir=cache_dir,
+            asr_worker_script=mock_worker_script,
+        )
+        t_on = threading.Thread(target=httpd_on.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        t_on.start()
+        port_on = cfg_on.port
+        req_on = make_req_fn(port_on)
+        auth_on = {"X-Forwarded-For": "192.168.1.91", "X-Folio-Token": "264999"}
+        same_origin_on = {"Origin": f"http://127.0.0.1:{port_on}", "Sec-Fetch-Site": "same-origin"}
+        try:
+            # 3a. Non-blocking /api/health BEFORE first request: configured=True, ready=False (lazy start!)
+            t0 = time.monotonic()
+            st, _h, raw = req_on("GET", "/api/health", headers=auth_on)
+            elapsed = time.monotonic() - t0
+            h_lazy = json.loads(raw.decode("utf-8"))
+            assert st == 200 and elapsed < 1.5, f"/api/health must be non-blocking: {elapsed:.2f}s"
+            assert h_lazy["speechAssessConfigured"] is True
+            assert h_lazy["speechAssessReady"] is False
+            assert h_lazy["speechAssessEngines"] is None
+            assert h_lazy["speechAssessError"] is None
+            assert cfg_on.speech_worker._proc is None, "Worker must NOT spawn until first assess/asr call"
+
+            # 3b. POST /api/speaking/assess with raw audio/wav + Unicode IPA query param -> lazy-starts worker & returns 200
+            # Poison parent PYTHONHOME/PYTHONPATH to prove child env isolation (PYTHONNOUSERSITE=1, stripped parent vars)
+            old_pyhome = os.environ.get("PYTHONHOME")
+            old_pypath = os.environ.get("PYTHONPATH")
+            os.environ["PYTHONHOME"] = str(tmp_root / "poison_pyhome")
+            os.environ["PYTHONPATH"] = str(tmp_root / "poison_pypath")
+            try:
+                assess_qs = urllib.parse.urlencode(
+                    {
+                        "targetText": "comfortable",
+                        "accent": "en-GB",
+                        "targetIpa": "/ˈkʌmfətəbl/",
+                        "mode": "word",
+                    },
+                    encoding="utf-8",
+                )
+                st, _h, raw = req_on(
+                    "POST",
+                    f"/api/speaking/assess?{assess_qs}",
+                    headers={**auth_on, **same_origin_on, "Content-Type": "audio/wav"},
+                    body=fake_wav,
+                )
+            finally:
+                if old_pyhome is None:
+                    os.environ.pop("PYTHONHOME", None)
+                else:
+                    os.environ["PYTHONHOME"] = old_pyhome
+                if old_pypath is None:
+                    os.environ.pop("PYTHONPATH", None)
+                else:
+                    os.environ["PYTHONPATH"] = old_pypath
+            r_assess = json.loads(raw.decode("utf-8"))
+            assert st == 200 and r_assess["ok"] is True, f"Raw assess proxy failed: {st} {r_assess}"
+            assert r_assess["pythonNoUserSite"] == "1", f"Child must set PYTHONNOUSERSITE=1: {r_assess}"
+            assert r_assess["hasPythonHome"] is False, f"Child must strip inherited PYTHONHOME: {r_assess}"
+            assert r_assess["hasPythonPath"] is False, f"Child must strip inherited PYTHONPATH: {r_assess}"
+            assert r_assess["wavBytes"] == len(fake_wav)
+            assert r_assess["targetText"] == "comfortable"
+            assert r_assess["accent"] == "en-GB"
+            assert r_assess["targetIpa"] == "/ˈkʌmfətəbl/"
+            assert r_assess["mode"] == "word"
+            assert r_assess["parentPid"] == os.getpid()
+            assert Path(r_assess["cacheDir"]).resolve() == cache_dir.resolve()
+            pid1 = r_assess["pid"]
+
+            # 3c. /api/health now reflects warm ready worker & engine metadata
+            st, _h, raw = req_on("GET", "/api/health", headers=auth_on)
+            h_warm = json.loads(raw.decode("utf-8"))
+            assert st == 200 and h_warm["speechAssessConfigured"] is True and h_warm["speechAssessReady"] is True
+            assert h_warm["speechAssessEngines"] == {"pron": "mock-wav2vec2", "asr": "mock-whisper"}
+            assert h_warm["speechAssessError"] is None
+
+            # 3d. POST /api/speaking/assess via application/json (base64) reuses SAME warm worker PID!
+            st, _h, raw = req_on(
+                "POST",
+                "/api/speaking/assess",
+                headers={**auth_on, **same_origin_on, "Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "audioBase64": f"data:audio/wav;base64,{fake_wav_b64}",
+                        "targetText": "get away from it all",
+                        "accent": "en-US",
+                        "mode": "phrase",
+                    }
+                ).encode("utf-8"),
+            )
+            r_assess_json = json.loads(raw.decode("utf-8"))
+            assert st == 200 and r_assess_json["ok"] is True
+            assert r_assess_json["pid"] == pid1, "Warm worker PID must be reused across requests"
+            assert r_assess_json["wavBytes"] == len(fake_wav)
+            assert r_assess_json["targetText"] == "get away from it all" and r_assess_json["accent"] == "en-US"
+
+            # 3e. POST /api/speaking/asr via BOTH raw audio/wav AND application/json
+            asr_qs = urllib.parse.urlencode(
+                {
+                    "accent": "en-GB",
+                    "prompt": "Describe a relaxing hobby",
+                    "targetPhrases": json.dumps(["wind down", "have sth in common"]),
+                    "preserveDisfluencies": "1",
+                },
+                encoding="utf-8",
+            )
+            st, _h, raw = req_on(
+                "POST",
+                f"/api/speaking/asr?{asr_qs}",
+                headers={**auth_on, **same_origin_on, "Content-Type": "audio/wav"},
+                body=fake_wav,
+            )
+            r_asr_raw = json.loads(raw.decode("utf-8"))
+            assert st == 200 and r_asr_raw["ok"] is True and r_asr_raw["pid"] == pid1
+            assert r_asr_raw["targetPhrases"] == ["wind down", "have sth in common"]
+            assert r_asr_raw["preserveDisfluencies"] is True
+            assert "wind down" in r_asr_raw["transcript"]
+
+            st, _h, raw = req_on(
+                "POST",
+                "/api/speaking/asr",
+                headers={**auth_on, **same_origin_on, "Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "audioBase64": fake_wav_b64,
+                        "accent": "en-AU",
+                        "prompt": "Part 2",
+                        "targetPhrases": ["second nature"],
+                        "preserveDisfluencies": False,
+                    }
+                ).encode("utf-8"),
+            )
+            r_asr_json = json.loads(raw.decode("utf-8"))
+            assert st == 200 and r_asr_json["ok"] is True and r_asr_json["pid"] == pid1
+            assert r_asr_json["accent"] == "en-AU" and r_asr_json["targetPhrases"] == ["second nature"]
+            assert r_asr_json["preserveDisfluencies"] is False
+
+            # 3f. Worker mid-request crash triggers automatic single restart & succeeds cleanly
+            st, _h, raw = req_on(
+                "POST",
+                "/api/speaking/assess?targetText=recovery&accent=en-GB&mode=crash_once",
+                headers={**auth_on, **same_origin_on, "Content-Type": "audio/wav"},
+                body=fake_wav,
+            )
+            r_rec = json.loads(raw.decode("utf-8"))
+            assert st == 200 and r_rec["ok"] is True, f"Worker crash auto-restart failed: {st} {r_rec}"
+            assert r_rec["pid"] != pid1, "Restarted worker must have a new PID after crash recovery"
+            assert crash_sentinel.is_file(), "Mock worker crash sentinel should have been written"
+        finally:
+            httpd_on.shutdown()
+            httpd_on.server_close()
+
+        assert cfg_on.speech_worker._proc is None, "Worker process must be cleanly terminated on server_close()"
+        assert cfg_on.speech_worker.get_status()["speechAssessReady"] is False
+
+    print("  [PASS] V26.4 SpeechAssessWorkerManager (lazy/warm/crash-restart/shutdown), /api/speaking/assess & /asr proxy (401/403/413/415/503/200), echo_weak 40-file rolling retention & .cache/ gitignore")
+
+
+def test_v265_day_overrides_weekend_pace_and_due_shift_sync() -> None:
+    """Verify V26.5 studyPlan.dayOverrides (pruning/merge/clearing), studyPlan.weekendNewPace,
+    and 9th SRS tuple slot dueShiftSec validation & cross-device anti-rollback sync merge."""
+    from datetime import date, timedelta
+
+    today = date.today()
+    d_old = (today - timedelta(days=75)).strftime("%Y-%m-%d")
+    d_recent = (today - timedelta(days=10)).strftime("%Y-%m-%d")
+    d_tmrw = (today + timedelta(days=1)).strftime("%Y-%m-%d")
+    d_day2 = (today + timedelta(days=2)).strftime("%Y-%m-%d")
+    d_exam = (today + timedelta(days=45)).strftime("%Y-%m-%d")
+
+    # 1. JSON Schema exposes dayOverrides, weekendNewPace & 9-tuple dueShiftSec
+    schema = json.loads((ROOT / "schema" / "ielts-folio.schema.json").read_text(encoding="utf-8"))
+    sp_props = schema["properties"]["meta"]["properties"]["studyPlan"]["properties"]
+    assert "dayOverrides" in sp_props and sp_props["dayOverrides"]["additionalProperties"]["enum"] == ["off", "light"]
+    assert "weekendNewPace" in sp_props and sp_props["weekendNewPace"]["enum"] == ["mock", "uniform"]
+    srs_oneof = schema["properties"]["meta"]["properties"]["srs"]["additionalProperties"]["oneOf"]
+    assert srs_oneof[0]["maxItems"] == 9 and len(srs_oneof[0]["prefixItems"]) == 9
+    assert "dueShiftSec" in srs_oneof[1]["properties"]
+
+    base_modules = {
+        "listening": {"name": "听力", "shortName": "听", "desc": "listening"},
+        "reading": {"name": "阅读", "shortName": "读", "desc": "reading"},
+        "writing": {"name": "写作", "shortName": "写", "desc": "writing"},
+        "speaking": {"name": "口语", "shortName": "说", "desc": "speaking"},
+    }
+
+    # 2. validate.py accepts valid V26.5 meta and rejects invalid dayOverrides / weekendNewPace / 10-tuple / negative dueShiftSec
+    def _base_meta(sp_patch=None, srs_patch=None):
+        m = {
+            "version": "3.0",
+            "profile": "personal",
+            "lastUpdated": today.strftime("%Y-%m-%d"),
+            "defaultTheme": "botanical",
+            "masteredIds": [],
+            "studyPlan": {
+                "examDate": d_exam,
+                "vocabScope": "T1+T2",
+                "dailyReviewCap": 20,
+                "dayOverrides": {d_tmrw: "off", d_day2: "light"},
+                "weekendNewPace": "uniform",
+            },
+            "srs": {
+                "w:reading:alleviate": [3, 20820, 2, 0, None, None, 1798500000, None, 1798600000],
+                "w:speaking:unwind": {"level": 3, "due": d_day2, "streak": 1, "wrong": 0, "dueShiftSec": 1798600005},
+            },
+        }
+        if sp_patch is not None:
+            m["studyPlan"].update(sp_patch)
+        if srs_patch is not None:
+            m["srs"] = srs_patch
+        return m
+
+    errs_ok: list[str] = []
+    validate_mod.validate_meta_and_modules(_base_meta(), base_modules, "personal", errs_ok)
+    assert not errs_ok, f"Valid V26.5 meta must pass validate_meta_and_modules, got {errs_ok}"
+
+    for label, bad_meta in (
+        ("bad date", _base_meta(sp_patch={"dayOverrides": {"2026-02-31": "off"}})),
+        ("bad mode", _base_meta(sp_patch={"dayOverrides": {d_tmrw: "vacation"}})),
+        ("bad weekendNewPace", _base_meta(sp_patch={"weekendNewPace": "turbo"})),
+        ("10-tuple SRS", _base_meta(srs_patch={"w:reading:bad": [3, 20820, 1, 0, None, None, 1798500000, None, 1798600000, 99]})),
+        ("negative dueShiftSec tuple", _base_meta(srs_patch={"w:reading:bad": [3, 20820, 1, 0, None, None, 1798500000, None, -5]})),
+        ("negative dueShiftSec dict", _base_meta(srs_patch={"w:reading:bad": {"level": 3, "due": d_tmrw, "dueShiftSec": -1}})),
+    ):
+        e_bad: list[str] = []
+        validate_mod.validate_meta_and_modules(bad_meta, base_modules, "personal", e_bad)
+        assert e_bad, f"Invalid case ({label}) MUST fail validate_meta_and_modules"
+
+    # 3. sync_state.py _merge_study_plan: dayOverrides pruning (>60d), explicit {} clear, legacy omit preservation & weekendNewPace
+    existing_sp = {
+        "examDate": d_exam,
+        "vocabScope": "T1+T2",
+        "dayOverrides": {d_old: "off", d_recent: "light", d_tmrw: "off"},
+        "weekendNewPace": "uniform",
+    }
+    # Legacy incoming omitting dayOverrides & weekendNewPace preserves existing (while pruning >60d old entry)
+    merged_legacy = sync_mod._merge_study_plan(existing_sp, {"examDate": d_exam, "vocabScope": "T1+T2"}, inc_is_newer=True)
+    assert merged_legacy["dayOverrides"] == {d_recent: "light", d_tmrw: "off"}, f"Unexpected legacy merge: {merged_legacy}"
+    assert merged_legacy["weekendNewPace"] == "uniform"
+
+    # Explicit empty dayOverrides={} clears without resurrection
+    merged_cleared = sync_mod._merge_study_plan(
+        existing_sp,
+        {"examDate": d_exam, "vocabScope": "T1+T2", "dayOverrides": {}, "weekendNewPace": "mock"},
+        inc_is_newer=True,
+    )
+    assert merged_cleared["dayOverrides"] == {}, f"Explicit clear must stay empty: {merged_cleared}"
+    assert merged_cleared["weekendNewPace"] == "mock"
+
+    # Explicit studyPlan.updatedAt wins even when inc_is_newer=False (another device only studied vocab)
+    merged_sp_ts = sync_mod._merge_study_plan(
+        {"examDate": d_exam, "vocabScope": "T1+T2", "dayOverrides": {}, "weekendNewPace": "mock", "updatedAt": f"{today.strftime('%Y-%m-%d')}T09:00:00Z"},
+        {"examDate": d_exam, "vocabScope": "T1+T2", "dayOverrides": {d_tmrw: "off"}, "weekendNewPace": "uniform", "updatedAt": f"{today.strftime('%Y-%m-%d')}T10:00:00Z"},
+        inc_is_newer=False,
+    )
+    assert merged_sp_ts["dayOverrides"] == {d_tmrw: "off"}, f"Newer studyPlan.updatedAt must win dayOverrides: {merged_sp_ts}"
+    assert merged_sp_ts["weekendNewPace"] == "uniform", f"Newer studyPlan.updatedAt must win weekendNewPace: {merged_sp_ts}"
+    assert merged_sp_ts["updatedAt"] == f"{today.strftime('%Y-%m-%d')}T10:00:00Z"
+
+    # 4. sync_state.py _merge_srs: 9th tuple slot dueShiftSec prevents cross-device smoothing/undo rollback while preserving upd_sec
+    t_study = 1798000000
+    t_smooth = 1798600000
+    t_undo = 1798600050
+    t_later_study = 1798700000
+
+    # 4a. Incoming smoothed (due_day=20825, dueShiftSec=t_smooth, upd_sec=t_study) vs existing un-smoothed (due_day=20820),
+    # EVEN WHEN inc_is_newer=False (remote server had newer global stateUpdatedAt)!
+    ex_unsmoothed = {"w:reading:curb": [3, 20820, 2, 0, None, None, t_study]}
+    inc_smoothed = {"w:reading:curb": [3, 20825, 2, 0, None, None, t_study, None, t_smooth]}
+    m_smooth = sync_mod._merge_srs(ex_unsmoothed, inc_smoothed, inc_is_newer=False)
+    assert m_smooth["w:reading:curb"][1] == 20825, f"Smoothed due_day must NOT revert when inc_is_newer=False: {m_smooth}"
+    assert m_smooth["w:reading:curb"][6] == t_study, "Real study upd_sec must remain untouched (B12 safety)"
+    assert m_smooth["w:reading:curb"][8] == t_smooth, "dueShiftSec must be preserved in slot 8"
+
+    # 4b. Undo (due_day=20820, dueShiftSec=t_undo > t_smooth) beats smoothed!
+    inc_undo = {"w:reading:curb": [3, 20820, 2, 0, None, None, t_study, None, t_undo]}
+    m_undo = sync_mod._merge_srs(m_smooth, inc_undo, inc_is_newer=False)
+    assert m_undo["w:reading:curb"][1] == 20820 and m_undo["w:reading:curb"][8] == t_undo
+
+    # 4c. Real study later (upd_sec=t_later_study > t_undo, level=4, due_day=20832, no dueShiftSec) wins & clears slot 8!
+    inc_studied = {"w:reading:curb": [4, 20832, 3, 0, None, None, t_later_study]}
+    m_studied = sync_mod._merge_srs(m_undo, inc_studied, inc_is_newer=False)
+    assert m_studied["w:reading:curb"][0] == 4 and m_studied["w:reading:curb"][1] == 20832
+    assert m_studied["w:reading:curb"][6] == t_later_study and len(m_studied["w:reading:curb"]) == 7
+
+    # 5. Live ephemeral HTTP server 2-device LAN /api/sync + /api/state roundtrip (smoothed -> undone -> offline dayOverrides)
+    import http.client
+    import threading
+    import start_exam_server as srv_mod
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        tmp_data = tmp_root / "data"
+        pdir = _create_temp_profile(tmp_data, "personal")
+        serve_dir = tmp_root / "dist"
+        serve_dir.mkdir(parents=True, exist_ok=True)
+        (serve_dir / "ielts-notes.html").write_text("<html><body>v265-lan-test</body></html>", encoding="utf-8")
+        port = srv_mod.find_free_port("127.0.0.1", 19340)
+        cfg = srv_mod.FolioServerConfig(
+            serve_dir=serve_dir,
+            entry_file="ielts-notes.html",
+            profile="personal",
+            data_dir=tmp_data,
+            host="127.0.0.1",
+            port=port,
+            lan_enabled=False,
+            pair_code="",
+            https_enabled=False,
+        )
+        httpd = srv_mod.FolioHTTPServer(
+            ("127.0.0.1", port),
+            lambda *a, **kw: srv_mod.RangeExamRequestHandler(*a, directory=str(serve_dir), **kw),
+            config=cfg,
+        )
+        thr = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thr.start()
+        try:
+            def _http_json(method: str, path: str, body: dict | None = None):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                hdrs = {"Origin": f"http://127.0.0.1:{port}"}
+                raw_b = None
+                if body is not None:
+                    hdrs["Content-Type"] = "application/json"
+                    raw_b = json.dumps(body).encode("utf-8")
+                conn.request(method, path, body=raw_b, headers=hdrs)
+                resp = conn.getresponse()
+                data_b = resp.read()
+                conn.close()
+                return resp.status, json.loads(data_b.decode("utf-8"))
+
+            # Device B pushes a newer unrelated word at 15:00 with un-smoothed curb + empty dayOverrides
+            st_b, res_b = _http_json("POST", "/api/sync", {
+                "meta": {
+                    "stateUpdatedAt": f"{today.strftime('%Y-%m-%d')}T15:00:00Z",
+                    "studyPlan": {
+                        "examDate": d_exam,
+                        "vocabScope": "T1+T2",
+                        "dailyReviewCap": 24,
+                        "dayOverrides": {},
+                        "weekendNewPace": "mock",
+                        "updatedAt": f"{today.strftime('%Y-%m-%d')}T09:00:00Z",
+                    },
+                    "srs": {
+                        "w:reading:curb": [3, 20820, 2, 0, None, None, t_study],
+                        "w:listening:devb": [3, 20824, 1, 0, None, None, 1798642800],
+                    },
+                }
+            })
+            assert st_b == 200 and res_b["ok"] is True
+
+            # Device A wakes up offline (older global stateUpdatedAt=10:00!) with smoothed curb (slot 8) + dayOverrides + uniform weekend
+            st_a, res_a = _http_json("POST", "/api/sync", {
+                "meta": {
+                    "stateUpdatedAt": f"{today.strftime('%Y-%m-%d')}T10:00:00Z",
+                    "studyPlan": {
+                        "examDate": d_exam,
+                        "vocabScope": "T1+T2",
+                        "dailyReviewCap": 24,
+                        "dayOverrides": {d_old: "off", d_tmrw: "off", d_day2: "light"},
+                        "weekendNewPace": "uniform",
+                        "updatedAt": f"{today.strftime('%Y-%m-%d')}T10:00:00Z",
+                    },
+                    "srs": {
+                        "w:reading:curb": [3, 20825, 2, 0, None, None, t_study, None, t_smooth],
+                    },
+                }
+            })
+            assert st_a == 200 and res_a["ok"] is True
+
+            # Device B polls GET /api/state -> MUST receive Device A's smoothed curb, slot 8, dayOverrides (pruned), weekendNewPace, AND keep Device B's word!
+            st_get, state_1 = _http_json("GET", "/api/state")
+            assert st_get == 200 and state_1["ok"] is True
+            assert state_1["meta"]["srs"]["w:reading:curb"][1] == 20825
+            assert state_1["meta"]["srs"]["w:reading:curb"][8] == t_smooth
+            assert "w:listening:devb" in state_1["meta"]["srs"]
+            assert state_1["meta"]["studyPlan"]["dayOverrides"] == {d_tmrw: "off", d_day2: "light"}
+            assert state_1["meta"]["studyPlan"]["weekendNewPace"] == "uniform"
+
+            # Device A clicks Undo (due_day=20820, dueShiftSec=t_undo > t_smooth) and syncs -> persists undone due_day!
+            st_u, res_u = _http_json("POST", "/api/sync", {
+                "delta": True,
+                "meta": {
+                    "stateUpdatedAt": f"{today.strftime('%Y-%m-%d')}T10:02:00Z",
+                    "srs": {
+                        "w:reading:curb": [3, 20820, 2, 0, None, None, t_study, None, t_undo],
+                    },
+                }
+            })
+            assert st_u == 200 and res_u["ok"] is True
+            st_get2, state_2 = _http_json("GET", "/api/state")
+            assert st_get2 == 200 and state_2["meta"]["srs"]["w:reading:curb"][1] == 20820
+            assert state_2["meta"]["srs"]["w:reading:curb"][8] == t_undo
+
+            saved_meta = json.loads((pdir / "meta.json").read_text(encoding="utf-8"))
+            assert saved_meta["studyPlan"]["dayOverrides"] == {d_tmrw: "off", d_day2: "light"}
+            assert saved_meta["studyPlan"]["weekendNewPace"] == "uniform"
+            assert saved_meta["srs"]["w:reading:curb"][1] == 20820
+            assert saved_meta["srs"]["w:reading:curb"][8] == t_undo
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+    print("  [PASS] V26.5 studyPlan.dayOverrides (pruning/clear/merge/updatedAt), weekendNewPace & 9-slot SRS dueShiftSec live HTTP anti-rollback sync & schema validation")
+
+
 def main() -> int:
     print("Running IELTS Folio Python regression checks...")
     test_py_compile()
@@ -2859,6 +3672,8 @@ def main() -> int:
     test_v26_visual_lexicon_build_validate_and_sw()
     test_v262_lan_sync_recordings_swr_and_dual_stack()
     test_v263_visual_lexicon_ukus_inflections_and_coverage()
+    test_v264_speech_assess_proxy_and_echo_weak_retention()
+    test_v265_day_overrides_weekend_pace_and_due_shift_sync()
     print("ALL PYTHON REGRESSION CHECKS PASSED.")
     return 0
 

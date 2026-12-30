@@ -3014,7 +3014,12 @@ function loadV10Harness(opts = {}) {
   assert.equal(velFast.calibrated, true);
   assert.equal(velSlow.calibrated, true);
   ['listening', 'reading', 'writing', 'speaking'].forEach(m => {
-    assert.ok(velFast.factors[m] >= 0.75 && velFast.factors[m] < 0.95, `Fast factor ${m} out of expected range: ${velFast.factors[m]}`);
+    if (m === 'speaking') {
+      // V26.4 Velocity Optimism Guard: unverified self-rated speaking (wrong===0 && pronWeak===0) clamps >= 0.95
+      assert.ok(velFast.factors[m] >= 0.95 && velFast.factors[m] <= 1.0, `Fast factor speaking must obey V26.4 optimism clamp (>=0.95): ${velFast.factors[m]}`);
+    } else {
+      assert.ok(velFast.factors[m] >= 0.75 && velFast.factors[m] < 0.95, `Fast factor ${m} out of expected range: ${velFast.factors[m]}`);
+    }
     assert.ok(velSlow.factors[m] > 1.1 && velSlow.factors[m] <= 1.25, `Slow factor ${m} out of expected range: ${velSlow.factors[m]}`);
   });
   const capFast = v.computeScheduleHealth(merged20.studyPlan, { ...merged20, dailyLog: active3Days, srs: fastSrs }).realisticCapacity;
@@ -17403,46 +17408,49 @@ function loadV10Harness(opts = {}) {
     const snap0 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
     assert.equal(snap0.checkpoints.speaking.todayCompleted, false);
     assert.equal(snap0.checkpoints.speaking.speakingOralGoalMet, false);
+    assert.equal(snap0.checkpoints.speaking.speakingVocabMet, false);
 
-    // oralShadowToday = 2 -> not yet met
-    p44.localState.dailyLog = { [today]: { done: 0, correct: 0, minutes: 2, byModOral: { speaking: 2 } } };
+    // V26.4 Strict Dual-Track: word micro-echoes NEVER turn Track 2 green; sentence shadows need >= 5
+    p44.localState.dailyLog = { [today]: { done: 0, correct: 0, minutes: 2, byModOral: { speaking: 10 }, byModOralWord: { speaking: 10 }, byModOralSent: { speaking: 4 } } };
     p44.invalidateMergedCache();
-    const snapOral2 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
-    assert.equal(snapOral2.checkpoints.speaking.oralShadowToday, 2);
-    assert.equal(snapOral2.checkpoints.speaking.speakingOralGoalMet, false);
-    assert.equal(snapOral2.checkpoints.speaking.todayCompleted, false);
+    const snapSent4 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
+    assert.equal(snapSent4.checkpoints.speaking.oralWordToday, 10);
+    assert.equal(snapSent4.checkpoints.speaking.oralSentenceToday, 4);
+    assert.equal(snapSent4.checkpoints.speaking.speakingOralGoalMet, false, '44b: 4 sentence shadows + 10 word echoes must NOT meet Track 2');
+    assert.equal(snapSent4.checkpoints.speaking.todayCompleted, false);
 
-    // oralShadowToday = 3 -> satisfies Speaking todayCompleted & streak!
-    p44.localState.dailyLog[today].byModOral.speaking = 3;
+    // oralSentenceToday = 5 -> satisfies Track 2 (speakingOralGoalMet) & streak, but NOT todayCompleted while Track 1 vocab is unfinished!
+    p44.localState.dailyLog[today].byModOralSent.speaking = 5;
     p44.invalidateMergedCache();
-    const snapOral3 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
-    assert.equal(snapOral3.checkpoints.speaking.oralShadowToday, 3);
-    assert.equal(snapOral3.checkpoints.speaking.speakingOralGoalMet, true);
-    assert.equal(snapOral3.checkpoints.speaking.todayCompleted, true, '44b: oralShadowToday >= 3 must satisfy Speaking todayCompleted');
+    const snapSent5 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
+    assert.equal(snapSent5.checkpoints.speaking.oralSentenceToday, 5);
+    assert.equal(snapSent5.checkpoints.speaking.speakingOralGoalMet, true, '44b: oralSentenceToday >= 5 must satisfy Track 2 speakingOralGoalMet');
+    assert.equal(snapSent5.checkpoints.speaking.speakingVocabMet, false, '44b: unfinished T1 new words must keep speakingVocabMet false');
+    assert.equal(snapSent5.checkpoints.speaking.todayCompleted, false, '44b: Track 2 alone must NOT bypass unfinished Track 1 vocab');
     assert.ok(p44.computeStreakDays(p44.getMergedData().dailyLog, p44.getMergedData().uiMemory.speakingOralLog) >= 1, '44b: oral shadow activity must count for streak');
 
-    // uiMemory.speakingOralLog[today] = 3 alone also satisfies Speaking todayCompleted!
-    p44.localState.dailyLog = {};
-    p44.saveUiMemory({ speakingOralLog: { [today]: 3 } });
-    const snapUiOral = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
-    assert.equal(snapUiOral.checkpoints.speaking.oralShadowToday, 3);
-    assert.equal(snapUiOral.checkpoints.speaking.todayCompleted, true, '44b: uiMemory.speakingOralLog >= 3 must satisfy Speaking todayCompleted');
-
-    // examDoneToday >= 1 alone satisfies Speaking todayCompleted!
+    // examDoneToday >= 1 satisfies Track 2; combined with Track 1 vocab met -> todayCompleted === true!
     p44.saveUiMemory({ speakingOralLog: { [today]: 0 } });
-    p44.localState.dailyLog = { [today]: { done: 1, correct: 1, minutes: 5, examDone: 1, byModExam: { speaking: 1 } } };
+    const reqNew = Math.max(1, snap0.checkpoints.speaking.mandatoryNew || 1);
+    p44.localState.dailyLog = {
+      [today]: {
+        done: reqNew + 1, correct: reqNew + 1, minutes: 10, examDone: 1,
+        byMod: { speaking: reqNew }, byModNew: { speaking: reqNew }, byModExam: { speaking: 1 }
+      }
+    };
     p44.invalidateMergedCache();
-    const snapExam1 = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
-    assert.equal(snapExam1.checkpoints.speaking.examDoneToday, 1);
-    assert.equal(snapExam1.checkpoints.speaking.speakingOralGoalMet, true);
-    assert.equal(snapExam1.checkpoints.speaking.todayCompleted, true, '44b: examDoneToday >= 1 must satisfy Speaking todayCompleted');
+    const snapBoth = p44.computeAdaptivePacingSnapshot(p44.getMergedData());
+    assert.equal(snapBoth.checkpoints.speaking.examDoneToday, 1);
+    assert.equal(snapBoth.checkpoints.speaking.speakingOralGoalMet, true);
+    assert.equal(snapBoth.checkpoints.speaking.speakingVocabMet, true);
+    assert.equal(snapBoth.checkpoints.speaking.todayCompleted, true, '44b: BOTH Track 1 vocab + Track 2 examDone>=1 must satisfy Speaking todayCompleted');
 
-    // Focus Dashboard renders direct `🎙️ 开口跟读` primary CTA + oral progress, and clicking launches studio mode!
+    // Focus Dashboard renders direct `🎙️ 开口跟读` primary CTA + truthful Track 2 status, and clicking launches studio mode!
     contentHost.innerHTML = p44.renderFocusDashboard(p44.getMergedData());
     p44.bindFocusDashboard(contentHost);
     assert.ok(contentHost.innerHTML.includes('data-cp-jump-speaking-studio="1"'), '44b: Focus must render direct Studio CTA attribute');
     assert.ok(contentHost.innerHTML.includes('🎙️ 开口跟读'), '44b: Focus Speaking row must render 🎙️ 开口跟读 CTA');
-    assert.ok(contentHost.innerHTML.includes('今日录音'), '44b: Focus Speaking row must display oral progress status');
+    assert.ok(contentHost.innerHTML.includes('实战 1 题'), '44b: Focus Speaking row must display truthful 实战 1 题 progress');
     assert.ok(clickHandlers.has('cp-studio'), '44b: Direct Studio CTA click handler must be bound');
     clickHandlers.get('cp-studio')();
     assert.equal(p44.trainerState.speaking.mode, 'studio', '44b: Clicking 🎙️ 开口跟读 must switch Speaking directly to studio mode');
@@ -17675,8 +17683,12 @@ function loadV10Harness(opts = {}) {
       }]
     };
 
+    const FakeDate44d = class extends Date {
+      constructor(...args) { super(...(args.length ? args : [`${today}T10:00:00`])); }
+      static now() { return new Date(`${today}T10:00:00`).getTime(); }
+    };
     const sb44d = {
-      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      console, Date: FakeDate44d, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
       Float32Array, Uint8Array, ArrayBuffer, URLSearchParams,
       parseInt, parseFloat, isNaN, isFinite,
       setTimeout: (fn, ms) => { if (ms <= 400) setImmediate(fn); return 1; },
@@ -18481,6 +18493,2750 @@ function loadV10Harness(opts = {}) {
   }
 
   console.log('  [PASS] V26.3 (Group 45): Visual Lexicon Dict Prominence & Candidate Pill (45a), Cmdp 🎨 辨析 Tab + Look-alike Filter + Vocab Browser (45b), Warmup Preview Zero-Spoiler + Speaking Chips (45c) & Word-Family Fallback Bridge + Hygiene (45d)');
+}
+
+// =========================================================================
+// 46. V26.4 Speaking Echo Ergonomics & Acoustic Fidelity Phase 1:
+//     46a: onTick object payload (non-0s timer across Flash/Clinic/Sent) + live meter + acquiring double-click guard
+//     46b: onStop & loadRefRhythmForEchoAsync staleness race guard + abortRecord + in-place Echo sub-DOM update
+//     46c: Click-transient false-onset rejection + decoded PCM preference over live baseAcoustic + short-phrase vs monologue fluency
+//     46d: VAD silence trimming on edge-tts 1.872s clips & user PCM + trimmed WAV A/B playback & graceful fallback
+//     46e: Silence Auto-Stop VAD + Echo Flash copy/target split (word + inline carrier sentence) + bar dedup + V/M/A/S kbd + local prefs + clean ECDICT IPA & inline non-duplicating /IPA/
+// =========================================================================
+{
+  const today = '2026-12-29';
+  const storageMap = new Map();
+  const speakCalls = [];
+  const playedSrcs = [];
+  let gUMDeferred = null;
+  let decodeDeferred = null;
+  let activeIntervals = [];
+  let analyserRmsSequence = [];
+  let analyserSeqCursor = 0;
+  let mockDecodedPcm = null;
+  let stageRenderCount = 0;
+
+  class MockBlob46 {
+    constructor(parts, opt) {
+      this.parts = parts || [];
+      this.type = (opt && opt.type) || 'audio/webm';
+      this.size = parts ? parts.reduce((acc, p) => acc + (p && p.byteLength ? p.byteLength : String(p || '').length), 0) : 64;
+    }
+    async arrayBuffer() {
+      const p0 = this.parts && this.parts[0];
+      if (p0 instanceof ArrayBuffer) return p0.slice(0);
+      return new ArrayBuffer(32);
+    }
+  }
+  class MockMediaRecorder46 {
+    constructor(stream, opts) {
+      this.stream = stream;
+      this.mimeType = (opts && opts.mimeType) || 'audio/webm';
+      this.state = 'inactive';
+      this.ondataavailable = null;
+      this.onstop = null;
+    }
+    start() { this.state = 'recording'; }
+    stop() {
+      if (this.state === 'inactive') return;
+      this.state = 'inactive';
+      if (typeof this.ondataavailable === 'function') {
+        this.ondataavailable({ data: new MockBlob46(['rec-bytes'], { type: this.mimeType }) });
+      }
+      if (typeof this.onstop === 'function') this.onstop();
+    }
+  }
+  MockMediaRecorder46.isTypeSupported = () => true;
+
+  class MockAudio46 {
+    constructor(src) {
+      this.src = src || '';
+      this.paused = true;
+      this.playbackRate = 1;
+      this.defaultPlaybackRate = 1;
+      this.preservesPitch = true;
+      this._listeners = Object.create(null);
+    }
+    addEventListener(ev, fn) { (this._listeners[ev] = this._listeners[ev] || []).push(fn); }
+    removeEventListener(ev, fn) { if (this._listeners[ev]) this._listeners[ev] = this._listeners[ev].filter(f => f !== fn); }
+    load() {}
+    pause() { this.paused = true; }
+    play() {
+      playedSrcs.push(this.src);
+      this.paused = false;
+      setImmediate(() => {
+        (this._listeners.playing || []).slice().forEach(fn => fn());
+        (this._listeners.ended || []).slice().forEach(fn => fn());
+      });
+      return Promise.resolve();
+    }
+  }
+  class MockAudioCtx46 {
+    constructor() { this.state = 'running'; this.currentTime = 0; }
+    resume() { this.state = 'running'; return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createAnalyser() {
+      return {
+        fftSize: 2048,
+        disconnect() {},
+        getFloatTimeDomainData(arr) {
+          const val = analyserSeqCursor < analyserRmsSequence.length ? analyserRmsSequence[analyserSeqCursor++] : 0;
+          arr.fill(val);
+        }
+      };
+    }
+    async decodeAudioData() {
+      if (decodeDeferred) {
+        const d = decodeDeferred;
+        decodeDeferred = null;
+        await d.promise;
+      }
+      const pcm = mockDecodedPcm || new Float32Array(16000);
+      return {
+        sampleRate: 16000,
+        numberOfChannels: 1,
+        duration: pcm.length / 16000,
+        getChannelData: () => pcm
+      };
+    }
+  }
+
+  function makeDomEl46(id, tag) {
+    const cls = new Set();
+    const attrs = new Map();
+    const listeners = Object.create(null);
+    const el = {
+      id: id || '',
+      tagName: (tag || 'DIV').toUpperCase(),
+      innerHTML: '',
+      textContent: '',
+      hidden: false,
+      disabled: false,
+      isConnected: true,
+      style: {},
+      dataset: {},
+      children: [],
+      classList: {
+        add(...xs) { xs.forEach(x => cls.add(x)); },
+        remove(...xs) { xs.forEach(x => cls.delete(x)); },
+        toggle(x, f) { if (f === undefined) { if (cls.has(x)) cls.delete(x); else cls.add(x); } else if (f) cls.add(x); else cls.delete(x); },
+        contains: x => cls.has(x)
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute: k => attrs.has(k) ? attrs.get(k) : null,
+      removeAttribute: k => attrs.delete(k),
+      addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      removeEventListener(ev, fn) { if (listeners[ev]) listeners[ev] = listeners[ev].filter(f => f !== fn); },
+      dispatchEvent(ev) { (listeners[ev.type] || []).slice().forEach(fn => fn(ev)); },
+      click() { this.dispatchEvent({ type: 'click', stopPropagation() {}, preventDefault() {} }); },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      closest: () => null
+    };
+    return el;
+  }
+
+  const domMap46 = new Map();
+  const docKeyListeners46 = [];
+  const baseData46 = {
+    meta: { version: '3.0', profile: 'demo', notebookId: 'v264-46-nb', lastUpdated: today, stateUpdatedAt: `${today}T08:00:00Z`, srs: {} },
+    modules: { writing: { name: '写作', shortName: '写', desc: '' }, speaking: { name: '口语', shortName: '说', desc: '' }, listening: { name: '听力', shortName: '听', desc: '' }, reading: { name: '阅读', shortName: '读', desc: '' } },
+    notes: [],
+    knowledge: [],
+    packs: [{
+      id: 'PK-S-V264', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'Daily Speaking V264',
+      items: [
+        { w: 'a bit', m: 'adv. 有点儿、稍微', k: 'phrase', t: 'T1', f: '极高频' },
+        { w: 'wind down', m: 'v. 放松下来', k: 'phrase', t: 'T1', f: '高频' }
+      ]
+    }]
+  };
+
+  let blobUrlSeq = 0;
+  const blobUrlMap = new Map();
+  const sb46 = {
+    console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+    Float32Array, Uint8Array, ArrayBuffer, DataView, URLSearchParams,
+    parseInt, parseFloat, isNaN, isFinite,
+    setTimeout: (fn, ms) => { if (ms <= 350) setImmediate(fn); return 1; },
+    clearTimeout: () => {},
+    setInterval: (fn, ms) => {
+      const h = { fn, ms, active: true };
+      activeIntervals.push(h);
+      return h;
+    },
+    clearInterval: h => { if (h) h.active = false; },
+    Audio: MockAudio46,
+    AudioContext: MockAudioCtx46,
+    MediaRecorder: MockMediaRecorder46,
+    Blob: MockBlob46,
+    URL: {
+      createObjectURL: b => {
+        const u = `blob:v264-${++blobUrlSeq}-${(b && b.type) || 'bin'}`;
+        blobUrlMap.set(u, b);
+        return u;
+      },
+      revokeObjectURL: () => {}
+    },
+    navigator: {
+      onLine: true,
+      userAgent: 'Mozilla/5.0 (Windows NT 10.0)',
+      maxTouchPoints: 0,
+      mediaDevices: {
+        getUserMedia: () => {
+          if (gUMDeferred) return gUMDeferred.promise;
+          return Promise.resolve({ getTracks: () => [{ stop() {} }] });
+        }
+      }
+    },
+    location: { protocol: 'https:', host: '127.0.0.1:8765', origin: 'https://127.0.0.1:8765', href: 'https://127.0.0.1:8765/index.html', search: '', pathname: '/index.html' },
+    localStorage: { getItem: k => storageMap.get(k) || null, setItem: (k, v) => storageMap.set(k, String(v)), removeItem: k => storageMap.delete(k) },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener: () => {}, removeEventListener: () => {},
+    renderAll: () => {}, renderSidebar: () => {}, showToast: () => {},
+    currentModule: 'speaking', currentView: 'train',
+    window: null,
+    document: {
+      hidden: false, visibilityState: 'visible', activeElement: null,
+      body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, appendChild() {} },
+      documentElement: { getAttribute: () => '', setAttribute() {}, style: { setProperty() {} } },
+      getElementById: id => {
+        if (id === 'ielts-data-store') return { textContent: JSON.stringify(baseData46) };
+        if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+        return domMap46.get(id) || null;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: (ev, fn) => { if (ev === 'keydown') docKeyListeners46.push(fn); }
+    }
+  };
+  sb46.window = sb46;
+  sb46.globalThis = sb46;
+  sb46.__IELTS_DICT_PHRASES__ = [
+    ['a bit', 'Daily', '有点儿', 'slightly', 'I skipped the gym yesterday because I was feeling a bit under the weather.', 'Daily Life Speaking']
+  ];
+  const ctx46 = vm.createContext(sb46);
+  vm.runInContext(`(function(){
+    ${[
+      '00-constants.js', '00-word-families.js', '01-state-memory.js',
+      '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js',
+      '05-speaking-phonetics.js', '05-exam-shell.js', '07-trainers.js', '09-command-palette.js'
+    ].map(readJs).join('\n;\n')}
+    speakText = function(txt, opts) {
+      globalThis.__SPEAK_CALLS_46.push({ txt, opts });
+      if (opts && typeof opts.onEnd === 'function') setTimeout(() => opts.onEnd({ ok: true }), 0);
+      return { ok: true };
+    };
+    const _origRenderStageOnly = renderTrainerStageOnly;
+    renderTrainerStageOnly = function(mod) {
+      globalThis.__INC_STAGE_RENDER_46();
+      return _origRenderStageOnly(mod);
+    };
+    globalThis.__T46 = {
+      localState,
+      trainerState,
+      getMergedData,
+      formatDictIpaText,
+      lookupSpeakingIpa,
+      lookupSpeakingIpaMeta,
+      renderSpeakingInlinePhraseIpaHtml,
+      trimPcmSilenceBounds,
+      computePcmEnvelopeBars,
+      classifySpeakingFluency,
+      renderDualRhythmBarsHtml,
+      renderSpeakingFluencyStripHtml,
+      renderEchoResultStripHtml,
+      loadRefRhythmBarsForText,
+      loadRefRhythmForEchoAsync,
+      extractEchoTickInfo,
+      getSpeakingEchoPref,
+      setSpeakingEchoPref,
+      spEchoEngine: window.spEchoEngine,
+      initSpeakingFlashQueue,
+      renderSpeakingFlashStageHtml,
+      bindSpeakingFlashStage,
+      rateSpeakingFlashCard,
+      goPrevSpeakingFlashCard,
+      setNav: (m, v) => { currentModule = m; currentView = v; }
+    };
+  })();`, ctx46, { filename: 'ielts-folio-v264-46.js' });
+  sb46.__SPEAK_CALLS_46 = speakCalls;
+  sb46.__INC_STAGE_RENDER_46 = () => { stageRenderCount++; };
+  const t46 = sb46.__T46;
+
+  // 46a: Bug 1 — onTick object extraction, live mic level meter & acquiring double-click guard
+  {
+    const tickObj = t46.extractEchoTickInfo({ key: 'k', elapsedSec: 1.4, remainingSec: 3.6, maxSec: 5, rms: 0.12, levelPct: 58, spoken: true });
+    assert.equal(tickObj.displaySec, '1.4', '46a: extractEchoTickInfo must parse elapsedSec from onTick object');
+    assert.equal(tickObj.levelPct, 58, '46a: extractEchoTickInfo must parse levelPct');
+    assert.equal(tickObj.spoken, true);
+    assert.equal(t46.extractEchoTickInfo(2.5).displaySec, '2.5', '46a: scalar fallback must still work');
+
+    // Acquiring state + double-click guard on Echo Flash button
+    t46.setNav('speaking', 'train');
+    t46.trainerState.speaking.mode = 'flash';
+    t46.trainerState.speaking.flashSource = 'pack';
+    t46.trainerState.speaking.flashPackId = 'PK-S-V264';
+    t46.initSpeakingFlashQueue(t46.getMergedData());
+    t46.trainerState.speaking.flashPreviewOpen = false;
+    t46.trainerState.speaking.flashRevealed = true;
+    t46.setSpeakingEchoPref(t46.trainerState.speaking, 'speakingEchoAutoAb', false);
+
+    let resolveGum;
+    gUMDeferred = { promise: new Promise(r => { resolveGum = r; }) };
+    const barEl = makeDomEl46('sp-flash-echo-bar', 'DIV');
+    const recBtnEl = makeDomEl46('btn-sp-flash-echo-rec', 'BUTTON');
+    recBtnEl.dataset.flashEchoKey = 'flash:pack:0:a bit';
+    const hintEl = makeDomEl46('sp-flash-echo-hint', 'SPAN');
+    const meterEl = makeDomEl46('sp-flash-echo-meter', 'DIV');
+    meterEl.hidden = true;
+    const meterFillEl = makeDomEl46('sp-flash-echo-meter-fill', 'DIV');
+    const resHostEl = makeDomEl46('sp-flash-echo-result-host', 'DIV');
+    for (const el of [barEl, recBtnEl, hintEl, meterEl, meterFillEl, resHostEl]) domMap46.set(el.id, el);
+    const fakeHost = makeDomEl46('trainer-stage-host', 'DIV');
+    t46.bindSpeakingFlashStage(fakeHost, t46.getMergedData());
+
+    recBtnEl.click();
+    assert.equal(t46.spEchoEngine.isAcquiring(), true, '46a: must enter acquiring state while getUserMedia is pending');
+    assert.ok(recBtnEl.innerHTML.includes('打开麦克风'), '46a: button must show immediate acquiring state');
+
+    // Accidental double-click while acquiring must NOT abort!
+    recBtnEl.click();
+    assert.equal(t46.spEchoEngine.isAcquiring(), true, '46a: duplicate click while acquiring must NOT abort recording');
+
+    resolveGum({ getTracks: () => [{ stop() {} }] });
+    gUMDeferred = null;
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(t46.spEchoEngine.isAcquiring(), false);
+    assert.equal(t46.spEchoEngine.isRecording(), true);
+    assert.equal(meterEl.hidden, false, '46a: live meter must unhide when recording starts');
+
+    // Drive active interval tick with audible RMS -> timer & meter must update (NOT stuck on 0s!)
+    analyserRmsSequence = [0.14, 0.14];
+    analyserSeqCursor = 0;
+    const tickInt = activeIntervals.filter(h => h.active).pop();
+    assert.ok(tickInt, '46a: spEchoEngine polling interval must be active');
+    tickInt.fn();
+    tickInt.fn();
+    assert.ok(parseInt(meterFillEl.style.width, 10) >= 30, `46a: live meter width must react to rms/levelPct, got ${meterFillEl.style.width}`);
+
+    // Stop cleanly on already-revealed card -> in-place update without full-stage redraw!
+    const sr = 16000;
+    const cleanPcm = new Float32Array(sr * 1);
+    for (let i = Math.round(sr * 0.2); i < Math.round(sr * 0.7); i++) cleanPcm[i] = 0.22 * Math.sin((2 * Math.PI * 220 * i) / sr);
+    mockDecodedPcm = cleanPcm;
+    const rendersBeforeStop = stageRenderCount;
+    t46.spEchoEngine.stopRecord();
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(stageRenderCount, rendersBeforeStop, '46b: onStop on already-revealed card must update #sp-flash-echo-result-host in place without redrawing entire stage');
+    assert.ok(resHostEl.innerHTML.includes('sp-echo-result'), '46b: #sp-flash-echo-result-host must receive rendered echo result in place');
+  }
+
+  // 46b: Bug 2 — rating/navigating while recording MUST abort & NEVER reveal next card via stale onStop
+  {
+    t46.trainerState.speaking.flashIdx = 0;
+    t46.trainerState.speaking.flashRevealed = true;
+    activeIntervals = [];
+    const recBtnEl = domMap46.get('btn-sp-flash-echo-rec');
+    recBtnEl.click();
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(t46.spEchoEngine.isRecording(), true);
+
+    // Rate card 0 while recording -> advances to card 1 (unrevealed front!) and aborts recording
+    t46.rateSpeakingFlashCard(3);
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(t46.spEchoEngine.isRecording(), false, '46b: rating must abort active echo recording');
+    assert.equal(t46.trainerState.speaking.flashIdx, 1);
+    assert.equal(t46.trainerState.speaking.flashRevealed, false, '46b: stale onStop MUST NEVER forcibly reveal the next card');
+  }
+
+  // 46c: Bug 3 — Click-transient rejection, decoded PCM preference & short-phrase vs monologue cutoffs
+  {
+    const sr = 16000;
+    // Simulate real screenshot failure: 25ms start mouse-click at t=0.04s + 1.1s silence + 0.5s "a bit" + 1.2s silence + 25ms stop click
+    const noisyPcm = new Float32Array(sr * 3);
+    for (let i = Math.round(sr * 0.04); i < Math.round(sr * 0.065); i++) noisyPcm[i] = 0.25; // start click transient
+    for (let i = Math.round(sr * 1.15); i < Math.round(sr * 1.65); i++) noisyPcm[i] = 0.20 * Math.sin((2 * Math.PI * 240 * i) / sr); // fluent 0.5s "a bit"
+    for (let i = Math.round(sr * 2.90); i < Math.round(sr * 2.925); i++) noisyPcm[i] = 0.25; // stop click transient
+
+    const env = t46.computePcmEnvelopeBars(noisyPcm, 24, sr, { trimSilence: true, clickGuard: true });
+    assert.equal(env.hasSpeech, true, '46c: real 0.5s phrase after click must be detected');
+    assert.equal(env.hesitationPauses, 0, '46c: start/stop clicks and pre/post silence MUST NOT create false hesitation pauses');
+    assert.equal(env.maxSilenceSec, 0, '46c: pre/post silence must be excluded from maxSilenceSec');
+    assert.ok(env.durationSec >= 0.4 && env.durationSec <= 0.7, `46c: trimmed duration should be ~0.5s, got ${env.durationSec}`);
+    assert.ok(env.speechPct >= 90, `46c: trimmed fluent short phrase must have high speechPct, got ${env.speechPct}`);
+
+    // Pure silence + isolated mouse click -> no valid speech!
+    const clickOnlyPcm = new Float32Array(sr * 2);
+    for (let i = Math.round(sr * 0.05); i < Math.round(sr * 0.075); i++) clickOnlyPcm[i] = 0.25;
+    const clickOnlyEnv = t46.computePcmEnvelopeBars(clickOnlyPcm, 24, sr, { trimSilence: true, clickGuard: true });
+    assert.equal(clickOnlyEnv.hasSpeech, false, '46c: isolated start click without speech must report hasSpeech=false');
+    assert.equal(clickOnlyEnv.speechPct, 0);
+
+    // Short-phrase classification vs monologue classification (V26.4 honest acoustic label: 收音连贯, NEVER pure-RMS 发音清晰)
+    const shortGood = t46.classifySpeakingFluency({ speechPct: 95, activeSpeechSec: 0.5, maxSilenceSec: 0, hesitationPauses: 0 }, { shortPhrase: true });
+    assert.equal(shortGood.level, 'good', '46c: short fluent phrase must classify as good');
+    assert.equal(shortGood.badge, '收音连贯');
+    const shortWarn = t46.classifySpeakingFluency({ speechPct: 60, activeSpeechSec: 0.8, maxSilenceSec: 0.9, hesitationPauses: 1 }, { shortPhrase: true });
+    assert.equal(shortWarn.level, 'warn', '46c: internal pause inside short phrase must warn');
+    const monoBad = t46.classifySpeakingFluency({ speechPct: 50, maxSilenceSec: 2.3, hesitationPauses: 2 });
+    assert.equal(monoBad.level, 'bad', '46c: monologue cutoffs must stay intact when shortPhrase is false');
+
+    // spEchoEngine ALWAYS prefers decoded full-PCM metrics even when live analyser had non-null ticks
+    mockDecodedPcm = noisyPcm;
+    analyserRmsSequence = [0.25, 0, 0, 0, 0, 0]; // corrupted live trace with start click + silence
+    analyserSeqCursor = 0;
+    activeIntervals = [];
+    let stopRes = null;
+    await t46.spEchoEngine.startRecord({ key: 'pcm-pref', maxSec: 5, onStop: r => { stopRes = r; } });
+    const iv = activeIntervals.filter(h => h.active).pop();
+    if (iv) { for (let i = 0; i < 6; i++) iv.fn(); }
+    t46.spEchoEngine.stopRecord();
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.ok(stopRes && stopRes.acoustic && stopRes.acoustic.source === 'pcm', '46c: spEchoEngine must prefer decoded full PCM over live baseAcoustic');
+    assert.equal(stopRes.acoustic.hesitationPauses, 0, '46c: decoded PCM must override live click-induced pauses');
+    assert.ok(stopRes.trimmedBlob && stopRes.trimmedBlob.type === 'audio/wav', '46d: spEchoEngine must produce trimmed 16kHz WAV user blob');
+  }
+
+  // 46d: Bug 4 — Untrimmed edge-tts 1.872s clip (0.17s lead + 0.46s speech + 1.24s tail) trims cleanly & A/B uses trimmed WAVs
+  {
+    const sr = 16000;
+    const edgeTtsPcm = new Float32Array(Math.round(sr * 1.872));
+    for (let i = Math.round(sr * 0.17); i < Math.round(sr * 0.63); i++) {
+      edgeTtsPcm[i] = 0.22 * Math.sin((2 * Math.PI * 260 * i) / sr);
+    }
+    const refEnv = t46.computePcmEnvelopeBars(edgeTtsPcm, 24, sr, { trimSilence: true, clickGuard: false, padSec: 0.09 });
+    assert.equal(refEnv.hasSpeech, true);
+    assert.ok(refEnv.durationSec >= 0.4 && refEnv.durationSec <= 0.6, `46d: edge-tts "a bit" must trim from 1.872s to ~0.5s, got ${refEnv.durationSec}`);
+    const deadBars = refEnv.bars.filter(v => v <= 8).length;
+    assert.ok(deadBars <= 6, `46d: trimmed edge-tts rhythm bars must not have 18 dead red bars, got ${deadBars}/24`);
+
+    // playAbEcho with trimmed refBlob + userTrimmedBlob plays BOTH via persistent <audio> WAV blobs (no speakText!)
+    speakCalls.length = 0;
+    playedSrcs.length = 0;
+    const refWav = new MockBlob46(['ref-wav'], { type: 'audio/wav' });
+    const userWav = new MockBlob46(['user-wav'], { type: 'audio/wav' });
+    const stages = [];
+    await new Promise(resolve => {
+      t46.spEchoEngine.playAbEcho({
+        key: 'ab-trim',
+        text: 'a bit',
+        refBlob: refWav,
+        userBlob: new MockBlob46(['raw-webm'], { type: 'audio/webm' }),
+        userTrimmedBlob: userWav,
+        gapMs: 10,
+        onStage: s => stages.push(s),
+        onEnd: () => resolve()
+      });
+    });
+    assert.deepEqual(stages, ['native', 'self', 'idle'], '46d: trimmed WAV A/B must transition native -> self -> idle');
+    assert.equal(speakCalls.length, 0, '46d: trimmed refBlob must play directly on persistent <audio> without untrimmed speakText');
+    assert.equal(playedSrcs.length, 2, '46d: must play both trimmed ref WAV and trimmed user WAV');
+    assert.ok(playedSrcs[0].includes('audio/wav') && playedSrcs[1].includes('audio/wav'));
+
+    // Graceful fallback to speakText when refBlob is unavailable
+    speakCalls.length = 0;
+    await new Promise(resolve => {
+      t46.spEchoEngine.playAbEcho({
+        key: 'ab-fb',
+        text: 'a bit',
+        userBlob: userWav,
+        gapMs: 10,
+        onEnd: () => resolve()
+      });
+    });
+    assert.equal(speakCalls.length, 1, '46d: playAbEcho must gracefully fall back to speakText when no trimmed refBlob is cached');
+  }
+
+  // 46e: Bug 5 — Silence Auto-Stop VAD, copy/target split, bar dedup, V/M/A/S shortcuts, local prefs & clean IPA
+  {
+    // Silence Auto-Stop VAD: click at tick 0 -> ignored; 4 active speech ticks -> spoken=true; 17 silent ticks (850ms) -> auto-stops!
+    analyserRmsSequence = [
+      0.20, 0, 0, 0, // single-tick click + silence -> must NOT trigger auto-stop!
+      0.18, 0.18, 0.18, 0.18, // 200ms real speech
+      ...new Array(18).fill(0.001) // 900ms trailing silence -> triggers autoStop!
+    ];
+    analyserSeqCursor = 0;
+    activeIntervals = [];
+    let vadStopRes = null;
+    await t46.spEchoEngine.startRecord({
+      key: 'vad-auto',
+      maxSec: 8,
+      autoStopOnSilence: true,
+      silenceStopMs: 850,
+      onStop: r => { vadStopRes = r; }
+    });
+    const vadIv = activeIntervals.filter(h => h.active).pop();
+    // First 4 ticks (click + silence) must still be recording!
+    for (let i = 0; i < 4; i++) vadIv.fn();
+    assert.equal(t46.spEchoEngine.isRecording(), true, '46e: single-tick click must NOT trigger Silence Auto-Stop');
+    // Feed real speech + trailing silence
+    for (let i = 0; i < 22; i++) { if (vadIv.active) vadIv.fn(); }
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(t46.spEchoEngine.isRecording(), false, '46e: Silence Auto-Stop VAD must stop after ~0.85s post-speech silence');
+    assert.equal(vadStopRes && vadStopRes.autoStopped, true, '46e: autoStopped flag must be true');
+
+    // Echo Flash HTML: target split ("跟读本词 (3–5s)" + inline "🎙️ 跟读例句"), toggle chips, bar dedup & inline /IPA/
+    t46.trainerState.speaking.mode = 'flash';
+    t46.trainerState.speaking.flashSource = 'pack';
+    t46.trainerState.speaking.flashIdx = 0;
+    t46.trainerState.speaking.flashPreviewOpen = false;
+    t46.trainerState.speaking.flashRevealed = true;
+    t46.trainerState.speaking.phoneticsMode = 'clean';
+    t46.trainerState.speaking.showPhonetics = false;
+    t46.trainerState.speaking.flashEchoByKey = {
+      'flash:pack:0:a bit': {
+        blob: new MockBlob46(['u'], { type: 'audio/wav' }),
+        durationSec: 0.5,
+        activeSpeechSec: 0.5,
+        text: 'a bit',
+        acoustic: { speechPct: 100, activeSpeechSec: 0.5, maxSilenceSec: 0, hesitationPauses: 0, hasSpeech: true },
+        envelopeBars: new Array(24).fill(50),
+        refBars: new Array(24).fill(48),
+        refDurationSec: 0.5
+      }
+    };
+    const flashHtml = t46.renderSpeakingFlashStageHtml(t46.getMergedData(), t46.getMergedData().packs);
+    assert.ok(flashHtml.includes('跟读本词 (3–5s)'), '46e: main Echo button must honestly read 跟读本词 (3–5s)');
+    assert.ok(flashHtml.includes('id="btn-sp-flash-ex-echo"') && flashHtml.includes('跟读例句'), '46e: carrier example row must render inline 🎙️ 跟读例句 micro-echo button');
+    assert.ok(flashHtml.includes('data-sp-echo-pref="speakingEchoAutoStop"') && flashHtml.includes('data-sp-echo-pref="speakingEchoAutoAb"') && flashHtml.includes('data-sp-echo-pref="speakingEchoAutoPlay"'), '46e: must render Echo preference toggle chips');
+    assert.ok(!flashHtml.includes('sp-fluency-mini-bars'), '46e: Echo result strip must deduplicate .sp-fluency-mini-bars when dual rhythm track is shown');
+    assert.ok(flashHtml.includes('收音连贯') && !flashHtml.includes('发音清晰') && !flashHtml.includes('卡顿偏多'), '46e: pure-RMS short chunk "a bit" must honestly show 收音连贯 (never 发音清晰 or red 卡顿偏多)');
+    assert.ok(flashHtml.includes('sp-flash-ipa-inline') && flashHtml.includes('bɪt'), '46e: clean mode must render compact inline /ə bɪt/ right beside headword');
+
+    // Focus/Full mode: connected-speech inline inside .sp-flash-en with ZERO vertical English duplication
+    t46.trainerState.speaking.phoneticsMode = 'full';
+    t46.trainerState.speaking.showPhonetics = true;
+    const fullFlashHtml = t46.renderSpeakingFlashStageHtml(t46.getMergedData(), t46.getMergedData().packs);
+    assert.ok(fullFlashHtml.includes('class="sp-flash-en"') && fullFlashHtml.includes('sp-flash-ph-line'), '46e: full mode must preserve .sp-flash-en and .sp-flash-ph-line');
+    assert.equal((fullFlashHtml.match(/sp-flash-ph-line/g) || []).length, 1, '46e: must render headword connected-speech inline once without duplicating English vertically');
+
+    // ECDICT pseudo-IPA normalization & common short words (full DJ63 -> modern Oxford IPA)
+    assert.equal(t46.formatDictIpaText("'mɒ:niŋ"), '/ˈmɔːnɪŋ/', '46e: formatDictIpaText must normalize ASCII quote, colon, ɒ: & DJ63 short i');
+    assert.equal(t46.formatDictIpaText("ә'baut"), '/əˈbaʊt/', '46e: formatDictIpaText must normalize Cyrillic schwa ә and diphthong au');
+    assert.equal(t46.formatDictIpaText("wә:k"), '/wɜːk/', '46e: formatDictIpaText must normalize DJ63 ə: -> ɜː');
+    assert.equal(t46.formatDictIpaText(",ækә'di:m"), '/ˌækəˈdiːm/', '46e: formatDictIpaText must normalize secondary stress comma -> ˌ');
+    assert.equal(t46.formatDictIpaText("ik'splɒ:"), '/ɪkˈsplɔː/', '46e: DJ63 explore must normalize to /ɪkˈsplɔː/');
+    assert.equal(t46.formatDictIpaText(".disә'pɒintiŋ"), '/ˌdɪsəˈpɔɪntɪŋ/', '46e: DJ63 leading dot + ɒi + short i must normalize cleanly');
+    assert.equal(t46.formatDictIpaText("in'^rәjst"), '/ɪnˈgrəʊst/', '46e: ECDICT OCR ^ and əj in engrossed must normalize cleanly');
+    assert.equal(t46.formatDictIpaText("'ɒ:ful"), '/ˈɔːfʊl/', '46e: DJ63 short u in awful must normalize to ʊ');
+    assert.equal(t46.formatDictIpaText("bæθ.bɑ:θ"), '/bæθ; bɑːθ/', '46e: monosyllabic dot variant separator must normalize to ; ');
+    assert.equal(t46.formatDictIpaText("'hæpi"), '/ˈhæpi/', '46e: word-final happy-vowel i must stay /i/');
+    assert.equal(t46.formatDictIpaText("ә'pri:ʃieit"), '/əˈpriːʃieɪt/', '46e: prevocalic happy-vowel i must stay /i/');
+    assert.equal(t46.lookupSpeakingIpa('bit'), '/bɪt/', '46e: "bit" must resolve to modern /bɪt/ instead of ECDICT /bit/');
+    assert.equal(t46.lookupSpeakingIpa('this'), '/ðɪs/', '46e: "this" must resolve to /ðɪs/ instead of ECDICT /θis/');
+    const fullPhraseIpa = t46.renderSpeakingInlinePhraseIpaHtml('when it comes to');
+    assert.ok(!fullPhraseIpa.includes('is-empty') && fullPhraseIpa.includes('kʌmz'), '46e: "when it comes to" must resolve every word into complete inline IPA');
+    const partialPhraseIpa = t46.renderSpeakingInlinePhraseIpaHtml('a zzzunknownword');
+    assert.ok(partialPhraseIpa.includes('is-empty') && partialPhraseIpa.includes('data-ipa-require-all="1"'), '46e: partially unresolved inline phrase IPA must stay hidden until all words hydrate');
+
+    // V26.4: Echo toggle prefs ARE synced across devices (in SYNCED_UI_MEMORY_KEYS), while quietMode stays local-only
+    t46.setSpeakingEchoPref(t46.trainerState.speaking, 'speakingEchoAutoStop', false);
+    t46.setSpeakingEchoPref(t46.trainerState.speaking, 'speakingEchoAutoPlay', true);
+    assert.equal(t46.getSpeakingEchoPref(t46.trainerState.speaking, 'speakingEchoAutoStop', true), false);
+    assert.equal(t46.getSpeakingEchoPref(t46.trainerState.speaking, 'speakingEchoAutoPlay', false), true);
+    assert.equal(t46.localState.uiMemory.speakingEchoAutoStop, false);
+    assert.equal(t46.localState.uiMemory.speakingEchoAutoPlay, true);
+
+    // Keyboard shortcuts S (0.85x slow), V/M (record toggle), A (A/B compare)
+    speakCalls.length = 0;
+    let recClicked = 0, abClicked = 0;
+    const mockRecBtn = makeDomEl46('btn-sp-flash-echo-rec', 'BUTTON');
+    mockRecBtn.addEventListener('click', () => recClicked++);
+    const mockAbBtn = makeDomEl46('btn-sp-flash-echo-ab', 'BUTTON');
+    mockAbBtn.addEventListener('click', () => abClicked++);
+    domMap46.set('btn-sp-flash-echo-rec', mockRecBtn);
+    domMap46.set('btn-sp-flash-echo-ab', mockAbBtn);
+    const fireKey46 = (key, code) => {
+      const ev = { key, code, ctrlKey: false, metaKey: false, altKey: false, isComposing: false, preventDefault() {}, stopImmediatePropagation() {} };
+      docKeyListeners46.forEach(fn => fn(ev));
+    };
+    fireKey46('s', 'KeyS');
+    assert.equal(speakCalls.length, 1);
+    assert.equal(speakCalls[0].opts.rate, 0.85, '46e: S key must trigger 0.85x slow playback');
+    fireKey46('v', 'KeyV');
+    fireKey46('m', 'KeyM');
+    assert.equal(recClicked, 2, '46e: V and M keys must trigger Echo Flash recording toggle');
+    fireKey46('a', 'KeyA');
+    assert.equal(abClicked, 1, '46e: A key must trigger A/B compare');
+  }
+
+  // 46f: Round 2 Hardening — async post-stop decode race + onAbort target switch + adaptive fan/soft-voice VAD + short-clip rhythm stop-closure guard + example-only usedMic + inlineFluencyBadge
+  {
+    // (1) Post-stop async decode race: stop take 1 -> abortRecord() during decode -> stale onStop MUST NOT fire!
+    let resolveDecode1;
+    decodeDeferred = { promise: new Promise(r => { resolveDecode1 = r; }) };
+    let take1Stopped = false;
+    await t46.spEchoEngine.startRecord({ key: 'race-1', maxSec: 5, onStop: () => { take1Stopped = true; } });
+    t46.spEchoEngine.stopRecord(); // enters _decoding=true waiting on decodeDeferred
+    assert.equal(t46.spEchoEngine.abortRecord(), true, '46f: abortRecord() must cancel in-flight post-stop decode');
+    resolveDecode1();
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(take1Stopped, false, '46f: aborted post-stop decode MUST NOT invoke stale onStop');
+
+    // (2) Target switch invokes onAbort on superseded recording so sibling buttons never stay stuck red
+    let abortedKey = '';
+    await t46.spEchoEngine.startRecord({ key: 'slot-A', maxSec: 5, onAbort: info => { abortedKey = info.key; } });
+    await t46.spEchoEngine.startRecord({ key: 'slot-B', maxSec: 5 });
+    assert.equal(abortedKey, 'slot-A', '46f: starting slot-B while slot-A is active must fire slot-A onAbort');
+    t46.spEchoEngine.abortRecord();
+
+    // (3) Adaptive VAD: fan hum (0.024) + voice (0.12) trims cleanly AND triggers live Silence Auto-Stop!
+    const sr = 16000;
+    const fanPcm = new Float32Array(sr * 3);
+    for (let i = 0; i < fanPcm.length; i++) fanPcm[i] = 0.034 * Math.sin((2 * Math.PI * 120 * i) / sr); // ~0.024 RMS steady fan hum
+    for (let i = Math.round(sr * 1.0); i < Math.round(sr * 1.6); i++) fanPcm[i] = 0.17 * Math.sin((2 * Math.PI * 240 * i) / sr); // ~0.12 RMS speech
+    const fanEnv = t46.computePcmEnvelopeBars(fanPcm, 24, sr, { trimSilence: true, clickGuard: true });
+    assert.equal(fanEnv.hasSpeech, true, '46f: speech above fan hum must be detected');
+    assert.ok(fanEnv.durationSec >= 0.5 && fanEnv.durationSec <= 0.9, `46f: steady fan hum must be trimmed, got ${fanEnv.durationSec}s`);
+
+    // Live Silence Auto-Stop under steady fan hum (0.024 RMS) + voice (0.12 RMS) + trailing fan hum (0.024 RMS)
+    analyserRmsSequence = [
+      ...new Array(4).fill(0.024),
+      ...new Array(6).fill(0.12),
+      ...new Array(22).fill(0.024)
+    ];
+    analyserSeqCursor = 0;
+    activeIntervals = [];
+    let fanAutoStopped = false;
+    await t46.spEchoEngine.startRecord({ key: 'vad-fan', maxSec: 8, autoStopOnSilence: true, silenceStopMs: 850, onStop: r => { fanAutoStopped = Boolean(r && r.autoStopped); } });
+    const fanIv = activeIntervals.filter(h => h.active).pop();
+    for (let i = 0; i < 32; i++) { if (fanIv && fanIv.active) fanIv.fn(); }
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    await new Promise(r => setImmediate(r));
+    assert.equal(t46.spEchoEngine.isRecording(), false, '46f: adaptive live VAD must auto-stop even with steady 0.024 fan noise');
+    assert.equal(fanAutoStopped, true, '46f: adaptive fan auto-stop must set autoStopped=true');
+
+    // Soft quiet-mic voice (0.015 RMS in quiet 0.0005 room) must be detected as speech (not false 0%!)
+    const softPcm = new Float32Array(sr * 2);
+    for (let i = Math.round(sr * 0.6); i < Math.round(sr * 1.2); i++) softPcm[i] = 0.021 * Math.sin((2 * Math.PI * 220 * i) / sr); // ~0.015 RMS
+    const softEnv = t46.computePcmEnvelopeBars(softPcm, 24, sr, { trimSilence: true, clickGuard: true });
+    assert.equal(softEnv.hasSpeech, true, '46f: quiet-mic soft voice in silent room must be detected (not false 0%)');
+
+    // (4) Duration-aware rhythm bars: 0.5s clip with 2-bar (42ms) stop closure must NOT render red .is-pause; 3.5s clip with 4-bar (580ms) pause MUST render .is-pause
+    const shortStopBars = [40, 80, 90, 50, 2, 3, 85, 95, 70, 50, 40, 30, 60, 80, 90, 60, 40, 20, 50, 70, 60, 40, 30, 20];
+    const shortDualHtml = t46.renderDualRhythmBarsHtml(shortStopBars, shortStopBars, { userSec: 0.5, refSec: 0.5, shortPhrase: true });
+    assert.ok(!shortDualHtml.includes('is-pause'), '46f: 42ms stop consonant closure inside 0.5s short clip must NOT be painted red .is-pause');
+    const longPauseBars = [50, 70, 80, 60, 2, 1, 2, 2, 70, 80, 60, 50, 60, 70, 80, 60, 50, 60, 70, 80, 60, 50, 40, 30];
+    const longDualHtml = t46.renderDualRhythmBarsHtml(longPauseBars, null, { userSec: 3.5 });
+    assert.ok(longDualHtml.includes('is-pause'), '46f: 580ms hesitation pause inside 3.5s clip MUST render .is-pause');
+
+    // (5) Echo Flash example-take inlineFluencyBadge (no tall .sp-fluency-strip stacked above dual rhythm) + example-only usedMic credit
+    const exStripHtml = t46.renderEchoResultStripHtml({
+      blob: new MockBlob46(['ex'], { type: 'audio/wav' }),
+      durationSec: 4.1,
+      text: 'I skipped the gym yesterday because I was feeling a bit under the weather.',
+      acoustic: { speechPct: 86, maxSilenceSec: 0.3, hesitationPauses: 0, hasSpeech: true },
+      envelopeBars: new Array(24).fill(60),
+      refBars: new Array(24).fill(58),
+      refDurationSec: 3.9
+    }, { echoKey: 'flash-ex:pack:0:a bit', compact: true, inlineFluencyBadge: true });
+    assert.ok(exStripHtml.includes('sp-echo-inline-badge') && exStripHtml.includes('86%'), '46f: Echo Flash example take with inlineFluencyBadge must show inline fluency pill');
+    assert.ok(!exStripHtml.includes('sp-fluency-bar-track'), '46f: Echo Flash example take must not stack tall .sp-fluency-bar-track above dual rhythm');
+
+    t46.trainerState.speaking.flashIdx = 0;
+    t46.trainerState.speaking.flashRevealed = true;
+    t46.trainerState.speaking.flashEchoByKey = {};
+    t46.trainerState.speaking._flashMicUsedKeys = new Set(['flash-ex:pack:0:a bit']);
+    t46.trainerState.speaking._flashOralCreditedKeys = new Set();
+    t46.rateSpeakingFlashCard(3);
+    assert.equal(t46.trainerState.speaking.flashHistory[0] && t46.trainerState.speaking.flashHistory[0].usedMic, true, '46f: rateSpeakingFlashCard must credit example-only recording in flashHistory.usedMic');
+  }
+
+  console.log('  [PASS] V26.4 (Group 46): Speaking Echo Phase 1 — onTick/Meter/Acquiring Guard (46a), Stale onStop Race Guard + In-Place DOM (46b), Click-Transient Guard + Decoded PCM + Short-Phrase Fluency (46c), Edge-TTS VAD Trimming + Tight WAV A/B (46d), Auto-Stop VAD + Split Targets + V/M/A/S + Clean IPA (46e) & Decode Race/onAbort/Adaptive VAD/Stop-Closure/Example Mic Hardening (46f)');
+}
+
+// =========================================================================
+// Test Group 47: V26.4 Phase 1.5 Truthfulness + Dual-Engine Local LAN Speech
+//                Assessment (/api/speaking/assess) & Verbatim ASR (/api/speaking/asr)
+// =========================================================================
+{
+  const today47 = '2026-12-29';
+  const storage47 = new Map();
+  const fetchCalls47 = [];
+  let mockFetchHandler47 = async () => ({ ok: false, status: 503, headers: { get: () => 'application/json' }, json: async () => ({ ok: false, error: 'speech_worker_unavailable' }) });
+  const domMap47 = new Map();
+
+  class MockBlob47 {
+    constructor(parts, opts) {
+      this.parts = Array.isArray(parts) ? parts : [];
+      this.type = (opts && opts.type) || 'audio/wav';
+      this.size = this.parts.reduce((acc, p) => acc + (p && p.byteLength ? p.byteLength : String(p || '').length), 0) || 128;
+    }
+    async arrayBuffer() { return new ArrayBuffer(this.size); }
+  }
+
+  let activeRecInst47 = null;
+  class MockMediaRecorder47 {
+    constructor(stream, opts) {
+      this.stream = stream;
+      this.mimeType = (opts && opts.mimeType) || 'audio/webm';
+      this.state = 'inactive';
+      this.ondataavailable = null;
+      this.onstop = null;
+      activeRecInst47 = this;
+    }
+    static isTypeSupported() { return true; }
+    start() { this.state = 'recording'; }
+    stop() {
+      if (this.state === 'inactive') return;
+      this.state = 'inactive';
+      if (this.ondataavailable) this.ondataavailable({ data: new MockBlob47(['pcm-audio'], { type: this.mimeType }) });
+      if (this.onstop) this.onstop();
+    }
+  }
+
+  let byteAnalyserSeq47 = [];
+  let byteSeqCursor47 = 0;
+  let activeIntervals47 = [];
+  let mockDecodedPcm47 = null;
+  class MockByteOnlyAudioContext47 {
+    constructor() { this.state = 'running'; }
+    resume() { return Promise.resolve(); }
+    close() { return Promise.resolve(); }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createAnalyser() {
+      // Safari-like AnalyserNode with ONLY getByteTimeDomainData (no getFloatTimeDomainData!)
+      return {
+        fftSize: 2048,
+        disconnect() {},
+        getByteTimeDomainData(buf) {
+          const rms = byteSeqCursor47 < byteAnalyserSeq47.length ? byteAnalyserSeq47[byteSeqCursor47++] : 0;
+          const byteVal = Math.min(255, Math.max(0, Math.round(128 + rms * 128)));
+          buf.fill(byteVal);
+        }
+      };
+    }
+    decodeAudioData() {
+      const pcm = mockDecodedPcm47 || new Float32Array(16000);
+      return Promise.resolve({
+        sampleRate: 16000,
+        numberOfChannels: 1,
+        length: pcm.length,
+        duration: pcm.length / 16000,
+        getChannelData: () => pcm
+      });
+    }
+  }
+
+  const baseData47 = {
+    meta: {
+      version: '3.0', profile: 'personal', notebookId: 'v264-47-nb',
+      lastUpdated: today47, stateUpdatedAt: `${today47}T08:00:00Z`, srs: {},
+      studyPlan: { examDate: '2027-02-15', planStartDate: today47, vocabScope: 'T1', weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 6 }
+    },
+    modules: {
+      writing: { name: '写作', shortName: '写', desc: '' },
+      speaking: { name: '口语', shortName: '说', desc: '' },
+      listening: { name: '听力', shortName: '听', desc: '' },
+      reading: { name: '阅读', shortName: '读', desc: '' }
+    },
+    notes: [], knowledge: [],
+    packs: [{
+      id: 'PK-S-T1-47', module: 'speaking', tier: 'T1', part: 'Part 1', title: 'V26.4 Speaking Core',
+      items: [
+        { w: 'a bit', m: '一点儿', k: 'phrase', t: 'T1', f: '高频' },
+        { w: 'be used to sth/doing sth', m: '习惯于', k: 'phrase', t: 'T1', f: '高频' },
+        { w: 'be popular with/among sb', m: '受……欢迎', k: 'phrase', t: 'T1', f: '高频' },
+        ...Array.from({ length: 27 }, (_, i) => ({ w: `sp_v264_${i + 1}`, m: `核心 ${i + 1}`, k: 'phrase', t: 'T1', f: '高频' }))
+      ]
+    }]
+  };
+
+  const FakeDate47 = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [`${today47}T11:00:00`])); }
+    static now() { return new Date(`${today47}T11:00:00`).getTime(); }
+  };
+
+  const sb47 = {
+    console, Date: FakeDate47, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise, URLSearchParams,
+    Float32Array, Int16Array, Uint8Array, ArrayBuffer, DataView,
+    parseInt, parseFloat, isNaN, isFinite,
+    AbortController,
+    Blob: MockBlob47,
+    MediaRecorder: MockMediaRecorder47,
+    AudioContext: MockByteOnlyAudioContext47,
+    URL: { createObjectURL: () => 'blob:mock-47', revokeObjectURL: () => {} },
+    fetch: (url, opts) => {
+      fetchCalls47.push({ url: String(url), opts: opts || {} });
+      return Promise.resolve(mockFetchHandler47(String(url), opts || {}));
+    },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    setInterval: fn => {
+      const h = { fn, active: true };
+      activeIntervals47.push(h);
+      return h;
+    },
+    clearInterval: h => { if (h) h.active = false; },
+    localStorage: { getItem: k => storage47.get(k) || null, setItem: (k, v) => storage47.set(k, String(v)), removeItem: k => storage47.delete(k) },
+    location: { protocol: 'https:', host: '127.0.0.1:8765', origin: 'https://127.0.0.1:8765', href: 'https://127.0.0.1:8765/ielts-notes.html', search: '', pathname: '/ielts-notes.html' },
+    navigator: {
+      onLine: true,
+      userAgent: 'Mozilla/5.0 Chrome/120',
+      mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) }
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    renderAll: () => {},
+    showToast: () => {},
+    window: null,
+    document: {
+      hidden: false, visibilityState: 'visible',
+      body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false } },
+      documentElement: { getAttribute: () => '', setAttribute() {}, style: { setProperty() {} } },
+      getElementById: id => {
+        if (id === 'ielts-data-store') return { textContent: JSON.stringify(baseData47) };
+        if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+        return domMap47.get(id) || null;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {}
+    }
+  };
+  sb47.window = sb47;
+  sb47.globalThis = sb47;
+  // Seed phrases.js with 1 CJK-contaminated tip and 1 genuine English example
+  sb47.__IELTS_DICT_PHRASES__ = [
+    ['have sth in common', 'phrase · 口语T1', '有共同之处', '', 'Part 2 人物/社交：有共同之处', 'IELTS Folio 口语'],
+    ['a bit', 'Daily', '有点儿', 'slightly', 'I was feeling a bit tired after class.', 'Daily Life Speaking']
+  ];
+
+  const ctx47 = vm.createContext(sb47);
+  vm.runInContext(`(function(){
+    ${['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js', '05-speaking-phonetics.js', '05-exam-shell.js', '07-trainers.js'].map(readJs).join('\n;\n')}
+    globalThis.__T47 = {
+      localState, lanSyncState, trainerState, SYNCED_UI_MEMORY_KEYS,
+      getMergedData, invalidateMergedCache, saveUiMemory, srsKey, setSrsRating, incrementSrsPronWeakCount,
+      compactSrsEntry, expandSrsEntry, mergeSrsMaps, mergeDailyLogMaps,
+      probeLanServer, isLocalSpeechAssessAvailable, assessSpeakingAudioViaLan, transcribeSpeakingAudioViaLan,
+      computeAdaptivePacingSnapshot, computePersonalVelocityFactors, renderFocusDashboard,
+      collectPersonalPronunciationClinic,
+      classifySpeakingFluency, startSpeakingAcousticMeter, finalizeSpeakingAcousticStats, startSpeakingRecordingSession,
+      matchPhraseInTranscript, analyzeSpeakingLocalCheck, normalizeSpeakingAssessResult, renderSpeakingAssessStripHtml, computeVerbatimAsrMetrics,
+      recordSpeakingOralPractice, isShortEchoTarget, computeCalibratedEchoQuality, lookupSpeakingPhraseExampleSync,
+      renderEchoResultStripHtml, renderSpeakingFlashStageHtml, triggerSpeakingEchoAssess, initSpeakingFlashQueue, setSpeakingEchoPref
+    };
+  })();`, ctx47, { filename: 'ielts-folio-v264-47.js' });
+  const t47 = sb47.__T47;
+
+  // 47a: Honest acoustic label (收音连贯), isShortEchoTarget placeholder stripping, CJK guard & oral gating/split
+  {
+    const clsShort = t47.classifySpeakingFluency({ speechPct: 96, activeSpeechSec: 0.6, maxSilenceSec: 0, hesitationPauses: 0 }, { shortPhrase: true });
+    assert.equal(clsShort.badge, '收音连贯', '47a: pure-RMS short phrase must use 收音连贯');
+    assert.ok(!clsShort.label.includes('发音清晰'), '47a: pure-RMS label must NEVER claim 发音清晰');
+    const qShort = t47.computeCalibratedEchoQuality({ text: 'a bit', durationSec: 0.6, acoustic: { speechPct: 96, activeSpeechSec: 0.6, maxSilenceSec: 0, hesitationPauses: 0, hasSpeech: true } });
+    assert.ok(qShort.label.includes('收音连贯') && !qShort.label.includes('发音清晰'), '47a: computeCalibratedEchoQuality must use 收音连贯');
+
+    assert.equal(t47.isShortEchoTarget('be used to sth/doing sth'), true, '47a: be used to sth/doing sth must stay short phrase');
+    assert.equal(t47.isShortEchoTarget('be popular with/among sb'), true, '47a: be popular with/among sb must stay short phrase');
+    assert.equal(t47.isShortEchoTarget('have sth in common'), true, '47a: have sth in common must stay short phrase');
+    assert.equal(t47.isShortEchoTarget('I skipped the gym yesterday because I was feeling a bit tired.'), false, '47a: full sentence must not be short phrase');
+
+    assert.equal(t47.lookupSpeakingPhraseExampleSync('have sth in common'), null, '47a: defense-in-depth CJK guard must reject Chinese tip in phrases.js it[4]');
+    const cleanHit = t47.lookupSpeakingPhraseExampleSync('a bit');
+    assert.ok(cleanHit && cleanHit.en === 'I was feeling a bit tired after class.', '47a: clean English example in phrases.js must still resolve');
+
+    // Silent take (hasSpeech: false) must NEVER increment oral practice
+    const skipRes = t47.recordSpeakingOralPractice(1, { kind: 'flash_echo', hasSpeech: false });
+    assert.equal(skipRes.skipped, true, '47a: silent recording must be skipped');
+    assert.equal((t47.getMergedData().dailyLog[today47]?.byModOral?.speaking || 0), 0);
+
+    // Split word vs sentence oral counters & dailyLog merge
+    const wRes = t47.recordSpeakingOralPractice(1, { kind: 'flash_echo', granularity: 'word' });
+    const sRes = t47.recordSpeakingOralPractice(1, { kind: 'shadow_sent_echo', granularity: 'sentence' });
+    assert.equal(wRes.bucket, 'word');
+    assert.equal(sRes.bucket, 'sentence');
+    const logToday = t47.getMergedData().dailyLog[today47];
+    assert.equal(logToday.byModOral.speaking, 2);
+    assert.equal(logToday.byModOralWord.speaking, 1);
+    assert.equal(logToday.byModOralSent.speaking, 1);
+    const mergedDl = t47.mergeDailyLogMaps(
+      { [today47]: { done: 1, byModOral: { speaking: 5 }, byModOralWord: { speaking: 4 }, byModOralSent: { speaking: 1 } } },
+      { [today47]: { done: 1, byModOral: { speaking: 6 }, byModOralWord: { speaking: 2 }, byModOralSent: { speaking: 3 } } }
+    );
+    assert.equal(mergedDl[today47].byModOralWord.speaking, 4, '47a: mergeDailyLogMaps must merge byModOralWord via max');
+    assert.equal(mergedDl[today47].byModOralSent.speaking, 3, '47a: mergeDailyLogMaps must merge byModOralSent via max');
+  }
+
+  // 47b: 22-phrase matchPhraseInTranscript benchmark (>=90%) + SP_ESSAY_CLICHES fix
+  {
+    const phraseCases = [
+      ['as far as… is concerned', "As far as I'm concerned, living near a park is wonderful."],
+      ['come up with sth', 'We came up with a practical solution overnight.'],
+      ['have sth in common', 'Honestly, my cousin and I have a lot in common.'],
+      ['be worth doing sth', "It's totally worth visiting during autumn."],
+      ['be willing to do', "I'm always willing to try unfamiliar cuisines."],
+      ['complain about/of', 'Local residents often complained of the traffic noise.'],
+      ['be reluctant to do', 'At first I was reluctant to speak in public.'],
+      ['be supposed to do', "You're supposed to arrive ten minutes early."],
+      ['make friends with sb', 'I made friends with two classmates from Leeds.'],
+      ['be good for', "Swimming is really good for your posture."],
+      ["in one's opinion", 'In my opinion, daily practice beats cramming.'],
+      ['bring up', 'My grandparents brought me up in a coastal town.'],
+      ['the more… the more…', 'The more you speak aloud, the more confident you feel.'],
+      ['make sense', 'That argument makes total sense to me.'],
+      ["change one's mind", 'She changed her mind right before booking.'],
+      ['give up', 'He never gave up on learning the piano.'],
+      ['make money', 'They made a lot of money from their bakery.'],
+      ['be used to sth/doing sth', "I'm used to waking up before sunrise now."],
+      ['be famous for sth', 'Kyoto is famous for its wooden shrines.'],
+      ['be popular with/among sb', 'Cycling is super popular among university students.'],
+      ['care about', 'Young voters care deeply about climate policy.'],
+      ['run out', 'I almost ran out of time in Part 2.']
+    ];
+    let hits = 0;
+    const missed = [];
+    for (const [ph, tr] of phraseCases) {
+      if (t47.matchPhraseInTranscript(ph, tr)) hits++;
+      else missed.push(ph);
+    }
+    const rate = hits / phraseCases.length;
+    assert.ok(rate >= 0.90, `47b: 22-phrase matchPhraseInTranscript rate must be >=90%, got ${hits}/${phraseCases.length} (missed: ${missed.join(', ')})`);
+
+    // Cliché fix: "last but not least" & "as far as i am concerned" MUST NOT be flagged
+    const diagNoCliche = t47.analyzeSpeakingLocalCheck({
+      card: { id: 'S-47', part: 'Part 1', title: 'Test' }, part: 'P1', durationSec: 25,
+      transcript: 'As far as I am concerned, cycling is great. Last but not least, it saves money.',
+      targetPhrases: ['as far as… is concerned', 'last but not least']
+    });
+    assert.equal(diagNoCliche.cliches.length, 0, `47b: taught spoken phrases must NOT be flagged as essay clichés, got: ${JSON.stringify(diagNoCliche.cliches)}`);
+  }
+
+  // 47c: pronWeakCount compact/expand slot index 7, merge, clinic feed & synced Echo prefs
+  {
+    const kPron = t47.srsKey('speaking', 'a bit');
+    const tupZero = t47.compactSrsEntry(kPron, { level: 3, due: today47, streak: 1, wrong: 0, pronWeakCount: 0, updatedAt: `${today47}T09:00:00Z` });
+    assert.equal(tupZero.length, 7, '47c: pronWeakCount=0 must omit slot index 7');
+    const tupWeak = t47.compactSrsEntry(kPron, { level: 2, due: today47, streak: 0, wrong: 1, pronWeakCount: 3, updatedAt: `${today47}T09:00:00Z` });
+    assert.equal(tupWeak.length, 8, '47c: pronWeakCount>0 must occupy slot index 7');
+    assert.equal(tupWeak[7], 3);
+    const expanded = t47.expandSrsEntry(kPron, tupWeak, '');
+    assert.equal(expanded.pronWeakCount, 3, '47c: expandSrsEntry must restore pronWeakCount from index 7');
+    const mergedSrs = t47.mergeSrsMaps({ [kPron]: tupWeak }, { [kPron]: { ...expanded, pronWeakCount: 5 } }, `${today47}T09:00:00Z`, `${today47}T08:00:00Z`);
+    assert.equal(mergedSrs[kPron].pronWeakCount, 5, '47c: mergeSrsMaps must merge pronWeakCount via max');
+
+    // incrementSrsPronWeakCount -> feeds collectPersonalPronunciationClinic & preserves isNewCredit on subsequent setSrsRating
+    t47.localState.srs = {};
+    t47.localState.dailyLog = {};
+    t47.invalidateMergedCache();
+    t47.incrementSrsPronWeakCount('speaking', 'a bit', 2, '一点儿');
+    const clinicItems = t47.collectPersonalPronunciationClinic(t47.getMergedData());
+    assert.ok(clinicItems.some(it => it.title === 'a bit' && it.pronWeakCount === 2), '47c: pronWeakCount>0 must feed collectPersonalPronunciationClinic');
+    t47.setSrsRating('speaking', 'a bit', '一点儿', 3, true, true);
+    assert.equal(t47.localState.srs[kPron].pronWeakCount, 2, '47c: setSrsRating must preserve pronWeakCount');
+    assert.equal(t47.localState.dailyLog[today47]?.byModNew?.speaking, 1, '47c: pre-seeded pronWeak word must still credit vocabNew on first rating');
+
+    // Synced Echo preferences
+    assert.ok(t47.SYNCED_UI_MEMORY_KEYS.has('speakingEchoAutoStop'));
+    assert.ok(t47.SYNCED_UI_MEMORY_KEYS.has('speakingEchoAutoAb'));
+    assert.ok(t47.SYNCED_UI_MEMORY_KEYS.has('speakingEchoAutoPlay'));
+    const prevUpd = t47.localState.stateUpdatedAt;
+    t47.setSpeakingEchoPref(t47.trainerState.speaking, 'speakingEchoAutoStop', false);
+    assert.ok(t47.localState.stateUpdatedAt >= prevUpd && t47.localState.uiMemory.speakingEchoAutoStop === false, '47c: synced Echo pref must persist in uiMemory');
+  }
+
+  // 47d: Strict Dual-Track Focus Speaking Pacing & Velocity Optimism Guard
+  {
+    t47.localState.srs = {};
+    t47.localState.dailyLog = {
+      [today47]: {
+        done: 2, correct: 2, minutes: 12,
+        byMod: { speaking: 2 }, byModNew: { speaking: 2 },
+        byModOral: { speaking: 38 }, byModOralWord: { speaking: 38 }, byModOralSent: { speaking: 0 }
+      }
+    };
+    t47.invalidateMergedCache();
+    const snap38 = t47.computeAdaptivePacingSnapshot(t47.getMergedData());
+    assert.equal(snap38.checkpoints.speaking.oralWordToday, 38);
+    assert.equal(snap38.checkpoints.speaking.oralSentenceToday, 0);
+    assert.equal(snap38.checkpoints.speaking.speakingOralGoalMet, false, '47d: 38 word echoes alone must NEVER satisfy Track 2');
+    assert.equal(snap38.checkpoints.speaking.todayCompleted, false, '47d: 38 word echoes + unfinished vocab must NOT complete Speaking');
+    const focusHtml38 = t47.renderFocusDashboard(t47.getMergedData());
+    assert.ok(!focusHtml38.includes('跟读 38 句'), '47d: Focus must NEVER mislabel 38 word echoes as 跟读 38 句');
+    assert.ok(focusHtml38.includes('词块跟读 38 次') && focusHtml38.includes('实战 0 题'), '47d: Focus must render honest 实战 0 题 · 词块跟读 38 次');
+
+    // Velocity Optimism Guard: wrong===0 && pronWeak===0 clamped >= 0.95; pronWeak > 0 lifts friction!
+    const activeDays = { [today47]: { done: 10 }, '2026-12-28': { done: 10 }, '2026-12-27': { done: 10 } };
+    const zeroErrSrs = {};
+    const weakPronSrs = {};
+    for (let i = 0; i < 26; i++) {
+      zeroErrSrs[`speaking::w${i}`] = { mod: 'speaking', level: 4, streak: 6, wrong: 0 };
+      weakPronSrs[`speaking::w${i}`] = { mod: 'speaking', level: 2, streak: 0, wrong: 0, pronWeakCount: 4 };
+    }
+    const vZero = t47.computePersonalVelocityFactors({ dailyLog: activeDays, srs: zeroErrSrs });
+    const vWeak = t47.computePersonalVelocityFactors({ dailyLog: activeDays, srs: weakPronSrs });
+    assert.equal(vZero.calibrated, true, '47d: 3 active days + 26 SRS entries must calibrate velocity');
+    assert.ok(vZero.factors.speaking >= 0.95 && vZero.speakingOptimismClamped === true, `47d: zero-error speaking must clamp >=0.95, got ${vZero.factors.speaking}`);
+    assert.ok(vWeak.factors.speaking > vZero.factors.speaking, `47d: pronWeakCount must increase speaking friction (${vWeak.factors.speaking} > ${vZero.factors.speaking})`);
+  }
+
+  // 47e: /api/health capability cache + /api/speaking/assess (soft recommend + pronWeak + echo_weak + stale guard + 503 fallback)
+  //      + /api/speaking/asr (verbatim Studio + netWpm + auto-light chips + 503 fallback) + Safari byte-only acoustic meter
+  {
+    // 1. /api/health capability cache
+    mockFetchHandler47 = async url => {
+      if (url.startsWith('/api/health')) {
+        return {
+          ok: true, status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true, lanEnabled: false, isLoopback: true, authRequired: false, authenticated: true,
+            speechAssessConfigured: true, speechAssessReady: true,
+            speechAssessEngines: { asr: 'faster-whisper', align: 'wav2vec2-ipa' }, speechAssessError: null
+          })
+        };
+      }
+      return { ok: false, status: 404, headers: { get: () => 'application/json' }, json: async () => ({ ok: false }) };
+    };
+    const hRes = await t47.probeLanServer({ skipAutoPull: true });
+    assert.equal(hRes.ok, true);
+    assert.equal(t47.lanSyncState.speechAssessConfigured, true);
+    assert.equal(t47.lanSyncState.speechAssessReady, true);
+    assert.equal(t47.isLocalSpeechAssessAvailable(), true);
+
+    // 2. Weak /api/speaking/assess -> inline diagnostic strip + soft recommendation + pronWeakCount + echo_weak upload
+    fetchCalls47.length = 0;
+    t47.localState.srs = {};
+    t47.invalidateMergedCache();
+    mockFetchHandler47 = async url => {
+      if (url.startsWith('/api/speaking/assess')) {
+        return {
+          ok: true, status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true, score: 64, verdict: '略生硬', suggestedRating: 2, engine: 'wav2vec2-ipa',
+            words: [
+              { word: 'a', score: 90, status: 'good', phones: [{ ipa: 'ə', score: 90, status: 'good' }] },
+              { word: 'bit', score: 56, status: 'bad', phones: [{ ipa: 'ɪ', heard: 'iː', score: 50, weak: true }] }
+            ],
+            tips: ['短元音 /ɪ/ 发得偏长，避免拖成 /iː/']
+          })
+        };
+      }
+      if (url.startsWith('/api/speaking/recordings')) {
+        return {
+          ok: true, status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({ ok: true, filename: 'echo-weak-a-bit.wav', relPath: 'data/personal/recordings/echo/echo-weak-a-bit.wav', scope: 'echo_weak', echoCount: 1, echoMax: 40 })
+        };
+      }
+      return { ok: false, status: 503, headers: { get: () => 'application/json' }, json: async () => ({ ok: false, error: 'speech_worker_unavailable' }) };
+    };
+    const wavBlob = new MockBlob47(['RIFFmockwav'], { type: 'audio/wav' });
+    const echoRecWeak = {
+      blob: wavBlob, trimmedBlob: wavBlob, durationSec: 0.6, activeSpeechSec: 0.6, hasSpeech: true,
+      text: 'a bit', acoustic: { speechPct: 95, activeSpeechSec: 0.6, maxSilenceSec: 0, hesitationPauses: 0, hasSpeech: true },
+      envelopeBars: new Array(24).fill(55)
+    };
+    const assessResWeak = await t47.triggerSpeakingEchoAssess(echoRecWeak, {
+      echoKey: 'flash:pack:0:a bit', targetText: 'a bit', rawWord: 'a bit', srsWord: 'a bit', meaning: '一点儿', mode: 'phrase'
+    });
+    await new Promise(r => setImmediate(r));
+    assert.ok(assessResWeak && assessResWeak.score === 64 && assessResWeak.suggestedRating === 2, '47e: weak assess must normalize cleanly');
+    assert.ok(fetchCalls47.some(c => c.url.startsWith('/api/speaking/assess') && c.url.includes('targetText=a+bit')), '47e: must POST /api/speaking/assess with targetText');
+    assert.ok(fetchCalls47.some(c => c.url.startsWith('/api/speaking/recordings') && c.url.includes('scope=echo_weak')), '47e: weak assess must silently upload trimmed WAV with scope=echo_weak');
+    assert.equal(t47.localState.srs[t47.srsKey('speaking', 'a bit')]?.pronWeakCount, 1, '47e: weak assess must increment pronWeakCount in localState.srs');
+
+    t47.initSpeakingFlashQueue(t47.getMergedData(), { preservePreview: false });
+    t47.trainerState.speaking.mode = 'flash';
+    t47.trainerState.speaking.flashPreviewOpen = false;
+    t47.trainerState.speaking.flashRevealed = true;
+    t47.trainerState.speaking.flashIdx = 0;
+    const curW0 = t47.trainerState.speaking.flashItems[0].w.toLowerCase();
+    t47.trainerState.speaking.flashEchoByKey = { [`flash:pack:0:${curW0}`]: echoRecWeak };
+    const flashHtmlAssess = t47.renderSpeakingFlashStageHtml(t47.getMergedData(), t47.getMergedData().packs);
+    assert.ok(flashHtmlAssess.includes('sp-assess-strip') && flashHtmlAssess.includes('64') && flashHtmlAssess.includes('/ɪ/'), '47e: Echo result strip must render score & weak phone /ɪ/ badge');
+    assert.ok(flashHtmlAssess.includes('is-l2 is-ai-recommended') && flashHtmlAssess.includes('sfr-rec-badge">推荐<'), '47e: rating button 2 must show soft recommendation highlight + 推荐 badge');
+
+    // 3. Verified high-score assess -> displays 发音清晰, NO echo_weak upload!
+    fetchCalls47.length = 0;
+    mockFetchHandler47 = async () => ({
+      ok: true, status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ ok: true, score: 92, verdict: '发音清晰', suggestedRating: 3, words: [{ word: 'a', score: 95, status: 'good' }, { word: 'bit', score: 90, status: 'good' }], tips: ['元音饱满清晰'] })
+    });
+    const echoRecGood = { ...echoRecWeak, assess: null, _pronWeakTelemetryLogged: false };
+    await t47.triggerSpeakingEchoAssess(echoRecGood, { echoKey: 'flash:pack:0:a bit', targetText: 'a bit', rawWord: 'a bit', srsWord: 'a bit', mode: 'phrase' });
+    const goodStripHtml = t47.renderEchoResultStripHtml(echoRecGood, { compact: true, inlineFluencyBadge: true });
+    assert.ok(goodStripHtml.includes('发音清晰') && goodStripHtml.includes('92'), '47e: verified high-score assess MAY render 发音清晰');
+    assert.ok(!fetchCalls47.some(c => c.url.includes('scope=echo_weak')), '47e: high-score pass must NOT upload echo_weak clip');
+
+    // 4. Graceful 503 degradation on /api/speaking/assess -> honest 收音连贯, ZERO 发音清晰
+    mockFetchHandler47 = async () => ({
+      ok: false, status: 503,
+      headers: { get: () => 'application/json' },
+      json: async () => ({ ok: false, error: 'speech_worker_unavailable', detail: 'offline' })
+    });
+    const echoRec503 = { ...echoRecWeak, assess: null, _pronWeakTelemetryLogged: false };
+    const res503 = await t47.triggerSpeakingEchoAssess(echoRec503, { echoKey: 'flash:pack:0:a bit', targetText: 'a bit', rawWord: 'a bit', mode: 'phrase' });
+    assert.equal(res503, null, '47e: 503 assess must degrade gracefully to null');
+    const strip503 = t47.renderEchoResultStripHtml(echoRec503, { compact: true, inlineFluencyBadge: true });
+    assert.ok(strip503.includes('收音连贯') && !strip503.includes('发音清晰'), '47e: 503 fallback must show honest 收音连贯, NEVER 发音清晰');
+
+    // 5. Studio /api/speaking/asr verbatim integration + netWpm + auto-lit phrase chips + 503 fallback
+    t47.lanSyncState.speechAssessConfigured = true;
+    t47.lanSyncState.speechAssessReady = true;
+    fetchCalls47.length = 0;
+    mockFetchHandler47 = async url => {
+      if (url.startsWith('/api/speaking/asr')) {
+        return {
+          ok: true, status: 200,
+          headers: { get: () => 'application/json' },
+          json: async () => ({
+            ok: true,
+            verbatimTranscript: "Um, I'm used to waking up early [pause 1.4s] and my grandparents brought me up.",
+            words: [
+              { word: 'Um', start: 0.0, end: 0.3 }, { word: "I'm", start: 0.35, end: 0.55 },
+              { word: 'used', start: 0.6, end: 0.85 }, { word: 'to', start: 0.88, end: 0.98 },
+              { word: 'waking', start: 1.0, end: 1.3 }, { word: 'up', start: 1.32, end: 1.45 },
+              { word: 'early', start: 1.48, end: 1.8 },
+              { word: 'and', start: 3.2, end: 3.35 }, { word: 'my', start: 3.38, end: 3.5 },
+              { word: 'grandparents', start: 3.55, end: 4.1 }, { word: 'brought', start: 4.15, end: 4.4 },
+              { word: 'me', start: 4.42, end: 4.55 }, { word: 'up', start: 4.58, end: 4.8 }
+            ],
+            durationSec: 4.8, engine: 'faster-whisper'
+          })
+        };
+      }
+      return { ok: false, status: 503, headers: { get: () => 'application/json' }, json: async () => ({ ok: false }) };
+    };
+    const sr47 = 16000;
+    mockDecodedPcm47 = new Float32Array(sr47 * 2);
+    for (let i = Math.round(sr47 * 0.2); i < Math.round(sr47 * 1.4); i++) mockDecodedPcm47[i] = 0.2 * Math.sin((2 * Math.PI * 220 * i) / sr47);
+    byteAnalyserSeq47 = [...new Array(10).fill(0.18), ...new Array(24).fill(0.001)]; // speech + 1.2s trailing silence before Stop click!
+    byteSeqCursor47 = 0;
+    activeIntervals47 = [];
+    const liveLitTexts = [];
+    const studioCard = { id: 'S-V264', part: 'Part 1', title: 'Morning Routine', prompt: 'Do you get up early?', idioms: ['be used to sth/doing sth', 'bring up'] };
+    t47.trainerState.speaking.isRecording = false;
+    await t47.startSpeakingRecordingSession(studioCard, 'S-V264#Q1', {
+      targetPhrases: [{ w: 'be used to sth/doing sth' }, { w: 'bring up' }],
+      onTranscriptLive: txt => { if (txt) liveLitTexts.push(txt); }
+    });
+    // Drive 34 ticks of Safari byte-only 50ms analyser (speech + 1.2s trailing silence)
+    const meterIv = activeIntervals47.find(h => h.active);
+    for (let i = 0; i < 34; i++) { if (meterIv && meterIv.active) meterIv.fn(); }
+    assert.ok(activeRecInst47, '47e: studio MediaRecorder must have started');
+    t47.trainerState.speaking.recSeconds = 5;
+    activeRecInst47.stop();
+    for (let tick = 0; tick < 8; tick++) await new Promise(r => setImmediate(r));
+
+    const acFinal = t47.trainerState.speaking.acousticBySlot['S-V264#Q1'];
+    assert.equal(acFinal.hesitationPauses, 0, '47e: upgraded 50ms meter + full-PCM stop must NOT count trailing silence as hesitation pause');
+    assert.ok(fetchCalls47.some(c => c.url.startsWith('/api/speaking/asr') && c.url.includes('preserveDisfluencies=1')), '47e: Studio stop must POST /api/speaking/asr with preserveDisfluencies=1');
+    const studioTr = t47.trainerState.speaking.transcripts['S-V264#Q1'] || '';
+    assert.ok(studioTr.includes('Um,') && studioTr.includes('[pause 1.4s]'), '47e: Studio transcript must preserve verbatim um & [pause] markers');
+    assert.ok(liveLitTexts.some(t => t.includes('brought me up')), '47e: Studio local ASR must invoke onTranscriptLive to auto-light phrase chips');
+    const studioDiag = t47.trainerState.speaking.localDiagBySlot['S-V264#Q1'];
+    assert.ok(studioDiag && studioDiag.matchedChunks.includes('be used to sth/doing sth') && studioDiag.matchedChunks.includes('bring up'), `47e: Studio ASR must match both target phrases, got: ${JSON.stringify(studioDiag && studioDiag.matchedChunks)}`);
+    assert.ok(studioDiag.netWpm > 0 && studioDiag.wpm === studioDiag.netWpm, '47e: Studio localDiag must use real word-timestamp netWpm');
+    assert.equal(t47.trainerState.speaking.asrMetricsBySlot['S-V264#Q1'].hesitationPauses, 1, '47e: word-timestamp gap >=0.9s must register 1 hesitation pause');
+
+    // Verify ultra-short clip WPM guard (<4.0s or <8 words suppresses burst ~330 WPM spikes & warnings)
+    const shortAsrMetrics = t47.computeVerbatimAsrMetrics({
+      verbatimTranscript: 'I am used to waking early.',
+      durationSec: 2.1,
+      activeSpeechSec: 1.1,
+      netWpm: 327,
+      words: [
+        { word: 'I', start: 0.1, end: 0.2 }, { word: 'am', start: 0.2, end: 0.35 },
+        { word: 'used', start: 0.35, end: 0.6 }, { word: 'to', start: 0.6, end: 0.7 },
+        { word: 'waking', start: 0.7, end: 0.95 }, { word: 'early', start: 0.95, end: 1.2 }
+      ]
+    }, 2.1);
+    assert.equal(shortAsrMetrics.netWpm, null, '47e: ultra-short clip (<4s / <8 words) must suppress burst netWpm');
+    assert.equal(shortAsrMetrics.activeSpeechSec, 1.1, '47e: computeVerbatimAsrMetrics must read worker activeSpeechSec');
+    assert.equal(shortAsrMetrics.wpmSuppressedShortClip, true);
+    const shortWpmDiag = t47.analyzeSpeakingLocalCheck({
+      card: studioCard, part: 'P1', durationSec: 2.1,
+      transcript: shortAsrMetrics.verbatimTranscript,
+      asrMetrics: { ...shortAsrMetrics, netWpm: 330 }
+    });
+    assert.equal(shortWpmDiag.wpm, null, '47e: analyzeSpeakingLocalCheck must suppress burst WPM on ultra-short clip');
+    assert.ok(!shortWpmDiag.checks.some(c => c.id === 'wpm'), '47e: ultra-short clip must NOT emit false 语速偏快 WPM warning');
+
+    // Verify real worker fields (`verdictLabel`, `heardAs`) + `speechDetected: false` fan-noise guard (no pronWeak bump, no echo_weak upload!)
+    const workerNorm = t47.normalizeSpeakingAssessResult({
+      ok: true, score: 52, suggestedRating: 1, verdictLabel: '内容与目标发音不匹配', speechDetected: true,
+      words: [{ word: 'bit', score: 45, status: 'bad', phones: [{ ipa: 'ɪ', heardAs: 'iː', score: 40, status: 'bad' }] }]
+    });
+    assert.equal(workerNorm.verdict, '内容与目标发音不匹配', '47e: normalizeSpeakingAssessResult must read worker verdictLabel');
+    assert.equal(workerNorm.words[0].phones[0].heard, 'iː', '47e: normalizeSpeakingAssessResult must read worker heardAs');
+    assert.equal(workerNorm.isWeak, true);
+
+    fetchCalls47.length = 0;
+    const prevWeakCntNoise = t47.localState.srs[t47.srsKey('speaking', 'a bit')]?.pronWeakCount || 0;
+    mockFetchHandler47 = async () => ({
+      ok: true, status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        ok: true, speechDetected: false, score: 0, suggestedRating: 1,
+        verdictLabel: '未检测到有效人声', verdictCls: 'is-bad',
+        words: [], weakPhones: [], tips: ['未检测到有效人声，请重新录音']
+      })
+    });
+    const echoRecNoise = { ...echoRecWeak, assess: null, _pronWeakTelemetryLogged: false };
+    const noiseAssessRes = await t47.triggerSpeakingEchoAssess(echoRecNoise, { echoKey: 'flash:pack:0:a bit', targetText: 'a bit', rawWord: 'a bit', srsWord: 'a bit', mode: 'phrase' });
+    await new Promise(r => setImmediate(r));
+    assert.equal(noiseAssessRes.speechDetected, false, '47e: fan-noise rejection must preserve speechDetected=false');
+    assert.equal(noiseAssessRes.isWeak, false, '47e: fan-noise rejection must keep isWeak=false');
+    assert.equal(t47.localState.srs[t47.srsKey('speaking', 'a bit')]?.pronWeakCount || 0, prevWeakCntNoise, '47e: fan-noise rejection must NOT increment pronWeakCount');
+    assert.ok(!fetchCalls47.some(c => c.url.includes('scope=echo_weak')), '47e: fan-noise rejection must NOT upload to echo_weak');
+    const noiseStripHtml = t47.renderEchoResultStripHtml(echoRecNoise, { compact: true, inlineFluencyBadge: true });
+    assert.ok(noiseStripHtml.includes('未检测到有效人声'), '47e: fan-noise strip must still render 未检测到有效人声');
+
+    // Graceful 503 on /api/speaking/asr -> no crash, quiet fallback
+    mockFetchHandler47 = async () => ({
+      ok: false, status: 503, headers: { get: () => 'application/json' },
+      json: async () => ({ ok: false, error: 'speech_worker_unavailable' })
+    });
+    const asr503 = await t47.transcribeSpeakingAudioViaLan(wavBlob, { accent: 'en-GB', force: true });
+    assert.equal(asr503.ok, false);
+    assert.equal(asr503.unavailable, true);
+
+    // Verify CD-IELTS Exam (`10-cdielts-exam.js`) wires local LAN offline ASR cleanly (source contract check)
+    const cdSrc47 = readJs('10-cdielts-exam.js');
+    assert.ok(cdSrc47.includes('isLocalSpeechAssessAvailable') && cdSrc47.includes('transcribeSpeakingAudioViaLan') && cdSrc47.includes('local-asr-ok'), '47e: CD-IELTS speaking recorder must wire local LAN offline ASR with graceful fallback');
+  }
+
+  console.log('  [PASS] V26.4 (Group 47): Phase 1.5 Truthfulness & Dual-Engine Local LAN Assess/ASR — Honest 收音连贯 + Short-Target + CJK Guard + Oral Split (47a), 22-Phrase Matcher >=90% + Cliché Fix (47b), pronWeakCount Slot 7 + Clinic Feed + Synced Echo Prefs (47c), Strict Dual-Track Pacing + Velocity Optimism Guard (47d) & /api/speaking/assess + echo_weak + /api/speaking/asr + 503 Fallback + Safari Byte-Only 50ms Meter (47e)');
+}
+
+// ============================================================================
+// V26.4.1 (Group 48): Cumulative expectedPartIdx + Inclusive Stage Date Display + 480m Sanity
+// ============================================================================
+{
+  const makeSplitPacks = (mod, tier, totalWords, chunkSize = 25) => {
+    const out = [];
+    let rem = totalWords;
+    let idx = 1;
+    let wNum = 1;
+    while (rem > 0) {
+      const sz = Math.min(chunkSize, rem);
+      const items = [];
+      for (let i = 0; i < sz; i++, wNum++) {
+        items.push({ w: `${mod}_${tier}_w_${wNum}`, m: `释义 ${wNum}`, k: 'word', t: tier });
+      }
+      out.push({
+        id: `PK-G48-${mod}-${tier}-${String(idx).padStart(2, '0')}`,
+        module: mod,
+        tier,
+        part: `Part ${String(idx).padStart(2, '0')}`,
+        title: `${mod} ${tier} Part ${idx}`,
+        items
+      });
+      rem -= sz;
+      idx++;
+    }
+    return out;
+  };
+
+  const makeG48Env = (opts = {}) => {
+    const storageMap = new Map();
+    const elements = new Map();
+    const mkEl = (id, tag = 'DIV') => {
+      const classes = new Set();
+      let _html = '';
+      const el = {
+        id: id || '',
+        tagName: tag.toUpperCase(),
+        value: '',
+        textContent: '',
+        style: {},
+        dataset: {},
+        children: [],
+        parentNode: null,
+        classList: {
+          add(...cs) { cs.forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        },
+        get innerHTML() { return _html; },
+        set innerHTML(v) {
+          _html = String(v || '');
+          const idMatches = _html.matchAll(/id="([^"]+)"/g);
+          for (const m of idMatches) {
+            if (m[1] && !elements.has(m[1])) mkEl(m[1], 'BUTTON');
+          }
+        },
+        setAttribute() {},
+        getAttribute() { return ''; },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        appendChild(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
+        insertBefore(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
+        remove() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    [
+      'study-plan-modal', 'sp-exam-date', 'sp-target-overall', 'sp-targets-label',
+      'sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking',
+      'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking',
+      'sp-vocab-scope', 'sp-weekday-min', 'sp-weekend-min', 'sp-days-week',
+      'sp-sprint-days', 'sp-daily-review-cap', 'sp-scope-rec-hint',
+      'sp-smooth-peaks-status', 'sp-adaptive-preview', 'btn-save-plan',
+      'btn-close-plan', 'btn-cancel-plan', 'btn-sp-reset-preset', 'btn-sp-smooth-peaks'
+    ].forEach(id => mkEl(id, id.startsWith('btn-') ? 'BUTTON' : (id === 'sp-vocab-scope' || id === 'sp-target-overall' ? 'SELECT' : 'INPUT')));
+
+    const basePayload = {
+      meta: {
+        notebookId: 'g48-pacing-part-nb',
+        lastUpdated: '2026-12-29',
+        stateUpdatedAt: '2026-12-29T22:00:00Z',
+        srs: opts.bakedSrs || {},
+        studyPlan: opts.bakedStudyPlan,
+        dailyLog: opts.bakedDailyLog || {},
+        mockHistory: [],
+        uiMemory: {}
+      },
+      modules: {
+        writing: { name: '写作', shortName: '写', desc: '' },
+        speaking: { name: '口语', shortName: '说', desc: '' },
+        listening: { name: '听力', shortName: '听', desc: '' },
+        reading: { name: '阅读', shortName: '读', desc: '' }
+      },
+      notes: [],
+      knowledge: [],
+      packs: opts.packs || []
+    };
+
+    const RealDate = Date;
+    const fixedMs = RealDate.parse(`${opts.fakeIso || '2026-12-30'}T10:00:00`);
+    class FakeDate extends RealDate {
+      constructor(...args) {
+        if (args.length === 0) super(fixedMs);
+        else super(...args);
+      }
+      static now() { return fixedMs; }
+    }
+
+    const bodyEl = mkEl('mock-body', 'BODY');
+    const sandbox = {
+      console, Math, JSON, Object, Array, Number, String, Boolean, RegExp, Set, Map, Promise, Error, TypeError,
+      URL, URLSearchParams, Uint8Array, TextEncoder, TextDecoder,
+      Date: FakeDate,
+      parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+      setTimeout: fn => { if (typeof fn === 'function') fn(); return 1; },
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 1; },
+      location: { protocol: 'http:', href: 'http://127.0.0.1:8765/', pathname: '/', search: '', hash: '' },
+      navigator: { userAgent: 'Mozilla/5.0 (Windows NT 10.0)', maxTouchPoints: 0, platform: 'Win32' },
+      innerWidth: 1366,
+      innerHeight: 768,
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => { storageMap.set(k, String(v)); },
+        removeItem: k => { storageMap.delete(k); }
+      },
+      sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      renderAll: () => {},
+      showToast: () => {},
+      window: null,
+      document: {
+        hidden: false,
+        readyState: 'complete',
+        activeElement: bodyEl,
+        documentElement: mkEl('mock-html', 'HTML'),
+        head: mkEl('mock-head', 'HEAD'),
+        body: bodyEl,
+        getElementById: id => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          return elements.get(id) || mkEl(id, 'DIV');
+        },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        createElement: tag => mkEl('', tag)
+      }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+    const ctx = vm.createContext(sandbox);
+    const files = [
+      '00-constants.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js',
+      '03-utils-shell.js',
+      '04-focus-pacing-ui.js'
+    ];
+    vm.runInContext(`(function(){
+      ${files.map(readJs).join('\n;\n')}
+      globalThis.__G48 = {
+        getTodayIso, addDaysIso, daysBetweenIso, srsKey,
+        getMergedData, computeSequentialRoadmap, computeAdaptivePacingSnapshot,
+        resolvePartIndexForItemCount, getInclusiveStageEndIso,
+        renderPacingSection, openStudyPlanModal, updateStudyPlanModalPreview
+      };
+    })();`, ctx, { filename: 'ielts-folio-g48.js' });
+    return { v: sandbox.__G48, elements };
+  };
+
+  // Build exact personal-shape T1 + T2 corpus:
+  // T1: L=321 (12x25+21), R=611 (24x25+11), W=395 (15x25+20), S=218 (8x25+18) -> 1545 total
+  // T2: L=656, R=1058, W=904, S=476 -> 3094 total
+  const packs48 = [
+    ...makeSplitPacks('listening', 'T1', 321, 25),
+    ...makeSplitPacks('reading', 'T1', 611, 25),
+    ...makeSplitPacks('writing', 'T1', 395, 25),
+    ...makeSplitPacks('speaking', 'T1', 218, 25),
+    ...makeSplitPacks('listening', 'T2', 656, 25),
+    ...makeSplitPacks('reading', 'T2', 1058, 25),
+    ...makeSplitPacks('writing', 'T2', 904, 25),
+    ...makeSplitPacks('speaking', 'T2', 476, 25)
+  ];
+
+  // Seed touched SRS matching live 2026-12-30 state (L=250, R=425, W=283, S=100)
+  const srs48 = {};
+  const seedTouched = (mod, count) => {
+    for (let i = 1; i <= count; i++) {
+      const w = `${mod}_T1_w_${i}`;
+      srs48[`w:${mod}:${w.toLowerCase()}`] = {
+        mod, w, level: 3, due: '2027-01-05', streak: 1, wrong: 0,
+        updated: '2026-12-29', updatedAt: '2026-12-29T18:00:00Z'
+      };
+    }
+  };
+  seedTouched('listening', 250);
+  seedTouched('reading', 425);
+  seedTouched('writing', 283);
+  seedTouched('speaking', 100);
+
+  const plan48 = {
+    examDate: '2027-01-30',
+    planStartDate: '2026-12-28',
+    targetOverall: 7.5,
+    targets: { listening: 8, reading: 8, writing: 7, speaking: 7 },
+    currentScores: { listening: 6, reading: 6, writing: 6, speaking: 6 },
+    vocabScope: 'T1+T2',
+    scopeOverrides: {},
+    stageOverrides: {},
+    moduleStages: { writing: 'auto', speaking: 'auto', listening: 'auto', reading: 'auto' },
+    aheadStrategy: 'rebalance',
+    baselineTouched: { writing: { T1: 184 }, speaking: { T1: 75 }, listening: { T1: 184 }, reading: { T1: 284 } },
+    studyDaysPerWeek: 7,
+    sprintBufferDays: 7,
+    weekdayMinutes: 480,
+    weekendMinutes: 480,
+    dailyMinutesBudget: 480,
+    dailyReviewCap: 30
+  };
+
+  const { v, elements } = makeG48Env({ fakeIso: '2026-12-30', packs: packs48, bakedSrs: srs48, bakedStudyPlan: plan48 });
+
+  // 48a: Direct unit tests for resolvePartIndexForItemCount (exact cumulative walk + boundaries + fallback)
+  const spT1Packs = packs48.filter(p => p.module === 'speaking' && p.tier === 'T1');
+  const rdT1Packs = packs48.filter(p => p.module === 'reading' && p.tier === 'T1');
+  assert.equal(spT1Packs.length, 9, '48a: Speaking T1 has 9 packs (8x25 + 18)');
+  assert.equal(rdT1Packs.length, 25, '48a: Reading T1 has 25 packs (24x25 + 11)');
+
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 0, 218, 9), 1, '48a: itemCount=0 -> Part 1');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 1, 218, 9), 1, '48a: Speaking 1 -> Part 1');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 25, 218, 9), 1, '48a: Speaking 25 -> Part 1');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 26, 218, 9), 2, '48a: Speaking 26 -> Part 2');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 147, 218, 9), 6, '48a: Speaking 147 must map to Part 6 [126..150], not Part 7');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 150, 218, 9), 6, '48a: Speaking 150 must map to Part 6');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 151, 218, 9), 7, '48a: Speaking 151 must map to Part 7 [151..175]');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 200, 218, 9), 8, '48a: Speaking 200 -> Part 8');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 201, 218, 9), 9, '48a: Speaking 201 -> Part 9');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 218, 218, 9), 9, '48a: Speaking 218 -> Part 9');
+  assert.equal(v.resolvePartIndexForItemCount(spT1Packs, 999, 218, 9), 9, '48a: Speaking overflow clamps to Part 9');
+
+  assert.equal(v.resolvePartIndexForItemCount(rdT1Packs, 448, 611, 25), 18, '48a: Reading 448 must map to Part 18 [426..450], not Part 19');
+  assert.equal(v.resolvePartIndexForItemCount(rdT1Packs, 450, 611, 25), 18, '48a: Reading 450 must map to Part 18');
+  assert.equal(v.resolvePartIndexForItemCount(rdT1Packs, 451, 611, 25), 19, '48a: Reading 451 must map to Part 19 [451..475]');
+  assert.equal(v.resolvePartIndexForItemCount(rdT1Packs, 611, 611, 25), 25, '48a: Reading 611 -> Part 25');
+
+  // Proportional fallback when pack list is unavailable, and 0 when totalStageParts === 0
+  assert.equal(v.resolvePartIndexForItemCount(null, 50, 100, 4), 2, '48a: null packs falls back proportionally');
+  assert.equal(v.resolvePartIndexForItemCount([], 0, 100, 0), 0, '48a: 0 totalStageParts returns 0');
+
+  // 48b: End-to-end snapshot, inclusive stage date ranges, internal half-open invariants & UI consistency
+  const merged48 = v.getMergedData();
+  const snap48 = v.computeAdaptivePacingSnapshot(merged48);
+  const rm48 = snap48.roadmap;
+
+  assert.equal(snap48.checkpoints.speaking.expectedItems, 147, '48b: Speaking expectedItems=147');
+  assert.equal(snap48.checkpoints.speaking.expectedPartIdx, 6, '48b: Speaking expectedPartIdx must be 6 (not 7)');
+  assert.equal(snap48.checkpoints.speaking.activePartIdx, 5, '48b: Speaking activePartIdx=5');
+  assert.equal(snap48.checkpoints.speaking.deltaWords, -47, '48b: Speaking deltaWords=-47');
+  assert.equal(snap48.checkpoints.speaking.mandatoryNew, 30, '48b: Speaking mandatoryNew=30');
+  assert.ok(snap48.checkpoints.speaking.paceLabel.includes('计划应达 Part 06 · 当前 Part 05'), `48b: Speaking paceLabel fixed: ${snap48.checkpoints.speaking.paceLabel}`);
+
+  assert.equal(snap48.checkpoints.reading.expectedItems, 448, '48b: Reading expectedItems=448');
+  assert.equal(snap48.checkpoints.reading.expectedPartIdx, 18, '48b: Reading expectedPartIdx must be 18 (not 19)');
+  assert.equal(snap48.checkpoints.reading.activePartIdx, 18, '48b: Reading activePartIdx=18');
+  assert.equal(snap48.checkpoints.reading.mandatoryNew, 47, '48b: Reading mandatoryNew=47');
+  assert.ok(snap48.checkpoints.reading.paceLabel.includes('计划应达 Part 18 · 当前 Part 18'), `48b: Reading paceLabel fixed: ${snap48.checkpoints.reading.paceLabel}`);
+
+  assert.equal(snap48.checkpoints.listening.expectedPartIdx, 11, '48b: Listening expectedPartIdx=11');
+  assert.equal(snap48.checkpoints.writing.expectedPartIdx, 12, '48b: Writing expectedPartIdx=12');
+  assert.equal(snap48.dailyNewQuota, 123, '48b: total dailyNewQuota=123');
+
+  // Non-overlapping inclusive display labels while internal half-open startDate/endDate/days/stageDaysLeft stay unchanged!
+  assert.equal(rm48.stages[0].startDate, '2026-12-28');
+  assert.equal(rm48.stages[0].endDate, '2027-01-03', '48b: internal T1 half-open endDate unchanged');
+  assert.equal(rm48.stages[0].endDateInclusive, '2027-01-02');
+  assert.equal(rm48.stages[0].endShort, '01/02');
+  assert.equal(rm48.stages[0].dateRangeLabel, '12/28 – 01/02', '48b: T1 display must be inclusive 12/28 – 01/02');
+  assert.equal(rm48.stages[0].days, 6, '48b: T1 days unchanged (6)');
+
+  assert.equal(rm48.stages[1].startDate, '2027-01-03');
+  assert.equal(rm48.stages[1].endDate, '2027-01-23', '48b: internal T2 half-open endDate unchanged');
+  assert.equal(rm48.stages[1].endDateInclusive, '2027-01-22');
+  assert.equal(rm48.stages[1].endShort, '01/22');
+  assert.equal(rm48.stages[1].dateRangeLabel, '01/03 – 01/22', '48b: T2 display must be inclusive 01/03 – 01/22');
+  assert.equal(rm48.stages[1].days, 20, '48b: T2 days unchanged (20)');
+
+  assert.equal(rm48.sprintNode.startDate, '2027-01-23');
+  assert.equal(rm48.sprintNode.endDate, '2027-01-30', '48b: internal Sprint half-open endDate unchanged');
+  assert.equal(rm48.sprintNode.endDateInclusive, '2027-01-29');
+  assert.equal(rm48.sprintNode.endShort, '01/29');
+  assert.equal(rm48.sprintNode.dateRangeLabel, '01/23 – 01/29', '48b: Sprint display must be inclusive 01/23 – 01/29');
+  assert.equal(rm48.sprintNode.days, 7, '48b: Sprint days unchanged (7)');
+
+  for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+    assert.equal(snap48.checkpoints[m].stageDaysLeft, 4, `48b: ${m} stageDaysLeft unchanged (4)`);
+    assert.equal(snap48.checkpoints[m].stageEndDate, '2027-01-03', `48b: ${m} internal stageEndDate unchanged`);
+    assert.equal(snap48.checkpoints[m].stageEndInclusive, '2027-01-02', `48b: ${m} stageEndInclusive=2027-01-02`);
+    assert.equal(snap48.checkpoints[m].stageEndShort, '01/02', `48b: ${m} stageEndShort=01/02`);
+  }
+
+  // Clamp edge cases for getInclusiveStageEndIso (1-day, 0-day, year boundary)
+  assert.equal(v.getInclusiveStageEndIso('2027-01-01', '2027-01-02'), '2027-01-01', '48b: 1-day stage clamps cleanly to startDate');
+  assert.equal(v.getInclusiveStageEndIso('2027-01-30', '2027-01-30'), '2027-01-30', '48b: 0-day stage never inverts backwards');
+  assert.equal(v.getInclusiveStageEndIso('2026-12-28', '2027-01-01'), '2026-12-31', '48b: year-boundary inclusive end works');
+
+  // Rendered Focus HTML & Study Plan Modal preview consistency + 480m/day clean sanity check
+  const focusHtml48 = v.renderPacingSection(merged48, snap48);
+  assert.ok(focusHtml48.includes('计划应达 Part 06 / 当前 Part 05'), '48b: Focus checklist renders Speaking Part 06 / Part 05');
+  assert.ok(!focusHtml48.includes('计划应达 Part 07 / 当前 Part 05'), '48b: Focus checklist must NOT render stale Part 07');
+  assert.ok(focusHtml48.includes('计划应达 Part 18 / 当前 Part 18'), '48b: Focus checklist renders Reading Part 18 / Part 18');
+  assert.ok(!focusHtml48.includes('计划应达 Part 19 / 当前 Part 18'), '48b: Focus checklist must NOT render stale Part 19');
+  assert.ok(focusHtml48.includes('阶段 1 · T1 (12/28 – 01/02)'), '48b: Focus drawer summary shows inclusive 12/28 – 01/02');
+  assert.ok(focusHtml48.includes('12/28 – 01/02 · 6天'), '48b: Roadmap T1 card shows 12/28 – 01/02 · 6天');
+  assert.ok(focusHtml48.includes('01/03 – 01/22 · 20天'), '48b: Roadmap T2 card shows 01/03 – 01/22 · 20天');
+  assert.ok(focusHtml48.includes('01/23 – 01/29 · 7天'), '48b: Roadmap Sprint card shows 01/23 – 01/29 · 7天');
+  assert.ok(!focusHtml48.includes('12/28 – 01/03') && !focusHtml48.includes('01/03 – 01/23') && !focusHtml48.includes('01/23 – 01/30'), '48b: Focus HTML must contain zero half-open date ranges');
+
+  v.openStudyPlanModal();
+  const modalRecHtml48 = elements.get('sp-scope-rec-hint').innerHTML;
+  const modalPrevHtml48 = elements.get('sp-adaptive-preview').innerHTML;
+  assert.ok(modalRecHtml48.includes('T1（12/28 – 01/02） → T2（01/03 – 01/22） → 冲刺（01/23 – 01/29）'), `48b: Modal schedLine must show inclusive ranges: ${modalRecHtml48}`);
+  assert.ok(!modalRecHtml48.includes('12/28 – 01/03') && !modalRecHtml48.includes('01/03 – 01/23') && !modalRecHtml48.includes('01/23 – 01/30'), '48b: Modal must contain zero half-open date ranges');
+
+  // 48c: 480m/day (8h/day) clean rendering without misleading cap/overload warnings
+  assert.equal(snap48.todayBudgetMinutes, 480);
+  assert.equal(snap48.estimatedMinutes, 480);
+  assert.equal(snap48.isOverloaded, false, '48c: 480m/day plan must not falsely flag isOverloaded');
+  assert.equal(snap48.scheduleHealth.healthLevel, 'ok', '48c: 480m/day plan must have ok scheduleHealth');
+  assert.ok(!focusHtml48.includes('overload-escape-box'), '48c: Focus UI must not render overload warning for 480m/day');
+  assert.ok(focusHtml48.includes('480/480m') && modalPrevHtml48.includes('预算 480m'), '48c: Focus UI & modal preview render 480m budget cleanly');
+
+  console.log('  [PASS] V26.4.1 (Group 48): Cumulative Pack-Exact expectedPartIdx (Speaking 147->Part 6, Reading 448->Part 18), Inclusive Stage Date Ranges (12/28 – 01/02, 01/03 – 01/22, 01/23 – 01/29) Preserving Half-Open Internals & 480m/day Sanity');
+}
+
+// =========================================================================
+// 49. V26.4.2 (Group 49): Official IDP CD-IELTS Exam Order (L -> R -> W -> S)
+//     across MODULE_ORDER, Sidebar Nav, Alt+1..4 Shortcuts, Cmdp, Template Selects,
+//     Heatmap Balance, Prompt Studio Tabs, Smart Checklist Tie-Break & State Hash Safety
+// =========================================================================
+{
+  const EXPECTED_CD_ORDER = ['listening', 'reading', 'writing', 'speaking'];
+  const storageMap = new Map();
+  const elements = new Map();
+  const docListeners = new Map();
+  const addL = (map, ev, fn) => {
+    if (!map.has(ev)) map.set(ev, []);
+    map.get(ev).push(fn);
+  };
+
+  const mkEl = (id = '', tag = 'DIV') => {
+    const classes = new Set();
+    let _html = '';
+    const el = {
+      id,
+      nodeType: 1,
+      tagName: String(tag || 'DIV').toUpperCase(),
+      value: '',
+      textContent: '',
+      disabled: false,
+      style: {},
+      dataset: {},
+      children: [],
+      parentNode: null,
+      classList: {
+        add(...cs) { cs.forEach(c => classes.add(c)); },
+        remove(...cs) { cs.forEach(c => classes.delete(c)); },
+        toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); }
+      },
+      get innerHTML() { return _html; },
+      set innerHTML(v) { _html = String(v || ''); },
+      setAttribute() {},
+      getAttribute() { return ''; },
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      closest: () => null,
+      appendChild(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
+      remove() {},
+      focus() {},
+      select() {}
+    };
+    if (id) elements.set(id, el);
+    return el;
+  };
+
+  const bodyEl = mkEl('mock-body', 'BODY');
+  const docEl = mkEl('mock-html', 'HTML');
+  const sidebarNav = mkEl('sidebar-nav', 'NAV');
+  const sidebarCountdown = mkEl('sidebar-countdown', 'DIV');
+  const psTabsEl = mkEl('ps-module-tabs', 'DIV');
+  const fModuleEl = mkEl('f-module', 'SELECT');
+  const addModalEl = mkEl('add-modal', 'DIV');
+
+  // Load real prompts_spec.json so Prompt Studio tab-ordering test exercises production spec order
+  const rawPromptSpec = fs.readFileSync(path.join(ROOT, 'prompts', 'prompts_spec.json'), 'utf8');
+
+  // Legacy-key-ordered meta payload (writing -> speaking -> listening -> reading) to prove zero deserialization breakage
+  const legacyPayload = {
+    meta: {
+      version: '3.0',
+      profile: 'personal',
+      notebookId: 'g49-cd-order-nb',
+      lastUpdated: '2026-12-30',
+      stateUpdatedAt: '2026-12-30T00:00:00Z',
+      masteredIds: ['W-001'],
+      srs: {
+        'writing::curb emissions': { mod: 'writing', w: 'curb emissions', level: 3, due: '2027-01-04', streak: 2, wrong: 0, updated: '2026-12-29' },
+        'listening::accommodation': { mod: 'listening', w: 'accommodation', level: 2, due: '2026-12-30', streak: 1, wrong: 1, updated: '2026-12-29' }
+      },
+      dailyLog: {
+        '2026-12-30': {
+          done: 20, correct: 18, minutes: 30,
+          byMod: { writing: 4, speaking: 2, listening: 8, reading: 6 },
+          examDone: 0, vocabDone: 20, notesReviewed: 0
+        }
+      },
+      studyPlan: {
+        examDate: '2027-02-15',
+        planStartDate: '2026-12-28',
+        targetOverall: 7.5,
+        targets: { listening: 8.0, reading: 8.0, writing: 7.0, speaking: 7.0 },
+        currentScores: { listening: 6.5, reading: 6.5, writing: 6.5, speaking: 6.5 },
+        vocabScope: 'T1+T2',
+        weekdayMinutes: 120,
+        weekendMinutes: 180,
+        studyDaysPerWeek: 7,
+        sprintBufferDays: 7,
+        dailyReviewCap: 16
+      },
+      noteMemory: { 'W-001': { reviewCount: 2, updatedAt: '2026-12-29T10:00:00Z' } },
+      kbMemory: {},
+      uiMemory: { lastModule: 'focus', lastView: 'notes' }
+    },
+    modules: {
+      writing: { name: '写作 Writing', shortName: '写作', desc: '' },
+      speaking: { name: '口语 Speaking', shortName: '口语', desc: '' },
+      listening: { name: '听力 Listening', shortName: '听力', desc: '' },
+      reading: { name: '阅读 Reading', shortName: '阅读', desc: '' }
+    },
+    notes: [
+      { id: 'W-001', module: 'writing', title: 'Task 2 Sample', prompt: 'P', writingVersions: [{ tag: 'Band 8.0', text: 'T.' }] },
+      { id: 'L-001', module: 'listening', title: 'Part 1 Sample', prompt: 'P' }
+    ],
+    knowledge: [],
+    packs: EXPECTED_CD_ORDER.map((mod, idx) => ({
+      id: `PK-${['L', 'R', 'W', 'S'][idx]}-01`,
+      module: mod,
+      tier: 'T1',
+      tierLabel: 'T1',
+      part: 'Part 01',
+      title: `${mod} T1`,
+      items: Array.from({ length: 20 }, (_, i) => ({ w: `${mod}_w${i + 1}`, m: `释义${i + 1}`, k: 'word', t: 'T1', f: '高频' }))
+    }))
+  };
+
+  const navCalls = [];
+  const sandbox = {
+    console, Date, Math, JSON, Map, Set, WeakMap, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+    URL, URLSearchParams, Uint8Array, Float32Array, Int16Array, DataView, ArrayBuffer,
+    parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    setInterval: () => 0,
+    clearInterval: () => {},
+    requestAnimationFrame: fn => { if (typeof fn === 'function') fn(); return 0; },
+    speechSynthesis: { getVoices: () => [], speak: () => {}, cancel: () => {} },
+    fetch: async () => ({ ok: false, status: 404, headers: { get: () => 'text/plain' }, json: async () => ({}), text: async () => '' }),
+    location: { protocol: 'file:', origin: 'null', host: '', hostname: '', pathname: '/ielts-notes.html', search: '', href: 'file:///ielts-notes.html', hash: '' },
+    history: { replaceState() {} },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    localStorage: {
+      getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+      setItem: (k, v) => storageMap.set(k, String(v)),
+      removeItem: k => storageMap.delete(k)
+    },
+    navigator: { onLine: true, userAgent: 'Mozilla/5.0 (Windows NT 10.0)', platform: 'Win32', maxTouchPoints: 0, clipboard: { writeText: async () => {} } },
+    window: null,
+    document: {
+      hidden: false,
+      readyState: 'complete',
+      activeElement: bodyEl,
+      documentElement: docEl,
+      head: mkEl('mock-head', 'HEAD'),
+      body: bodyEl,
+      getElementById: id => {
+        if (id === 'ielts-data-store') return { textContent: JSON.stringify(legacyPayload) };
+        if (id === 'ielts-prompt-spec') return { textContent: rawPromptSpec };
+        if (elements.has(id)) return elements.get(id);
+        if (id === 'cd-exam-overlay') return null;
+        return mkEl(id, 'DIV');
+      },
+      querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+      querySelectorAll: () => [],
+      addEventListener: (ev, fn) => addL(docListeners, ev, fn),
+      removeEventListener: () => {},
+      createElement: tag => mkEl('', tag)
+    }
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const files49 = [
+    '00-constants.js',
+    '00-word-families.js',
+    '01-state-memory.js',
+    '02-pacing-engine.js',
+    '03-utils-shell.js',
+    '04-focus-pacing-ui.js',
+    '08-notes-kb-history.js',
+    '09-command-palette.js',
+    '09-importer-prompts-init.js'
+  ];
+  const ctx49 = vm.createContext(sandbox);
+  vm.runInContext(`(function(){
+    ${files49.map(readJs).join('\n;\n')}
+    const _origNav = typeof navigateTo === 'function' ? navigateTo : null;
+    navigateTo = function(mod, view, opts) {
+      globalThis.__G49_NAV_CALLS.push({ mod, view });
+      currentModule = mod;
+      if (view) currentView = view;
+    };
+    globalThis.__G49 = {
+      MODULE_ORDER,
+      MODULE_PREFIX,
+      getMergedData,
+      captureSemanticStateDigest,
+      computeAdaptivePacingSnapshot,
+      renderSidebar,
+      renderHeatmapAndBalance,
+      getCmdpCommands,
+      renderPromptStudio,
+      openAddModal,
+      setCurrentModule: m => { currentModule = m; },
+      getCurrentModule: () => currentModule
+    };
+  })();`, ctx49);
+  sandbox.__G49_NAV_CALLS = navCalls;
+
+  const g49 = sandbox.__G49;
+
+  // 49a. MODULE_ORDER & MODULE_PREFIX
+  assert.deepEqual(Array.from(g49.MODULE_ORDER), EXPECTED_CD_ORDER, '49a: MODULE_ORDER must be official CD-IELTS L->R->W->S');
+  assert.deepEqual(Object.keys(g49.MODULE_PREFIX), EXPECTED_CD_ORDER, '49a: MODULE_PREFIX keys follow CD-IELTS L->R->W->S');
+
+  // 49b. Sidebar navigation renders focus -> mock -> 听力 -> 阅读 -> 写作 -> 口语
+  const d49 = g49.getMergedData();
+  g49.renderSidebar(d49);
+  const navHtml = sidebarNav.innerHTML;
+  const navMods = Array.from(navHtml.matchAll(/data-mod="([^"]+)"/g)).map(m => m[1]);
+  assert.deepEqual(navMods, ['focus', 'mock', 'listening', 'reading', 'writing', 'speaking'], `49b: sidebar nav data-mod order mismatch: ${JSON.stringify(navMods)}`);
+  const navLabels = Array.from(navHtml.matchAll(/<span class="nav-text-label">([^<]+)<\/span>/g)).map(m => m[1]);
+  assert.deepEqual(
+    navLabels.slice(2),
+    ['听力 Listening', '阅读 Reading', '写作 Writing', '口语 Speaking'],
+    `49b: sidebar nav visible labels must be 听力 -> 阅读 -> 写作 -> 口语, got ${JSON.stringify(navLabels)}`
+  );
+
+  // 49c. Alt+0..5 keyboard shortcuts match visual order (1=listening, 2=reading, 3=writing, 4=speaking)
+  const fireKey49 = ev => {
+    const full = {
+      key: '', code: '', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() {},
+      ...ev
+    };
+    (docListeners.get('keydown') || []).forEach(fn => fn(full));
+    return full;
+  };
+  g49.setCurrentModule('focus');
+  navCalls.length = 0;
+  fireKey49({ altKey: true, key: '1', code: 'Digit1' });
+  fireKey49({ altKey: true, key: '2', code: 'Digit2' });
+  fireKey49({ altKey: true, key: '3', code: 'Digit3' });
+  fireKey49({ altKey: true, key: '4', code: 'Digit4' });
+  fireKey49({ altKey: true, key: '5', code: 'Digit5' });
+  fireKey49({ altKey: true, key: '0', code: 'Digit0' });
+  // Also test Apple Option dead-key symbol where e.key is not a digit but e.code is Digit1..4
+  fireKey49({ altKey: true, key: '¡', code: 'Digit1' });
+  fireKey49({ altKey: true, key: '™', code: 'Digit2' });
+  fireKey49({ altKey: true, key: '£', code: 'Digit3' });
+  fireKey49({ altKey: true, key: '¢', code: 'Digit4' });
+  assert.deepEqual(
+    navCalls.map(c => c.mod),
+    ['listening', 'reading', 'writing', 'speaking', 'mock', 'focus', 'listening', 'reading', 'writing', 'speaking'],
+    `49c: Alt+0..5 shortcut mapping mismatch: ${JSON.stringify(navCalls)}`
+  );
+
+  // 49d. Command palette quick-train commands order & Alt+1..4 labels/keywords
+  const cmds = Array.from(g49.getCmdpCommands());
+  const trainCmds = cmds.filter(c => c && String(c.id || '').startsWith('cmd-train-'));
+  assert.deepEqual(
+    Array.from(trainCmds, c => c.id),
+    ['cmd-train-listening', 'cmd-train-reading', 'cmd-train-writing', 'cmd-train-speaking'],
+    '49d: Command palette quick-train commands must be in CD-IELTS L->R->W->S order'
+  );
+  assert.ok(trainCmds[0].meta.includes('Alt+1') && trainCmds[0].keywords.includes('alt+1'), '49d: Listening cmd must advertise Alt+1');
+  assert.ok(trainCmds[1].meta.includes('Alt+2') && trainCmds[1].keywords.includes('alt+2'), '49d: Reading cmd must advertise Alt+2');
+  assert.ok(trainCmds[2].meta.includes('Alt+3') && trainCmds[2].keywords.includes('alt+3'), '49d: Writing cmd must advertise Alt+3');
+  assert.ok(trainCmds[3].meta.includes('Alt+4') && trainCmds[3].keywords.includes('alt+4'), '49d: Speaking cmd must advertise Alt+4');
+
+  // 49e. src/template.html <select> dropdowns strictly follow L -> R -> W -> S
+  const tplHtml = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+  const extractSelectVals = selId => {
+    const m = tplHtml.match(new RegExp(`<select[^>]*id="${selId}"[^>]*>([\\s\\S]*?)<\\/select>`));
+    assert.ok(m, `49e: select #${selId} must exist in src/template.html`);
+    return Array.from(m[1].matchAll(/<option[^>]*value="([^"]+)"/g)).map(x => x[1]).filter(v => v !== 'auto');
+  };
+  ['paste-target-module', 'f-module', 'qw-module', 'qn-module'].forEach(selId => {
+    assert.deepEqual(extractSelectVals(selId), EXPECTED_CD_ORDER, `49e: #${selId} options must follow CD-IELTS L->R->W->S`);
+  });
+
+  // 49f. Heatmap 4-skill balance bar & summary text follow L -> R -> W -> S
+  const hmHtml = g49.renderHeatmapAndBalance(d49);
+  const segOrder = Array.from(hmHtml.matchAll(/class="sb-seg-([a-z]+)"/g)).map(m => m[1]);
+  assert.deepEqual(segOrder, EXPECTED_CD_ORDER, `49f: skill-balance-bar segments must follow L->R->W->S, got ${JSON.stringify(segOrder)}`);
+  const balIdxL = hmHtml.indexOf('听力 ');
+  const balIdxR = hmHtml.indexOf('阅读 ');
+  const balIdxW = hmHtml.indexOf('写作 ');
+  const balIdxS = hmHtml.indexOf('口语 ');
+  assert.ok(balIdxL > 0 && balIdxL < balIdxR && balIdxR < balIdxW && balIdxW < balIdxS, '49f: 4-skill balance summary text must be 听力 -> 阅读 -> 写作 -> 口语');
+
+  // 49g. Prompt Studio tabs reorder production prompts_spec.json to L -> R -> W -> S + universal tools; openAddModal defaults to listening from focus
+  g49.renderPromptStudio();
+  const psTabs = Array.from(psTabsEl.innerHTML.matchAll(/data-ps-tpl="([^"]+)"/g)).map(m => m[1]);
+  assert.deepEqual(psTabs.slice(0, 4), EXPECTED_CD_ORDER, `49g: Prompt Studio first 4 skill tabs must be L->R->W->S, got ${JSON.stringify(psTabs)}`);
+  assert.ok(psTabs.includes('vocab-pack') && psTabs.includes('doc-convert'), '49g: Prompt Studio keeps universal tool tabs after the 4 skills');
+  g49.setCurrentModule('focus');
+  g49.openAddModal();
+  assert.equal(fModuleEl.value, 'listening', '49g: openAddModal from focus defaults #f-module to listening');
+
+  // 49h. Focus checklist preserves smart priority-first sorting while tie-breaking equal priority in L -> R -> W -> S
+  const dEqual49 = { ...d49, srs: {}, dailyLog: {} };
+  const snapEqual = g49.computeAdaptivePacingSnapshot(dEqual49, {
+    ...legacyPayload.meta.studyPlan,
+    targets: { listening: 7.5, reading: 7.5, writing: 7.5, speaking: 7.5 },
+    currentScores: { listening: 6.5, reading: 6.5, writing: 6.5, speaking: 6.5 }
+  });
+  assert.deepEqual(
+    Array.from(snapEqual.checklistOrder),
+    EXPECTED_CD_ORDER,
+    `49h: Equal-priority Focus checklist must tie-break in CD-IELTS L->R->W->S order, got ${JSON.stringify(snapEqual.checklistOrder)}`
+  );
+  const snapWeakSpeaking = g49.computeAdaptivePacingSnapshot(dEqual49, {
+    ...legacyPayload.meta.studyPlan,
+    targets: { listening: 8.0, reading: 8.0, writing: 7.5, speaking: 7.5 },
+    currentScores: { listening: 7.5, reading: 7.5, writing: 6.5, speaking: 5.5 }
+  });
+  assert.equal(snapWeakSpeaking.checklistOrder[0], 'speaking', '49h: Smart priority-first sorting must still float highest-gap Speaking to top');
+  assert.equal(snapWeakSpeaking.checklistOrder[1], 'writing', '49h: Second-largest gap Writing must rank second');
+  assert.deepEqual(Array.from(snapWeakSpeaking.checklistOrder).slice(2), ['listening', 'reading'], '49h: Equal-gap Listening & Reading must tie-break L -> R');
+
+  // 49i. State deserialization & semantic sync hashes (modSrsHash / modNotesHash) lossless with legacy key order
+  const dig49 = g49.captureSemanticStateDigest(d49);
+  assert.deepEqual(Object.keys(dig49.modSrsHash).sort(), EXPECTED_CD_ORDER.slice().sort(), '49i: modSrsHash covers all 4 modules');
+  assert.deepEqual(Object.keys(dig49.modNotesHash).sort(), EXPECTED_CD_ORDER.slice().sort(), '49i: modNotesHash covers all 4 modules');
+  assert.ok(d49.srs['writing::curb emissions'] && d49.srs['listening::accommodation'], '49i: legacy SRS entries deserialize losslessly');
+  assert.equal(d49.notes.length, 2, '49i: legacy notes deserialize losslessly');
+
+  console.log('  [PASS] V26.4.2 (Group 49): Official CD-IELTS L->R->W->S Order (MODULE_ORDER, Sidebar Nav, Alt+1..4, Cmdp, Template Selects, Balance Bar, Prompt Studio Tabs, Smart Checklist Tie-Break & Sync Hash Safety)');
+}
+
+// ============================================================================
+// 50. V26.5 (Group 50): Complete Leave / Light-Day / Welcome-Back Loop,
+//     SRS Leave-Avoidance + Review-Ahead + Accurate Smoothing + Undo +
+//     9th-Slot dueShiftSec Cross-Device Sync Fix + Plan-Aware Streak +
+//     Configurable Weekend Pace ('mock' 0.35x vs 'uniform' 1.0x)
+// ============================================================================
+{
+  const makeG50Packs = () => {
+    const counts = {
+      listening: { T1: 200, T2: 300 },
+      reading: { T1: 240, T2: 360 },
+      writing: { T1: 180, T2: 260 },
+      speaking: { T1: 140, T2: 220 }
+    };
+    const packs = [];
+    for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+      for (const t of ['T1', 'T2']) {
+        const n = counts[m][t];
+        const items = [];
+        for (let i = 1; i <= n; i++) {
+          items.push({ w: `g50_${m}_${t}_w_${i}`, m: `释义 ${i}`, k: 'word', t });
+        }
+        packs.push({ id: `PK-G50-${m}-${t}`, module: m, tier: t, part: 'Part 01', title: `${m} ${t}`, items });
+      }
+    }
+    return packs;
+  };
+
+  const makeG50Env = (opts = {}) => {
+    const storageMap = opts.storageMap || new Map();
+    const sessionMap = opts.sessionMap || new Map();
+    const elements = new Map();
+    const toasts = [];
+    const navCalls = [];
+    const mkEl = (id, tag = 'DIV') => {
+      const classes = new Set();
+      const listeners = Object.create(null);
+      let _html = '';
+      const el = {
+        id: id || '',
+        tagName: tag.toUpperCase(),
+        value: '',
+        textContent: '',
+        title: '',
+        disabled: false,
+        style: {},
+        dataset: {},
+        children: [],
+        parentNode: null,
+        classList: {
+          add(...cs) { cs.forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        },
+        get innerHTML() { return _html; },
+        set innerHTML(v) {
+          _html = String(v || '');
+          const idMatches = _html.matchAll(/id="([^"]+)"/g);
+          for (const m of idMatches) {
+            if (m[1] && !elements.has(m[1])) mkEl(m[1], 'BUTTON');
+          }
+        },
+        setAttribute() {},
+        getAttribute() { return ''; },
+        addEventListener(ev, fn) { (listeners[ev] || (listeners[ev] = [])).push(fn); },
+        removeEventListener() {},
+        dispatchEvent(ev) { (listeners[ev.type] || []).forEach(fn => fn(ev)); },
+        click() { (listeners.click || []).forEach(fn => fn({ type: 'click', target: el, preventDefault() {}, stopPropagation() {} })); },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        appendChild(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
+        insertBefore(c) { if (c) { c.parentNode = el; el.children.push(c); } return c; },
+        remove() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    [
+      'study-plan-modal', 'sp-exam-date', 'sp-target-overall', 'sp-targets-label',
+      'sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking',
+      'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking',
+      'sp-vocab-scope', 'sp-weekday-min', 'sp-weekend-min', 'sp-days-week',
+      'sp-sprint-days', 'sp-daily-review-cap', 'sp-weekend-pace',
+      'sp-scope-rec-hint', 'sp-smooth-peaks-status', 'sp-adaptive-preview',
+      'btn-save-plan', 'btn-close-plan', 'btn-cancel-plan', 'btn-sp-reset-preset',
+      'btn-sp-smooth-peaks', 'btn-sp-undo-smooth', 'btn-sp-reanchor-today',
+      'leave-override-modal', 'leave-override-modal-body', 'lo-quick-list',
+      'lo-custom-date', 'lo-active-overrides', 'lo-review-ahead-box',
+      'btn-close-leave', 'btn-done-leave', 'btn-lo-reanchor-today',
+      'sidebar-countdown'
+    ].forEach(id => mkEl(id, id.startsWith('btn-') ? 'BUTTON' : (id === 'sp-vocab-scope' || id === 'sp-target-overall' || id === 'sp-weekend-pace' ? 'SELECT' : 'INPUT')));
+
+    const basePayload = {
+      meta: {
+        notebookId: opts.notebookId || 'g50-v265-nb',
+        lastUpdated: opts.bakedDate || '2026-12-20',
+        stateUpdatedAt: opts.bakedTs || '2026-12-20T08:00:00Z',
+        srs: opts.bakedSrs || {},
+        studyPlan: opts.bakedStudyPlan || undefined,
+        dailyLog: opts.bakedDailyLog || {},
+        mockHistory: opts.bakedMockHistory || [],
+        uiMemory: opts.bakedUiMemory || {}
+      },
+      modules: {
+        listening: { name: '听力', shortName: '听', desc: '' },
+        reading: { name: '阅读', shortName: '读', desc: '' },
+        writing: { name: '写作', shortName: '写', desc: '' },
+        speaking: { name: '口语', shortName: '说', desc: '' }
+      },
+      notes: opts.notes || [],
+      knowledge: opts.knowledge || [],
+      packs: opts.packs || makeG50Packs()
+    };
+
+    const fakeIso = opts.fakeIso || '2026-12-30';
+    const fakeNowMs = Date.parse(`${fakeIso}T10:00:00Z`);
+    const RealDate = Date;
+    class FakeDate extends RealDate {
+      constructor(...args) {
+        if (args.length === 0) super(fakeNowMs);
+        else super(...args);
+      }
+      static now() { return fakeNowMs; }
+    }
+
+    const sandbox = {
+      console,
+      Math,
+      JSON,
+      Date: FakeDate,
+      Set,
+      Map,
+      Array,
+      Object,
+      Number,
+      String,
+      Boolean,
+      RegExp,
+      Error,
+      Promise,
+      URLSearchParams,
+      parseInt,
+      parseFloat,
+      isNaN,
+      isFinite,
+      encodeURIComponent,
+      decodeURIComponent,
+      setTimeout: opts.noopTimers ? (() => 1) : (fn => { if (typeof fn === 'function') fn(); return 1; }),
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      fetch: opts.onFetch || undefined,
+      navigator: { onLine: true },
+      supportsTTS: false,
+      heatmapRangeDays: 28,
+      currentModule: 'focus',
+      currentView: 'notes',
+      trainerState: {
+        listening: { source: 'pack', dueChunkSize: 8, dueChunkIdx: 0, dueChunks: [], dueAheadDays: 0 },
+        reading: { mode: 'vocab', source: 'pack', dueChunkSize: 8, dueChunkIdx: 0, dueChunks: [], dueAheadDays: 0 },
+        writing: { mode: 'collocation', source: 'pack', dueChunkSize: 8, chunkIdx: 0, chunks: [], dueAheadDays: 0 },
+        speaking: { mode: 'flash', flashSource: 'pack', flashChunkSize: 8, flashChunkIdx: 0, flashChunks: [], dueAheadDays: 0 }
+      },
+      initListeningQueue: () => {},
+      initReadingVocab: () => {},
+      initWritingCollocations: () => {},
+      initSpeakingFlashQueue: () => {},
+      navigateTo: (m, v, o) => { navCalls.push({ m, v, o }); },
+      renderAll: () => {},
+      showToast: msg => { toasts.push(String(msg || '')); },
+      updateDirtyBadge: () => {},
+      escapeHtml: s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      formatRich: s => String(s ?? ''),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => { storageMap.set(k, String(v)); },
+        removeItem: k => { storageMap.delete(k); }
+      },
+      sessionStorage: {
+        getItem: k => (sessionMap.has(k) ? sessionMap.get(k) : null),
+        setItem: (k, v) => { sessionMap.set(k, String(v)); },
+        removeItem: k => { sessionMap.delete(k); }
+      },
+      document: {
+        getElementById(id) {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '1', templates: [] }) };
+          return elements.get(id) || null;
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: tag => mkEl('', tag),
+        addEventListener() {},
+        documentElement: { setAttribute() {}, getAttribute() { return ''; }, dataset: {}, style: { setProperty() {} } },
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } }, appendChild() {} }
+      },
+      location: opts.location || { protocol: 'file:', href: 'file:///ielts-notes.html', origin: 'null' }
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const code = [
+      '(function(){',
+      fs.readFileSync(path.join(ROOT, 'src', 'js', '00-constants.js'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'src', 'js', '01-state-memory.js'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'src', 'js', '02-pacing-engine.js'), 'utf8'),
+      fs.readFileSync(path.join(ROOT, 'src', 'js', '04-focus-pacing-ui.js'), 'utf8'),
+      `window.__G50__ = {
+        getTodayIso, addDaysIso, daysBetweenIso, srsKey, getMergedData, getLocalState: () => localState,
+        saveLocalState, setSrsRating, recordTodayActivity,
+        lanSyncState, pullServerState, buildDeltaServerSyncPayload,
+        expandSrsEntry, compactSrsEntry, compactLocalSrsMapIncremental, mergeSrsMaps, mergeTwoLocalStates,
+        mergeStudyPlanObjects, applyOffDayDueShift,
+        getDueSrsList, getDailyReviewPartition, getReviewAheadSummary,
+        inspectUpcomingReviewPeaks, smoothUpcomingSrsBacklog, undoSmoothUpcomingSrsBacklog,
+        hasSmoothUndoSnapshot, getSmoothUndoMeta,
+        normalizeDayOverrides, getDayOverride, countOffDaysInRange,
+        setDayOverride, setDayOverridesBatch, reanchorStudyPlanFromToday, detectRecentMissedDays,
+        normalizeStudyPlanObj, getStudyPlan, saveStudyPlan, computeStreakDays,
+        computeScheduleHealth, computeSequentialRoadmap, computeAdaptivePacingSnapshot,
+        renderFocusDashboard, renderPacingSection, renderLeaveOverrideModalBody,
+        openStudyPlanModal, openLeaveOverrideModal, launchDueReviewForModule,
+        runSrsBacklogSmoothingFromUi, runSrsBacklogUndoFromUi
+      };`,
+      '})();'
+    ].join('\n');
+
+    vm.createContext(sandbox);
+    vm.runInContext(code, sandbox);
+    return { v: sandbox.__G50__, sandbox, elements, storageMap, sessionMap, toasts, navCalls };
+  };
+
+  // 50a. studyPlan.dayOverrides normalization, 60-day pruning, invalid date rejection & future 'off' deduction across engines
+  {
+    const today = '2026-12-30';
+    const env = makeG50Env({ fakeIso: today });
+    const { v } = env;
+    const norm = v.normalizeDayOverrides({
+      '2026-10-20': 'off',    // > 60 days old -> pruned
+      '2026-11-05': 'light',  // within 60 days -> kept
+      '2026-12-31': 'off',
+      '2027-01-01': 'off',
+      '2026-02-31': 'off',    // invalid calendar date -> rejected
+      '2027-01-02': 'vacation' // invalid value -> rejected
+    }, today);
+    assert.deepEqual(plain(norm), { '2026-11-05': 'light', '2026-12-31': 'off', '2027-01-01': 'off' }, '50a: normalizeDayOverrides must prune >60d, reject invalid calendar dates & invalid modes');
+
+    const basePlan = {
+      examDate: '2027-01-30', planStartDate: today, vocabScope: 'T1+T2',
+      studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 300, weekendMinutes: 300, dailyReviewCap: 20
+    };
+    const d = v.getMergedData();
+    const rmNoOff = v.computeSequentialRoadmap(d, basePlan);
+    const rmWithOff = v.computeSequentialRoadmap(d, { ...basePlan, dayOverrides: { '2026-12-31': 'off', '2027-01-01': 'off', '2027-01-02': 'off' } });
+    assert.equal(rmWithOff.futureOffDaysBeforeSprint, 3, '50a: roadmap must count 3 future off days in [today, sprintStart)');
+    assert.equal(rmWithOff.effectiveNonSprintDays, rmNoOff.nonSprintDays - 3, '50a: roadmap must deduct 3 off days from effectiveNonSprintDays');
+
+    const hNoOff = v.computeScheduleHealth(basePlan, d);
+    const hWithOff = v.computeScheduleHealth({ ...basePlan, dayOverrides: { '2026-12-31': 'off', '2027-01-01': 'off', '2027-01-02': 'off' } }, d);
+    assert.equal(hWithOff.futureOffDaysBeforeSprint, 3);
+    assert.equal(hWithOff.effectiveNonSprintDays, hNoOff.nonSprintDays - 3);
+    assert.ok(hWithOff.realisticCapacity < hNoOff.realisticCapacity, '50a: future off days must reduce realisticCapacity in computeScheduleHealth');
+
+    const snapNoOff = v.computeAdaptivePacingSnapshot(d, basePlan);
+    const snapWithOff = v.computeAdaptivePacingSnapshot(d, { ...basePlan, dayOverrides: { '2026-12-31': 'off', '2027-01-01': 'off', '2027-01-02': 'off' } });
+    assert.ok(snapWithOff.dailyNewQuota >= snapNoOff.dailyNewQuota, '50a: deducting 3 future off days must increase/preserve dailyNewQuota on remaining study days');
+    assert.equal(snapWithOff.futureOffDaysBeforeSprint, 3);
+  }
+
+  // 50b. 'off' day (休整日) & 'light' day (极简保底日): mandatoryNew=0, micro-cap Math.min(8, cap), NEVER freezes startTargets, zero red 'behind'
+  {
+    const today = '2026-12-30';
+    const dueSrs = {};
+    // 2 L1 + 2 L2 + 20 L3 due today in listening (cap=30 -> light micro-cap = min(8, 30) = 8 -> 4 urgent + 4 L3 = 8 required, 16 buffered!)
+    for (let i = 1; i <= 2; i++) {
+      dueSrs[`w:listening:l1_${i}`] = { level: 1, due: today, streak: 0, wrong: 2, mod: 'listening', w: `l1_${i}`, updated: '2026-12-28' };
+      dueSrs[`w:listening:l2_${i}`] = { level: 2, due: today, streak: 0, wrong: 1, mod: 'listening', w: `l2_${i}`, updated: '2026-12-28' };
+    }
+    for (let i = 1; i <= 20; i++) {
+      dueSrs[`w:listening:l3_${i}`] = { level: 3, due: today, streak: 2, wrong: 0, mod: 'listening', w: `l3_${i}`, updated: '2026-12-24' };
+    }
+
+    const env = makeG50Env({
+      fakeIso: today,
+      bakedSrs: dueSrs,
+      bakedStudyPlan: {
+        examDate: '2027-01-30', planStartDate: '2026-12-20', vocabScope: 'T1+T2',
+        studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 240, weekendMinutes: 240, dailyReviewCap: 30
+      }
+    });
+    const { v } = env;
+
+    // Switch today to 'off'
+    v.setDayOverride(today, 'off', { silent: true });
+    const snapOff = v.computeAdaptivePacingSnapshot(v.getMergedData());
+    assert.equal(snapOff.isOffDay, true);
+    assert.equal(snapOff.dayType, 'off');
+    assert.equal(snapOff.dailyNewQuota, 0, '50b: off day dailyNewQuota must be 0');
+    assert.equal(snapOff.isOverloaded, false, '50b: off day must NEVER show overload');
+    assert.equal(snapOff.estimatedMinutes, 0, '50b: off day estimatedMinutes must be 0');
+    for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+      assert.equal(snapOff.checkpoints[m].mandatoryNew, 0, `50b: off day ${m} mandatoryNew must be 0`);
+      assert.notEqual(snapOff.checkpoints[m].paceStatus, 'behind', `50b: off day ${m} must NEVER have red behind guilt`);
+      assert.equal(snapOff.checkpoints[m].paceStatus, 'rest');
+    }
+
+    // Switch today to 'light'
+    v.setDayOverride(today, 'light', { silent: true });
+    const partLight = v.getDailyReviewPartition(v.getMergedData(), 'listening');
+    assert.equal(partLight.isLightDay, true);
+    assert.equal(partLight.effectiveCap, 8, '50b: light day micro-cap must be Math.min(8, 30) = 8');
+    assert.equal(partLight.urgentL1L2Count, 4, '50b: light day must keep ALL urgent L1/L2');
+    assert.equal(partLight.requiredCount, 8, '50b: light day must trim listening required reviews to 4 urgent + 4 L3 = 8');
+    assert.equal(partLight.bufferedCount, 16, '50b: remaining 16 L3 must move to buffered pool');
+
+    const snapLight = v.computeAdaptivePacingSnapshot(v.getMergedData());
+    assert.equal(snapLight.isLightDay, true);
+    assert.equal(snapLight.dailyNewQuota, 0, '50b: light day mandatoryNew/dailyNewQuota must be 0');
+    assert.equal(snapLight.isOverloaded, false, '50b: light day must NEVER show overload');
+    for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+      assert.equal(snapLight.checkpoints[m].mandatoryNew, 0);
+      assert.notEqual(snapLight.checkpoints[m].paceStatus, 'behind', `50b: light day ${m} must NEVER show red behind guilt`);
+      assert.equal(snapLight.checkpoints[m].paceStatus, 'light');
+    }
+
+    // Practice a word on 'light' day -> MUST NOT freeze startTargets!
+    v.setSrsRating('listening', 'l1_1', '释义', 3, true);
+    const todayLogAfterLight = v.getMergedData().dailyLog[today];
+    assert.equal(todayLogAfterLight && todayLogAfterLight.startTargets, undefined, '50b: practicing on a light day MUST NEVER freeze startTargets');
+
+    // Switch today back to normal -> normal daily quota is immediately restored (not stuck at 0!)
+    v.setDayOverride(today, null, { silent: true });
+    const snapBackNormal = v.computeAdaptivePacingSnapshot(v.getMergedData());
+    assert.equal(snapBackNormal.isLightDay, false);
+    assert.ok(snapBackNormal.dailyNewQuota > 0, `50b: switching back from light to normal must restore positive dailyNewQuota, got ${snapBackNormal.dailyNewQuota}`);
+  }
+
+  // 50c. Welcome-Back Recovery Banner (recentMissedDays), reanchorStudyPlanFromToday & retroactive mark-off
+  {
+    const today = '2026-12-30';
+    const bakedLog = {
+      '2026-12-23': { done: 30, correct: 28, minutes: 40 },
+      '2026-12-24': { done: 30, correct: 28, minutes: 40 },
+      '2026-12-25': { done: 30, correct: 28, minutes: 40 },
+      '2026-12-26': { done: 30, correct: 28, minutes: 40 },
+      '2026-12-27': { done: 30, correct: 28, minutes: 40 }
+      // Missed 2026-12-28 and 2026-12-29!
+    };
+    const env = makeG50Env({
+      fakeIso: today,
+      bakedDailyLog: bakedLog,
+      bakedStudyPlan: {
+        examDate: '2027-01-30', planStartDate: '2026-12-23', vocabScope: 'T1+T2',
+        studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 360, weekendMinutes: 360, dailyReviewCap: 20
+      }
+    });
+    const { v } = env;
+    const snapMissed = v.computeAdaptivePacingSnapshot(v.getMergedData());
+    assert.deepEqual(plain(snapMissed.recentMissedDays), ['2026-12-28', '2026-12-29'], '50c: must detect both recent unmarked missed days');
+    assert.equal(snapMissed.streakDays, 0, '50c: 7-day plan with 2 unmarked missed days breaks streak to 0');
+
+    const focusHtmlMissed = v.renderFocusDashboard(v.getMergedData());
+    assert.ok(focusHtmlMissed.includes('id="welcome-back-recovery-banner"'), '50c: Focus must render Welcome-Back recovery banner');
+    assert.ok(focusHtmlMissed.includes('id="btn-wb-reanchor"') && focusHtmlMissed.includes('id="btn-wb-mark-off"'), '50c: Welcome-Back banner must expose reanchor & mark-off buttons');
+    assert.ok(focusHtmlMissed.includes('id="btn-open-leave-popover"'), '50c: Focus Hero must expose 📅 请假/保底 button');
+
+    // (a) Reanchor from today: examDate & sprintBufferDays stay fixed, planStartDate becomes today, all 4 mods reset to ontrack!
+    assert.equal(v.reanchorStudyPlanFromToday({ silent: true }), true);
+    const planAfterReanchor = v.getStudyPlan(v.getMergedData());
+    assert.equal(planAfterReanchor.examDate, '2027-01-30', '50c: reanchor keeps examDate fixed');
+    assert.equal(planAfterReanchor.sprintBufferDays, 7, '50c: reanchor keeps sprintBufferDays fixed');
+    assert.equal(planAfterReanchor.planStartDate, today, '50c: reanchor sets planStartDate to today');
+    const snapReanchored = v.computeAdaptivePacingSnapshot(v.getMergedData());
+    for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+      assert.equal(snapReanchored.checkpoints[m].paceStatus, 'ontrack', `50c: after reanchor, ${m} must reset to ontrack (got ${snapReanchored.checkpoints[m].paceStatus})`);
+    }
+
+    // (b) Retroactively mark the 2 missed days as 'off' -> streak immediately restores to 5 & recentMissedDays clears!
+    v.setDayOverridesBatch({ '2026-12-28': 'off', '2026-12-29': 'off' }, { silent: true });
+    const snapRestored = v.computeAdaptivePacingSnapshot(v.getMergedData());
+    assert.equal(snapRestored.streakDays, 5, '50c: retroactively marking 2 missed days off must restore streak to 5');
+    assert.deepEqual(plain(snapRestored.recentMissedDays), [], '50c: marking missed days off clears recentMissedDays');
+  }
+
+  // 50d. SRS Leave-Avoidance in setSrsRating + Review Ahead (+1d) & UI CTA
+  {
+    const today = '2026-12-30';
+    const tomorrow = '2026-12-31';
+    const jan01 = '2027-01-01';
+    const jan02 = '2027-01-02';
+    const env = makeG50Env({
+      fakeIso: today,
+      bakedSrs: {
+        'w:reading:due_tmrw': { level: 3, due: tomorrow, streak: 1, wrong: 0, mod: 'reading', w: 'due_tmrw', updated: '2026-12-26' },
+        'w:reading:due_jan02': { level: 3, due: jan02, streak: 1, wrong: 0, mod: 'reading', w: 'due_jan02', updated: '2026-12-26' }
+      },
+      bakedStudyPlan: {
+        examDate: '2027-01-30', planStartDate: today, vocabScope: 'T1+T2',
+        studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 240, weekendMinutes: 240, dailyReviewCap: 16,
+        dayOverrides: { [tomorrow]: 'off', [jan01]: 'off' }
+      }
+    });
+    const { v, sandbox, navCalls } = env;
+
+    // L2 (1d -> 2026-12-31 off -> 2027-01-01 off -> shifts to 2027-01-02!)
+    const recL2 = v.setSrsRating('listening', 'avoid_off_word', '测试', 2, false);
+    assert.equal(recL2.due, jan02, `50d: L2 due falling on consecutive off days must shift forward to ${jan02}, got ${recL2.due}`);
+
+    // L1 (0d -> today) must NEVER be deferred!
+    const recL1 = v.setSrsRating('listening', 'urgent_l1_word', '紧急', 1, false);
+    assert.equal(recL1.due, today, '50d: L1 (0d) must stay due today');
+
+    // Exam boundary guard: examDate = 2027-01-01, tomorrow (2026-12-31) is 'off' -> due must NEVER exceed examDate - 1
+    const bounded = v.applyOffDayDueShift('2026-12-31', { examDate: '2027-01-01', dayOverrides: { '2026-12-31': 'off' } }, today);
+    assert.ok(bounded < '2027-01-01', `50d: off-day shift must stay strictly before examDate, got ${bounded}`);
+
+    // Review Ahead (+1d): default today excludes due_tmrw; aheadDays=1 includes due_tmrw (not due_jan02)!
+    const dueToday = v.getDueSrsList(v.getMergedData(), 'reading');
+    assert.equal(dueToday.length, 0, '50d: default getDueSrsList must exclude tomorrow-due word');
+    const dueAhead1 = v.getDueSrsList(v.getMergedData(), 'reading', { aheadDays: 1 });
+    assert.equal(dueAhead1.length, 1);
+    assert.equal(dueAhead1[0].w, 'due_tmrw', '50d: getDueSrsList(aheadDays=1) must include tomorrow-due word and exclude +2d');
+    const partAhead1 = v.getDailyReviewPartition(v.getMergedData(), 'reading', { aheadDays: 1 });
+    assert.equal(partAhead1.requiredCount, 1);
+    assert.equal(partAhead1.aheadOnlyCount, 1);
+
+    // Focus UI shows ⏩ 提前清明日复习 when tomorrow is 'off' & launches due-mode with aheadDays=1
+    const focusHtmlTmrwOff = v.renderFocusDashboard(v.getMergedData());
+    assert.ok(focusHtmlTmrwOff.includes('id="btn-focus-review-ahead"'), '50d: Focus Hero must render ⏩ 提前清明日复习 when tomorrow is off');
+    v.launchDueReviewForModule('reading', { aheadDays: 1, openLobby: false });
+    assert.equal(sandbox.trainerState.reading.source, 'due');
+    assert.equal(sandbox.trainerState.reading.dueAheadDays, 1, '50d: launchDueReviewForModule must set dueAheadDays=1');
+    assert.ok(navCalls.some(c => c.m === 'reading' && c.v === 'train'), '50d: must navigate cleanly into reading trainer');
+  }
+
+  // 50e. smoothUpcomingSrsBacklog Pass 1 (4*cap) fix + skip/evacuate 'off' dates + 1-step Undo
+  {
+    const today = '2026-12-30';
+    const d1 = '2026-12-31';
+    const d2 = '2027-01-01'; // marked 'off'!
+    const d3 = '2027-01-02'; // L=28, R=28, W=19 (tot=75 > 2*30=60, but S=0 < 30 & tot < 4*30=120!)
+    const d4 = '2027-01-03';
+    const srs = {};
+    // Fill d3..d7 with L=28, R=28, W=19 (tot=75 > 60) and Speaking=0!
+    for (let off = 3; off <= 7; off++) {
+      const iso = `2027-01-0${off - 1}`;
+      for (let i = 1; i <= 28; i++) {
+        srs[`w:listening:busy_${off}_${i}`] = { level: 3, due: iso, streak: 2, wrong: 0, mod: 'listening', w: `busy_${off}_${i}`, updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z' };
+        srs[`w:reading:busy_${off}_${i}`] = { level: 3, due: iso, streak: 2, wrong: 0, mod: 'reading', w: `busy_${off}_${i}`, updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z' };
+      }
+      for (let i = 1; i <= 19; i++) {
+        srs[`w:writing:busy_${off}_${i}`] = { level: 3, due: iso, streak: 2, wrong: 0, mod: 'writing', w: `busy_${off}_${i}`, updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z' };
+      }
+    }
+    // Pile 45 Speaking L3 words on d1 (cap=30 -> 15 excess) + 5 Speaking L3 on d2 ('off' -> all 5 evacuated!)
+    for (let i = 1; i <= 45; i++) {
+      srs[`w:speaking:spk_peak_${i}`] = { level: 3, due: d1, streak: 2, wrong: 0, mod: 'speaking', w: `spk_peak_${i}`, updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z' };
+    }
+    for (let i = 1; i <= 5; i++) {
+      srs[`w:speaking:spk_off_${i}`] = { level: 3, due: d2, streak: 2, wrong: 0, mod: 'speaking', w: `spk_off_${i}`, updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z' };
+    }
+
+    const env = makeG50Env({
+      fakeIso: today,
+      bakedSrs: srs,
+      bakedStudyPlan: {
+        examDate: '2027-01-30', planStartDate: today, vocabScope: 'T1+T2',
+        studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 480, weekendMinutes: 480, dailyReviewCap: 30,
+        dayOverrides: { [d2]: 'off' }
+      }
+    });
+    const { v } = env;
+    const origDues = {};
+    Object.keys(srs).forEach(k => { origDues[k] = srs[k].due; });
+
+    const smRes = v.smoothUpcomingSrsBacklog();
+    assert.equal(smRes.movedCount, 20, `50e: must move 15 excess from d1 + 5 evacuated from off-day d2, got ${smRes.movedCount}`);
+    assert.equal(smRes.canUndo, true);
+    assert.equal(v.hasSmoothUndoSnapshot(), true);
+
+    const afterSm = v.getMergedData().srs;
+    let landedOnOff = 0;
+    let landedOnD3 = 0;
+    let flungPastD4 = 0;
+    Object.keys(afterSm).forEach(k => {
+      if (!k.startsWith('w:speaking:')) return;
+      if (afterSm[k].due === d2) landedOnOff++;
+      if (afterSm[k].due === d3) landedOnD3++;
+      if (afterSm[k].due > d4) flungPastD4++;
+    });
+    assert.equal(landedOnOff, 0, '50e: smoothing must skip & evacuate declared off day d2');
+    assert.equal(landedOnD3, 20, `50e: Speaking excess must fill empty Speaking slots on ${d3} (4*cap=120 headroom), NOT fling 12-14d out (got ${landedOnD3} on d3, ${flungPastD4} past d4)`);
+    assert.equal(flungPastD4, 0, '50e: zero Speaking words should be flung past d4');
+
+    // Study ONE moved word before clicking Undo -> Undo must protect that studied word and restore the other 19!
+    const movedSpkKey = Object.keys(afterSm).find(k => k.startsWith('w:speaking:spk_peak_') && afterSm[k].due === d3);
+    assert.ok(movedSpkKey);
+    v.setSrsRating('speaking', afterSm[movedSpkKey].w, '', 3, true);
+    const studiedDue = v.getMergedData().srs[movedSpkKey].due;
+
+    const undoRes = v.undoSmoothUpcomingSrsBacklog();
+    assert.equal(undoRes.restoredCount, 19, `50e: Undo must restore 19 untouched smoothed words, got ${undoRes.restoredCount}`);
+    assert.equal(undoRes.skippedStudiedCount, 1, '50e: Undo must skip 1 word studied after smoothing');
+    assert.equal(v.hasSmoothUndoSnapshot(), false, '50e: 1-step Undo snapshot clears after use');
+    const afterUndo = v.getMergedData().srs;
+    assert.equal(afterUndo[movedSpkKey].due, studiedDue, '50e: newly studied word must NOT be clobbered by Undo');
+    Object.keys(origDues).forEach(k => {
+      if (k !== movedSpkKey) assert.equal(afterUndo[k].due, origDues[k], `50e: Undo must restore exact prior due date for ${k}`);
+    });
+  }
+
+  // 50f. Cross-device smoothUpcomingSrsBacklog sync rollback fix (9th SRS tuple slot dueShiftSec)
+  {
+    const today = '2026-12-30';
+    const dPrev = '2026-12-24';
+    const dPrevTs = `${dPrev}T08:00:00Z`;
+    const d1 = '2026-12-31';
+    const bakedSrs = {};
+    for (let i = 1; i <= 25; i++) {
+      const w = `sync_smooth_${i}`;
+      bakedSrs[`w:reading:${w}`] = {
+        mod: 'reading', w, level: 3, due: d1, streak: 2, wrong: 0,
+        updated: dPrev, updatedAt: dPrevTs
+      };
+    }
+    const env = makeG50Env({
+      fakeIso: today,
+      bakedDate: dPrev,
+      bakedTs: dPrevTs,
+      bakedSrs,
+      bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16, vocabScope: 'T1+T2', weekdayMinutes: 120, weekendMinutes: 240, studyDaysPerWeek: 7 }
+    });
+    const { v } = env;
+
+    const smRes = v.smoothUpcomingSrsBacklog();
+    assert.ok(smRes.movedCount > 0);
+    const localAfter = v.getLocalState();
+    const movedKey = Object.keys(localAfter.srs).find(k => localAfter.srs[k].due > d1);
+    assert.ok(movedKey);
+    const smoothedEntry = localAfter.srs[movedKey];
+    assert.equal(smoothedEntry.updated, dPrev, '50f: updated MUST remain unchanged for B12 sameDayL3ReRate safety');
+    assert.equal(smoothedEntry.updatedAt, dPrevTs, '50f: updatedAt MUST remain unchanged for B12 safety');
+    assert.ok(smoothedEntry.dueShiftSec > 0, '50f: smoothed entry must stamp positive dueShiftSec');
+
+    // Verify 9-element compact tuple roundtrip (slot 8 = dueShiftSec)
+    const tup = v.compactSrsEntry(movedKey, smoothedEntry);
+    assert.equal(tup.length, 9, `50f: smoothed tuple must use optional 9th slot, got len=${tup.length}`);
+    assert.equal(tup[8], smoothedEntry.dueShiftSec);
+    const expanded = v.expandSrsEntry(movedKey, tup, '');
+    assert.equal(expanded.dueShiftSec, smoothedEntry.dueShiftSec);
+    assert.equal(expanded.updated, dPrev);
+    assert.equal(expanded.updatedAt, dPrevTs);
+
+    // Offline-wake pull: remote server has NEWER global stateUpdatedAt (2026-12-30T15:00:00Z > 10:00:00Z)
+    // with UN-SMOOTHED due=d1 -> mergeTwoLocalStates(localState, serverState) MUST NOT revert smoothed due!
+    const serverStateUnSmoothed = {
+      srs: { [movedKey]: { ...bakedSrs[movedKey] } },
+      stateUpdatedAt: '2026-12-30T15:00:00Z'
+    };
+    const mergedWake = v.mergeTwoLocalStates(localAfter, serverStateUnSmoothed);
+    assert.equal(mergedWake.srs[movedKey].due, smoothedEntry.due, '50f: offline-wake pullServerState MUST NOT revert smoothed due date!');
+    assert.equal(mergedWake.srs[movedKey].dueShiftSec, smoothedEntry.dueShiftSec);
+    assert.equal(mergedWake.srs[movedKey].updatedAt, dPrevTs);
+
+    // Remote device ACTUALLY studied the word later (updatedAt > dueShiftSec) -> remote fresh study MUST win & clear dueShiftSec!
+    const futureStudyIso = new Date((smoothedEntry.dueShiftSec + 60) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const serverStateStudied = {
+      srs: {
+        [movedKey]: {
+          mod: 'reading', w: smoothedEntry.w, level: 4, due: '2027-01-07', streak: 3, wrong: 0,
+          updated: '2026-12-30', updatedAt: futureStudyIso
+        }
+      },
+      stateUpdatedAt: futureStudyIso
+    };
+    const mergedStudied = v.mergeTwoLocalStates(localAfter, serverStateStudied);
+    assert.equal(mergedStudied.srs[movedKey].level, 4, '50f: newer real remote study must win level');
+    assert.equal(mergedStudied.srs[movedKey].due, '2027-01-07', '50f: newer real remote study must win due date');
+    assert.equal(mergedStudied.srs[movedKey].dueShiftSec, undefined, '50f: real study clears obsolete dueShiftSec');
+  }
+
+  // 50g. Plan-aware computeStreakDays, 7-day forecast off-day exclusion, weekendNewPace ('mock' vs 'uniform'),
+  //      Analytics Drawer unified copy & Modal DOM
+  {
+    const today = '2026-12-30';
+    const env = makeG50Env({ fakeIso: today });
+    const { v } = env;
+
+    // 50g-1: Plan-aware streak bridges (6 days/week = 1 implicit rest day per rolling 7d)
+    const log6d = {
+      '2026-12-23': { done: 20 },
+      '2026-12-24': { done: 20 },
+      '2026-12-25': { done: 20 },
+      '2026-12-26': { done: 20 },
+      '2026-12-27': { done: 20 },
+      // 2026-12-28: 1 unmarked planned rest day!
+      '2026-12-29': { done: 20 }
+    };
+    assert.equal(v.computeStreakDays(log6d, null, { studyDaysPerWeek: 7, dayOverrides: {} }), 1, '50g: 7d/wk plan breaks on 1 unmarked missed day');
+    assert.equal(v.computeStreakDays(log6d, null, { studyDaysPerWeek: 6, dayOverrides: {} }), 6, '50g: 6d/wk plan bridges 1 rest day per rolling 7d without incrementing streak');
+    // 2 unmarked missed days in 7d breaks 6d/wk plan unless marked 'off'
+    const log2Missed = { '2026-12-25': { done: 20 }, '2026-12-26': { done: 20 }, '2026-12-29': { done: 20 } };
+    assert.equal(v.computeStreakDays(log2Missed, null, { studyDaysPerWeek: 6, dayOverrides: {} }), 1, '50g: 2 unmarked missed days in 7d breaks 6d/wk streak');
+    assert.equal(v.computeStreakDays(log2Missed, null, { studyDaysPerWeek: 6, dayOverrides: { '2026-12-27': 'off', '2026-12-28': 'light' } }), 3, '50g: off/light overrides bridge cleanly');
+    // All-empty user with 'off' days MUST still have streak 0 (never fabricate streak!)
+    assert.equal(v.computeStreakDays({}, null, { studyDaysPerWeek: 6, dayOverrides: { '2026-12-28': 'off', '2026-12-29': 'off' } }), 0, '50g: rest days alone must never increment streak above 0');
+
+    // 50g-2: 7-day rolling forecast excludes marked 'off' days from denominator (zero false behind alarm!)
+    const dForecast = v.getMergedData();
+    const fcLog = {};
+    for (let i = 0; i < 5; i++) {
+      fcLog[v.addDaysIso(today, -i)] = { done: 90, correct: 85, minutes: 120 };
+    }
+    // Days -5 and -6 are marked 'off' with 0 activity
+    const off5 = v.addDaysIso(today, -5);
+    const off6 = v.addDaysIso(today, -6);
+    const fcPlanBase = {
+      examDate: '2027-02-15', planStartDate: off6, vocabScope: 'T1+T2',
+      studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 180, weekendMinutes: 180, dailyReviewCap: 16
+    };
+    const snapFcWithOff = v.computeAdaptivePacingSnapshot({ ...dForecast, dailyLog: fcLog }, { ...fcPlanBase, dayOverrides: { [off5]: 'off', [off6]: 'off' } });
+    assert.equal(snapFcWithOff.offDaysInForecastWindow, 2);
+    assert.notEqual(snapFcWithOff.forecastStatus, 'behind', `50g: 2 marked off days in 7d window must NOT trigger false behind forecast (${snapFcWithOff.forecastLabel})`);
+
+    // 50g-3: Configurable weekendNewPace ('mock' 0.35x vs 'uniform' 1.0x)
+    const wpPlanBase = {
+      examDate: '2027-01-30', planStartDate: today, vocabScope: 'T1+T2',
+      studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 480, weekendMinutes: 480, dailyReviewCap: 30
+    };
+    const snapWd = v.computeAdaptivePacingSnapshot(dForecast, { ...wpPlanBase, weekendNewPace: 'mock', _forceWeekend: false });
+    const snapWeMock = v.computeAdaptivePacingSnapshot(dForecast, { ...wpPlanBase, weekendNewPace: 'mock', _forceWeekend: true });
+    const snapWeUniform = v.computeAdaptivePacingSnapshot(dForecast, { ...wpPlanBase, weekendNewPace: 'uniform', _forceWeekend: true });
+    assert.ok(snapWeMock.dailyNewQuota < snapWd.dailyNewQuota * 0.5, '50g: default weekendNewPace=mock must keep ~0.35x weekend scaling');
+    assert.equal(snapWeUniform.dailyNewQuota, snapWd.dailyNewQuota, `50g: weekendNewPace=uniform must keep 1.0x full-week quota (${snapWeUniform.dailyNewQuota} vs ${snapWd.dailyNewQuota})`);
+    const hMock = v.computeScheduleHealth({ ...wpPlanBase, weekendNewPace: 'mock' }, dForecast);
+    const hUniform = v.computeScheduleHealth({ ...wpPlanBase, weekendNewPace: 'uniform' }, dForecast);
+    assert.ok(hUniform.weekendNewEst > hMock.weekendNewEst, `50g: computeScheduleHealth uniform weekendNewEst (${hUniform.weekendNewEst}) must exceed mock (${hMock.weekendNewEst})`);
+    assert.equal(hUniform.weekendNewPace, 'uniform');
+    // Weekend-heavy schedule (90m weekday / 300m weekend): uniform unlocks weekend vocab capacity throttled by 0.35x mock cap
+    const wpHeavy = { ...wpPlanBase, weekdayMinutes: 90, weekendMinutes: 300 };
+    const hMockHeavy = v.computeScheduleHealth({ ...wpHeavy, weekendNewPace: 'mock' }, dForecast);
+    const hUniformHeavy = v.computeScheduleHealth({ ...wpHeavy, weekendNewPace: 'uniform' }, dForecast);
+    assert.ok(hUniformHeavy.realisticCapacity > hMockHeavy.realisticCapacity, `50g: weekend-heavy uniform capacity (${hUniformHeavy.realisticCapacity}) must exceed mock (${hMockHeavy.realisticCapacity})`);
+    assert.ok(hUniformHeavy.weekendNewEst > hMockHeavy.weekendNewEst, '50g: weekend-heavy uniform weekendNewEst must exceed mock');
+
+    // 50g-4: Analytics Drawer unified copy: SRS 待温习 ${required} 词 (+${buffered} 缓冲)
+    const bufSrs = {};
+    for (let i = 1; i <= 25; i++) {
+      bufSrs[`w:writing:buf_${i}`] = { level: 3, due: today, streak: 2, wrong: 0, mod: 'writing', w: `buf_${i}`, updated: '2026-12-20' };
+    }
+    const envCopy = makeG50Env({
+      fakeIso: today,
+      bakedSrs: bufSrs,
+      bakedStudyPlan: { examDate: '2027-02-15', planStartDate: today, vocabScope: 'T1+T2', dailyReviewCap: 16, studyDaysPerWeek: 7, weekdayMinutes: 120, weekendMinutes: 240 }
+    });
+    const dashHtml = envCopy.v.renderFocusDashboard(envCopy.v.getMergedData());
+    assert.ok(dashHtml.includes('SRS 待温习 16 词 (+9 缓冲)'), '50g: Analytics Drawer must match Focus Hero & Sidebar copy: SRS 待温习 16 词 (+9 缓冲)');
+
+    // 50g-5: Template DOM verification for V26.5 modal controls
+    const tpl = fs.readFileSync(path.join(ROOT, 'src', 'template.html'), 'utf8');
+    for (const id of ['leave-override-modal', 'lo-quick-list', 'lo-custom-date', 'lo-review-ahead-box', 'btn-lo-reanchor-today', 'sp-weekend-pace', 'btn-sp-reanchor-today', 'btn-sp-undo-smooth']) {
+      assert.ok(tpl.includes(`id="${id}"`), `50g: src/template.html missing #${id}`);
+    }
+  }
+
+  // 50h. Adversarial Review Regressions:
+  //   (A1) 4-element untimestamped SRS tuple smoothing survives pull against newer global server ts
+  //   (A2) Offline smooth + page reload (empty _dirtySrsKeys) + pullServerState({mergeAndPush:true}) pushes slot-8 dueShiftSec back
+  //   (A3) buildDeltaServerSyncPayload fallback includes smoothed dueShiftSec entries after reload
+  //   (B) Offline dayOverrides/weekendNewPace edit survives pull from un-timestamped server with newer vocab study
+  {
+    const today = '2026-12-30';
+    const d1Epoch = Math.floor(Date.parse('2026-12-31T00:00:00Z') / 86400000);
+    const dPrevSec = Math.floor(Date.parse('2026-12-24T08:00:00Z') / 1000);
+    const httpLoc = { protocol: 'http:', origin: 'http://127.0.0.1:8765', host: '127.0.0.1:8765', hostname: '127.0.0.1', pathname: '/ielts-notes.html', search: '', href: 'http://127.0.0.1:8765/ielts-notes.html' };
+
+    // A1 + A3: 4-element SRS tuples smoothed offline -> survive merge against newer server ts AND appear in delta fallback after reload
+    const srs4 = {};
+    for (let i = 1; i <= 25; i++) srs4[`w:reading:t4_${i}`] = [3, d1Epoch, 2, 0];
+    const st4 = new Map();
+    const envA1 = makeG50Env({ fakeIso: today, storageMap: st4, bakedSrs: srs4, noopTimers: true, location: httpLoc });
+    const sm4 = envA1.v.smoothUpcomingSrsBacklog();
+    assert.ok(sm4.movedCount > 0);
+    const movedK4 = Object.keys(envA1.v.getLocalState().srs).find(k => envA1.v.getLocalState().srs[k].dueShiftSec > 0);
+    const smoothedDue4 = envA1.v.getLocalState().srs[movedK4].due;
+    const merged4 = envA1.v.mergeSrsMaps(
+      { ...srs4, 'w:listening:other': [3, d1Epoch + 4, 1, 0, null, null, 1798642800] },
+      envA1.v.getLocalState().srs,
+      '2026-12-30T15:00:00Z',
+      envA1.v.getLocalState().stateUpdatedAt
+    );
+    assert.equal(merged4[movedK4].due, smoothedDue4, '50h(A1): 4-tuple untimestamped SRS smoothing must NOT revert against newer global server stateUpdatedAt');
+
+    const envA3 = makeG50Env({ fakeIso: today, storageMap: st4, bakedSrs: srs4, noopTimers: true, location: httpLoc });
+    envA3.v.lanSyncState.lastSyncedAt = '2026-12-30T09:00:00Z';
+    const deltaA3 = envA3.v.buildDeltaServerSyncPayload();
+    assert.ok(deltaA3.meta.srs && deltaA3.meta.srs[movedK4] && deltaA3.meta.srs[movedK4][8] > 0, '50h(A3): delta fallback after reload must include smoothed dueShiftSec entries');
+
+    // A2: 7-tuple offline smooth + reload + pullServerState({mergeAndPush:true}) against newer server -> MUST push back!
+    const srs7 = {};
+    for (let i = 1; i <= 25; i++) srs7[`w:reading:t7_${i}`] = [3, d1Epoch, 2, 0, null, null, dPrevSec];
+    const stA2 = new Map();
+    stA2.set('ielts_folio_lan_last_meaningful_g50-v265-nb', '2026-12-30T10:00:00Z');
+    const envA2_1 = makeG50Env({ fakeIso: today, storageMap: stA2, bakedSrs: srs7, noopTimers: true, location: httpLoc });
+    envA2_1.v.smoothUpcomingSrsBacklog();
+    const movedK7 = Object.keys(envA2_1.v.getLocalState().srs).find(k => envA2_1.v.getLocalState().srs[k].dueShiftSec > 0);
+    const smoothedDue7 = envA2_1.v.getLocalState().srs[movedK7].due;
+    const expectedShift7 = envA2_1.v.getLocalState().srs[movedK7].dueShiftSec;
+    const srvMetaA2 = {
+      stateUpdatedAt: '2026-12-30T15:00:00Z',
+      lastMeaningfulEditAt: '2026-12-30T15:00:00Z',
+      srs: { ...srs7, 'w:listening:devb_word': [3, d1Epoch + 5, 1, 0, null, null, 1798642800] }
+    };
+    let postedA2 = null;
+    const envA2_2 = makeG50Env({
+      fakeIso: today, storageMap: stA2, bakedSrs: srs7, noopTimers: true, location: httpLoc,
+      onFetch: async (url, init) => {
+        if (String(url).startsWith('/api/state')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, etag: 'e2', stateUpdatedAt: srvMetaA2.stateUpdatedAt, lastMeaningfulEditAt: srvMetaA2.lastMeaningfulEditAt, srsCount: Object.keys(srvMetaA2.srs).length, meta: srvMetaA2 }) };
+        }
+        if (String(url).startsWith('/api/sync')) {
+          postedA2 = JSON.parse(init.body);
+          return { ok: true, status: 200, json: async () => ({ ok: true, etag: 'e3', syncedAt: '2026-12-30T15:05:01Z' }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+    });
+    envA2_2.v.lanSyncState.online = true;
+    envA2_2.v.lanSyncState.authenticated = true;
+    const resA2 = await envA2_2.v.pullServerState({ mergeAndPush: true });
+    assert.equal(resA2.shouldPushBack, true, '50h(A2): pullServerState must detect post-merge smoothed SRS ahead of server even after reload');
+    assert.ok(postedA2 && postedA2.meta && postedA2.meta.srs && postedA2.meta.srs[movedK7], '50h(A2): must POST smoothed SRS back to /api/sync');
+    assert.equal(postedA2.meta.srs[movedK7][8], expectedShift7, '50h(A2): POSTed SRS tuple must carry slot-8 dueShiftSec');
+    assert.equal(envA2_2.v.getMergedData().srs[movedK7].due, smoothedDue7);
+
+    // B: Offline dayOverrides + weekendNewPace edit survives pull from un-timestamped server with newer vocab study
+    const stB = new Map();
+    const envB1 = makeG50Env({ fakeIso: today, storageMap: stB, noopTimers: true, location: httpLoc });
+    envB1.v.saveStudyPlan({
+      ...envB1.v.getStudyPlan(envB1.v.getMergedData()),
+      examDate: '2027-01-30',
+      dayOverrides: { '2026-12-31': 'off' },
+      weekendNewPace: 'uniform',
+      _keepStartDate: true
+    });
+    const srvMetaB = {
+      stateUpdatedAt: '2026-12-30T15:00:00Z',
+      lastMeaningfulEditAt: '2026-12-30T15:00:00Z',
+      studyPlan: { examDate: '2027-01-30', planStartDate: '2026-12-20', vocabScope: 'T1+T2', studyDaysPerWeek: 7, dailyReviewCap: 16, dayOverrides: {}, weekendNewPace: 'mock' },
+      srs: {}
+    };
+    let postedB = null;
+    const envB2 = makeG50Env({
+      fakeIso: today, storageMap: stB, noopTimers: true, location: httpLoc,
+      onFetch: async (url, init) => {
+        if (String(url).startsWith('/api/state')) {
+          return { ok: true, status: 200, json: async () => ({ ok: true, etag: 'e2', stateUpdatedAt: srvMetaB.stateUpdatedAt, lastMeaningfulEditAt: srvMetaB.lastMeaningfulEditAt, srsCount: 0, meta: srvMetaB }) };
+        }
+        if (String(url).startsWith('/api/sync')) {
+          postedB = JSON.parse(init.body);
+          return { ok: true, status: 200, json: async () => ({ ok: true, etag: 'e3', syncedAt: '2026-12-30T15:05:01Z' }) };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+    });
+    envB2.v.lanSyncState.online = true;
+    envB2.v.lanSyncState.authenticated = true;
+    const resB = await envB2.v.pullServerState({ mergeAndPush: true });
+    assert.equal(resB.shouldPushBack, true, '50h(B): offline dayOverrides/weekendNewPace edit must trigger push-back');
+    assert.deepEqual(plain(envB2.v.getMergedData().studyPlan.dayOverrides), { '2026-12-31': 'off' }, '50h(B): server vocab study must NOT wipe offline dayOverrides');
+    assert.equal(envB2.v.getMergedData().studyPlan.weekendNewPace, 'uniform', '50h(B): server vocab study must NOT wipe offline weekendNewPace');
+    assert.deepEqual(plain(postedB && postedB.meta && postedB.meta.studyPlan && postedB.meta.studyPlan.dayOverrides), { '2026-12-31': 'off' });
+  }
+
+  // 50i. Adversarial Edge Cases: all-days-off before sprint (zero NaN/Infinity), detectRecentMissedDays 6d/wk non-nag,
+  //      Welcome-Back post-reanchor state, hot-path trainer due-status preservation (aheadDays & light), dueAheadDays reset & dark mode contrast
+  {
+    const today = '2026-12-30';
+    const env = makeG50Env({ fakeIso: today });
+    const { v } = env;
+
+    // 50i-1: All days in [today, sprintStartDate) marked 'off' -> zero NaN / Infinity across all 3 engines!
+    const allOffOverrides = {};
+    for (let i = 0; i < 10; i++) allOffOverrides[v.addDaysIso(today, i)] = 'off';
+    const allOffPlan = {
+      examDate: v.addDaysIso(today, 14), planStartDate: today, vocabScope: 'T1+T2',
+      studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 120, weekendMinutes: 240, dailyReviewCap: 16,
+      dayOverrides: allOffOverrides
+    };
+    const dAllOff = v.getMergedData();
+    const rmAllOff = v.computeSequentialRoadmap(dAllOff, allOffPlan);
+    const shAllOff = v.computeScheduleHealth(allOffPlan, dAllOff);
+    const snapAllOff = v.computeAdaptivePacingSnapshot(dAllOff, allOffPlan);
+    assert.equal(rmAllOff.effectiveNonSprintDays, 0);
+    assert.equal(shAllOff.effectiveNonSprintDays, 0);
+    assert.equal(shAllOff.realisticCapacity, 0);
+    assert.equal(snapAllOff.dailyNewQuota, 0);
+    assert.equal(snapAllOff.isOverloaded, false);
+    assert.ok(Number.isFinite(shAllOff.loadRatio) && Number.isFinite(snapAllOff.estimatedMinutes), '50i-1: all-days-off boundary must produce zero NaN/Infinity');
+
+    // 50i-2: detectRecentMissedDays does NOT false-alarm when 6d/wk learner took 1 planned rest day 5 days ago & studied yesterday!
+    const log6dClean = {
+      '2026-12-23': { done: 20 }, '2026-12-24': { done: 20 },
+      // 2026-12-25: 1 planned weekly rest day
+      '2026-12-26': { done: 20 }, '2026-12-27': { done: 20 }, '2026-12-28': { done: 20 }, '2026-12-29': { done: 20 }
+    };
+    assert.deepEqual(plain(v.detectRecentMissedDays({ dailyLog: log6dClean }, { studyDaysPerWeek: 6, dayOverrides: {} }, today)), [], '50i-2: 6d/wk user who studied yesterday must NOT get false Welcome-Back banner');
+    // 6d/wk user who took 1 planned rest day yesterday (only 1 rest day in 7d) also gets zero nag!
+    const log6dYestRest = {
+      '2026-12-23': { done: 20 }, '2026-12-24': { done: 20 }, '2026-12-25': { done: 20 },
+      '2026-12-26': { done: 20 }, '2026-12-27': { done: 20 }, '2026-12-28': { done: 20 }
+    };
+    assert.deepEqual(plain(v.detectRecentMissedDays({ dailyLog: log6dYestRest }, { studyDaysPerWeek: 6, dayOverrides: {} }, today)), [], '50i-2: 1 planned weekly rest day on 6d/wk plan must NOT trigger false alarm');
+    // 6d/wk user who missed 2 days (Dec 28-29 > budget 1) DOES trigger!
+    const log6dTwoMissed = {
+      '2026-12-23': { done: 20 }, '2026-12-24': { done: 20 }, '2026-12-25': { done: 20 },
+      '2026-12-26': { done: 20 }, '2026-12-27': { done: 20 }
+    };
+    assert.deepEqual(plain(v.detectRecentMissedDays({ dailyLog: log6dTwoMissed }, { studyDaysPerWeek: 6, dayOverrides: {} }, today)), ['2026-12-28', '2026-12-29'], '50i-2: 2 missed days on 6d/wk plan must trigger Welcome-Back banner');
+
+    // 50i-3: Welcome-Back banner shows ✓ 已从今日重排阶段 (disabled) after re-anchoring while keeping 补标休整日 active
+    const envWb = makeG50Env({
+      fakeIso: today,
+      bakedDailyLog: log6dTwoMissed,
+      bakedStudyPlan: { examDate: '2027-01-30', planStartDate: '2026-12-23', vocabScope: 'T1+T2', studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 300, weekendMinutes: 300 }
+    });
+    envWb.v.reanchorStudyPlanFromToday({ silent: true });
+    const htmlAfterReanchor = envWb.v.renderFocusDashboard(envWb.v.getMergedData());
+    assert.ok(htmlAfterReanchor.includes('✓ 已从今日重排阶段'), '50i-3: Welcome-Back banner must indicate reanchor already completed today');
+
+    // 50i-4: Trainer source switch resets dueAheadDays + hot-path status uses shared formatter + Dark Mode CSS contrast
+    const trainersJs = fs.readFileSync(path.join(ROOT, 'src', 'js', '07-trainers.js'), 'utf8');
+    assert.ok(trainersJs.includes('function formatDueSoftCapStatusInfo('), '50i-4: 07-trainers.js must share formatDueSoftCapStatusInfo between full render & hot-path updater');
+    assert.ok(trainersJs.includes("if (nextSrc !== 'due') st.dueAheadDays = 0;"), '50i-4: switching trainer source away from due must reset dueAheadDays');
+    assert.ok(trainersJs.includes('data-due-next-ahead-mod='), '50i-4: completing aheadDays due queue must offer jumping to next module with tomorrow-due words');
+    const packsJs = fs.readFileSync(path.join(ROOT, 'src', 'js', '06-packs.js'), 'utf8');
+    assert.ok(packsJs.includes('trainerState[mod].dueAheadDays = 0;'), '50i-4: launchTrainerForPack must reset dueAheadDays');
+    const cssV4 = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v4-ergonomics.css'), 'utf8');
+    assert.ok(cssV4.includes('[data-theme="dark"] .lo-seg-btn.is-off.active'), '50i-4: v4-ergonomics.css must fix dark mode contrast for .lo-seg-btn.is-off.active');
+  }
+
+  console.log('  [PASS] V26.5 (Group 50): Leave/Light/Welcome-Back Loop, Reanchor, SRS Leave-Avoidance, Review-Ahead (+1d), 4*cap Smoothing + Undo, 9-Slot dueShiftSec Sync Fix, Plan-Aware Streak & Weekend Pace (mock vs uniform)');
 }
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

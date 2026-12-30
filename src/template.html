@@ -246,10 +246,10 @@
             <label>缺省所属模块（仅当文本未注明 module 时启用）</label>
             <select class="form-control" id="paste-target-module">
               <option value="auto">自动识别（优先按内容 / 当前模块）</option>
-              <option value="writing">写作 Writing</option>
-              <option value="speaking">口语 Speaking</option>
               <option value="listening">听力 Listening</option>
               <option value="reading">阅读 Reading</option>
+              <option value="writing">写作 Writing</option>
+              <option value="speaking">口语 Speaking</option>
             </select>
           </div>
           <div class="form-group" style="display:flex;align-items:flex-end;gap:8px;">
@@ -378,10 +378,10 @@
         <div class="form-group">
           <label>所属模块</label>
           <select class="form-control" id="f-module">
-            <option value="writing">写作 Writing</option>
-            <option value="speaking">口语 Speaking</option>
             <option value="listening">听力 Listening</option>
             <option value="reading">阅读 Reading</option>
+            <option value="writing">写作 Writing</option>
+            <option value="speaking">口语 Speaking</option>
           </select>
         </div>
         <div class="form-group">
@@ -521,7 +521,10 @@
     <div class="modal-body">
       <div class="form-row">
         <div class="form-group">
-          <label>雅思目标考试日期</label>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
+            <label style="margin:0;">雅思目标考试日期</label>
+            <button type="button" class="btn btn-sm" id="btn-sp-reanchor-today" style="padding:2px 9px;font-size:11.5px;" title="保持考期与冲刺缓冲不变，以今日为新起点按剩余未学词重新均衡划分阶段">🔄 固定考期 · 从今天重排阶段</button>
+          </div>
           <input type="date" class="form-control" id="sp-exam-date">
         </div>
         <div class="form-group">
@@ -589,6 +592,14 @@
         </div>
       </div>
 
+      <div class="form-group">
+        <label for="sp-weekend-pace">周末新词推进节奏（周六–周日）</label>
+        <select class="form-control" id="sp-weekend-pace">
+          <option value="mock" selected>真题复盘优先（周末新词 0.35× · 留足模考与 1:1.3 深度复盘）</option>
+          <option value="uniform">全周均速推进（周末新词 1.0× · 适合全职/脱产 7 天均速冲刺）</option>
+        </select>
+      </div>
+
       <div class="form-row">
         <div class="form-group">
           <label for="sp-daily-review-cap">每科每日复习软上限（8–40 词，默认 16）</label>
@@ -598,8 +609,9 @@
         <div class="form-group" style="display:flex;flex-direction:column;justify-content:space-between;gap:6px;">
           <label>存量复习波峰智能平摊</label>
           <div id="sp-smooth-peaks-status" style="font-size:11.5px;color:var(--ink-muted);line-height:1.45;">检测未来 7 天四科到期分布中…</div>
-          <div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="btn btn-accent-soft btn-sm" id="btn-sp-smooth-peaks">🌊 一键错峰平摊未来复习波峰</button>
+            <button type="button" class="btn btn-sm" id="btn-sp-undo-smooth" style="display:none;">↩ 撤销平摊</button>
           </div>
         </div>
       </div>
@@ -607,6 +619,40 @@
     <div class="modal-foot">
       <button type="button" class="btn" id="btn-cancel-plan">取消</button>
       <button type="button" class="btn btn-primary" id="btn-save-plan">保存计划并重算倒推节奏</button>
+    </div>
+  </div>
+</div>
+
+<!-- Leave / Light-Day Override & Review-Ahead Modal (V26.5) -->
+<div class="modal-backdrop" id="leave-override-modal">
+  <div class="modal leave-modal-box">
+    <div class="modal-head">
+      <strong style="font-size:15px;">📅 临时请假 / 极简保底日程管理</strong>
+      <button type="button" class="btn btn-sm" id="btn-close-leave">关闭</button>
+    </div>
+    <div class="modal-body" id="leave-override-modal-body">
+      <div class="lo-quick-list" id="lo-quick-list"></div>
+      <div class="lo-custom-row">
+        <label for="lo-custom-date" class="mini-label" style="margin:0;">其他日期（支持提前排休或补标过去未打卡日）：</label>
+        <div class="lo-custom-controls">
+          <input type="date" class="form-control" id="lo-custom-date">
+          <div class="lo-seg-group" role="group" aria-label="自定义日期模式">
+            <button type="button" class="lo-seg-btn" data-lo-custom-mode="normal">正常</button>
+            <button type="button" class="lo-seg-btn is-light" data-lo-custom-mode="light">🌿 极简保底</button>
+            <button type="button" class="lo-seg-btn is-off" data-lo-custom-mode="off">🛌 休整日</button>
+          </div>
+        </div>
+      </div>
+      <div id="lo-active-overrides"></div>
+      <div id="lo-review-ahead-box"></div>
+      <div class="lo-science-warn">
+        <strong>💡 科学防坑提示（切勿翻倍预学新词）：</strong>
+        临时有事切忌提前一天把新词量翻倍「预存」——集中塞入 2× 新词会在休整与回归日叠加 2× 艾宾浩斯遗忘波峰，导致复习崩盘。正确做法：<strong>提前清掉明日复习</strong>，休整日设为「🛌 休整日」或「🌿 极简保底」（自动护航连击 + 跳过休整日排期），回归后按需一键「🔄 固定考期 · 从今天重排阶段」平滑吸收。
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" class="btn btn-sm" id="btn-lo-reanchor-today" title="固定目标考期不变，以今天为新起点重新均摊剩余词库">🔄 固定考期 · 从今天重排阶段</button>
+      <button type="button" class="btn btn-primary" id="btn-done-leave">完成</button>
     </div>
   </div>
 </div>

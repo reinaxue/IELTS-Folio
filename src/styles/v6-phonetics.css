@@ -408,7 +408,7 @@
   border-top: 1px dashed var(--line);
 }
 
-/* ---- Speaking Flash Track Connected-Speech Line & IPA ---- */
+/* ---- Speaking Flash Track Connected-Speech Line & Inline IPA ---- */
 .sp-flash-ph-line {
   font-family: var(--font-en);
   font-size: clamp(14.5px, 1.8vw, 17px);
@@ -421,6 +421,46 @@
   max-width: 100%;
   word-break: break-word;
   text-align: center;
+}
+
+/* Inline connected-speech inside headword (.sp-flash-en): zero vertical duplication & zero extra box chrome */
+.sp-flash-en .sp-flash-ph-line {
+  display: inline;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+.sp-flash-ipa-inline {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0;
+  font-family: "Lucida Sans Unicode", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--slate);
+  letter-spacing: 0.01em;
+}
+
+.sp-flash-ipa-inline .sp-ipa-inline-part + .sp-ipa-inline-part {
+  margin-left: 4px;
+}
+
+.sp-flash-ipa-inline.is-empty,
+.sp-flash-ipa-inline .sp-ipa-inline-part.is-pending {
+  display: none;
+}
+
+.sp-flash-ipa-inline .sp-ipa-slash {
+  opacity: 0.65;
 }
 
 /* ---- Mobile <= 480px Polish (390px viewport zero overflow) ---- */
@@ -1148,4 +1188,204 @@ html[data-input-mode="touch"] .mcq-key-kbd {
 html[data-input-mode="touch"] .mcq-key-touch,
 html[data-input-mode="touch"] .touch-only-hint {
   display: inline;
+}
+
+/* ==========================================================================
+   V26.4 Local LAN Pronunciation Assessment Inline Diagnostic Strip
+   (Uses ONLY core semantic CSS vars for full 4-theme & light/dark support)
+   ========================================================================== */
+.sp-assess-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 11.6px;
+  line-height: 1.38;
+  color: var(--ink);
+  text-align: left;
+  min-width: 0;
+}
+.sp-assess-strip.is-compact {
+  padding: 4px 8px;
+  gap: 3px;
+}
+.sp-assess-strip.is-loading {
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  border-style: dashed;
+  background: var(--subtle);
+  padding: 4px 8px;
+}
+.sp-assess-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.sp-assess-strip.is-good {
+  border-color: var(--accent-border);
+  background: var(--accent-bg);
+}
+.sp-assess-strip.is-warn {
+  border-color: var(--ochre-border);
+  background: var(--ochre-bg);
+}
+.sp-assess-strip.is-bad {
+  border-color: var(--clay-border);
+  background: var(--clay-bg);
+}
+.sp-assess-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 7px;
+}
+.sp-assess-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-cn);
+  font-size: 10.8px;
+  font-weight: 800;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.sp-assess-badge.is-good {
+  background: var(--accent-solid);
+  color: var(--ink-on-solid);
+}
+.sp-assess-badge.is-warn {
+  background: var(--ochre);
+  color: var(--ink-on-solid);
+}
+.sp-assess-badge.is-bad {
+  background: var(--clay-solid);
+  color: var(--ink-on-solid);
+}
+.sp-assess-score {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.sp-assess-sug-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line-strong);
+  background: var(--paper);
+  color: var(--ink-muted);
+  font-family: var(--font-cn);
+  font-size: 10.4px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.sp-assess-engine {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 140px;
+}
+.sp-assess-words {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.sp-assess-word {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-family: var(--font-en);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  max-width: 100%;
+  word-break: break-word;
+}
+.sp-assess-word.is-good {
+  border-color: var(--accent-border);
+  color: var(--accent-deep);
+}
+.sp-assess-word.is-warn {
+  border-color: var(--ochre-border);
+  color: var(--ochre);
+}
+.sp-assess-word.is-bad {
+  border-color: var(--clay-border);
+  color: var(--clay);
+}
+.sp-assess-phones-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.sp-assess-phones-lbl {
+  font-size: 10.6px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+.sp-assess-phone {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.6px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.sp-assess-phone.is-bad {
+  background: var(--clay-bg);
+  border: 1px solid var(--clay-border);
+  color: var(--clay);
+}
+.sp-assess-phone.is-warn {
+  background: var(--ochre-bg);
+  border: 1px solid var(--ochre-border);
+  color: var(--ochre);
+}
+.sp-assess-phone.is-good {
+  background: var(--accent-bg);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-deep);
+}
+.sp-assess-tips {
+  font-family: var(--font-cn);
+  font-size: 11.2px;
+  color: var(--ink-muted);
+  line-height: 1.35;
+  word-break: break-word;
+}
+@media (max-width: 600px) {
+  .sp-assess-strip {
+    padding: 5px 7px;
+  }
+  .sp-assess-engine {
+    display: none;
+  }
+  .sp-assess-word {
+    font-size: 11.6px;
+    padding: 1px 5px;
+  }
 }

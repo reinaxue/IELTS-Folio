@@ -49,6 +49,14 @@ VALID_EXCHANGE_KEYS = frozenset({"p", "d", "i", "3", "s", "r", "t", "0", "1"})
 WORD_TOKEN_RE = re.compile(r"[A-Za-z]+(?:['-][A-Za-z]+)*")
 VALID_HEADWORD_RE = re.compile(r"^[A-Za-z][A-Za-z0-9'\-.\s/&]*$")
 HAS_ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
+CJK_CHAR_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+CJK_PUNCT_RE = re.compile(r"[\u3000-\u303f\uff00-\uffef]")
+TRAILING_CN_PAREN_RE = re.compile(
+    r"^(?P<en>.+?[.!?][\"'\u201d\u2019\)\]]?)\s*[\(（\[【][^\)）\]】]*[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff][^\)）\]】]*[\)）\]】]\s*$"
+)
+TRAILING_CN_SEP_RE = re.compile(
+    r"^(?P<en>.+?)\s*(?:[\u2014\u2013]|(?:\s[-/|]\s)|//)\s*.*[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff].*$"
+)
 CLOSE_SCRIPT_RE = re.compile(r"</(script)", re.IGNORECASE)
 BRACKET_NOTE_RE = re.compile(r"[\(（\[【<][^\)）\]】>]{0,40}[\)）\]】>]")
 WORDNET_POS_RE = re.compile(r"^([nvars])\s+(?=[a-zA-Z(])")
@@ -363,6 +371,68 @@ def clean_cn_def(translation: str, max_len: int = 200) -> str:
     return sanitize_no_tingxie(_truncate_clean(joined, max_len, "\n"))
 
 
+def clean_phrase_example(raw_example: Any, max_len: int = 240) -> str:
+    """Return a clean English-only example sentence, or '' if contaminated with CJK/non-sentence text.
+
+    Never passes through Chinese tips/prompts. Strips trailing Chinese translations ONLY when a
+    clean full English sentence precedes the separator (e.g. `English sentence. (中文)` or
+    `English sentence. — 中文`).
+    """
+    if isinstance(raw_example, dict):
+        raw_example = raw_example.get("en") or raw_example.get("example") or raw_example.get("ex") or ""
+    if not isinstance(raw_example, str):
+        return ""
+    text = " ".join(raw_example.replace("\\n", " ").split()).strip()
+    if not text:
+        return ""
+
+    cand = text
+    stripped_trailing_cn = False
+    if CJK_CHAR_RE.search(cand) or CJK_PUNCT_RE.search(cand):
+        extracted = ""
+        m_paren = TRAILING_CN_PAREN_RE.match(cand)
+        if m_paren:
+            extracted = m_paren.group("en").strip()
+        else:
+            m_sep = TRAILING_CN_SEP_RE.match(cand)
+            if m_sep:
+                en_part = m_sep.group("en").strip()
+                has_terminal_punct = bool(re.search(r"[.!?][\"'\u201d\u2019\)\]]?$", en_part))
+                en_words = WORD_TOKEN_RE.findall(en_part)
+                if has_terminal_punct and len(en_words) >= 3:
+                    extracted = en_part
+                elif en_part[:1].isupper() and "/" not in en_part and len(en_words) >= 4:
+                    extracted = en_part
+        if not extracted:
+            return ""
+        cand = extracted
+        stripped_trailing_cn = True
+
+    if CJK_CHAR_RE.search(cand) or CJK_PUNCT_RE.search(cand):
+        return ""
+    words = WORD_TOKEN_RE.findall(cand)
+    min_words = 3 if stripped_trailing_cn else 2
+    if len(words) < min_words:
+        return ""
+    return sanitize_no_tingxie(_truncate_clean(cand, max_len, " "))
+
+
+def _extract_corpus_item_example(it: dict[str, Any], max_len: int = 200) -> str:
+    """Extract the first clean English example sentence from a corpus pack item (never from `tip`)."""
+    usage = it.get("usage")
+    if isinstance(usage, dict) and isinstance(usage.get("examples"), list):
+        for ex_item in usage["examples"]:
+            cleaned = clean_phrase_example(ex_item, max_len=max_len)
+            if cleaned:
+                return cleaned
+    for key in ("example", "ex"):
+        if key in it:
+            cleaned = clean_phrase_example(it.get(key), max_len=max_len)
+            if cleaned:
+                return cleaned
+    return ""
+
+
 def build_tags_csv(oxford: int, collins: int, tag_tokens: set[str]) -> str:
     tags: list[str] = []
     if oxford == 1:
@@ -412,6 +482,9 @@ def collect_corpus_data(
         "speaking": "口语",
     }
 
+    payloads: list[tuple[Path, dict[str, Any]]] = []
+    note_idiom_examples: dict[str, str] = {}
+
     for json_path in sorted(data_dir.glob("*.json")):
         if json_path.name == "meta.json":
             continue
@@ -421,7 +494,27 @@ def collect_corpus_data(
             continue
         if not isinstance(payload, dict):
             continue
+        payloads.append((json_path, payload))
 
+        # Harvest clean English idiom examples from speakingCard.idioms[] for corpus phrase backfill
+        for note in payload.get("notes") or []:
+            if not isinstance(note, dict):
+                continue
+            sc = note.get("speakingCard")
+            if not isinstance(sc, dict):
+                continue
+            for idm in sc.get("idioms") or []:
+                if not isinstance(idm, dict):
+                    continue
+                ph = str(idm.get("phrase") or idm.get("w") or "").strip()
+                if not ph:
+                    continue
+                ex_clean = clean_phrase_example(idm.get("example") or idm.get("ex"), max_len=200)
+                if ex_clean:
+                    ph_key = " ".join(ph.lower().split())
+                    note_idiom_examples.setdefault(ph_key, ex_clean)
+
+    for json_path, payload in payloads:
         for pk in payload.get("packs") or []:
             if not isinstance(pk, dict):
                 continue
@@ -454,16 +547,10 @@ def collect_corpus_data(
                 if is_phrase and cn_m:
                     kind_label = "idiom" if k == "idiom" else ("collocation" if k == "collocation" else "phrase")
                     tag_label = f"{kind_label} · {mod_cn}{tier}" if tier else f"{kind_label} · {mod_cn}"
-                    example = ""
-                    usage = it.get("usage")
-                    if isinstance(usage, dict) and isinstance(usage.get("examples"), list) and usage["examples"]:
-                        ex0 = usage["examples"][0]
-                        if isinstance(ex0, dict) and ex0.get("en"):
-                            example = str(ex0["en"]).strip()
+                    example = _extract_corpus_item_example(it, max_len=200)
                     if not example:
-                        tip = str(it.get("tip") or "").strip()
-                        if tip and len(tip) <= 180:
-                            example = tip
+                        w_norm = " ".join(w_low.split())
+                        example = note_idiom_examples.get(w_norm, "")
                     src = str(it.get("src") or f"IELTS Folio {mod_cn}").strip()
                     phrases.append(
                         (
@@ -471,7 +558,7 @@ def collect_corpus_data(
                             sanitize_no_tingxie(tag_label),
                             _truncate_clean(cn_m, 180, ";"),
                             "",
-                            sanitize_no_tingxie(_truncate_clean(example, 200, " ")),
+                            example,
                             sanitize_no_tingxie(src[:60]),
                         )
                     )
@@ -882,7 +969,7 @@ def load_external_phrases(json_path: Path) -> list[tuple[str, str, str, str, str
                 sanitize_no_tingxie(tag[:48]),
                 sanitize_no_tingxie(_truncate_clean(cn, 220, "；")),
                 sanitize_no_tingxie(_truncate_clean(en, 240, " ; ")),
-                sanitize_no_tingxie(_truncate_clean(ex, 240, " ")),
+                clean_phrase_example(ex, max_len=240),
                 sanitize_no_tingxie(src[:60]),
             )
         )
@@ -892,16 +979,21 @@ def load_external_phrases(json_path: Path) -> list[tuple[str, str, str, str, str
 def merge_phrase_lists(
     *groups: list[tuple[str, str, str, str, str, str]],
 ) -> list[tuple[str, str, str, str, str, str]]:
-    """Merge phrase groups with earlier groups taking priority; deduplicate case-insensitively."""
+    """Merge phrase groups with earlier groups taking priority; deduplicate case-insensitively.
+
+    Enforces `clean_phrase_example` on every entry's `example` (`it[4]`) so CJK tips never
+    contaminate English carrier sentences or shadow clean examples from subsequent groups.
+    """
     merged: dict[str, tuple[str, str, str, str, str, str]] = {}
     for group in groups:
         for item in group:
             key = " ".join(item[0].strip().lower().split())
             if not key:
                 continue
+            ex_clean = clean_phrase_example(item[4], max_len=240)
             prev = merged.get(key)
             if prev is None:
-                merged[key] = item
+                merged[key] = (item[0], item[1], item[2], item[3], ex_clean, item[5])
             else:
                 p0, p1, p2, p3, p4, p5 = prev
                 merged[key] = (
@@ -909,10 +1001,17 @@ def merge_phrase_lists(
                     p1 or item[1],
                     p2 or item[2],
                     p3 or item[3],
-                    p4 or item[4],
+                    p4 or ex_clean,
                     p5 or item[5],
                 )
     return sorted(merged.values(), key=lambda t: t[0].lower())
+
+
+def _assert_clean_phrase_examples(phrases: list[tuple[str, str, str, str, str, str]]) -> None:
+    bad = [p[0] for p in phrases if len(p) > 4 and p[4] and (CJK_CHAR_RE.search(p[4]) or CJK_PUNCT_RE.search(p[4]))]
+    if bad:
+        sample = ", ".join(bad[:5])
+        raise RuntimeError(f"Phrase example hygiene gate failed: {len(bad)} entry(ies) contain CJK in example ({sample})")
 
 
 def write_jsonp_shard(path: Path, prefix: str, payload: Any, suffix: str) -> int:
@@ -987,6 +1086,7 @@ def write_all_shards(
         ");",
     )
 
+    _assert_clean_phrase_examples(phrases)
     shard_sizes["phrases.js"] = write_jsonp_shard(
         out_dir / "phrases.js",
         "window.__IELTS_DICT_PHRASES__&&window.__IELTS_DICT_PHRASES__(",
@@ -1020,12 +1120,34 @@ def _extract_json_from_jsonp(js_path: Path, expected_prefix: str, expected_suffi
     return json.loads(raw_json)
 
 
+def _load_existing_phrases(out_dir: Path) -> list[tuple[str, str, str, str, str, str]]:
+    """Load and example-sanitize existing phrases from `out_dir/phrases.js` if present."""
+    phrases_path = out_dir / "phrases.js"
+    if not phrases_path.is_file():
+        return []
+    existing_raw = _extract_json_from_jsonp(
+        phrases_path, "window.__IELTS_DICT_PHRASES__&&window.__IELTS_DICT_PHRASES__(", ");"
+    )
+    return [
+        (
+            str(p[0]),
+            str(p[1]) if len(p) > 1 else "",
+            str(p[2]) if len(p) > 2 else "",
+            str(p[3]) if len(p) > 3 else "",
+            clean_phrase_example(str(p[4]) if len(p) > 4 else "", max_len=240),
+            str(p[5]) if len(p) > 5 else "",
+        )
+        for p in existing_raw
+        if isinstance(p, list) and p
+    ]
+
+
 def incremental_merge_phrases(
     out_dir: Path,
     phrase_paths: list[Path],
     data_dir: Path | None,
 ) -> dict[str, Any]:
-    """Fast incremental `--merge-phrases` on existing `dist/personal/dict/` without re-reading ECDICT."""
+    """Fast incremental `--merge-phrases` / `--phrases-only` refresh without re-reading ECDICT."""
     manifest_path = out_dir / "manifest.js"
     cn_path = out_dir / "cn.js"
     phrases_path = out_dir / "phrases.js"
@@ -1034,25 +1156,12 @@ def incremental_merge_phrases(
     cn_index: dict[str, list[str]] = _extract_json_from_jsonp(
         cn_path, "window.__IELTS_DICT_CN__&&window.__IELTS_DICT_CN__(", ");"
     )
-    existing_raw = _extract_json_from_jsonp(
-        phrases_path, "window.__IELTS_DICT_PHRASES__&&window.__IELTS_DICT_PHRASES__(", ");"
-    )
-    existing_phrases: list[tuple[str, str, str, str, str, str]] = [
-        (
-            str(p[0]),
-            str(p[1]) if len(p) > 1 else "",
-            str(p[2]) if len(p) > 2 else "",
-            str(p[3]) if len(p) > 3 else "",
-            str(p[4]) if len(p) > 4 else "",
-            str(p[5]) if len(p) > 5 else "",
-        )
-        for p in existing_raw
-        if isinstance(p, list) and p
-    ]
+    existing_phrases = _load_existing_phrases(out_dir)
 
     external_groups = [load_external_phrases(p) for p in phrase_paths]
     _, _, corpus_phrases = collect_corpus_data(data_dir)
     merged = merge_phrase_lists(*external_groups, existing_phrases, list(SEED_PHRASES), corpus_phrases)
+    _assert_clean_phrase_examples(merged)
 
     added_cn = index_phrases_into_cn(cn_index, merged)
     cn_sorted = dict(sorted(cn_index.items(), key=lambda kv: kv[0]))
@@ -1082,7 +1191,7 @@ def incremental_merge_phrases(
     )
 
     print(
-        f"[dict] Incremental merge complete: {len(merged):,} phrases, "
+        f"[dict] Incremental merge complete ({out_dir}): {len(merged):,} phrases, "
         f"{len(cn_sorted):,} CN keywords (+{added_cn} phrase links)."
     )
     return {"manifest": manifest, "sizes": sizes, "cnTerms": len(cn_sorted)}
@@ -1092,14 +1201,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Build zero-CORS sharded offline English-Chinese dictionary for IELTS Folio."
     )
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR, help="Output directory (default: dist/personal/dict)")
+    parser.add_argument(
+        "--all",
+        action="store_true",
+        help="Build dictionary shards for both demo (dist/demo/dict) and personal (dist/personal/dict) profiles",
+    )
+    parser.add_argument(
+        "--profile",
+        choices=("personal", "demo"),
+        default=None,
+        help="Profile shortcut setting default --out and --data-dir (default: personal)",
+    )
+    parser.add_argument("--out", type=Path, default=None, help="Output directory (default: dist/<profile>/dict)")
     parser.add_argument("--source", type=Path, default=None, help="Path to local ECDICT .csv/.zip/.sqlite file")
     parser.add_argument("--cache-dir", type=str, default=None, help="Cache directory for downloaded ECDICT CSV")
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=DEFAULT_DATA_DIR,
-        help="IELTS Folio data profile directory to guarantee 100%% vocab coverage (default: data/personal)",
+        default=None,
+        help="IELTS Folio data profile directory to guarantee 100%% vocab coverage (default: data/<profile>)",
     )
     parser.add_argument(
         "--merge-phrases",
@@ -1110,37 +1230,52 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--max-bnc", type=int, default=40000, help="Max BNC frequency rank to keep (default: 40000)")
     parser.add_argument("--max-frq", type=int, default=40000, help="Max contemporary FRQ rank to keep (default: 40000)")
     parser.add_argument("--rebuild", action="store_true", help="Force full rebuild from ECDICT even when using --merge-phrases")
+    parser.add_argument(
+        "--phrases-only",
+        action="store_true",
+        help="Refresh only phrases.js, cn.js, and manifest.js on existing shards without re-reading ECDICT",
+    )
     return parser.parse_args(argv)
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv)
-    out_dir: Path = args.out.resolve()
-    data_dir: Path | None = args.data_dir.resolve() if args.data_dir and args.data_dir.exists() else None
-    phrase_paths = [Path(p).expanduser().resolve() for p in (args.merge_phrases or [])]
-
-    # Fast-path incremental phrase merge when shards already exist and full rebuild was not requested
-    if (
-        phrase_paths
-        and not args.rebuild
-        and args.source is None
-        and (out_dir / "manifest.js").is_file()
-        and (out_dir / "cn.js").is_file()
-        and (out_dir / "phrases.js").is_file()
-    ):
-        incremental_merge_phrases(out_dir, phrase_paths, data_dir)
-        return 0
-
-    # Resolve ECDICT source file
+def _resolve_ecdict_source(args: argparse.Namespace) -> Path:
     if args.source is not None:
         source_path = args.source.expanduser().resolve()
         if not source_path.is_file():
             raise FileNotFoundError(f"ECDICT source file not found: {source_path}")
-    else:
-        cache_dir = resolve_default_cache_dir(args.cache_dir)
-        source_path = cache_dir / "ecdict.csv"
-        if not source_path.is_file():
-            download_ecdict_csv(source_path)
+        return source_path
+    cache_dir = resolve_default_cache_dir(args.cache_dir)
+    source_path = cache_dir / "ecdict.csv"
+    if not source_path.is_file():
+        download_ecdict_csv(source_path)
+    return source_path
+
+
+def _build_single_target(
+    out_dir: Path,
+    data_dir: Path | None,
+    phrase_paths: list[Path],
+    args: argparse.Namespace,
+    source_path: Path | None = None,
+) -> Path | None:
+    has_existing_shards = (
+        (out_dir / "manifest.js").is_file()
+        and (out_dir / "cn.js").is_file()
+        and (out_dir / "phrases.js").is_file()
+    )
+
+    # Fast-path incremental phrase refresh/merge when shards already exist and full rebuild was not requested
+    if (
+        (phrase_paths or args.phrases_only)
+        and not args.rebuild
+        and args.source is None
+        and has_existing_shards
+    ):
+        incremental_merge_phrases(out_dir, phrase_paths, data_dir)
+        return source_path
+
+    if source_path is None:
+        source_path = _resolve_ecdict_source(args)
 
     corpus_words, corpus_word_cn, corpus_phrases = collect_corpus_data(data_dir)
     print(f"[dict] Corpus scan ({data_dir}): {len(corpus_words):,} unique words/tokens, {len(corpus_phrases):,} folio phrases.")
@@ -1153,7 +1288,25 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     external_groups = [load_external_phrases(p) for p in phrase_paths]
-    phrases = merge_phrase_lists(*external_groups, list(SEED_PHRASES), corpus_phrases)
+    existing_phrases: list[tuple[str, str, str, str, str, str]] = []
+    if not args.rebuild and (out_dir / "phrases.js").is_file():
+        # Preserve clean English examples/definitions from previously merged external phrase feeds
+        # for keys still in the active corpus/seed/external sets while scrubbing any legacy CJK examples.
+        active_keys: set[str] = set()
+        for grp in (*external_groups, list(SEED_PHRASES), corpus_phrases):
+            for it in grp:
+                k = " ".join(it[0].strip().lower().split())
+                if k:
+                    active_keys.add(k)
+        try:
+            existing_phrases = [
+                p for p in _load_existing_phrases(out_dir)
+                if " ".join(p[0].strip().lower().split()) in active_keys
+            ]
+        except Exception:
+            existing_phrases = []
+
+    phrases = merge_phrase_lists(*external_groups, existing_phrases, list(SEED_PHRASES), corpus_phrases)
 
     cn_index = build_cn_index(entries, corpus_word_cn, phrases)
     result = write_all_shards(out_dir, entries, cn_index, phrases)
@@ -1161,10 +1314,49 @@ def main(argv: list[str] | None = None) -> int:
     total_bytes = sum(result["sizes"].values())
     letter_bytes = sum(v for k, v in result["sizes"].items() if k not in ("cn.js", "phrases.js", "manifest.js"))
     print(
-        f"[dict] Built {len(result['manifest']['letters'])} letter shards ({letter_bytes / 1024:.1f} KiB), "
+        f"[dict] Built ({out_dir}): {len(result['manifest']['letters'])} letter shards ({letter_bytes / 1024:.1f} KiB), "
         f"cn.js ({result['sizes']['cn.js'] / 1024:.1f} KiB, {result['cnTerms']:,} terms), "
         f"phrases.js ({result['sizes']['phrases.js'] / 1024:.1f} KiB, {len(phrases):,} phrases), "
         f"manifest.js ({result['sizes']['manifest.js']} B) -> Total {total_bytes / (1024 * 1024):.2f} MiB."
+    )
+    return source_path
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    phrase_paths = [Path(p).expanduser().resolve() for p in (args.merge_phrases or [])]
+
+    if args.all:
+        targets: list[tuple[str, Path, Path]] = [
+            ("demo", (ROOT_DIR / "dist" / "demo" / "dict").resolve(), (ROOT_DIR / "data" / "demo").resolve()),
+        ]
+        personal_data = (ROOT_DIR / "data" / "personal").resolve()
+        if personal_data.is_dir():
+            targets.append(("personal", (ROOT_DIR / "dist" / "personal" / "dict").resolve(), personal_data))
+        source_path: Path | None = None
+        for prof, out_dir, data_dir in targets:
+            prof_phrase_paths = phrase_paths if prof == "personal" else []
+            source_path = _build_single_target(
+                out_dir=out_dir,
+                data_dir=data_dir if data_dir.exists() else None,
+                phrase_paths=prof_phrase_paths,
+                args=args,
+                source_path=source_path,
+            )
+        return 0
+
+    prof = args.profile or "personal"
+    default_out = ROOT_DIR / "dist" / prof / "dict"
+    default_data = ROOT_DIR / "data" / prof
+    out_dir: Path = (args.out if args.out is not None else default_out).resolve()
+    raw_data_dir = args.data_dir if args.data_dir is not None else default_data
+    data_dir: Path | None = raw_data_dir.resolve() if raw_data_dir and raw_data_dir.exists() else None
+
+    _build_single_target(
+        out_dir=out_dir,
+        data_dir=data_dir,
+        phrase_paths=phrase_paths,
+        args=args,
     )
     return 0
 

@@ -46,12 +46,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import atexit
+import base64
+import collections
 from datetime import datetime, timezone
 import gzip
 import hashlib
 import hmac
 import html
 from http import HTTPStatus
+import http.client
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -72,6 +76,7 @@ import threading
 import time
 from typing import Any, Callable
 import urllib.parse
+import weakref
 import webbrowser
 import zlib
 
@@ -151,6 +156,16 @@ RECORDING_MIME_TO_EXT = {
     "audio/webm": "webm",
     "audio/ogg": "ogg",
 }
+MAX_SPEECH_AUDIO_BYTES = MAX_RECORDING_UPLOAD_BYTES  # 15 MiB cap for /api/speaking/assess & /api/speaking/asr
+MAX_ECHO_WEAK_RECORDINGS = 40
+DEFAULT_WIN_ASR_PYTHON = Path(r"W:\conda\envs\folio-asr\python.exe")
+DEFAULT_ASR_CACHE_DIR = ROOT_DIR / ".cache" / "speech-models"
+DEFAULT_SPEECH_WORKER_SCRIPT = SCRIPT_DIR / "speech_assess_worker.py"
+SPEECH_WORKER_STARTUP_TIMEOUT_SEC = 20.0
+SPEECH_ASSESS_COLD_TIMEOUT_SEC = 30.0
+SPEECH_ASSESS_WARM_TIMEOUT_SEC = 15.0
+SPEECH_ASR_TIMEOUT_SEC = 60.0
+_DISABLE_ASR_SENTINELS = frozenset({"0", "off", "none", "false", "disabled"})
 LAN_WATCHER_POLL_INTERVAL_SEC = 3.0
 _LAN_PREFIX_PRIORITY = ("192.168.", "10.", "172.", "100.")
 _VIRTUAL_ADAPTER_KEYWORDS = (
@@ -3392,6 +3407,734 @@ def call_sync_content_and_meta(
 
 
 # =============================================================================
+# =============================================================================
+# Optional Persistent Loopback Speech Assessment / ASR Worker Manager (Stdlib)
+# =============================================================================
+
+
+def resolve_default_asr_python() -> Path | None:
+    """Resolve optional local speech-worker Python path (zero startup cost when absent).
+
+    Priority:
+      1. Env `FOLIO_SPEECH_PYTHON` (values 0/off/none/false/disabled explicitly disable).
+      2. On Windows, auto-detect `W:\\conda\\envs\\folio-asr\\python.exe` if present.
+      3. Otherwise None.
+    """
+    env_val = (os.environ.get("FOLIO_SPEECH_PYTHON") or "").strip()
+    if env_val:
+        if env_val.lower() in _DISABLE_ASR_SENTINELS:
+            return None
+        return Path(env_val).expanduser().resolve()
+    if sys.platform == "win32" and DEFAULT_WIN_ASR_PYTHON.is_file():
+        return DEFAULT_WIN_ASR_PYTHON
+    return None
+
+
+def resolve_default_asr_cache_dir(asr_python: Path | str | None = None) -> Path:
+    """Resolve speech model cache directory.
+
+    Priority:
+      1. Env `FOLIO_SPEECH_CACHE_DIR` when set.
+      2. Sibling `<Path(asr_python).resolve().parent>/models_cache` (or `<env>/models_cache` for POSIX `bin/python`)
+         when that directory already exists (e.g. `W:\\conda\\envs\\folio-asr\\models_cache`).
+      3. Fallback `<ROOT_DIR>/.cache/speech-models`.
+    """
+    env_val = (os.environ.get("FOLIO_SPEECH_CACHE_DIR") or "").strip()
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    if asr_python is not None:
+        raw_py = str(asr_python).strip()
+        if raw_py and raw_py.lower() not in _DISABLE_ASR_SENTINELS:
+            py_parent = Path(raw_py).expanduser().resolve().parent
+            sibling_cache = py_parent / "models_cache"
+            if sibling_cache.is_dir():
+                return sibling_cache.resolve()
+            if py_parent.name.lower() == "bin":
+                env_root_cache = py_parent.parent / "models_cache"
+                if env_root_cache.is_dir():
+                    return env_root_cache.resolve()
+    return DEFAULT_ASR_CACHE_DIR.resolve()
+
+
+def _is_ascii_header_safe(val: str, max_len: int = 256) -> bool:
+    if not val or len(val) > max_len:
+        return False
+    if "\r" in val or "\n" in val:
+        return False
+    try:
+        val.encode("ascii")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+class SpeechAssessWorkerManager:
+    """Thread-safe, lazy-starting loopback HTTP manager for `scripts/speech_assess_worker.py`.
+
+    - 100% Python 3.8+ standard library.
+    - Cleanly disabled (`configured=False, ready=False`) with zero startup cost when
+      `asr_python` or `scripts/speech_assess_worker.py` is absent.
+    - Keeps the worker warm across requests on an ephemeral `127.0.0.1` port authenticated with
+      a per-process random bearer token (`FOLIO_SPEECH_WORKER_TOKEN`) and parent PID (`FOLIO_PARENT_PID`).
+    - Auto-restarts once if the worker crashes mid-session and terminates cleanly on shutdown / atexit.
+    """
+
+    def __init__(
+        self,
+        *,
+        asr_python: Path | str | None = None,
+        cache_dir: Path | str | None = None,
+        worker_script: Path | str | None = None,
+        startup_timeout_sec: float = SPEECH_WORKER_STARTUP_TIMEOUT_SEC,
+        assess_cold_timeout_sec: float = SPEECH_ASSESS_COLD_TIMEOUT_SEC,
+        assess_warm_timeout_sec: float = SPEECH_ASSESS_WARM_TIMEOUT_SEC,
+        asr_timeout_sec: float = SPEECH_ASR_TIMEOUT_SEC,
+    ) -> None:
+        if isinstance(asr_python, str):
+            cleaned = asr_python.strip()
+            self.asr_python: Path | None = (
+                None if (not cleaned or cleaned.lower() in _DISABLE_ASR_SENTINELS) else Path(cleaned).expanduser().resolve()
+            )
+        elif isinstance(asr_python, Path):
+            self.asr_python = asr_python.expanduser().resolve()
+        else:
+            self.asr_python = None
+
+        self.cache_dir: Path = (
+            Path(cache_dir).expanduser().resolve()
+            if cache_dir
+            else resolve_default_asr_cache_dir(self.asr_python)
+        )
+        self.worker_script: Path = (
+            Path(worker_script).expanduser().resolve() if worker_script else DEFAULT_SPEECH_WORKER_SCRIPT.resolve()
+        )
+        self.startup_timeout_sec = max(1.0, float(startup_timeout_sec))
+        self.assess_cold_timeout_sec = max(2.0, float(assess_cold_timeout_sec))
+        self.assess_warm_timeout_sec = max(2.0, float(assess_warm_timeout_sec))
+        self.asr_timeout_sec = max(2.0, float(asr_timeout_sec))
+
+        self._lifecycle_lock = threading.Lock()
+        self._status_lock = threading.Lock()
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._port: int | None = None
+        self._token: str = ""
+        self._ready: bool = False
+        self._assess_warm: bool = False
+        self._worker_wire_format: str = "auto"  # "auto" (raw audio default), "raw", or "json"
+        self._engines: dict[str, Any] | None = None
+        self._last_error: str | None = None
+        self._output_tail: collections.deque[str] = collections.deque(maxlen=30)
+        self._atexit_cb: Callable[[], None] | None = None
+
+    @property
+    def is_configured(self) -> bool:
+        return bool(
+            self.asr_python is not None
+            and self.asr_python.is_file()
+            and self.worker_script.is_file()
+        )
+
+    def _unconfigured_reason(self) -> str:
+        if self.asr_python is None:
+            return "Local speech worker is not configured (--asr-python / FOLIO_SPEECH_PYTHON not set)"
+        if not self.asr_python.is_file():
+            return f"Speech worker Python executable not found: {self.asr_python}"
+        if not self.worker_script.is_file():
+            return f"Speech worker script not found: {self.worker_script}"
+        return ""
+
+    def get_status(self) -> dict[str, Any]:
+        """Non-blocking snapshot for `GET /api/health` (never spawns worker or blocks on locks)."""
+        configured = self.is_configured
+        with self._status_lock:
+            proc = self._proc
+            ready = self._ready
+            engines = dict(self._engines) if isinstance(self._engines, dict) else None
+            last_error = self._last_error
+            if proc is not None and proc.poll() is not None:
+                ready = False
+                if not last_error:
+                    last_error = f"Speech worker exited unexpectedly (code {proc.returncode})"
+        if not configured:
+            return {
+                "speechAssessConfigured": False,
+                "speechAssessReady": False,
+                "speechAssessEngines": None,
+                "speechAssessError": None,
+            }
+        return {
+            "speechAssessConfigured": True,
+            "speechAssessReady": bool(ready),
+            "speechAssessEngines": engines,
+            "speechAssessError": last_error,
+        }
+
+    def _register_atexit(self) -> None:
+        if self._atexit_cb is not None:
+            return
+        mgr_ref = weakref.ref(self)
+
+        def _cleanup() -> None:
+            mgr = mgr_ref()
+            if mgr is not None:
+                try:
+                    mgr.stop()
+                except Exception:
+                    pass
+
+        self._atexit_cb = _cleanup
+        atexit.register(_cleanup)
+
+    def _unregister_atexit(self) -> None:
+        cb = self._atexit_cb
+        self._atexit_cb = None
+        if cb is not None:
+            try:
+                atexit.unregister(cb)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _drain_stream(stream: Any, tail: collections.deque[str]) -> None:
+        try:
+            while True:
+                line = stream.readline()
+                if not line:
+                    break
+                try:
+                    text = line.decode("utf-8", errors="replace").strip()
+                except Exception:
+                    text = ""
+                if text:
+                    tail.append(text[:300])
+        except Exception:
+            pass
+        finally:
+            try:
+                stream.close()
+            except Exception:
+                pass
+
+    def _terminate_proc(self, proc: subprocess.Popen[bytes] | None) -> None:
+        if proc is None:
+            return
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+        except Exception:
+            pass
+        try:
+            if proc.stdout is not None:
+                proc.stdout.close()
+        except Exception:
+            pass
+
+    def _clear_proc_locked(self) -> None:
+        with self._status_lock:
+            proc = self._proc
+            self._proc = None
+            self._port = None
+            self._token = ""
+            self._ready = False
+            self._assess_warm = False
+        self._terminate_proc(proc)
+
+    def _tail_snippet(self) -> str:
+        lines = list(self._output_tail)[-2:]
+        return " | ".join(lines) if lines else ""
+
+    @staticmethod
+    def _alloc_loopback_port() -> int:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+
+    @staticmethod
+    def _probe_health(port: int, token: str, timeout_sec: float = 1.5) -> tuple[bool, dict[str, Any] | None]:
+        conn: http.client.HTTPConnection | None = None
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=max(0.25, float(timeout_sec)))
+            conn.request(
+                "GET",
+                "/health",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Accept": "application/json",
+                    "Connection": "close",
+                },
+            )
+            resp = conn.getresponse()
+            raw = resp.read()
+            if resp.status != 200:
+                return False, None
+            obj = json.loads(raw.decode("utf-8"))
+            if not isinstance(obj, dict):
+                return False, None
+            if obj.get("ok") is False:
+                return False, obj
+            if str(obj.get("status") or "").lower() == "starting":
+                return False, obj
+            return True, obj
+        except Exception:
+            return False, None
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def _ensure_running_locked(self) -> tuple[bool, int, str, str | None]:
+        if not self.is_configured or self.asr_python is None:
+            reason = self._unconfigured_reason()
+            return False, 0, "", reason
+
+        with self._status_lock:
+            proc = self._proc
+            port = self._port
+            token = self._token
+            ready = self._ready
+        if proc is not None and proc.poll() is None and port and ready:
+            return True, port, token, None
+
+        self._clear_proc_locked()
+        self._output_tail.clear()
+
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            port = self._alloc_loopback_port()
+        except OSError as exc:
+            err = f"Failed to prepare speech worker socket/cache: {exc}"
+            with self._status_lock:
+                self._last_error = err
+            return False, 0, "", err
+
+        token = secrets.token_urlsafe(32)
+        env = os.environ.copy()
+        for env_key in list(env.keys()):
+            if env_key.upper() in ("PYTHONHOME", "PYTHONPATH"):
+                env.pop(env_key, None)
+        env["PYTHONNOUSERSITE"] = "1"
+        env["FOLIO_SPEECH_WORKER_TOKEN"] = token
+        env["FOLIO_PARENT_PID"] = str(os.getpid())
+        env["FOLIO_SPEECH_CACHE_DIR"] = str(self.cache_dir)
+        env["HF_HOME"] = str(self.cache_dir / "hf")
+        env["HUGGINGFACE_HUB_CACHE"] = str(self.cache_dir / "hf" / "hub")
+        env["HF_XET_CACHE"] = str(self.cache_dir / "hf" / "xet")
+        env["TORCH_HOME"] = str(self.cache_dir / "torch")
+        env["XDG_CACHE_HOME"] = str(self.cache_dir / "xdg")
+        env["PYTHONUNBUFFERED"] = "1"
+        env["PYTHONUTF8"] = "1"
+        if sys.platform == "win32":
+            py_dir = self.asr_python.parent
+            prepend_dirs = [
+                str(d)
+                for d in (py_dir, py_dir / "Library" / "bin", py_dir / "DLLs", py_dir / "Scripts")
+                if d.is_dir()
+            ]
+            if prepend_dirs:
+                path_key = next((k for k in env.keys() if k.upper() == "PATH"), "PATH")
+                cur_path = env.get(path_key, "")
+                env[path_key] = os.pathsep.join(prepend_dirs + ([cur_path] if cur_path else []))
+
+        cmd = [
+            str(self.asr_python),
+            str(self.worker_script),
+            "--port",
+            str(port),
+            "--host",
+            "127.0.0.1",
+            "--cache-dir",
+            str(self.cache_dir),
+        ]
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "env": env,
+            "cwd": str(ROOT_DIR),
+        }
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+        try:
+            proc = subprocess.Popen(cmd, **popen_kwargs)
+        except OSError as exc:
+            err = f"Failed to spawn speech worker: {exc}"
+            with self._status_lock:
+                self._last_error = err
+            return False, 0, "", err
+
+        if proc.stdout is not None:
+            threading.Thread(
+                target=self._drain_stream,
+                args=(proc.stdout, self._output_tail),
+                name="ielts-folio-speech-stderr",
+                daemon=True,
+            ).start()
+        self._register_atexit()
+
+        deadline = time.monotonic() + self.startup_timeout_sec
+        attempt = 0
+        while True:
+            rc = proc.poll()
+            if rc is not None:
+                time.sleep(0.03)
+                tail = self._tail_snippet()
+                err = f"Speech worker exited during startup (code {rc})" + (f": {tail}" if tail else "")
+                self._terminate_proc(proc)
+                with self._status_lock:
+                    self._last_error = err
+                    self._ready = False
+                return False, 0, "", err
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                tail = self._tail_snippet()
+                err = (
+                    f"Speech worker failed healthcheck within {self.startup_timeout_sec:.1f}s"
+                    + (f": {tail}" if tail else "")
+                )
+                self._terminate_proc(proc)
+                with self._status_lock:
+                    self._last_error = err
+                    self._ready = False
+                return False, 0, "", err
+
+            ok, health_obj = self._probe_health(port, token, timeout_sec=min(1.5, remaining))
+            if ok and health_obj is not None:
+                engines = health_obj.get("engines") if isinstance(health_obj.get("engines"), dict) else None
+                wf = str(health_obj.get("wireFormat") or "").strip().lower()
+                with self._status_lock:
+                    self._proc = proc
+                    self._port = port
+                    self._token = token
+                    self._ready = True
+                    self._assess_warm = False
+                    self._engines = engines
+                    self._last_error = None
+                    if wf in ("json", "raw"):
+                        self._worker_wire_format = wf
+                return True, port, token, None
+
+            attempt += 1
+            delay = 0.05 if attempt <= 10 else (0.1 if attempt <= 30 else 0.2)
+            time.sleep(min(delay, max(0.02, deadline - time.monotonic())))
+
+    def _send_worker_http(
+        self,
+        port: int,
+        token: str,
+        path_with_qs: str,
+        body: bytes,
+        content_type: str,
+        extra_headers: dict[str, str],
+        timeout_sec: float,
+    ) -> tuple[int, dict[str, Any]]:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": content_type,
+            "Content-Length": str(len(body)),
+            "Accept": "application/json",
+            "Connection": "close",
+        }
+        for hk, hv in extra_headers.items():
+            if _is_ascii_header_safe(hv):
+                headers[hk] = hv
+
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout_sec)
+        try:
+            conn.request("POST", path_with_qs, body=body, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            status = int(resp.status)
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+        if not raw:
+            return status, {"ok": status == 200}
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception:
+            snippet = raw.decode("utf-8", errors="replace").strip()[:240]
+            return status, {
+                "ok": False,
+                "error": "speech_worker_invalid_response",
+                "detail": snippet or f"Non-JSON response (HTTP {status})",
+            }
+        if not isinstance(parsed, dict):
+            return status, {
+                "ok": False,
+                "error": "speech_worker_invalid_response",
+                "detail": "Worker response must be a JSON object",
+            }
+        return status, parsed
+
+    def _forward_audio_request(
+        self,
+        endpoint: str,
+        audio_bytes: bytes,
+        *,
+        audio_content_type: str,
+        query_fields: dict[str, Any],
+        json_fields: dict[str, Any],
+        extra_headers: dict[str, str],
+        timeout_sec: float,
+        mark_assess_warm: bool = False,
+    ) -> tuple[int, dict[str, Any]]:
+        if not self.is_configured:
+            return (
+                int(HTTPStatus.SERVICE_UNAVAILABLE),
+                {
+                    "ok": False,
+                    "error": "speech_worker_unavailable",
+                    "detail": self._unconfigured_reason(),
+                },
+            )
+
+        qs = urllib.parse.urlencode(query_fields, doseq=True, encoding="utf-8") if query_fields else ""
+        path_with_qs = f"{endpoint}?{qs}" if qs else endpoint
+
+        for attempt in range(2):
+            with self._lifecycle_lock:
+                ok, port, token, err = self._ensure_running_locked()
+            if not ok:
+                return (
+                    int(HTTPStatus.SERVICE_UNAVAILABLE),
+                    {
+                        "ok": False,
+                        "error": "speech_worker_unavailable",
+                        "detail": err or "Speech worker failed to start",
+                    },
+                )
+
+            with self._status_lock:
+                wire_fmt = self._worker_wire_format
+
+            try:
+                if wire_fmt == "json":
+                    jbody = dict(json_fields)
+                    jbody["audioBase64"] = base64.b64encode(audio_bytes).decode("ascii")
+                    payload_bytes = json.dumps(jbody, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                    status, resp_obj = self._send_worker_http(
+                        port,
+                        token,
+                        endpoint,
+                        payload_bytes,
+                        "application/json; charset=utf-8",
+                        extra_headers,
+                        timeout_sec,
+                    )
+                else:
+                    status, resp_obj = self._send_worker_http(
+                        port,
+                        token,
+                        path_with_qs,
+                        audio_bytes,
+                        audio_content_type or "audio/wav",
+                        extra_headers,
+                        timeout_sec,
+                    )
+                    if status == int(HTTPStatus.UNSUPPORTED_MEDIA_TYPE) and wire_fmt == "auto":
+                        jbody = dict(json_fields)
+                        jbody["audioBase64"] = base64.b64encode(audio_bytes).decode("ascii")
+                        payload_bytes = json.dumps(jbody, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                        status, resp_obj = self._send_worker_http(
+                            port,
+                            token,
+                            endpoint,
+                            payload_bytes,
+                            "application/json; charset=utf-8",
+                            extra_headers,
+                            timeout_sec,
+                        )
+                        if status == 200:
+                            with self._status_lock:
+                                self._worker_wire_format = "json"
+            except (socket.timeout, TimeoutError):
+                detail = f"Speech worker request timed out after {timeout_sec:.0f}s"
+                with self._status_lock:
+                    self._last_error = detail
+                return (
+                    int(HTTPStatus.SERVICE_UNAVAILABLE),
+                    {
+                        "ok": False,
+                        "error": "speech_worker_unavailable",
+                        "detail": detail,
+                    },
+                )
+            except (ConnectionError, http.client.HTTPException, OSError) as exc:
+                if attempt == 0:
+                    with self._lifecycle_lock:
+                        if self._port == port:
+                            self._clear_proc_locked()
+                    continue
+                detail = f"Speech worker connection failed: {exc}"
+                with self._status_lock:
+                    self._ready = False
+                    self._last_error = detail
+                return (
+                    int(HTTPStatus.SERVICE_UNAVAILABLE),
+                    {
+                        "ok": False,
+                        "error": "speech_worker_unavailable",
+                        "detail": detail,
+                    },
+                )
+
+            if status == 200:
+                with self._status_lock:
+                    if isinstance(resp_obj.get("engines"), dict):
+                        self._engines = dict(resp_obj["engines"])
+                    if mark_assess_warm and resp_obj.get("ok") is not False:
+                        self._assess_warm = True
+                    self._last_error = None
+                return 200, resp_obj
+
+            if status >= 500:
+                with self._status_lock:
+                    proc = self._proc
+                if attempt == 0 and (proc is None or proc.poll() is not None):
+                    with self._lifecycle_lock:
+                        if self._port == port:
+                            self._clear_proc_locked()
+                    continue
+                detail = str(resp_obj.get("detail") or resp_obj.get("error") or f"Speech worker returned HTTP {status}")
+                with self._status_lock:
+                    self._last_error = detail
+                out_status = int(HTTPStatus.SERVICE_UNAVAILABLE) if status == 503 else status
+                return (
+                    out_status,
+                    {
+                        "ok": False,
+                        "error": str(resp_obj.get("error") or "speech_worker_unavailable"),
+                        "detail": detail,
+                    },
+                )
+
+            # Forward 4xx client validation errors from worker cleanly
+            if "ok" not in resp_obj:
+                resp_obj = {"ok": False, **resp_obj}
+            return status, resp_obj
+
+        return (
+            int(HTTPStatus.SERVICE_UNAVAILABLE),
+            {
+                "ok": False,
+                "error": "speech_worker_unavailable",
+                "detail": "Speech worker unavailable after restart attempt",
+            },
+        )
+
+    def request_assess(
+        self,
+        audio_bytes: bytes,
+        *,
+        content_type: str = "audio/wav",
+        target_text: str = "",
+        accent: str = "en-GB",
+        target_ipa: str = "",
+        mode: str = "",
+    ) -> tuple[int, dict[str, Any]]:
+        eff_accent = (accent or "en-GB").strip() or "en-GB"
+        query_fields: dict[str, str] = {"accent": eff_accent}
+        if target_text:
+            query_fields["targetText"] = target_text
+        if target_ipa:
+            query_fields["targetIpa"] = target_ipa
+        if mode:
+            query_fields["mode"] = mode
+
+        json_fields: dict[str, Any] = {
+            "targetText": target_text,
+            "accent": eff_accent,
+            "targetIpa": target_ipa,
+            "mode": mode,
+        }
+        extra_headers: dict[str, str] = {"X-Folio-Accent": eff_accent}
+        if target_text:
+            extra_headers["X-Folio-Target-Text"] = target_text
+        if mode:
+            extra_headers["X-Folio-Mode"] = mode
+
+        with self._status_lock:
+            timeout_sec = self.assess_warm_timeout_sec if self._assess_warm else self.assess_cold_timeout_sec
+
+        return self._forward_audio_request(
+            "/assess",
+            audio_bytes,
+            audio_content_type=content_type,
+            query_fields=query_fields,
+            json_fields=json_fields,
+            extra_headers=extra_headers,
+            timeout_sec=timeout_sec,
+            mark_assess_warm=True,
+        )
+
+    def request_asr(
+        self,
+        audio_bytes: bytes,
+        *,
+        content_type: str = "audio/wav",
+        accent: str = "en-GB",
+        prompt: str = "",
+        target_phrases: list[str] | None = None,
+        preserve_disfluencies: bool = True,
+    ) -> tuple[int, dict[str, Any]]:
+        eff_accent = (accent or "en-GB").strip() or "en-GB"
+        cleaned_phrases = [p.strip() for p in (target_phrases or []) if isinstance(p, str) and p.strip()][:100]
+        query_fields: dict[str, Any] = {
+            "accent": eff_accent,
+            "preserveDisfluencies": "1" if preserve_disfluencies else "0",
+        }
+        if prompt:
+            query_fields["prompt"] = prompt
+        if cleaned_phrases:
+            query_fields["targetPhrases"] = cleaned_phrases
+
+        json_fields: dict[str, Any] = {
+            "accent": eff_accent,
+            "prompt": prompt,
+            "targetPhrases": cleaned_phrases,
+            "preserveDisfluencies": bool(preserve_disfluencies),
+        }
+        extra_headers: dict[str, str] = {
+            "X-Folio-Accent": eff_accent,
+            "X-Folio-Preserve-Disfluencies": "1" if preserve_disfluencies else "0",
+        }
+        if prompt:
+            extra_headers["X-Folio-Prompt"] = prompt
+
+        return self._forward_audio_request(
+            "/asr",
+            audio_bytes,
+            audio_content_type=content_type,
+            query_fields=query_fields,
+            json_fields=json_fields,
+            extra_headers=extra_headers,
+            timeout_sec=self.asr_timeout_sec,
+            mark_assess_warm=False,
+        )
+
+    def stop(self) -> None:
+        """Terminate persistent worker process cleanly (idempotent)."""
+        self._unregister_atexit()
+        with self._lifecycle_lock:
+            self._clear_proc_locked()
+
+
+# =============================================================================
 # Server Context & Bounded Static Gzip Cache
 # =============================================================================
 
@@ -3419,6 +4162,10 @@ class FolioServerConfig:
         cert_info: dict[str, Any] | None = None,
         cert_dir: Path | None = None,
         rotate_auth_secret: bool = False,
+        asr_python: Path | str | None = None,
+        asr_cache_dir: Path | str | None = None,
+        asr_worker_script: Path | str | None = None,
+        speech_worker: SpeechAssessWorkerManager | None = None,
     ) -> None:
         self.serve_dir = serve_dir.resolve()
         self.entry_file = entry_file
@@ -3525,9 +4272,24 @@ class FolioServerConfig:
         self.ipv6_enabled = False
         self.state_lock = threading.Lock()
         self.rebuild_lock = threading.Lock()
+        self.recordings_lock = threading.Lock()
+        self._last_echo_mtime_ns: int = 0
         self._gzip_lock = threading.Lock()
         self._gzip_cache: dict[tuple[str, int, int], bytes] = {}
         self._gzip_cache_bytes = 0
+        self.speech_worker: SpeechAssessWorkerManager = (
+            speech_worker
+            if speech_worker is not None
+            else SpeechAssessWorkerManager(
+                asr_python=asr_python,
+                cache_dir=asr_cache_dir,
+                worker_script=asr_worker_script,
+            )
+        )
+
+    def get_speech_assess_status(self) -> dict[str, Any]:
+        """Return non-blocking speech assessment worker capability/status fields for `/api/health`."""
+        return self.speech_worker.get_status()
 
     def update_lan_ips(self, primary_ip: str, active_ips: list[str] | None = None) -> bool:
         """Atomically update primary LAN IPv4 and full active multi-NIC IPv4 list + URLs/QRs."""
@@ -3938,6 +4700,7 @@ class FolioHTTPServer(ThreadingHTTPServer):
         self.ipv6_server: FolioIPv6HTTPServer | None = None
         self.ipv6_thread: threading.Thread | None = None
         self.lan_watcher: LanNetworkWatcher | None = None
+        self._is_companion: bool = False
         super().__init__(server_address, handler_cls)
 
     @property
@@ -4044,6 +4807,13 @@ class FolioHTTPServer(ThreadingHTTPServer):
                 pass
             if ca_thr is not None and ca_thr.is_alive():
                 ca_thr.join(timeout=1.0)
+        if not getattr(self, "_is_companion", False):
+            worker = getattr(self.folio_config, "speech_worker", None)
+            if worker is not None:
+                try:
+                    worker.stop()
+                except Exception:
+                    pass
         super().server_close()
 
 
@@ -4271,6 +5041,13 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             exp_tuple = self._expected_host_tuple()
             if orig_tuple is None or exp_tuple is None or orig_tuple != exp_tuple:
                 return False, "Forbidden: cross-origin POST rejected by CSRF guard"
+        else:
+            referer_hdr = self.headers.get("Referer")
+            if referer_hdr is not None and referer_hdr.strip() != "":
+                ref_tuple = self._parse_origin_tuple(referer_hdr)
+                exp_tuple = self._expected_host_tuple()
+                if ref_tuple is None or exp_tuple is None or ref_tuple != exp_tuple:
+                    return False, "Forbidden: cross-origin Referer rejected by CSRF guard"
 
         return True, ""
 
@@ -4458,6 +5235,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             "port": self.cfg.port,
             "diskStats": disk_stats,
             "bakedHtmlStats": baked_html_stats,
+            **self.cfg.get_speech_assess_status(),
         }
         # Only expose pairCode, qrSvg, and CA install URL/QR to loopback clients (prevent LAN credential theft)
         if is_lb:
@@ -5257,6 +6035,59 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
     def _recordings_dir(self) -> Path:
         return (self.cfg.profile_dir / "recordings").resolve()
 
+    def _echo_weak_recordings_dir(self) -> Path:
+        return (self.cfg.profile_dir / "recordings" / "echo").resolve()
+
+    @staticmethod
+    def _is_echo_weak_scope(scope: str, topic_id: str = "", note_id: str = "") -> bool:
+        if scope.strip().lower() == "echo_weak":
+            return True
+        if topic_id.strip().lower().startswith("echo-weak-"):
+            return True
+        if note_id.strip().lower().startswith("echo-weak-"):
+            return True
+        return False
+
+    @staticmethod
+    def _prune_echo_weak_recordings(echo_dir: Path, max_files: int = MAX_ECHO_WEAK_RECORDINGS) -> tuple[int, int]:
+        """Prune oldest recordings in `echo_dir` beyond `max_files`. Returns `(pruned_count, remaining_count)`."""
+        if not echo_dir.is_dir():
+            return 0, 0
+        items: list[tuple[int, str, Path]] = []
+        try:
+            for p in echo_dir.iterdir():
+                if not p.is_file():
+                    continue
+                fname = p.name
+                if fname.startswith(".") or not SAFE_RECORDING_NAME_RE.match(fname):
+                    continue
+                ext = p.suffix.lstrip(".").lower()
+                if ext not in ALLOWED_RECORDING_EXTS:
+                    continue
+                try:
+                    st = p.stat()
+                except OSError:
+                    continue
+                items.append((int(st.st_mtime_ns), fname, p))
+        except OSError:
+            return 0, 0
+
+        if len(items) <= max_files:
+            return 0, len(items)
+
+        items.sort(key=lambda tup: (tup[0], tup[1]))
+        to_remove = items[: len(items) - max_files]
+        pruned = 0
+        for _mtime, _fname, target in to_remove:
+            try:
+                resolved = target.resolve()
+                if _is_path_within(resolved, echo_dir) and resolved.parent == echo_dir:
+                    resolved.unlink()
+                    pruned += 1
+            except OSError:
+                pass
+        return pruned, len(items) - pruned
+
     @staticmethod
     def _has_traversal_chars(raw: str) -> bool:
         if not raw:
@@ -5459,6 +6290,9 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
         note_id = ((query_params.get("noteId") or [""])[0] or "").strip()
         slot_key = ((query_params.get("slotKey") or [""])[0] or "").strip()
+        scope_raw = ((query_params.get("scope") or [""])[0] or "").strip().lower()
+        topic_id = ((query_params.get("topicId") or [""])[0] or "").strip()
+        word_raw = ((query_params.get("word") or [""])[0] or "").strip()
         ts_raw = ((query_params.get("ts") or [""])[0] or "").strip()
         ext_raw = ((query_params.get("ext") or [""])[0] or "").strip().lstrip(".").lower()
         custom_fn = ((query_params.get("filename") or [""])[0] or "").strip()
@@ -5466,6 +6300,9 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         for field_name, field_val in (
             ("noteId", note_id),
             ("slotKey", slot_key),
+            ("scope", scope_raw),
+            ("topicId", topic_id),
+            ("word", word_raw),
             ("ts", ts_raw),
             ("ext", ext_raw),
             ("filename", custom_fn),
@@ -5476,6 +6313,15 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
                     {"ok": False, "error": f"Invalid path characters in '{field_name}'"},
                 )
                 return
+
+        if scope_raw and scope_raw not in ("speaking", "default", "echo_weak"):
+            self._reject_upload_early(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": f"Unsupported recording scope: {scope_raw!r}"},
+            )
+            return
+
+        is_echo_weak = self._is_echo_weak_scope(scope_raw, topic_id=topic_id, note_id=note_id)
 
         ext = ext_raw or RECORDING_MIME_TO_EXT.get(raw_ct, "wav")
         if ext not in ALLOWED_RECORDING_EXTS:
@@ -5498,19 +6344,32 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             else:
                 safe_name = custom_fn
         else:
-            safe_note = re.sub(r"[^A-Za-z0-9_-]+", "_", note_id).strip("_")[:48] or "speaking"
-            safe_slot = re.sub(r"[^A-Za-z0-9_-]+", "_", slot_key).strip("_")[:48]
-            if safe_slot.lower().startswith(safe_note.lower() + "_"):
-                safe_slot = safe_slot[len(safe_note) + 1 :].strip("_")
-            if not safe_slot:
-                safe_slot = "ALL"
-            if ts_raw:
-                safe_ts = re.sub(r"[^A-Za-z0-9_-]+", "", ts_raw)[:24]
+            if is_echo_weak:
+                raw_primary = topic_id or note_id or (f"echo-weak-{word_raw}" if word_raw else "echo-weak")
+                safe_note = re.sub(r"[^A-Za-z0-9_-]+", "_", raw_primary).strip("_")[:48] or "echo-weak"
+                safe_slot = re.sub(r"[^A-Za-z0-9_-]+", "_", slot_key).strip("_")[:48]
+                if safe_slot.lower().startswith(safe_note.lower() + "_"):
+                    safe_slot = safe_slot[len(safe_note) + 1 :].strip("_")
+                if not safe_slot:
+                    safe_slot = "echo"
+                safe_ts = re.sub(r"[^A-Za-z0-9_-]+", "", ts_raw)[:28] if ts_raw else ""
+                if not safe_ts:
+                    safe_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S_%fZ")
+                safe_name = f"{safe_note}__{safe_slot}__{safe_ts}.{ext}"
             else:
-                safe_ts = ""
-            if not safe_ts:
-                safe_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-            safe_name = f"{safe_note}__{safe_slot}__{safe_ts}.{ext}"
+                safe_note = re.sub(r"[^A-Za-z0-9_-]+", "_", note_id).strip("_")[:48] or "speaking"
+                safe_slot = re.sub(r"[^A-Za-z0-9_-]+", "_", slot_key).strip("_")[:48]
+                if safe_slot.lower().startswith(safe_note.lower() + "_"):
+                    safe_slot = safe_slot[len(safe_note) + 1 :].strip("_")
+                if not safe_slot:
+                    safe_slot = "ALL"
+                if ts_raw:
+                    safe_ts = re.sub(r"[^A-Za-z0-9_-]+", "", ts_raw)[:24]
+                else:
+                    safe_ts = ""
+                if not safe_ts:
+                    safe_ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                safe_name = f"{safe_note}__{safe_slot}__{safe_ts}.{ext}"
 
         if (
             not safe_name
@@ -5533,57 +6392,89 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
-        rec_dir = self._recordings_dir()
-        rec_dir.mkdir(parents=True, exist_ok=True)
-        dest_path = (rec_dir / safe_name).resolve()
-        if not _is_path_within(dest_path, rec_dir) or dest_path.parent != rec_dir:
-            self._send_json(
-                HTTPStatus.FORBIDDEN,
-                {"ok": False, "error": "Path traversal rejected"},
-                allow_gzip=False,
-            )
-            return
-
-        if not custom_fn and dest_path.exists():
-            stem = Path(safe_name).stem
-            safe_name = f"{stem}_{secrets.token_hex(2)}.{ext}"
+        rec_dir = self._echo_weak_recordings_dir() if is_echo_weak else self._recordings_dir()
+        pruned_count = 0
+        echo_count = 0
+        with self.cfg.recordings_lock:
+            rec_dir.mkdir(parents=True, exist_ok=True)
             dest_path = (rec_dir / safe_name).resolve()
+            if not _is_path_within(dest_path, rec_dir) or dest_path.parent != rec_dir:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Path traversal rejected"},
+                    allow_gzip=False,
+                )
+                return
 
-        tmp_path: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb",
-                dir=str(rec_dir),
-                prefix=".rec_",
-                suffix=".tmp",
-                delete=False,
-            ) as fh:
-                tmp_path = Path(fh.name)
-                fh.write(audio_bytes)
-                fh.flush()
+            if not custom_fn and dest_path.exists():
+                stem = Path(safe_name).stem
+                safe_name = f"{stem}_{secrets.token_hex(2)}.{ext}"
+                dest_path = (rec_dir / safe_name).resolve()
+
+            tmp_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=str(rec_dir),
+                    prefix=".rec_",
+                    suffix=".tmp",
+                    delete=False,
+                ) as fh:
+                    tmp_path = Path(fh.name)
+                    fh.write(audio_bytes)
+                    fh.flush()
+                    try:
+                        os.fsync(fh.fileno())
+                    except OSError:
+                        pass
+                os.replace(str(tmp_path), str(dest_path))
+                tmp_path = None
+            except Exception as exc:
+                if tmp_path is not None:
+                    try:
+                        os.unlink(str(tmp_path))
+                    except OSError:
+                        pass
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"ok": False, "error": f"Failed to save recording: {exc}"},
+                    allow_gzip=False,
+                )
+                return
+
+            if is_echo_weak:
                 try:
-                    os.fsync(fh.fileno())
+                    cur_ns = dest_path.stat().st_mtime_ns
+                    if cur_ns <= self.cfg._last_echo_mtime_ns:
+                        cur_ns = self.cfg._last_echo_mtime_ns + 1_000_000
+                        os.utime(str(dest_path), ns=(cur_ns, cur_ns))
+                    self.cfg._last_echo_mtime_ns = cur_ns
                 except OSError:
                     pass
-            os.replace(str(tmp_path), str(dest_path))
-            tmp_path = None
-        except Exception as exc:
-            if tmp_path is not None:
-                try:
-                    os.unlink(str(tmp_path))
-                except OSError:
-                    pass
-            self._send_json(
-                HTTPStatus.INTERNAL_SERVER_ERROR,
-                {"ok": False, "error": f"Failed to save recording: {exc}"},
-                allow_gzip=False,
-            )
-            return
+                pruned_count, echo_count = self._prune_echo_weak_recordings(
+                    rec_dir,
+                    max_files=MAX_ECHO_WEAK_RECORDINGS,
+                )
 
         extra = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
-        self._send_json(
-            HTTPStatus.OK,
-            {
+        if is_echo_weak:
+            resp_body: dict[str, Any] = {
+                "ok": True,
+                "filename": safe_name,
+                "relPath": f"data/{self.cfg.profile}/recordings/echo/{safe_name}",
+                "playbackUrl": f"/api/speaking/recordings/echo/{safe_name}",
+                "scope": "echo_weak",
+                "sizeBytes": len(audio_bytes),
+                "savedAt": _utc_now_iso(),
+                "noteId": note_id,
+                "slotKey": slot_key,
+                "topicId": topic_id,
+                "prunedCount": pruned_count,
+                "echoCount": echo_count,
+                "echoMax": MAX_ECHO_WEAK_RECORDINGS,
+            }
+        else:
+            resp_body = {
                 "ok": True,
                 "filename": safe_name,
                 "relPath": f"data/{self.cfg.profile}/recordings/{safe_name}",
@@ -5591,7 +6482,10 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
                 "savedAt": _utc_now_iso(),
                 "noteId": note_id,
                 "slotKey": slot_key,
-            },
+            }
+        self._send_json(
+            HTTPStatus.OK,
+            resp_body,
             extra_headers=extra,
             allow_gzip=False,
         )
@@ -5609,7 +6503,32 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             self._send_unauthorized()
             return
 
-        rec_dir = self._recordings_dir()
+        scope_raw = ((query_params.get("scope") or [""])[0] or "").strip().lower()
+        topic_id = ((query_params.get("topicId") or [""])[0] or "").strip()
+        if self._has_traversal_chars(scope_raw) or self._has_traversal_chars(topic_id):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Invalid query parameter"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+        if scope_raw and scope_raw not in ("speaking", "default", "echo_weak"):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": f"Unsupported recording scope: {scope_raw!r}"},
+                allow_gzip=False,
+                head_only=head_only,
+            )
+            return
+
+        is_echo_weak = self._is_echo_weak_scope(scope_raw, topic_id=topic_id)
+        rec_dir = self._echo_weak_recordings_dir() if is_echo_weak else self._recordings_dir()
+        rel_prefix = (
+            f"data/{self.cfg.profile}/recordings/echo"
+            if is_echo_weak
+            else f"data/{self.cfg.profile}/recordings"
+        )
         entries: list[tuple[int, str, dict[str, Any]]] = []
         if rec_dir.is_dir():
             try:
@@ -5628,29 +6547,32 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
                         continue
                     n_id, s_key = self._parse_recording_filename_meta(fname)
                     mtime_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-                    entries.append(
-                        (
-                            int(st.st_mtime_ns),
-                            fname,
-                            {
-                                "filename": fname,
-                                "relPath": f"data/{self.cfg.profile}/recordings/{fname}",
-                                "sizeBytes": int(st.st_size),
-                                "mtime": mtime_iso,
-                                "noteId": n_id,
-                                "slotKey": s_key,
-                            },
-                        )
-                    )
+                    item: dict[str, Any] = {
+                        "filename": fname,
+                        "relPath": f"{rel_prefix}/{fname}",
+                        "sizeBytes": int(st.st_size),
+                        "mtime": mtime_iso,
+                        "noteId": n_id,
+                        "slotKey": s_key,
+                    }
+                    if is_echo_weak:
+                        item["scope"] = "echo_weak"
+                        item["playbackUrl"] = f"/api/speaking/recordings/echo/{fname}"
+                    entries.append((int(st.st_mtime_ns), fname, item))
             except OSError:
                 pass
 
         entries.sort(key=lambda tup: (tup[0], tup[1]), reverse=True)
-        items = [tup[2] for tup in entries[:50]]
+        limit = MAX_ECHO_WEAK_RECORDINGS if is_echo_weak else 50
+        items = [tup[2] for tup in entries[:limit]]
         extra = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
+        out_payload: dict[str, Any] = {"ok": True, "recordings": items, "count": len(items)}
+        if is_echo_weak:
+            out_payload["scope"] = "echo_weak"
+            out_payload["maxRecordings"] = MAX_ECHO_WEAK_RECORDINGS
         self._send_json(
             HTTPStatus.OK,
-            {"ok": True, "recordings": items, "count": len(items)},
+            out_payload,
             extra_headers=extra,
             head_only=head_only,
         )
@@ -5670,6 +6592,14 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             return
 
         raw_tail = route[len("/api/speaking/recordings/") :]
+        scope_raw = ((query_params.get("scope") or [""])[0] or "").strip().lower()
+        is_echo_weak = False
+        if raw_tail.startswith("echo/"):
+            is_echo_weak = True
+            raw_tail = raw_tail[len("echo/") :]
+        elif scope_raw == "echo_weak":
+            is_echo_weak = True
+
         if not raw_tail or self._has_traversal_chars(raw_tail):
             self._send_json(
                 HTTPStatus.BAD_REQUEST,
@@ -5704,7 +6634,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
-        rec_dir = self._recordings_dir()
+        rec_dir = self._echo_weak_recordings_dir() if is_echo_weak else self._recordings_dir()
         target = (rec_dir / decoded_name).resolve()
         if not _is_path_within(target, rec_dir) or target.parent != rec_dir:
             self._send_json(
@@ -5733,6 +6663,323 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             head_only=head_only,
             extra_headers=extra,
         )
+
+    # -------------------------------------------------------------------------
+    # Local Speech Assessment & Verbatim ASR Proxy Endpoints
+    # -------------------------------------------------------------------------
+
+    def _parse_speech_audio_request(
+        self,
+        query_params: dict[str, list[str]],
+    ) -> tuple[bytes, str, dict[str, Any], bool] | None:
+        """Validate LAN auth, Content-Type, and 15 MiB audio size cap for `/api/speaking/assess` & `/api/speaking/asr`.
+
+        Supports BOTH:
+          - Raw audio (`Content-Type: audio/wav`, `audio/x-wav`, `audio/wave`, `application/octet-stream`,
+            or other allowed audio MIME) with URL query params and/or `X-Folio-*` headers.
+          - JSON (`Content-Type: application/json`) containing `audioBase64` (+ optional metadata & `token`).
+        """
+        raw_ct = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+
+        if raw_ct == "application/json":
+            client_ip = self._client_ip()
+            if self.cfg.lan_enabled and self.cfg.pair_code and not self._client_is_loopback():
+                limited, retry_after = self.cfg.is_ip_rate_limited(client_ip)
+                if limited:
+                    wait_sec = max(1, int(retry_after))
+                    self._reject_upload_early(
+                        HTTPStatus.TOO_MANY_REQUESTS,
+                        {
+                            "ok": False,
+                            "error": f"Too many failed pairing attempts; retry in {wait_sec}s",
+                            "retryAfter": wait_sec,
+                        },
+                        extra_headers={"Retry-After": str(wait_sec)},
+                    )
+                    return None
+
+            parsed, err, err_status = self._read_json_body()
+            if err is not None or parsed is None:
+                self._send_json(err_status, {"ok": False, "error": err or "Invalid JSON request"}, allow_gzip=False)
+                return None
+
+            auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params, body_obj=parsed)
+            if auth_status == "rate_limited":
+                self._send_rate_limited(retry_after)
+                return None
+            if auth_status != "ok":
+                self._send_unauthorized()
+                return None
+
+            raw_b64 = parsed.get("audioBase64")
+            if not isinstance(raw_b64, str) or not raw_b64.strip():
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "JSON body must include non-empty 'audioBase64'"},
+                    allow_gzip=False,
+                )
+                return None
+
+            b64_clean = raw_b64.strip()
+            audio_mime = str(parsed.get("mimeType") or parsed.get("contentType") or "audio/wav").split(";", 1)[0].strip().lower()
+            if b64_clean.startswith("data:") and "," in b64_clean:
+                meta_part, b64_clean = b64_clean.split(",", 1)
+                mime_cand = meta_part[5:].split(";", 1)[0].strip().lower()
+                if mime_cand:
+                    audio_mime = mime_cand
+            if audio_mime not in RECORDING_MIME_TO_EXT and audio_mime != "application/octet-stream":
+                audio_mime = "audio/wav"
+
+            # Fast upper-bound size check before decoding
+            if (len(b64_clean) * 3) // 4 > MAX_SPEECH_AUDIO_BYTES + 1024:
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {
+                        "ok": False,
+                        "error": f"Audio exceeds max size ({MAX_SPEECH_AUDIO_BYTES // (1024 * 1024)} MiB)",
+                    },
+                    allow_gzip=False,
+                )
+                return None
+
+            try:
+                audio_bytes = base64.b64decode(b64_clean, validate=True)
+            except Exception as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": f"Invalid audioBase64 payload: {exc}"},
+                    allow_gzip=False,
+                )
+                return None
+
+            if not audio_bytes:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Decoded audioBase64 payload must not be empty"},
+                    allow_gzip=False,
+                )
+                return None
+            if len(audio_bytes) > MAX_SPEECH_AUDIO_BYTES:
+                self._send_json(
+                    HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                    {
+                        "ok": False,
+                        "error": f"Audio exceeds max size ({MAX_SPEECH_AUDIO_BYTES // (1024 * 1024)} MiB)",
+                    },
+                    allow_gzip=False,
+                )
+                return None
+            return audio_bytes, audio_mime, parsed, should_set_cookie
+
+        # Raw audio / octet-stream branch (check auth & size before reading body)
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params)
+        if auth_status == "rate_limited":
+            wait_sec = max(1, int(retry_after))
+            self._reject_upload_early(
+                HTTPStatus.TOO_MANY_REQUESTS,
+                {
+                    "ok": False,
+                    "error": f"Too many failed pairing attempts; retry in {wait_sec}s",
+                    "retryAfter": wait_sec,
+                },
+                extra_headers={"Retry-After": str(wait_sec)},
+            )
+            return None
+        if auth_status != "ok":
+            self._reject_upload_early(
+                HTTPStatus.UNAUTHORIZED,
+                {
+                    "ok": False,
+                    "error": "Unauthorized: valid pairing code required",
+                    "authRequired": True,
+                },
+            )
+            return None
+
+        cl_hdr = self.headers.get("Content-Length")
+        if cl_hdr is None:
+            self._reject_upload_early(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Missing Content-Length header for audio payload"},
+            )
+            return None
+        try:
+            length = int(cl_hdr.strip())
+        except ValueError:
+            self._reject_upload_early(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Invalid Content-Length header"},
+            )
+            return None
+        if length <= 0:
+            self._reject_upload_early(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Audio body must not be empty"},
+            )
+            return None
+        if length > MAX_SPEECH_AUDIO_BYTES:
+            self.close_connection = True
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {
+                    "ok": False,
+                    "error": f"Audio exceeds max size ({MAX_SPEECH_AUDIO_BYTES // (1024 * 1024)} MiB)",
+                },
+                extra_headers={"Connection": "close"},
+                allow_gzip=False,
+            )
+            return None
+
+        if raw_ct and raw_ct not in RECORDING_MIME_TO_EXT and raw_ct != "application/octet-stream":
+            self._reject_upload_early(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {"ok": False, "error": f"Unsupported Content-Type: {raw_ct}"},
+            )
+            return None
+
+        audio_bytes = self.rfile.read(length)
+        if not audio_bytes:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Empty audio body"},
+                allow_gzip=False,
+            )
+            return None
+        return audio_bytes, (raw_ct or "audio/wav"), {}, should_set_cookie
+
+    def _extract_speech_str_field(
+        self,
+        body_obj: dict[str, Any],
+        query_params: dict[str, list[str]],
+        key: str,
+        header_name: str,
+        default: str = "",
+    ) -> str:
+        val = body_obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        q_vals = query_params.get(key)
+        if q_vals and q_vals[0].strip():
+            return q_vals[0].strip()
+        h_val = (self.headers.get(header_name) or "").strip()
+        if h_val:
+            return h_val
+        return default
+
+    def _extract_speech_phrases(
+        self,
+        body_obj: dict[str, Any],
+        query_params: dict[str, list[str]],
+    ) -> list[str]:
+        raw = body_obj.get("targetPhrases")
+        if isinstance(raw, list):
+            return [str(x).strip() for x in raw if isinstance(x, str) and x.strip()][:100]
+        if isinstance(raw, str) and raw.strip():
+            q_list = [raw.strip()]
+        else:
+            q_vals = query_params.get("targetPhrases") or []
+            if not q_vals:
+                hdr = (self.headers.get("X-Folio-Target-Phrases") or "").strip()
+                q_list = [hdr] if hdr else []
+            else:
+                q_list = [v.strip() for v in q_vals if v.strip()]
+        out: list[str] = []
+        for item in q_list:
+            if item.startswith("["):
+                try:
+                    arr = json.loads(item)
+                    if isinstance(arr, list):
+                        for elem in arr:
+                            if isinstance(elem, str) and elem.strip():
+                                out.append(elem.strip())
+                        continue
+                except Exception:
+                    pass
+            if "|" in item:
+                out.extend(p.strip() for p in item.split("|") if p.strip())
+            else:
+                out.append(item)
+        return out[:100]
+
+    def _extract_speech_bool_field(
+        self,
+        body_obj: dict[str, Any],
+        query_params: dict[str, list[str]],
+        key: str,
+        header_name: str,
+        default: bool = True,
+    ) -> bool:
+        val = body_obj.get(key)
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, (int, float)):
+            return bool(val)
+        raw_str = ""
+        if isinstance(val, str) and val.strip():
+            raw_str = val.strip().lower()
+        else:
+            q_vals = query_params.get(key)
+            if q_vals and q_vals[0].strip():
+                raw_str = q_vals[0].strip().lower()
+            else:
+                raw_str = (self.headers.get(header_name) or "").strip().lower()
+        if not raw_str:
+            return default
+        if raw_str in ("0", "false", "no", "off"):
+            return False
+        if raw_str in ("1", "true", "yes", "on"):
+            return True
+        return default
+
+    def _handle_api_speaking_assess(self, query_params: dict[str, list[str]]) -> None:
+        parsed_req = self._parse_speech_audio_request(query_params)
+        if parsed_req is None:
+            return
+        audio_bytes, audio_mime, body_obj, should_set_cookie = parsed_req
+
+        target_text = self._extract_speech_str_field(body_obj, query_params, "targetText", "X-Folio-Target-Text", "")
+        accent = self._extract_speech_str_field(body_obj, query_params, "accent", "X-Folio-Accent", "en-GB")
+        target_ipa = self._extract_speech_str_field(body_obj, query_params, "targetIpa", "X-Folio-Target-Ipa", "")
+        mode = self._extract_speech_str_field(body_obj, query_params, "mode", "X-Folio-Mode", "")
+
+        status, resp_obj = self.cfg.speech_worker.request_assess(
+            audio_bytes,
+            content_type=audio_mime,
+            target_text=target_text,
+            accent=accent,
+            target_ipa=target_ipa,
+            mode=mode,
+        )
+        extra = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
+        self._send_json(status, resp_obj, extra_headers=extra, allow_gzip=False)
+
+    def _handle_api_speaking_asr(self, query_params: dict[str, list[str]]) -> None:
+        parsed_req = self._parse_speech_audio_request(query_params)
+        if parsed_req is None:
+            return
+        audio_bytes, audio_mime, body_obj, should_set_cookie = parsed_req
+
+        accent = self._extract_speech_str_field(body_obj, query_params, "accent", "X-Folio-Accent", "en-GB")
+        prompt = self._extract_speech_str_field(body_obj, query_params, "prompt", "X-Folio-Prompt", "")
+        target_phrases = self._extract_speech_phrases(body_obj, query_params)
+        preserve_disfluencies = self._extract_speech_bool_field(
+            body_obj,
+            query_params,
+            "preserveDisfluencies",
+            "X-Folio-Preserve-Disfluencies",
+            default=True,
+        )
+
+        status, resp_obj = self.cfg.speech_worker.request_asr(
+            audio_bytes,
+            content_type=audio_mime,
+            accent=accent,
+            prompt=prompt,
+            target_phrases=target_phrases,
+            preserve_disfluencies=preserve_disfluencies,
+        )
+        extra = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
+        self._send_json(status, resp_obj, extra_headers=extra, allow_gzip=False)
 
     def _dispatch_get_head(self, head_only: bool) -> None:
         parsed = urllib.parse.urlsplit(self.path)
@@ -5850,6 +7097,12 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             return
         if route == "/api/speaking/recordings":
             self._handle_api_speaking_recording_upload(query_params)
+            return
+        if route == "/api/speaking/assess":
+            self._handle_api_speaking_assess(query_params)
+            return
+        if route == "/api/speaking/asr":
+            self._handle_api_speaking_asr(query_params)
             return
         if route.startswith("/api/"):
             self._send_json(
@@ -6264,6 +7517,10 @@ def create_server(
     lan_ip: str | None = None,
     cert_dir: Path | None = None,
     rotate_auth_secret: bool = False,
+    asr_python: Path | str | None = None,
+    asr_cache_dir: Path | str | None = None,
+    asr_worker_script: Path | str | None = None,
+    speech_worker: SpeechAssessWorkerManager | None = None,
 ) -> tuple[FolioHTTPServer, FolioServerConfig]:
     """Build and bind a `FolioHTTPServer` (dual-stack IPv4+IPv6 in `--lan`, optional auto Root CA TLS,
     live network-switch watcher, companion CA HTTP server, and mDNS)."""
@@ -6335,6 +7592,10 @@ def create_server(
         cert_info=cert_info,
         cert_dir=resolved_cert_dir,
         rotate_auth_secret=rotate_auth_secret,
+        asr_python=asr_python,
+        asr_cache_dir=asr_cache_dir,
+        asr_worker_script=asr_worker_script,
+        speech_worker=speech_worker,
     )
 
     def handler_factory(*h_args: Any, **h_kwargs: Any) -> RangeExamRequestHandler:
@@ -6367,6 +7628,7 @@ def create_server(
                     config=config,
                     v6only=True,
                 )
+                v6_srv._is_companion = True
                 if ssl_ctx is not None:
                     v6_srv.set_ssl_context(ssl_ctx)
                 v6_thr = threading.Thread(
@@ -6447,6 +7709,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cert", default=None, help="Explicit TLS certificate file (.pem) to enable HTTPS")
     parser.add_argument("--key", default=None, help="Explicit TLS private key file (.pem) to enable HTTPS")
     parser.add_argument(
+        "--asr-python",
+        default=None,
+        help="Optional Python executable for local speech_assess_worker.py (default: FOLIO_SPEECH_PYTHON or auto-detected folio-asr env)",
+    )
+    parser.add_argument(
+        "--asr-cache-dir",
+        default=None,
+        help="Model cache directory for local speech worker (default: FOLIO_SPEECH_CACHE_DIR, <asr_python_dir>/models_cache if present, else <repo>/.cache/speech-models)",
+    )
+    parser.add_argument(
         "--fix-win-env",
         action="store_true",
         help="Windows one-click setup: install Root CA into CurrentUser\\Root and open Firewall (Private,Public + UDP 5353)",
@@ -6514,6 +7786,20 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"[FAIL] {exc}", file=sys.stderr)
             return 1
+
+    if args.asr_python is not None:
+        raw_asr_py = args.asr_python.strip()
+        asr_python_path: Path | None = (
+            None if (not raw_asr_py or raw_asr_py.lower() in _DISABLE_ASR_SENTINELS) else Path(raw_asr_py).expanduser().resolve()
+        )
+    else:
+        asr_python_path = resolve_default_asr_python()
+    asr_cache_dir = (
+        Path(args.asr_cache_dir).expanduser().resolve()
+        if args.asr_cache_dir
+        else resolve_default_asr_cache_dir(asr_python_path)
+    )
+
     try:
         httpd, cfg = create_server(
             serve_dir=serve_dir,
@@ -6529,6 +7815,8 @@ def main(argv: list[str] | None = None) -> int:
             auto_https=bool(args.https),
             ca_port=args.ca_port,
             rotate_auth_secret=bool(args.rotate_auth_secret),
+            asr_python=asr_python_path,
+            asr_cache_dir=asr_cache_dir,
         )
     except Exception as exc:
         print(f"[FAIL] Could not start server: {exc}", file=sys.stderr)
@@ -6604,7 +7892,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("  [局域网提示] 请确认电脑与 iPhone/iPad 连在同一 Wi-Fi 或手机热点。")
     print("-" * 72)
-    print("  Sync API  : GET /api/health | /api/state | /api/speaking/recordings | POST /api/sync | /api/speaking/recordings | /api/rebuild | /api/pair")
+    if cfg.speech_worker.is_configured and cfg.speech_worker.asr_python is not None:
+        print(f"  Speech ASR: Ready (lazy worker: {cfg.speech_worker.asr_python.parent}, cache: {cfg.speech_worker.cache_dir})")
+    else:
+        print("  Speech ASR: Optional local worker not installed")
+    print("  Sync API  : GET /api/health | /api/state | /api/speaking/recordings | POST /api/sync | /api/speaking/recordings | /api/speaking/assess | /api/speaking/asr | /api/rebuild | /api/pair")
     print("  PWA       : /manifest.webmanifest | /sw.js | /icon.svg | /icon-180.png")
     print("  Streaming : Gzip+ETag (HTML/JS/CSS/JSON/SVG) | Range 206 (MP3/Audio)")
     print("  Press Ctrl+C to stop the server.")

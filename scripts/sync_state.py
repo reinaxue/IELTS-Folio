@@ -4,7 +4,7 @@
 Pure Python 3 standard library only (zero third-party dependencies).
 
 Supports:
-    - V3 compact tuple SRS (`[level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?]`)
+    - V3 compact tuple SRS (`[level, dueDayEpoch, streak, wrong, typos?, customMeaning?, updatedEpochSec?, pronWeakCount?, dueShiftSec?]`)
       AND legacy object SRS (backward-compatible lossless merge).
     - Minimal bounded V3 history: permanent `dailyLog` (`examDone`/`vocabDone`/`byMod`),
       `noteMemory` (`bestScore`, latest 1 `lastAttempt`, `highlights`, `examinerFeedback`),
@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import argparse
 import copy
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -60,6 +60,25 @@ _MEANINGFUL_META_KEYS = (
     "noteMemory",
     "kbMemory",
     "masteredIds",
+)
+SYNCED_UI_MEMORY_KEYS: frozenset[str] = frozenset(
+    {
+        "dictHistory",
+        "partLastStudied",
+        "srsTodayTrack",
+        "activeDrafts",
+        "skipReadyLobby",
+        "speakingOralLog",
+        "speakingEchoAutoStop",
+        "speakingEchoAutoAb",
+        "speakingEchoAutoPlay",
+    }
+)
+_SYNCED_BOOL_UI_MEMORY_KEYS: tuple[str, ...] = (
+    "skipReadyLobby",
+    "speakingEchoAutoStop",
+    "speakingEchoAutoAb",
+    "speakingEchoAutoPlay",
 )
 _MODULE_CUSTOM_PACK_CACHE: dict[str, tuple[int, int, list[tuple[str, tuple[str, ...]]]]] = {}
 _MODULE_SNAPSHOT_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
@@ -231,18 +250,40 @@ def _load_backup_payload(path: Path) -> tuple[dict[str, Any] | None, str | None]
 # =============================================================================
 
 
+def _safe_nonneg_int(val: Any, default: int = 0) -> int:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        try:
+            iv = int(val)
+            return iv if iv >= 0 else default
+        except (ValueError, OverflowError):
+            return default
+    return default
+
+
+def _day_epoch_to_iso(day_ep: int) -> str:
+    if not isinstance(day_ep, int) or isinstance(day_ep, bool) or day_ep <= 0:
+        return ""
+    try:
+        dt = datetime.fromtimestamp(day_ep * 86400, tz=timezone.utc)
+        return dt.strftime("%Y-%m-%d")
+    except (ValueError, OSError, OverflowError):
+        return ""
+
+
 def _unpack_srs_entry(val: Any) -> dict[str, Any] | None:
-    """Normalize either a V3 compact tuple or legacy object SRS entry into a common dict."""
-    if isinstance(val, list) and 4 <= len(val) <= 7:
-        level = int(val[0]) if isinstance(val[0], (int, float)) else 1
-        due_day = int(val[1]) if isinstance(val[1], (int, float)) else 0
-        streak = int(val[2]) if isinstance(val[2], (int, float)) else 0
-        wrong = int(val[3]) if isinstance(val[3], (int, float)) else 0
+    """Normalize either a V3 compact tuple (4..9 elements) or legacy object SRS entry into a common dict."""
+    if isinstance(val, list) and len(val) >= 4:
+        level = _safe_nonneg_int(val[0], 1)
+        due_day = _safe_nonneg_int(val[1], 0)
+        streak = _safe_nonneg_int(val[2], 0)
+        wrong = _safe_nonneg_int(val[3], 0)
         typos: list[str] = []
         if len(val) >= 5 and isinstance(val[4], list):
             typos = [str(t).strip() for t in val[4] if isinstance(t, str) and t.strip()]
         meaning = str(val[5]) if len(val) >= 6 and isinstance(val[5], str) else ""
         upd_sec = _iso_to_epoch_sec(val[6]) if len(val) >= 7 else 0
+        pron_weak = _safe_nonneg_int(val[7], 0) if len(val) >= 8 else 0
+        due_shift_sec = _safe_nonneg_int(val[8], 0) if len(val) >= 9 else 0
         return {
             "is_tuple": True,
             "level": max(1, min(6, level)),
@@ -252,13 +293,15 @@ def _unpack_srs_entry(val: Any) -> dict[str, Any] | None:
             "typos": typos[:3],
             "m": meaning,
             "upd_sec": upd_sec,
+            "pronWeakCount": pron_weak,
+            "dueShiftSec": due_shift_sec,
             "raw": val,
         }
     if isinstance(val, dict):
-        level = int(val.get("level") or 1)
+        level = _safe_nonneg_int(val.get("level"), 1)
         due_day = _iso_date_to_day_epoch(str(val.get("due") or ""))
-        streak = int(val.get("streak") or 0)
-        wrong = int(val.get("wrong") or 0)
+        streak = _safe_nonneg_int(val.get("streak"), 0)
+        wrong = _safe_nonneg_int(val.get("wrong"), 0)
         typos = [
             str(t).strip()
             for t in (val.get("recentTypos") or [])
@@ -266,6 +309,8 @@ def _unpack_srs_entry(val: Any) -> dict[str, Any] | None:
         ]
         meaning = str(val.get("m") or "")
         upd_sec = _iso_to_epoch_sec(val.get("updatedAt") or val.get("updated") or "")
+        pron_weak = _safe_nonneg_int(val.get("pronWeakCount"), 0)
+        due_shift_sec = _safe_nonneg_int(val.get("dueShiftSec"), 0)
         return {
             "is_tuple": False,
             "level": max(1, min(6, level)),
@@ -275,6 +320,8 @@ def _unpack_srs_entry(val: Any) -> dict[str, Any] | None:
             "typos": typos[:3],
             "m": meaning,
             "upd_sec": upd_sec,
+            "pronWeakCount": pron_weak,
+            "dueShiftSec": due_shift_sec,
             "raw": val,
         }
     return None
@@ -288,20 +335,29 @@ def _pack_srs_tuple(
     typos: list[str],
     meaning: str,
     upd_sec: int,
+    pron_weak_count: int = 0,
+    due_shift_sec: int = 0,
 ) -> list[Any]:
-    """Encode an SRS record into compact V3 tuple `[level, dueDayEpoch, streak, wrong, typos?, m?, updSec?]`."""
+    """Encode an SRS record into compact V3 tuple `[level, dueDayEpoch, streak, wrong, typos?, m?, updSec?, pronWeakCount?, dueShiftSec?]`."""
+    pw = _safe_nonneg_int(pron_weak_count, 0)
+    ds = _safe_nonneg_int(due_shift_sec, 0)
     row: list[Any] = [
-        max(1, min(6, int(level))),
-        max(0, int(due_day)),
-        max(0, int(streak)),
-        max(0, int(wrong)),
+        max(1, min(6, _safe_nonneg_int(level, 1))),
+        max(0, _safe_nonneg_int(due_day, 0)),
+        max(0, _safe_nonneg_int(streak, 0)),
+        max(0, _safe_nonneg_int(wrong, 0)),
         typos[:3] if typos else None,
         meaning if meaning else None,
-        int(upd_sec) if upd_sec > 0 else None,
+        int(upd_sec) if isinstance(upd_sec, (int, float)) and not isinstance(upd_sec, bool) and upd_sec > 0 else None,
+        pw if pw > 0 else None,
+        ds if ds > 0 else None,
     ]
     while len(row) > 4 and row[-1] is None:
         row.pop()
     return row
+
+
+_pack_srs_entry = _pack_srs_tuple
 
 
 def _merge_srs(
@@ -309,7 +365,7 @@ def _merge_srs(
     incoming: dict[str, Any],
     inc_is_newer: bool = True,
 ) -> dict[str, Any]:
-    """Merge V3 compact tuple SRS and/or legacy object SRS losslessly."""
+    """Merge V3 compact tuple SRS and/or legacy object SRS losslessly (incl. slot-7 pronWeakCount & slot-8 dueShiftSec)."""
     merged = copy.deepcopy(existing) if isinstance(existing, dict) else {}
     if not isinstance(incoming, dict):
         return merged
@@ -321,10 +377,32 @@ def _merge_srs(
         cur_raw = merged.get(key)
         cur = _unpack_srs_entry(cur_raw) if cur_raw is not None else None
         if cur is None:
-            merged[key] = copy.deepcopy(inc_raw)
+            if inc["is_tuple"]:
+                merged[key] = _pack_srs_tuple(
+                    level=inc["level"],
+                    due_day=inc["due_day"],
+                    streak=inc["streak"],
+                    wrong=inc["wrong"],
+                    typos=inc["typos"],
+                    meaning=inc["m"],
+                    upd_sec=inc["upd_sec"],
+                    pron_weak_count=inc["pronWeakCount"],
+                    due_shift_sec=inc["dueShiftSec"],
+                )
+            else:
+                out_new = copy.deepcopy(inc_raw)
+                if inc["pronWeakCount"] > 0:
+                    out_new["pronWeakCount"] = inc["pronWeakCount"]
+                else:
+                    out_new.pop("pronWeakCount", None)
+                if inc["dueShiftSec"] > 0:
+                    out_new["dueShiftSec"] = inc["dueShiftSec"]
+                else:
+                    out_new.pop("dueShiftSec", None)
+                merged[key] = out_new
             continue
 
-        # Decide winner by explicit entry timestamp when available, otherwise global state timestamp
+        # Decide study-state winner by explicit study timestamp (upd_sec) when available, otherwise global state timestamp
         if inc["upd_sec"] != cur["upd_sec"]:
             inc_wins = inc["upd_sec"] > cur["upd_sec"]
         elif inc["due_day"] != cur["due_day"] and not (inc["upd_sec"] or cur["upd_sec"]):
@@ -335,6 +413,21 @@ def _merge_srs(
         winner = inc if inc_wins else cur
         loser = cur if inc_wins else inc
 
+        # Decide due-date winner independently using max(upd_sec, dueShiftSec) so peak-smoothing / undo
+        # NEVER revert across devices while keeping study updatedAt/upd_sec completely intact!
+        inc_due_eff = max(inc["upd_sec"], inc["dueShiftSec"])
+        cur_due_eff = max(cur["upd_sec"], cur["dueShiftSec"])
+        if inc_due_eff != cur_due_eff:
+            due_winner = inc if inc_due_eff > cur_due_eff else cur
+        else:
+            due_winner = winner
+        final_due_day = due_winner["due_day"]
+        final_due_shift = (
+            due_winner["dueShiftSec"]
+            if due_winner["dueShiftSec"] > 0 and due_winner["dueShiftSec"] >= due_winner["upd_sec"]
+            else 0
+        )
+
         typos: list[str] = []
         for src_typos in (winner["typos"], loser["typos"]):
             for t in src_typos:
@@ -342,22 +435,41 @@ def _merge_srs(
                     typos.append(t)
         typos = typos[:3]
         wrong = max(cur["wrong"], inc["wrong"])
+        pron_weak = max(cur["pronWeakCount"], inc["pronWeakCount"])
         meaning = winner["m"] or loser["m"]
         upd_sec = max(cur["upd_sec"], inc["upd_sec"])
 
         if inc["is_tuple"] or cur["is_tuple"]:
             merged[key] = _pack_srs_tuple(
                 level=winner["level"],
-                due_day=winner["due_day"],
+                due_day=final_due_day,
                 streak=winner["streak"],
                 wrong=wrong,
                 typos=typos,
                 meaning=meaning,
                 upd_sec=upd_sec,
+                pron_weak_count=pron_weak,
+                due_shift_sec=final_due_shift,
             )
         else:
             out_dict = copy.deepcopy(winner["raw"])
             out_dict["wrong"] = wrong
+            if due_winner is not winner:
+                due_iso = (
+                    due_winner["raw"].get("due")
+                    if isinstance(due_winner["raw"], dict) and isinstance(due_winner["raw"].get("due"), str) and due_winner["raw"].get("due")
+                    else _day_epoch_to_iso(final_due_day)
+                )
+                if due_iso:
+                    out_dict["due"] = due_iso
+            if pron_weak > 0:
+                out_dict["pronWeakCount"] = pron_weak
+            else:
+                out_dict.pop("pronWeakCount", None)
+            if final_due_shift > 0:
+                out_dict["dueShiftSec"] = final_due_shift
+            else:
+                out_dict.pop("dueShiftSec", None)
             if typos:
                 out_dict["recentTypos"] = typos
             if meaning and not out_dict.get("m"):
@@ -397,7 +509,17 @@ def _merge_daily_log(
                     out[num_k] = max(cv, iv)
                 elif isinstance(iv, (int, float)) and not isinstance(iv, bool):
                     out[num_k] = iv
-            for mod_map_k in ("byMod", "byModNew", "byModReview", "byModExam", "byModNote", "byModOral", "startTargets"):
+            for mod_map_k in (
+                "byMod",
+                "byModNew",
+                "byModReview",
+                "byModExam",
+                "byModNote",
+                "byModOral",
+                "byModOralWord",
+                "byModOralSent",
+                "startTargets",
+            ):
                 cur_bm = cur.get(mod_map_k) if isinstance(cur.get(mod_map_k), dict) else {}
                 inc_bm = inc.get(mod_map_k) if isinstance(inc.get(mod_map_k), dict) else {}
                 if cur_bm or inc_bm:
@@ -815,8 +937,22 @@ def _merge_study_plan(
                 effective_inc[k] = copy.deepcopy(v)
         incoming = effective_inc
 
-    winner = copy.deepcopy(incoming) if inc_is_newer else copy.deepcopy(existing)
-    loser = existing if inc_is_newer else incoming
+    # Honor explicit studyPlan.updatedAt so an unrelated vocab study on another device
+    # (bumping global meta.stateUpdatedAt) NEVER wipes out offline dayOverrides / weekendNewPace edits!
+    ex_sp_ts = _ts_str(existing, "updatedAt")
+    inc_sp_ts = _ts_str(incoming, "updatedAt")
+    if ex_sp_ts and inc_sp_ts:
+        sp_cmp = _iso_compare(inc_sp_ts, ex_sp_ts)
+        eff_inc_newer = (sp_cmp > 0) if sp_cmp != 0 else inc_is_newer
+    elif inc_sp_ts and not ex_sp_ts:
+        eff_inc_newer = True
+    elif ex_sp_ts and not inc_sp_ts:
+        eff_inc_newer = False
+    else:
+        eff_inc_newer = inc_is_newer
+
+    winner = copy.deepcopy(incoming) if eff_inc_newer else copy.deepcopy(existing)
+    loser = existing if eff_inc_newer else incoming
 
     # Preserve planStartDate if winner omitted it while examDate remained the same
     w_start = str(winner.get("planStartDate") or "").strip()
@@ -937,10 +1073,55 @@ def _merge_study_plan(
     else:
         winner.pop("dailyReviewCap", None)
 
+    # Preserve and normalize V26.5 dayOverrides ({YYYY-MM-DD: "off"|"light"}, pruned > 60 days old)
+    def _clean_day_overrides(raw_map: Any, ref_d: date | None = None) -> dict[str, str]:
+        if not isinstance(raw_map, dict):
+            return {}
+        cutoff = (ref_d or date.today()) - timedelta(days=60)
+        cutoff_iso = cutoff.strftime("%Y-%m-%d")
+        cleaned: dict[str, str] = {}
+        for dk in sorted(raw_map.keys()):
+            dv = raw_map.get(dk)
+            if not isinstance(dk, str) or not validate_mod.DATE_RE.match(dk):
+                continue
+            try:
+                datetime.strptime(dk, "%Y-%m-%d")
+            except ValueError:
+                continue
+            if dk < cutoff_iso:
+                continue
+            if isinstance(dv, str) and dv in validate_mod.VALID_DAY_OVERRIDES:
+                cleaned[dk] = dv
+        return cleaned
+
+    w_has_dov = "dayOverrides" in winner and isinstance(winner.get("dayOverrides"), dict)
+    l_dov = _clean_day_overrides(loser.get("dayOverrides"))
+    if w_has_dov:
+        w_dov = _clean_day_overrides(winner.get("dayOverrides"))
+        winner["dayOverrides"] = w_dov
+    elif l_dov:
+        winner["dayOverrides"] = l_dov
+    else:
+        winner.pop("dayOverrides", None)
+
+    # Preserve and normalize V26.5 weekendNewPace ("mock" | "uniform"; optional for backward compatibility)
+    w_wp = winner.get("weekendNewPace")
+    l_wp = loser.get("weekendNewPace")
+    if isinstance(w_wp, str) and w_wp in validate_mod.VALID_WEEKEND_NEW_PACES:
+        winner["weekendNewPace"] = w_wp
+    elif isinstance(l_wp, str) and l_wp in validate_mod.VALID_WEEKEND_NEW_PACES:
+        winner["weekendNewPace"] = l_wp
+    else:
+        winner.pop("weekendNewPace", None)
+
     if not isinstance(winner.get("dismissedAdviceSig"), str) or not winner.get("dismissedAdviceSig"):
         l_sig = loser.get("dismissedAdviceSig")
         if isinstance(l_sig, str) and l_sig.strip():
             winner["dismissedAdviceSig"] = l_sig.strip()
+
+    best_sp_ts = _max_iso_ts(ex_sp_ts, inc_sp_ts)
+    if best_sp_ts:
+        winner["updatedAt"] = best_sp_ts
 
     return winner
 
@@ -1124,6 +1305,18 @@ def _merge_ui_memory(
             if len(merged_dh) >= 30:
                 break
         base["dictHistory"] = merged_dh
+    # Clean strict-boolean validation for synced toggle preferences (incl. Speaking Echo toggles)
+    pref_ui = inc if inc_is_newer else cur
+    fallback_ui = cur if inc_is_newer else inc
+    for bk in _SYNCED_BOOL_UI_MEMORY_KEYS:
+        if bk in cur or bk in inc or bk in base:
+            if isinstance(pref_ui.get(bk), bool):
+                base[bk] = pref_ui[bk]
+            elif isinstance(fallback_ui.get(bk), bool):
+                base[bk] = fallback_ui[bk]
+            else:
+                base.pop(bk, None)
+
     return base
 
 

@@ -2356,7 +2356,7 @@
   }
   const bootViewSnap = loadViewSnapshot();
   const urlParams = new URLSearchParams(window.location.search);
-  const validTabs = ['focus', 'mock', 'writing', 'speaking', 'listening', 'reading'];
+  const validTabs = ['focus', 'mock', 'listening', 'reading', 'writing', 'speaking'];
   const validViews = ['notes', 'kb', 'packs', 'train'];
 
   function normalizeView(v) {
@@ -2389,10 +2389,10 @@
   const PART_PAGE_SIZE = 24;
   const savedParts = (savedUi.partLastStudied && typeof savedUi.partLastStudied === 'object') ? savedUi.partLastStudied : {};
   const packUiState = {
-    writing: { tier: (savedParts.writing && savedParts.writing.tier) || 'all', partId: (savedParts.writing && savedParts.writing.partId) || null, partPage: Number(savedParts.writing && savedParts.writing.partPage) || 0, query: '', hideMeaning: false },
-    speaking: { tier: (savedParts.speaking && savedParts.speaking.tier) || 'all', partId: (savedParts.speaking && savedParts.speaking.partId) || null, partPage: Number(savedParts.speaking && savedParts.speaking.partPage) || 0, query: '', hideMeaning: false },
     listening: { tier: (savedParts.listening && savedParts.listening.tier) || 'all', partId: (savedParts.listening && savedParts.listening.partId) || null, partPage: Number(savedParts.listening && savedParts.listening.partPage) || 0, query: '', hideMeaning: false },
-    reading: { tier: (savedParts.reading && savedParts.reading.tier) || 'all', partId: (savedParts.reading && savedParts.reading.partId) || null, partPage: Number(savedParts.reading && savedParts.reading.partPage) || 0, query: '', hideMeaning: false }
+    reading: { tier: (savedParts.reading && savedParts.reading.tier) || 'all', partId: (savedParts.reading && savedParts.reading.partId) || null, partPage: Number(savedParts.reading && savedParts.reading.partPage) || 0, query: '', hideMeaning: false },
+    writing: { tier: (savedParts.writing && savedParts.writing.tier) || 'all', partId: (savedParts.writing && savedParts.writing.partId) || null, partPage: Number(savedParts.writing && savedParts.writing.partPage) || 0, query: '', hideMeaning: false },
+    speaking: { tier: (savedParts.speaking && savedParts.speaking.tier) || 'all', partId: (savedParts.speaking && savedParts.speaking.partId) || null, partPage: Number(savedParts.speaking && savedParts.speaking.partPage) || 0, query: '', hideMeaning: false }
   };
 
   // =========================================================================
@@ -4899,6 +4899,7 @@
         else if (mid === 'lan-sync-modal' && typeof closeLanSyncModal === 'function') closeLanSyncModal();
         else if (mid === 'import-mode-modal' && typeof closeImportModeModal === 'function') closeImportModeModal();
         else if (mid === 'study-plan-modal' && typeof closeStudyPlanModal === 'function') closeStudyPlanModal();
+        else if (mid === 'leave-override-modal' && typeof closeLeaveOverrideModal === 'function') closeLeaveOverrideModal();
         else if (mid === 'paste-modal' && typeof closePasteModal === 'function') closePasteModal();
         else if (mid === 'add-modal' && typeof closeAddModal === 'function') closeAddModal();
         else if (mid === 'quick-word-modal' && typeof closeQuickWordModal === 'function') closeQuickWordModal();
@@ -6074,11 +6075,20 @@
     }
     const phaseCls = snap.phaseId === 'sprint' ? 'p-sprint' : (snap.phaseId === 'intensive' ? 'p-intensive' : '');
     let subLine = '点击设置目标考期与工作日/周末时长，倒推每日节奏';
-    if (snap.daysLeft !== null && snap.daysLeft >= 0) {
+    const offNote = (snap.futureOffDaysBeforeSprint && snap.futureOffDaysBeforeSprint > 0)
+      ? ` · 含 ${snap.futureOffDaysBeforeSprint} 天休整`
+      : '';
+    if (snap.isOffDay) {
+      subLine = `🛌 休整日 · 0 新词 · 复习可选（连击护航）`;
+    } else if (snap.isLightDay) {
+      subLine = `🌿 极简保底日 · 0 新词 · 急需复 ${snap.dueReviewCount} 词`;
+    } else if (snap.daysLeft !== null && snap.daysLeft >= 0) {
       if (snap.phaseId === 'sprint') {
         subLine = `冲刺期 · 待复 ${snap.dueReviewCount} + 模考 · ${todayBudget}m`;
       } else if (snap.dayType === 'weekend') {
-        subLine = `周末真题日 · 新词 ${snap.dailyNewQuota} + 真卷复盘 · ${todayBudget}m`;
+        subLine = snap.weekendNewPace === 'uniform'
+          ? `周末均速 · 新词 ${snap.dailyNewQuota} + 复 ${snap.dueReviewCount} · ${todayBudget}m`
+          : `周末真题日 · 新词 ${snap.dailyNewQuota} + 真卷复盘 · ${todayBudget}m`;
       } else {
         subLine = `工作日 · 新词 ${snap.dailyNewQuota} + 复 ${snap.dueReviewCount} · ${todayBudget}m`;
       }
@@ -6086,7 +6096,7 @@
 
     const tooltipParts = [
       `雅思倒计时 ${daysText} · ${snap.phaseLabel} · ${healthBadge}`,
-      `工作日 ${wdMin}m / 周末 ${weMin}m（今日预算 ${todayBudget}m）`
+      `工作日 ${wdMin}m / 周末 ${weMin}m（今日预算 ${todayBudget}m${offNote}）`
     ];
     if (sh && sh.mockCadenceLabel) tooltipParts.push(sh.mockCadenceLabel);
     const fullTooltip = `${tooltipParts.join(' · ')}（点击调整计划）`;

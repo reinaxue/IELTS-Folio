@@ -4584,6 +4584,29 @@
   }
 
   function buildCdAsrHintInfo(status, errorCode, isRec, hasText) {
+    if (status === 'local-asr-armed') {
+      if (!isRec) return null;
+      return {
+        tone: 'live',
+        badge: '本地离线 ASR 就绪',
+        text: '正在录制 16kHz 原声，停止后将自动通过局域网本地 ASR 生成原声逐字稿（保留 um/uh 与停顿）。'
+      };
+    }
+    if (status === 'local-asr-loading') {
+      return {
+        tone: 'live',
+        badge: '本地转写中',
+        text: '正在调用本地离线 ASR 生成原声逐字稿…'
+      };
+    }
+    if (status === 'local-asr-ok') {
+      if (isRec || !hasText) return null;
+      return {
+        tone: 'good',
+        badge: '本地离线逐字稿',
+        text: '已由本地离线 ASR 忠实还原原声逐字稿（保留 um/uh 与停顿）。'
+      };
+    }
     if (hasText && !isRec) return null;
     const asrFallback = cdGetAsrFallbackHint();
     switch (status) {
@@ -4732,6 +4755,9 @@
     if (s.speakingAsrErrorCode && Object.prototype.hasOwnProperty.call(s.speakingAsrErrorCode, slotKey)) {
       delete s.speakingAsrErrorCode[slotKey];
     }
+    if (s.speakingAsrMetrics && Object.prototype.hasOwnProperty.call(s.speakingAsrMetrics, slotKey)) {
+      delete s.speakingAsrMetrics[slotKey];
+    }
     const ta = document.getElementById('cd-sp-transcript');
     if (ta) ta.value = '';
     const audioKey = (s.testObj && s.testObj.id) ? cdSpeakingAudioKey(s.testObj.id, slotKey) : '';
@@ -4806,6 +4832,52 @@
           } else if (typeof speakingAudioDb !== 'undefined' && speakingAudioDb && typeof speakingAudioDb.saveLatest === 'function') {
             speakingAudioDb.saveLatest(cdSpeakingAudioKey(s.testObj.id, slotKey), blob, cdState.spRecSec);
           }
+          // V26.4 Local LAN Verbatim Offline ASR (POST /api/speaking/asr) when configured
+          const canLocalCdAsr = Boolean(
+            typeof window !== 'undefined' &&
+            typeof window.isLocalSpeechAssessAvailable === 'function' &&
+            window.isLocalSpeechAssessAvailable() &&
+            typeof window.transcribeSpeakingAudioViaLan === 'function'
+          );
+          if (canLocalCdAsr) {
+            const accent = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
+            const durSnap = cdState.spRecSec;
+            setCdAsrState(s, slotKey, 'local-asr-loading', '');
+            const wavConvP = (typeof window.convertAudioBlobToWav16k === 'function')
+              ? Promise.resolve(window.convertAudioBlobToWav16k(blob)).then(r => (r && r.blob) || blob).catch(() => blob)
+              : Promise.resolve(blob);
+            wavConvP
+              .then(wavBlob => window.transcribeSpeakingAudioViaLan(wavBlob, { accent, preserveDisfluencies: true }))
+              .then(asrRes => {
+                if (cdState.session !== s || !s.speakingBlobs || s.speakingBlobs[slotKey] !== blob) return;
+                if (asrRes && asrRes.ok) {
+                  const metrics = typeof window.computeVerbatimAsrMetrics === 'function'
+                    ? window.computeVerbatimAsrMetrics(asrRes, durSnap)
+                    : { verbatimTranscript: String(asrRes.verbatimTranscript || asrRes.transcript || '').trim() };
+                  const verbatim = metrics ? metrics.verbatimTranscript : '';
+                  if (verbatim) {
+                    s.speakingTranscripts[slotKey] = verbatim;
+                    if (!s.speakingAsrMetrics) s.speakingAsrMetrics = {};
+                    s.speakingAsrMetrics[slotKey] = metrics;
+                    setCdAsrState(s, slotKey, 'local-asr-ok', '');
+                    const ta = document.getElementById('cd-sp-transcript');
+                    if (ta && document.activeElement !== ta) ta.value = verbatim;
+                    triggerCdSnapSave();
+                    renderExamOverlay();
+                    return;
+                  }
+                }
+                const curTxt = String((s.speakingTranscripts && s.speakingTranscripts[slotKey]) || '').trim();
+                setCdAsrState(s, slotKey, curTxt ? 'ok' : 'no-speech', curTxt ? '' : 'local-asr-unavailable');
+                updateCdAsrHintDom(s, slotKey, false);
+              })
+              .catch(() => {
+                if (cdState.session !== s || !s.speakingBlobs || s.speakingBlobs[slotKey] !== blob) return;
+                const curTxt = String((s.speakingTranscripts && s.speakingTranscripts[slotKey]) || '').trim();
+                setCdAsrState(s, slotKey, curTxt ? 'ok' : 'no-speech', curTxt ? '' : 'local-asr-unavailable');
+                updateCdAsrHintDom(s, slotKey, false);
+              });
+          }
         }
         stream.getTracks().forEach(t => t.stop());
         if (cdState.spStream === stream) cdState.spStream = null;
@@ -4824,10 +4896,17 @@
         const el = document.getElementById('cd-sp-rec-clock');
         if (el) el.textContent = fmtClock(cdState.spRecSec);
       }, 1000);
-      // Optional Web Speech API live transcription (local self-check only; synced to user TTS accent)
+      // Optional local LAN offline ASR (preferred when configured) or Web Speech API fallback
       cdState.spAsrSlotKey = slotKey;
+      const cdUseLocalAsr = Boolean(
+        typeof window !== 'undefined' &&
+        typeof window.isLocalSpeechAssessAvailable === 'function' &&
+        window.isLocalSpeechAssessAvailable()
+      );
       const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (!SR) {
+      if (cdUseLocalAsr) {
+        setCdAsrState(s, slotKey, 'local-asr-armed', '');
+      } else if (!SR) {
         setCdAsrState(s, slotKey, 'unsupported', 'unsupported');
       } else {
         try {
@@ -6443,13 +6522,15 @@
     const tr = s.speakingTranscripts[info.slotKey] || '';
     const trTrim = String(tr).trim();
     const dur = (s.speakingDurations && s.speakingDurations[info.slotKey]) || 0;
-    const trWords = trTrim ? (trTrim.match(/[a-zA-Z]+(?:['’][a-zA-Z]+)?/g) || []).length : 0;
+    const trWords = trTrim ? (trTrim.replace(/\[pause[^\]]*\]/gi, ' ').match(/[a-zA-Z]+(?:['’][a-zA-Z]+)?/g) || []).length : 0;
     const asrState = getCdAsrState(s, info.slotKey);
+    const asrMetric = (s.speakingAsrMetrics && s.speakingAsrMetrics[info.slotKey]) || null;
     const asrHintHtml = micSupported ? renderCdAsrHintHtml(asrState.status, asrState.errorCode, isRec, Boolean(trTrim)) : '';
-    const selfCheckOpen = !micSupported || Boolean(s.speakingSelfCheckOpen);
+    const selfCheckOpen = !micSupported || Boolean(s.speakingSelfCheckOpen) || asrState.status === 'local-asr-ok';
     const summarySegs = [];
     if (dur > 0) summarySegs.push(`时长 ${dur}s`);
     if (trWords > 0) summarySegs.push(`${trWords}词`);
+    if (asrMetric && asrMetric.netWpm > 0) summarySegs.push(`${asrMetric.netWpm} WPM`);
     else if (isRec && micSupported) summarySegs.push(asrState.status === 'network' ? '录音中 · 转写未连网' : '录音中');
     const summaryMeta = summarySegs.join(' · ');
     const hasPrevSlot = Boolean(url || trTrim);

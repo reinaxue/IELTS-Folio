@@ -81,8 +81,8 @@
     'en-AU': { code: 'en-AU', short: '🇦🇺 澳', label: '澳式英语 (AU)', folderKeys: ['au', 'en-au', 'en_au', 'australian'] }
   };
 
-  const MODULE_ORDER = ['writing', 'speaking', 'listening', 'reading'];
-  const MODULE_PREFIX = { writing: 'W', speaking: 'S', listening: 'L', reading: 'R' };
+  const MODULE_ORDER = ['listening', 'reading', 'writing', 'speaking'];
+  const MODULE_PREFIX = { listening: 'L', reading: 'R', writing: 'W', speaking: 'S' };
   const KB_PRESET_TAGS = {
     listening: ['审题预判', '干扰项/转折', '单复数拼写', '同义替换', '地图/多选'],
     reading: ['定位词', '长难句', 'T/F/NG', '段落配对', '时间分配'],
@@ -113,10 +113,10 @@
   // Clean zero-dependency inline SVG icons for Sidebar & Mini Icon Rail
   const NAV_ICONS = {
     focus: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><circle cx="8" cy="8" r="2.6"/><line x1="8" y1="1.5" x2="8" y2="3.2"/><line x1="8" y1="12.8" x2="8" y2="14.5"/></svg>',
-    writing: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.8 2.2a1.6 1.6 0 0 1 2.2 2.2L5.5 13l-3.1.8.8-3.1 8.6-8.5z"/></svg>',
-    speaking: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0"/><line x1="8" y1="12" x2="8" y2="14.5"/><line x1="5.8" y1="14.5" x2="10.2" y2="14.5"/></svg>',
     listening: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 9.5V8a5.5 5.5 0 0 1 11 0v1.5"/><rect x="2" y="9" width="2.8" height="4.5" rx="1.2"/><rect x="11.2" y="9" width="2.8" height="4.5" rx="1.2"/></svg>',
-    reading: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.2h4.2A1.8 1.8 0 0 1 8 5v8.5a1.4 1.4 0 0 0-1.4-1.4H2V3.2z"/><path d="M14 3.2H9.8A1.8 1.8 0 0 0 8 5v8.5a1.4 1.4 0 0 1 1.4-1.4H14V3.2z"/></svg>'
+    reading: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.2h4.2A1.8 1.8 0 0 1 8 5v8.5a1.4 1.4 0 0 0-1.4-1.4H2V3.2z"/><path d="M14 3.2H9.8A1.8 1.8 0 0 0 8 5v8.5a1.4 1.4 0 0 1 1.4-1.4H14V3.2z"/></svg>',
+    writing: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11.8 2.2a1.6 1.6 0 0 1 2.2 2.2L5.5 13l-3.1.8.8-3.1 8.6-8.5z"/></svg>',
+    speaking: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="2" width="5" height="8" rx="2.5"/><path d="M3.5 7.5a4.5 4.5 0 0 0 9 0"/><line x1="8" y1="12" x2="8" y2="14.5"/><line x1="5.8" y1="14.5" x2="10.2" y2="14.5"/></svg>'
   };
 
   // Curated 60 High-Frequency IELTS Listening Spelling Traps (Built-in Offline Starter Pack)

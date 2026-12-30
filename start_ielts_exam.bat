@@ -21,6 +21,13 @@ if not defined PY_EXE (
     )
 )
 
+set "ASR_PY_EXE="
+set "ASR_ENV_DIR="
+if defined FOLIO_SPEECH_PYTHON if exist "%FOLIO_SPEECH_PYTHON%" set "ASR_PY_EXE=%FOLIO_SPEECH_PYTHON%"
+if not defined ASR_PY_EXE if exist "W:\conda\envs\folio-asr\python.exe" set "ASR_PY_EXE=W:\conda\envs\folio-asr\python.exe"
+if defined ASR_PY_EXE for %%I in ("%ASR_PY_EXE%") do set "ASR_ENV_DIR=%%~dpI"
+if defined ASR_ENV_DIR if "%ASR_ENV_DIR:~-1%"=="\" set "ASR_ENV_DIR=%ASR_ENV_DIR:~0,-1%"
+
 if not exist "dist\personal\ielts-notes.html" (
     echo [INIT] 未检测到 dist\personal\ielts-notes.html，正在自动初始化并构建个人离线本...
     "%PY_EXE%" %PY_ARGS% "scripts\build.py" --profile personal --init
@@ -65,8 +72,13 @@ exit /b 0
 
 :show_menu
 echo ============================================================================
-echo   IELTS Folio V26.2 - Local, LAN ^& HTTPS/PWA Exam / Sync Server
+echo   IELTS Folio V26.4 - Local, LAN ^& HTTPS/PWA Exam / Sync Server
 echo ============================================================================
+if defined ASR_PY_EXE (
+    echo   [ASR] Ready: %ASR_ENV_DIR%
+) else (
+    echo   [ASR] Optional local worker not installed
+)
 echo   [1] 本机安全模式 (127.0.0.1)
 echo   [2] 局域网联机模式 (同 Wi-Fi/热点 HTTP 快速扫码)
 echo   [3] 局域网 HTTPS + PWA 离线模式 (默认推荐：IPv4/IPv6 双栈 + 换网自动刷新 + iPhone 断网秒开/录音)
@@ -108,19 +120,31 @@ if "%LAUNCH_MODE%"=="3" goto :launch_lan_https
 if "%LAUNCH_MODE%"=="2" goto :launch_lan
 
 echo [LOCAL] 正在启动本机安全模式 (127.0.0.1)...
-"%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py"
+if defined ASR_PY_EXE (
+    "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --asr-python "%ASR_PY_EXE%"
+) else (
+    "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py"
+)
 goto :after_run
 
 :launch_lan
 echo [LAN HTTP] 正在启动局域网联机模式 (IPv4+IPv6 双栈)...
 echo            启动后终端将显示 LAN 地址、6 位配对码与 Windows 环境自检结果。
-"%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --lan
+if defined ASR_PY_EXE (
+    "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --lan --asr-python "%ASR_PY_EXE%"
+) else (
+    "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --lan
+)
 goto :after_run
 
 :launch_lan_https
 echo [LAN HTTPS+PWA] 正在启动局域网 HTTPS + PWA 离线模式 (双栈 + 自动 Root CA + 换网热更新 SAN + mDNS)...
 echo                 启动后终端将醒目显示主地址 (.local)、IP 备选地址、首次证书安装地址、6 位配对码与自检状态。
-"%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --lan --https
+if defined ASR_PY_EXE (
+    "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --lan --https --asr-python "%ASR_PY_EXE%"
+) else (
+    "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --lan --https
+)
 goto :after_run
 
 :launch_fix_win_env
@@ -131,8 +155,14 @@ pause
 goto :done_exit
 
 :direct_run
-echo Launching IELTS Folio V26.2 Exam ^& Sync Server...
-"%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" %*
+echo Launching IELTS Folio V26.4 Exam ^& Sync Server...
+if defined ASR_PY_EXE (
+    echo [ASR] Ready: %ASR_ENV_DIR%
+    "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" --asr-python "%ASR_PY_EXE%" %*
+) else (
+    echo [ASR] Optional local worker not installed
+    "%PY_EXE%" %PY_ARGS% "scripts\start_exam_server.py" %*
+)
 
 :after_run
 if errorlevel 1 (

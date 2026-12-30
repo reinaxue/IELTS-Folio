@@ -2062,7 +2062,10 @@
       if (typeof clearTrainerRemoteBanner === 'function') clearTrainerRemoteBanner();
       if (typeof window !== 'undefined' && window.spEchoEngine) {
         try {
-          if (typeof window.spEchoEngine.isRecording === 'function' && window.spEchoEngine.isRecording()) window.spEchoEngine.stopRecord();
+          if (typeof window.spEchoEngine.abortRecord === 'function') window.spEchoEngine.abortRecord();
+          else if (typeof window.spEchoEngine.isRecording === 'function' && window.spEchoEngine.isRecording()) {
+            window.spEchoEngine.stopRecord();
+          }
           if (typeof window.spEchoEngine.cancelEcho === 'function') window.spEchoEngine.cancelEcho();
         } catch (e) {}
       }

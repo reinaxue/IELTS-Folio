@@ -77,6 +77,12 @@
     if (!rm.hasSchedule) {
       aggCls = 'is-unset';
       aggText = '⏳ 设考期解锁排期';
+    } else if (p.isOffDay) {
+      aggCls = 'is-rest';
+      aggText = '🛌 今日休整中 · 连击护航';
+    } else if (p.isLightDay) {
+      aggCls = 'is-ahead';
+      aggText = '🌿 极简保底日 · 仅清急需复习';
     } else if (statuses.every(s => s === 'done')) {
       aggCls = 'is-done';
       aggText = '✓ 词库全阶段通关';
@@ -166,7 +172,7 @@
             <span class="rm-node-title">${node.dot} ${escapeHtml(node.label)}</span>
             ${badgeHtml}
           </div>
-          <div class="rm-node-dates">${escapeHtml(node.dateRangeLabel)}${rm.hasSchedule && node.days > 0 ? ` · ${node.days}天` : ''}</div>
+          <div class="rm-node-dates">${escapeHtml(node.dateRangeLabel)}${rm.hasSchedule && node.days > 0 ? ` · ${node.offDays > 0 ? `有效 ${node.effectiveDays}天（含休 ${node.offDays}天）` : `${node.days}天`}` : ''}</div>
           <div class="rm-progress-track"><div class="rm-progress-fill" style="width:${pctWidth}%"></div></div>
           ${subInfo}
           ${modsHereHtml}
@@ -262,24 +268,55 @@
 
       const paceBadgeCls = (cp.todayCompleted || cp.paceStatus === 'done')
         ? 'is-done'
-        : (cp.isAheadCovered
+        : ((cp.paceStatus === 'rest' || cp.paceStatus === 'light')
           ? 'is-ahead-covered'
-          : ((cp.paceStatus === 'behind' || cp.paceStatus === 'sprint_t1_choice')
-            ? 'is-behind'
-            : (cp.paceStatus === 'ahead' ? 'is-ahead' : '')));
+          : (cp.isAheadCovered
+            ? 'is-ahead-covered'
+            : ((cp.paceStatus === 'behind' || cp.paceStatus === 'sprint_t1_choice')
+              ? 'is-behind'
+              : (cp.paceStatus === 'ahead' ? 'is-ahead' : ''))));
 
       const calStageIdx = p.roadmap ? p.roadmap.calendarStageIdx : 1;
       const isSpeakingMod = m === 'speaking';
       const spExamCnt = Math.max(0, Number(cp.examDoneToday) || 0);
-      const spOralCnt = Math.max(0, Number(cp.oralShadowToday) || 0);
-      const hasSpeakingOral = Boolean(isSpeakingMod && (cp.speakingOralGoalMet || spExamCnt > 0 || spOralCnt > 0));
+      const spOralSentCnt = Math.max(0, Number(cp.oralSentenceToday) || 0);
+      const spOralWordCnt = Math.max(
+        0,
+        cp.oralWordToday !== undefined
+          ? (Number(cp.oralWordToday) || 0)
+          : Math.max(0, (Number(cp.oralShadowToday) || 0) - spOralSentCnt)
+      );
+      const spOralMet = Boolean(isSpeakingMod && cp.speakingOralGoalMet);
+      const spVocabMet = Boolean(isSpeakingMod && (
+        cp.speakingVocabMet !== undefined
+          ? cp.speakingVocabMet
+          : (cp.dueMod === 0 && (cp.mandatoryNew === 0 || cp.newTouchedToday >= cp.mandatoryNew || cp.unseenInStage === 0 || cp.activeStageConquered))
+      ));
+      const hasSpeakingOral = Boolean(isSpeakingMod && (spOralMet || spExamCnt > 0 || spOralSentCnt > 0 || spOralWordCnt > 0));
       let clPaceNote = '';
       if (cp.paceStatus === 'done') {
         clPaceNote = `✓ ${cp.activeTier} 本阶段已通关`;
-      } else if (isSpeakingMod && cp.speakingOralGoalMet) {
-        clPaceNote = `✓ 🎙️ 今日录音 ${spExamCnt} 次 · 跟读 ${spOralCnt} 句（开口已达标）`;
-      } else if (isSpeakingMod && hasSpeakingOral) {
-        clPaceNote = `🎙️ 今日录音 ${spExamCnt} 次 · 跟读 ${spOralCnt} 句（录 1 题或跟读 3 句即打卡）`;
+      } else if (p.isOffDay) {
+        clPaceNote = cp.dueMod > 0 ? `🛌 今日休整 · 复习可选（待复 ${cp.dueMod} 词）` : '🛌 今日休整 · 安心休息';
+      } else if (p.isLightDay) {
+        clPaceNote = cp.dueMod > 0 ? `🌿 极简保底 · 仅复急需 ${cp.dueMod} 词` : '🌿 极简保底已清零 ✓';
+      } else if (isSpeakingMod && cp.todayCompleted) {
+        clPaceNote = spExamCnt >= 1
+          ? `✓ 双轨已达标（实战 ${spExamCnt} 题${spOralSentCnt > 0 ? ` · 整句 ${spOralSentCnt} 句` : ''}）`
+          : `✓ 双轨已达标（整句跟读 ${spOralSentCnt} 句）`;
+      } else if (isSpeakingMod && spVocabMet && !spOralMet && !cp.isAheadCovered) {
+        clPaceNote = `词库已达标 · 差实战 1 题或整句跟读 ${Math.max(1, 5 - spOralSentCnt)} 句`;
+      } else if (isSpeakingMod && spOralMet && !spVocabMet) {
+        const spNeedNew = Math.max(0, (Number(cp.mandatoryNew) || 0) - (Number(cp.newTouchedToday) || 0));
+        if (cp.dueMod > 0 && spNeedNew > 0 && cp.unseenInStage > 0) {
+          clPaceNote = `开口已达标 · 词库尚差新词 ${spNeedNew} + 复 ${cp.dueMod}`;
+        } else if (cp.dueMod > 0) {
+          clPaceNote = `开口已达标 · 仅差 ${cp.dueMod} 词到期复习即完成本科`;
+        } else if (spNeedNew > 0 && cp.unseenInStage > 0) {
+          clPaceNote = `开口已达标 · 词库尚差新词 ${spNeedNew} 词`;
+        } else {
+          clPaceNote = '开口已达标 · 词库待收尾';
+        }
       } else if (cp.isPass2Consolidation) {
         clPaceNote = `还需 ${cp.needNonWeakToUnlock} 词脱离 L1 即可自动晋级`;
       } else if (cp.paceStatus === 'sprint_focus') {
@@ -310,15 +347,22 @@
         clPaceNote = cp.deltaWords < 0 ? `今日待学 ${Math.abs(cp.deltaWords)} 词` : '节奏吻合';
       }
 
-      // Dual-Track Pills (A3): Track 1 = Vocab (New/Review or Ahead-Covered), Track 2 = Practical (Exam/Note/Oral)
+      // Dual-Track Pills (A3 / V26.4 Strict Honest Dual-Track):
+      // Track 1 = Vocab (New/Review or Ahead-Covered; NEVER masked by Speaking oral activity!)
+      // Track 2 = Practical (Exam/Note, or for Speaking: Studio/Exam >=1 or Full-Sentence >=5; micro-echoes shown truthfully without green!)
       const bufCnt = Math.max(0, Number(cp.dueBufferedMod) || 0);
       const bufSuffix = bufCnt > 0 ? `（+${bufCnt} 缓冲）` : '';
+      const newQuotaMetOrPoolEmpty = Boolean(cp.newTouchedToday >= cp.mandatoryNew || cp.unseenInStage === 0);
       let vocabPillText = '';
       let vocabPillCls = '';
-      if (isSpeakingMod && cp.speakingOralGoalMet) {
-        const spVocabTouched = (Number(cp.newTouchedToday) || 0) + (Number(cp.reviewedToday) || 0);
-        vocabPillText = spVocabTouched > 0 ? `✓ 口语达标 · 词块 ${spVocabTouched}` : '✓ 口语开口达标';
-        vocabPillCls = 'is-done';
+      if (p.isOffDay) {
+        vocabPillText = cp.dueMod > 0 ? `🛌 休整可选（待复 ${cp.dueMod}）` : '🛌 休整日 · 0 强制';
+        vocabPillCls = 'is-ahead-covered';
+      } else if (p.isLightDay) {
+        vocabPillText = cp.dueAtStartOfDay > 0
+          ? `${cp.dueMod === 0 ? '✓ ' : ''}🌿 保底复 ${cp.reviewedToday}/${cp.dueAtStartOfDay}${bufSuffix}`
+          : `🌿 保底 0 急需${bufSuffix}`;
+        vocabPillCls = cp.dueMod === 0 ? 'is-done' : '';
       } else if (cp.activeStageConquered && cp.dueMod === 0) {
         vocabPillText = `✓ ${cp.modScope} 已通关${bufSuffix}`;
         vocabPillCls = 'is-done';
@@ -331,59 +375,77 @@
           vocabPillCls = 'is-ahead-covered';
         }
       } else if (cp.isAheadWaived && cp.dueAtStartOfDay > 0) {
-        vocabPillText = `复习 ${cp.reviewedToday}/${cp.dueAtStartOfDay}${bufSuffix}`;
+        vocabPillText = `${cp.dueMod === 0 ? '✓ ' : ''}复习 ${cp.reviewedToday}/${cp.dueAtStartOfDay}${bufSuffix}`;
         vocabPillCls = cp.dueMod === 0 ? 'is-done' : '';
       } else if (cp.isPass2Consolidation) {
-        vocabPillText = `L1 巩固 ${cp.reviewedToday}/${cp.dueAtStartOfDay}${bufSuffix}`;
+        vocabPillText = `${cp.dueMod === 0 ? '✓ ' : ''}L1 巩固 ${cp.reviewedToday}/${cp.dueAtStartOfDay}${bufSuffix}`;
         vocabPillCls = cp.dueMod === 0 ? 'is-done' : '';
       } else if (cp.mandatoryNew > 0 && cp.dueAtStartOfDay > 0) {
-        vocabPillText = `词库 新${cp.newTouchedToday}/${cp.mandatoryNew} · 复${cp.reviewedToday}/${cp.dueAtStartOfDay}${bufSuffix}`;
-        vocabPillCls = (cp.newTouchedToday >= cp.mandatoryNew && cp.dueMod === 0) ? 'is-done' : '';
+        const track1Done = Boolean(newQuotaMetOrPoolEmpty && cp.dueMod === 0);
+        vocabPillText = `${track1Done ? '✓ ' : ''}词库 新 ${cp.newTouchedToday}/${cp.mandatoryNew} · 复 ${cp.reviewedToday}/${cp.dueAtStartOfDay}${bufSuffix}`;
+        vocabPillCls = track1Done ? 'is-done' : '';
       } else if (cp.mandatoryNew > 0) {
-        vocabPillText = `词库 ${cp.newTouchedToday}/${cp.mandatoryNew}${bufSuffix}`;
-        vocabPillCls = cp.newTouchedToday >= cp.mandatoryNew ? 'is-done' : '';
+        const track1Done = Boolean(newQuotaMetOrPoolEmpty && cp.dueMod === 0);
+        vocabPillText = `${track1Done ? '✓ ' : ''}词库 新 ${cp.newTouchedToday}/${cp.mandatoryNew}${bufSuffix}`;
+        vocabPillCls = track1Done ? 'is-done' : '';
       } else if (cp.dueAtStartOfDay > 0) {
-        vocabPillText = `复习 ${cp.reviewedToday}/${cp.dueAtStartOfDay}${bufSuffix}`;
+        vocabPillText = `${cp.dueMod === 0 ? '✓ ' : ''}复习 ${cp.reviewedToday}/${cp.dueAtStartOfDay}${bufSuffix}`;
         vocabPillCls = cp.dueMod === 0 ? 'is-done' : '';
       } else {
         vocabPillText = bufCnt > 0 ? `词库 0 急需${bufSuffix}` : '词库已同步';
-        vocabPillCls = 'is-done';
+        vocabPillCls = cp.dueMod === 0 ? 'is-done' : '';
       }
 
-      const pracBits = [];
-      if (cp.examDoneToday > 0) pracBits.push(`模考 ${cp.examDoneToday} 场`);
-      if (cp.noteDoneToday > 0) pracBits.push(`精析 ${cp.noteDoneToday} 篇`);
-      const hasPracToday = pracBits.length > 0;
-      const pracPillText = hasSpeakingOral
-        ? `🎙️ 今日录音 ${spExamCnt} 次 · 跟读 ${spOralCnt} 句`
-        : (hasPracToday
+      let pracPillText = '';
+      let pracPillCls = '';
+      if (isSpeakingMod) {
+        if (spExamCnt >= 1) {
+          const spExtra = [];
+          if (spOralSentCnt > 0) spExtra.push(`整句 ${spOralSentCnt} 句`);
+          if (spOralWordCnt > 0) spExtra.push(`词块跟读 ${spOralWordCnt} 次`);
+          pracPillText = `✓ 实战 ${spExamCnt} 题${spExtra.length ? ` · ${spExtra.join(' · ')}` : ''}`;
+          pracPillCls = 'is-done';
+        } else if (spOralSentCnt >= 5) {
+          pracPillText = `✓ 整句跟读 ${spOralSentCnt} 句${spOralWordCnt > 0 ? ` · 词块跟读 ${spOralWordCnt} 次` : ''}`;
+          pracPillCls = 'is-done';
+        } else {
+          pracPillText = `实战 0 题${spOralSentCnt > 0 ? ` · 整句 ${spOralSentCnt}/5` : ''}${spOralWordCnt > 0 ? ` · 词块跟读 ${spOralWordCnt} 次` : ''}`;
+          pracPillCls = '';
+        }
+      } else {
+        const pracBits = [];
+        if (cp.examDoneToday > 0) pracBits.push(`模考 ${cp.examDoneToday} 场`);
+        if (cp.noteDoneToday > 0) pracBits.push(`精析 ${cp.noteDoneToday} 篇`);
+        const hasPracToday = pracBits.length > 0;
+        pracPillText = hasPracToday
           ? `✓ ${pracBits.join(' · ')}`
-          : `实战 ${cp.layer3Minutes}m${cp.pendingNotesMod > 0 ? ` · 待精析 ${cp.pendingNotesMod}` : ''}`);
-      const pracPillCls = (hasSpeakingOral ? cp.speakingOralGoalMet : hasPracToday) ? 'is-done' : '';
+          : `实战 ${cp.layer3Minutes}m${cp.pendingNotesMod > 0 ? ` · 待精析 ${cp.pendingNotesMod}` : ''}`;
+        pracPillCls = hasPracToday ? 'is-done' : '';
+      }
 
-      // Sub-line workload summary
+      // Sub-line workload summary (never hides Speaking vocab workload behind word echoes!)
       let subWorkloadHtml = '';
       const bufNoteInline = bufCnt > 0
         ? ` <span class="focus-buf-note">（+${bufCnt} 缓冲）</span>`
         : '';
-      if (hasSpeakingOral) {
-        const remOralHint = cp.speakingOralGoalMet
-          ? ' ✓'
-          : `（再跟读 ${Math.max(1, 3 - spOralCnt)} 句或录音 1 次即达标）`;
-        subWorkloadHtml = `<span>🎙️ 今日录音 <strong>${spExamCnt}</strong> 次 · 跟读 <strong>${spOralCnt}</strong> 句${remOralHint} · 实战 <strong>${cp.layer3Minutes}m</strong></span>`;
-      } else if (cp.isAheadCovered) {
+      const spOralCueHtml = hasSpeakingOral
+        ? (spOralMet
+          ? ` · 🎙️ ${spExamCnt >= 1 ? `实战 <strong>${spExamCnt}</strong> 题` : `整句跟读 <strong>${spOralSentCnt}</strong> 句`}${spOralWordCnt > 0 ? ` · 词块跟读 <strong>${spOralWordCnt}</strong> 次` : ''} ✓`
+          : ` · 🎙️ 实战 <strong>0</strong> 题${spOralSentCnt > 0 ? ` · 整句 <strong>${spOralSentCnt}/5</strong>` : ''}${spOralWordCnt > 0 ? ` · 词块跟读 <strong>${spOralWordCnt}</strong> 次` : ''}（实战 1 题或整句 5 句达标）`)
+        : '';
+      if (cp.isAheadCovered) {
         const stretchTxt = cp.optionalStretchNew > 0 ? ` · <span class="cl-stretch-cue">可选加练 +${cp.optionalStretchNew} 词</span>` : '';
         const revDoneTxt = (cp.reviewedToday > 0 && cp.dueAtStartOfDay > 0) ? `SRS 复习 <strong>${cp.dueAtStartOfDay}</strong>${bufNoteInline} ✓ · ` : (bufCnt > 0 ? `L3+ 缓冲 ${bufCnt} 词 · ` : '');
-        subWorkloadHtml = `<span>${revDoneTxt}新词 0m · 实战 <strong>${cp.layer3Minutes}m</strong>${stretchTxt}</span>`;
+        subWorkloadHtml = `<span>${revDoneTxt}新词 0m · 实战 <strong>${cp.layer3Minutes}m</strong>${stretchTxt}${spOralCueHtml}</span>`;
       } else if (cp.activeStageConquered && cp.dueMod === 0) {
-        subWorkloadHtml = `<span>词汇 0 急需${bufNoteInline} · 实战 <strong>${cp.layer3Minutes}m</strong></span>`;
+        subWorkloadHtml = `<span>词汇 0 急需${bufNoteInline} · 实战 <strong>${cp.layer3Minutes}m</strong>${spOralCueHtml}</span>`;
       } else {
         const bits = [];
         if (cp.mandatoryNew > 0) bits.push(`新词 <strong>${cp.mandatoryNew}</strong> (${cp.layer2Minutes}m)`);
         if (cp.dueAtStartOfDay > 0) bits.push(`复 <strong>${cp.dueAtStartOfDay}</strong>${bufNoteInline} (${cp.layer1Minutes}m)`);
         else if (bufCnt > 0) bits.push(`<span class="focus-buf-note">L3+ 缓冲 ${bufCnt} 词</span>`);
         if (cp.layer3Minutes > 0) bits.push(`实战 <strong>${cp.layer3Minutes}m</strong>`);
-        subWorkloadHtml = `<span>${bits.length ? bits.join(' · ') : escapeHtml(mm.shortDrill)}</span>`;
+        subWorkloadHtml = `<span>${bits.length ? bits.join(' · ') : escapeHtml(mm.shortDrill)}${spOralCueHtml}</span>`;
       }
 
       const slipBadgeHtml = cp.projectedSlipDays > 0
@@ -435,7 +497,7 @@
             </div>
           </div>
           <div class="cl-right">
-            <div class="cl-dual-tracks" title="双轨独立追踪：词库新学/复习 与 模考/精析实战互不混淆">
+            <div class="cl-dual-tracks" title="${isSpeakingMod ? '口语严格双轨：词库（新词达标且 0 待复习）与 实战开口（实战 ≥1 题或整句跟读 ≥5 句；词块微跟读单独计次不替代实战）需双双达标' : '双轨独立追踪：词库新学/复习 与 模考/精析实战互不混淆'}">
               <span class="cl-counter cl-track-pill ${vocabPillCls}">${escapeHtml(vocabPillText)}</span>
               <span class="cl-counter cl-track-pill is-practical ${pracPillCls}">${escapeHtml(pracPillText)}</span>
             </div>
@@ -457,7 +519,7 @@
         <div class="cl-head">
           <div>
             <strong class="cl-title">📋 今日节奏打卡清单</strong>
-            <span class="cl-sub">优先推进科目置顶 · 词库与模考/精析双轨独立记录，超前科目自动均衡补短板</span>
+            <span class="cl-sub">优先推进科目置顶 · 词库与模考/精析/开口实战严格双轨独立记录，超前科目自动均衡补短板</span>
           </div>
           <span class="cl-done-summary ${allCoveredOrDone ? 'is-all-done' : ''}">${escapeHtml(summaryText)}</span>
         </div>
@@ -476,18 +538,26 @@
       : (p.daysLeft > 0 ? `距考试还剩 ${p.daysLeft} 天（${plan.examDate}）` : (p.daysLeft === 0 ? '今天开考！稳住心态，发挥最佳状态' : `原定考期 ${plan.examDate} 已过`));
     const phaseCls = p.phaseId === 'sprint' ? 'p-sprint' : (p.phaseId === 'intensive' ? 'p-intensive' : '');
 
-    const todayBudgetMin = p.todayBudgetMinutes || plan.dailyMinutesBudget || 90;
+    const todayBudgetMin = p.isOffDay ? 0 : (p.todayBudgetMinutes || plan.dailyMinutesBudget || 90);
     const wdMin = p.weekdayMinutes || plan.weekdayMinutes || 90;
     const weMin = p.weekendMinutes || plan.weekendMinutes || 150;
     const sh = p.scheduleHealth || (typeof computeScheduleHealth === 'function' ? computeScheduleHealth(plan, data) : null);
     const healthLevel = (sh && sh.healthLevel) || 'ok';
     const healthBadge = (sh && sh.healthBadge) || '🟢 负荷健康';
     const mockWkHours = sh && sh.buckets ? (sh.buckets.mockMin / 60).toFixed(1) : '0.0';
+    const offDaysTooltipTail = (p.futureOffDaysBeforeSprint > 0) ? ` · 已扣考前 ${p.futureOffDaysBeforeSprint} 天休整` : '';
     const healthTooltip = sh
-      ? `工作日 ${wdMin}m / 周末 ${weMin}m · 每周真题+复盘 ${mockWkHours}h · 非冲刺期承载 ~${sh.realisticCapacity} 词（当前剩 ${sh.selectedRemaining} 词）`
-      : `工作日 ${wdMin}m / 周末 ${weMin}m`;
+      ? `工作日 ${wdMin}m / 周末 ${weMin}m${offDaysTooltipTail} · 每周真题+复盘 ${mockWkHours}h · 非冲刺期承载 ~${sh.realisticCapacity} 词（当前剩 ${sh.selectedRemaining} 词）`
+      : `工作日 ${wdMin}m / 周末 ${weMin}m${offDaysTooltipTail}`;
     const dayTypeIsWe = p.dayType === 'weekend';
-    const dayTypePillText = dayTypeIsWe ? '🖥️ 周末真题复盘日' : '📅 工作日推进日';
+    const dayTypePillCls = p.isOffDay
+      ? 'is-off'
+      : (p.isLightDay ? 'is-light' : (dayTypeIsWe ? 'is-weekend' : 'is-weekday'));
+    const dayTypePillText = p.isOffDay
+      ? '🛌 今日休整日'
+      : (p.isLightDay
+        ? '🌿 极简保底日'
+        : (dayTypeIsWe ? (p.weekendNewPace === 'uniform' ? '⚡ 周末均速推进日' : '🖥️ 周末真题复盘日') : '📅 工作日推进日'));
 
     const overloadHtml = p.isOverloaded ? `
       <div class="overload-box" id="overload-escape-box">
@@ -725,9 +795,79 @@
       ? `<button type="button" class="fqr-pill is-warn" data-fqr-weak-mod="${escapeHtml(topL1Mod)}" title="全站共 ${totalL1} 个 L1 生疏词，点击直达${modShortCn[topL1Mod]}待温习队列">🔥 待温习 ${totalL1} 词（${modShortCn[topL1Mod]} ${topL1Cnt}）</button>`
       : '';
     const peakInfo = typeof inspectUpcomingReviewPeaks === 'function' ? inspectUpcomingReviewPeaks(data, 7) : null;
+    const canUndoSmooth = typeof hasSmoothUndoSnapshot === 'function' && hasSmoothUndoSnapshot();
+    const undoSmoothMeta = canUndoSmooth && typeof getSmoothUndoMeta === 'function' ? getSmoothUndoMeta() : null;
     const smoothPeakActionHtml = (peakInfo && peakInfo.hasPeak)
-      ? `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-focus-smooth-peaks" title="检测到未来 7 天单日峰值 ${peakInfo.peakTotal} 词（单科最高 ${peakInfo.maxModPeak} 词，上限 ${peakInfo.cap} 词/科）。点击将超额 L3+ 稳固词平稳分摊至未来轻负载日（绝不移动 L1/L2 错词）">🌊 错峰平摊波峰</button>`
+      ? `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-focus-smooth-peaks" title="检测到未来 7 天单日峰值 ${peakInfo.peakTotal} 词（单科最高 ${peakInfo.maxModPeak} 词，上限 ${peakInfo.cap} 词/科）。点击将超额 L3+ 稳固词平稳分摊至未来轻负载日（绝不移动 L1/L2 错词，跳过已标休整日）">🌊 错峰平摊波峰</button>`
       : '';
+    const undoSmoothActionHtml = canUndoSmooth
+      ? `<button type="button" class="btn btn-sm" id="btn-focus-undo-smooth" title="撤销上次错峰平摊（恢复 ${undoSmoothMeta ? undoSmoothMeta.movedCount : ''} 词的原到期日；已新学词条不受影响）">↩ 撤销平摊</button>`
+      : '';
+
+    const reviewAheadSum = (!p.isOffDay && p.tomorrowOverride === 'off' && typeof getReviewAheadSummary === 'function')
+      ? getReviewAheadSummary(data, 1)
+      : null;
+    const reviewAheadHeroBtnHtml = (reviewAheadSum && reviewAheadSum.total > 0)
+      ? `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-focus-review-ahead" data-review-ahead-mod="${escapeHtml(reviewAheadSum.topMod)}" title="明日（${escapeHtml(p.tomorrowIso)}）已标记休整日，点此提前清掉今日+明日复习共 ${reviewAheadSum.total} 词（含明日 ${reviewAheadSum.aheadOnlyTotal} 词）">⏩ 提前清明日复习 (${reviewAheadSum.total})</button>`
+      : '';
+
+    const leaveBtnTag = p.isOffDay
+      ? ' · 休整中'
+      : (p.isLightDay ? ' · 保底中' : (p.tomorrowOverride === 'off' ? ' · 明日休整' : (p.tomorrowOverride === 'light' ? ' · 明日保底' : '')));
+    const leaveBtnCls = (p.isOffDay || p.isLightDay || p.tomorrowOverride) ? 'btn btn-accent-soft btn-sm' : 'btn btn-sm';
+
+    const dayOverrideBannerHtml = p.isOffDay ? `
+      <div class="day-override-banner is-off" id="focus-day-override-banner" role="region" aria-label="今日休整日提示">
+        <div class="dob-text">
+          <strong>🛌 今日已设为「休整日」</strong>
+          <span>今日 0 强制新词、复习完全可选、零红字催促，连续打卡连击自动无缝护航。</span>
+        </div>
+        <div class="dob-actions">
+          <button type="button" class="btn btn-sm" data-quick-today-override="light">🌿 切为极简保底</button>
+          <button type="button" class="btn btn-sm" data-quick-today-override="normal">恢复正常学习</button>
+        </div>
+      </div>
+    ` : (p.isLightDay ? `
+      <div class="day-override-banner is-light" id="focus-day-override-banner" role="region" aria-label="今日极简保底日提示">
+        <div class="dob-text">
+          <strong>🌿 今日已设为「极简保底日」</strong>
+          <span>0 新词、仅保留高危 L1/L2 与每科 ≤${Math.min(8, plan.dailyReviewCap || 16)} 词微保底复习，不锁定完整日目标、护航连击不断档。</span>
+        </div>
+        <div class="dob-actions">
+          <button type="button" class="btn btn-sm" data-quick-today-override="off">🛌 切为休整日</button>
+          <button type="button" class="btn btn-sm" data-quick-today-override="normal">恢复正常学习</button>
+        </div>
+      </div>
+    ` : '');
+
+    // Welcome-Back Recovery Banner (休整归来): auto-detects >= 1 recent unmarked missed day(s)
+    const missedDays = Array.isArray(p.recentMissedDays) ? p.recentMissedDays : [];
+    const missedSig = missedDays.join(',');
+    const dismissedWbSig = String((data && data.uiMemory && data.uiMemory.dismissedRecoverySig) || '').trim();
+    const showWelcomeBack = Boolean(!p.isOffDay && missedDays.length >= 1 && missedSig !== dismissedWbSig);
+    const canReanchor = Boolean(plan.examDate && plan.examDate >= p.today);
+    const alreadyReanchoredToday = Boolean(canReanchor && plan.planStartDate === p.today);
+    const missedShortList = missedDays.map(dIso => formatShortDateIso(dIso)).join('、');
+    const welcomeBackBannerHtml = showWelcomeBack ? `
+      <div class="welcome-back-banner" id="welcome-back-recovery-banner" data-missed-sig="${escapeHtml(missedSig)}" role="region" aria-label="休整归来一键恢复">
+        <div class="wb-head">
+          <div class="wb-title-group">
+            <span class="wb-tag">🌤️ 休整归来</span>
+            <strong class="wb-title">近 7 天检测到 ${missedDays.length} 天未打卡（${escapeHtml(missedShortList)}），无需硬补旧债</strong>
+          </div>
+          <button type="button" class="wb-close-btn" id="btn-wb-dismiss" title="暂不处理，收起本提示" aria-label="收起提示">×</button>
+        </div>
+        <div class="wb-desc">${alreadyReanchoredToday ? '阶段已从今日重新均衡排期！如需恢复连续打卡连击，可点下方补标休整日：' : '选一个顺手的动作，3 秒把考期节奏、连续打卡连击与未来复习曲线调回舒适区：'}</div>
+        <div class="wb-actions">
+          ${canReanchor ? (alreadyReanchoredToday
+            ? `<button type="button" class="btn btn-sm" id="btn-wb-reanchor" disabled title="今日已完成阶段重排，各科已重置为 ontrack">✓ 已从今日重排阶段</button>`
+            : `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-wb-reanchor" title="固定考期 ${escapeHtml(plan.examDate)} 与冲刺期不变，以今天为新起点按剩余未学词重新均衡分配阶段">🔄 固定考期 · 从今天重排阶段</button>`) : ''}
+          <button type="button" class="btn ${alreadyReanchoredToday ? 'btn-accent-soft ' : ''}btn-sm" id="btn-wb-mark-off" title="将 ${escapeHtml(missedShortList)} 补标为休整日，立即无损恢复连续打卡连击并剔除历史统计误报">🛌 补标为休整日（护航连击）</button>
+          ${(peakInfo && peakInfo.hasPeak) ? `<button type="button" class="btn btn-sm" id="btn-wb-smooth-peaks" title="把未来 7 天超额 L3+ 复习平稳错峰分摊到各科空位（不移动 L1/L2，跳过休整日）">🌊 精准错峰平摊</button>` : ''}
+          ${canUndoSmooth ? `<button type="button" class="btn btn-sm" id="btn-wb-undo-smooth">↩ 撤销平摊</button>` : ''}
+        </div>
+      </div>
+    ` : '';
 
     const roadmapOpen = Boolean(focusRoadmapDrawerOpen || !plan.examDate);
     const rmSummaryBits = [];
@@ -766,21 +906,24 @@
             <div class="fhc-title-group">
               <strong class="fhc-countdown">${escapeHtml(countdownLabel)}</strong>
               <span class="sc-phase-pill ${phaseCls}">${escapeHtml(p.phaseLabel)}</span>
-              <span class="fhc-daytype-pill is-${dayTypeIsWe ? 'weekend' : 'weekday'}" title="工作日 ${wdMin}m / 周末 ${weMin}m（今日按${dayTypeIsWe ? '周末真题复盘日' : '工作日推进日'}排程）">${escapeHtml(dayTypePillText)}</span>
+              <span class="fhc-daytype-pill ${dayTypePillCls}" title="工作日 ${wdMin}m / 周末 ${weMin}m（今日按${escapeHtml(p.dayTypeLabel)}排程${offDaysTooltipTail}）">${escapeHtml(dayTypePillText)}</span>
               <span class="fhc-health-pill is-${escapeHtml(healthLevel)}" title="${escapeHtml(healthTooltip)}">${escapeHtml(healthBadge)}</span>
               <span class="fhc-streak" title="${escapeHtml(p.forecastLabel)}">🔥 ${p.streakDays} 天连击</span>
             </div>
             <div class="fhc-actions">
               <button type="button" class="fqr-pill is-primary" id="btn-fqr-resume" data-fqr-mod="${escapeHtml(resume.mod)}" data-fqr-pack="${escapeHtml(resume.packId || '')}"${resume.speakingStudioDirect ? ' data-fqr-speaking-studio="1"' : ''} title="${resume.speakingStudioDirect ? '直达口语录音工作室开口跟读（首页按 Enter 直达）' : '点击先进入练前缓冲页，确认后再开始计时（首页按 Enter 直达）'}">⚡ ${resume.isLastStudied ? '续练' : '立即开始'}：${escapeHtml(resume.label)}</button>
               ${weakActionHtml}
+              ${reviewAheadHeroBtnHtml}
               ${smoothPeakActionHtml}
+              ${undoSmoothActionHtml}
+              <button type="button" class="${leaveBtnCls}" id="btn-open-leave-popover" title="临时有事请假、切换极简保底或提前清明日复习">📅 请假/保底${escapeHtml(leaveBtnTag)}</button>
               <button type="button" class="btn btn-sm" id="btn-open-study-plan" title="调整考试日期、目标分数与工作日/周末预算">⚙️ 调计划</button>
             </div>
           </div>
           <div class="fhc-metrics-bar">
             <span class="fhc-metric" title="未学剩余 ${p.unseenCount} 词">今日新词 <strong>${p.dailyNewQuota}</strong></span>
             <span class="fhc-sep" aria-hidden="true">·</span>
-            <span class="fhc-metric" title="今日急需复习 ${p.dueReviewCount} 词（约 ${p.dueReviewMinutes}m，每科软上限 ${p.dailyReviewCap || 16} 词${p.dueBufferedCount > 0 ? `；另有 ${p.dueBufferedCount} 词 L3+ 温和缓冲` : ''}）· 稳态波峰预估 ${p.steadyReviewWave} 词">待复习 <strong>${p.dueReviewCount}</strong>${p.dueBufferedCount > 0 ? `<span class="focus-buf-note">（+${p.dueBufferedCount}缓冲）</span>` : ''}</span>
+            <span class="fhc-metric" title="${p.isOffDay ? `今日休整日复习可选（当前待复 ${p.dueReviewCount} 词）` : `今日急需复习 ${p.dueReviewCount} 词（约 ${p.dueReviewMinutes}m，每科软上限 ${p.isLightDay ? Math.min(8, p.dailyReviewCap || 16) : (p.dailyReviewCap || 16)} 词${p.dueBufferedCount > 0 ? `；另有 ${p.dueBufferedCount} 词 L3+ 温和缓冲` : ''}）· 稳态波峰预估 ${p.steadyReviewWave} 词`}">${p.isOffDay ? '可选复习' : '待复习'} <strong>${p.dueReviewCount}</strong>${p.dueBufferedCount > 0 ? `<span class="focus-buf-note">（+${p.dueBufferedCount}缓冲）</span>` : ''}</span>
             <span class="fhc-sep" aria-hidden="true">·</span>
             <span class="fhc-metric ${p.isOverloaded ? 'is-warn' : ''}" title="L1 复习 ${p.dueReviewMinutes}m + L2 新词 ${p.vocabNewMinutes}m + L3 实战 ${p.examDrillMinutes}m（工作日 ${wdMin}m / 周末 ${weMin}m）">预算 <strong>${p.estimatedMinutes}/${todayBudgetMin}m</strong></span>
             <span class="fhc-sep" aria-hidden="true">·</span>
@@ -791,6 +934,8 @@
           <div class="progress-track fhc-progress"><div class="progress-fill" style="width:${scopePct}%"></div></div>
         </div>
 
+        ${dayOverrideBannerHtml}
+        ${welcomeBackBannerHtml}
         ${sprintT1ChoiceHtml}
         ${overloadHtml}
         ${sprintGuardHtml}
@@ -828,7 +973,7 @@
     const log = data.dailyLog || {};
     const days = heatmapRangeDays === 90 ? 90 : 28;
     const cells = [];
-    const totalsByMod = { writing: 0, reading: 0, listening: 0, speaking: 0 };
+    const totalsByMod = { listening: 0, reading: 0, writing: 0, speaking: 0 };
     let periodDone = 0;
     let periodExam = 0;
     let periodVocab = 0;
@@ -850,7 +995,7 @@
       cells.push(`<div class="hm-cell lv-${lv}" title="${iso}：完成 ${done} 次练习${tipDetail}"></div>`);
     }
 
-    const modSum = totalsByMod.writing + totalsByMod.reading + totalsByMod.listening + totalsByMod.speaking;
+    const modSum = totalsByMod.listening + totalsByMod.reading + totalsByMod.writing + totalsByMod.speaking;
     const pctOf = m => modSum ? Math.round((totalsByMod[m] / modSum) * 100) : 25;
 
     return `
@@ -869,12 +1014,12 @@
         <div class="focus-hm-balance">
           <div class="focus-hm-balance-head">
             <span>四科均衡度（近 ${days} 天）：</span>
-            <span>写作 ${totalsByMod.writing} (${pctOf('writing')}%) · 阅读 ${totalsByMod.reading} (${pctOf('reading')}%) · 听力 ${totalsByMod.listening} (${pctOf('listening')}%) · 口语 ${totalsByMod.speaking} (${pctOf('speaking')}%)</span>
+            <span>听力 ${totalsByMod.listening} (${pctOf('listening')}%) · 阅读 ${totalsByMod.reading} (${pctOf('reading')}%) · 写作 ${totalsByMod.writing} (${pctOf('writing')}%) · 口语 ${totalsByMod.speaking} (${pctOf('speaking')}%)</span>
           </div>
           <div class="skill-balance-bar">
-            <div class="sb-seg-writing" style="width:${pctOf('writing')}%" title="写作"></div>
-            <div class="sb-seg-reading" style="width:${pctOf('reading')}%" title="阅读"></div>
             <div class="sb-seg-listening" style="width:${pctOf('listening')}%" title="听力"></div>
+            <div class="sb-seg-reading" style="width:${pctOf('reading')}%" title="阅读"></div>
+            <div class="sb-seg-writing" style="width:${pctOf('writing')}%" title="写作"></div>
             <div class="sb-seg-speaking" style="width:${pctOf('speaking')}%" title="口语"></div>
           </div>
         </div>
@@ -1107,9 +1252,23 @@
     const res = smoothUpcomingSrsBacklog(opts);
     if (!res) return null;
     if (res.movedCount > 0) {
-      showToast(`已平稳分摊 ${res.movedCount} 个 L3+ 稳固词：未来峰值由 ${res.beforePeak} 词/天降至 ${res.afterPeak} 词/天，错词与记录零丢失`);
+      showToast(`已平稳分摊 ${res.movedCount} 个 L3+ 稳固词：未来峰值由 ${res.beforePeak} 词/天降至 ${res.afterPeak} 词/天（可随时点「↩ 撤销平摊」恢复）`);
     } else {
       showToast(`未来 14 天复习分布已较平稳（当前峰值 ${res.beforePeak} 词/天，每科上限 ${res.cap} 词），暂无超额 L3+ 词需移动`);
+    }
+    if (typeof renderAll === 'function') renderAll();
+    return res;
+  }
+
+  function runSrsBacklogUndoFromUi() {
+    if (typeof undoSmoothUpcomingSrsBacklog !== 'function') return null;
+    const res = undoSmoothUpcomingSrsBacklog();
+    if (!res) return null;
+    if (res.restoredCount > 0) {
+      const skipNote = res.skippedStudiedCount > 0 ? `（保留 ${res.skippedStudiedCount} 个平摊后已新学词条）` : '';
+      showToast(`已撤销上次平摊，恢复 ${res.restoredCount} 词的原到期日${skipNote}`);
+    } else {
+      showToast('暂无可撤销的平摊快照');
     }
     if (typeof renderAll === 'function') renderAll();
     return res;
@@ -1141,8 +1300,10 @@
     const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' }[targetMod] || targetMod;
     const returnTo = o.returnTo || { mod: 'focus', view: 'notes', label: '今日学习' };
     const openLobby = o.openLobby === true;
-    const part = typeof getDailyReviewPartition === 'function' ? getDailyReviewPartition(freshData, targetMod) : null;
-    const reqCnt = part ? part.requiredCount : (typeof getDueSrsList === 'function' ? getDueSrsList(freshData, targetMod).length : 0);
+    const aheadDays = Math.max(0, Math.min(7, Math.round(Number(o.aheadDays) || 0)));
+    const partOpts = aheadDays > 0 ? { aheadDays } : undefined;
+    const part = typeof getDailyReviewPartition === 'function' ? getDailyReviewPartition(freshData, targetMod, partOpts) : null;
+    const reqCnt = part ? part.requiredCount : (typeof getDueSrsList === 'function' ? getDueSrsList(freshData, targetMod, partOpts).length : 0);
 
     if (typeof setTrainerReturnTarget === 'function') {
       setTrainerReturnTarget(returnTo);
@@ -1150,8 +1311,12 @@
     const getDueSz = m => (typeof getModDueChunkMeta === 'function' && typeof trainerState !== 'undefined' && trainerState && trainerState[m])
       ? getModDueChunkMeta(m, trainerState[m]).chunkSize
       : 8;
+    const aheadToast = aheadDays > 0
+      ? `已进入${modCn}提前清明日复习队列（+${aheadDays}天 · 共 ${reqCnt} 词），提前清零明日无积压`
+      : '';
     if (targetMod === 'listening' && typeof trainerState !== 'undefined' && trainerState.listening) {
       trainerState.listening.source = 'due';
+      trainerState.listening.dueAheadDays = aheadDays;
       trainerState.listening.manualSourceLock = true;
       if (typeof initListeningQueue === 'function') initListeningQueue(freshData);
       if (openLobby && typeof openTrainerReadyLobby === 'function') {
@@ -1162,12 +1327,13 @@
         trainerState.listening._pendingLobby = false;
       }
       navigateTo('listening', 'train', { skipLobby: !openLobby });
-      showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('listening')} 词），完成后可一键续刷今日新词`);
+      showToast(o.toastMsg || aheadToast || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('listening')} 词），完成后可一键续刷今日新词`);
       return true;
     }
     if (targetMod === 'reading' && typeof trainerState !== 'undefined' && trainerState.reading) {
       trainerState.reading.mode = 'vocab';
       trainerState.reading.source = 'due';
+      trainerState.reading.dueAheadDays = aheadDays;
       trainerState.reading.manualSourceLock = true;
       if (typeof initReadingVocab === 'function') initReadingVocab(freshData);
       if (openLobby && typeof openTrainerReadyLobby === 'function') {
@@ -1178,12 +1344,13 @@
         trainerState.reading._pendingLobby = false;
       }
       navigateTo('reading', 'train', { skipLobby: !openLobby });
-      showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('reading')} 词），完成后可一键续刷今日新词`);
+      showToast(o.toastMsg || aheadToast || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('reading')} 词），完成后可一键续刷今日新词`);
       return true;
     }
     if (targetMod === 'writing' && typeof trainerState !== 'undefined' && trainerState.writing) {
       trainerState.writing.mode = 'collocation';
       trainerState.writing.source = 'due';
+      trainerState.writing.dueAheadDays = aheadDays;
       trainerState.writing.manualSourceLock = true;
       if (typeof initWritingCollocations === 'function') initWritingCollocations(freshData);
       if (openLobby && typeof openTrainerReadyLobby === 'function') {
@@ -1194,12 +1361,13 @@
         trainerState.writing._pendingLobby = false;
       }
       navigateTo('writing', 'train', { skipLobby: !openLobby });
-      showToast(o.toastMsg || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('writing')} 词），完成后可一键续刷今日新词`);
+      showToast(o.toastMsg || aheadToast || `已进入${modCn}今日急需复习队列（${reqCnt} 词 · 每块 ${getDueSz('writing')} 词），完成后可一键续刷今日新词`);
       return true;
     }
     if (targetMod === 'speaking' && typeof trainerState !== 'undefined' && trainerState.speaking) {
       trainerState.speaking.mode = 'flash';
       trainerState.speaking.flashSource = 'due';
+      trainerState.speaking.dueAheadDays = aheadDays;
       trainerState.speaking.manualSourceLock = true;
       if (typeof initSpeakingFlashQueue === 'function') initSpeakingFlashQueue(freshData, { openPreview: openLobby });
       if (openLobby && typeof openTrainerReadyLobby === 'function') {
@@ -1211,7 +1379,7 @@
         trainerState.speaking._pendingLobby = false;
       }
       navigateTo('speaking', 'train', { skipLobby: !openLobby });
-      showToast(o.toastMsg || `已进入${modCn}极速词块待复习队列（${reqCnt} 词 · 每块 ${getDueSz('speaking')} 词），完成后可一键续刷今日新词`);
+      showToast(o.toastMsg || aheadToast || `已进入${modCn}极速词块待复习队列（${reqCnt} 词 · 每块 ${getDueSz('speaking')} 词），完成后可一键续刷今日新词`);
       return true;
     }
     jumpToModuleCheckpoint(targetMod, 'train', { openLobby, returnTo });
@@ -1340,7 +1508,9 @@
     const kbCardsSummaryAll = (data.knowledge || []).filter(k => k && k.type !== 'tips');
     const kbMemSummary = (data && data.kbMemory) || {};
     const kbMasteredSummary = kbCardsSummaryAll.filter(k => kbMemSummary[k.id] && kbMemSummary[k.id].mastered).length;
-    const analyticsSummary = `今日已练 ${stToday.done}/${stToday.goal} · SRS 待温习 ${dueAll.length} 词 · 待复习精析 ${pendingNotes.length} 篇${kbCardsSummaryAll.length ? ` · 知识卡熟记 ${kbMasteredSummary}/${kbCardsSummaryAll.length}` : ''}`;
+    const reqDueSummary = typeof pacing.dueReviewCount === 'number' ? pacing.dueReviewCount : dueAll.length;
+    const bufDueSummary = Math.max(0, Number(pacing.dueBufferedCount) || 0);
+    const analyticsSummary = `今日已练 ${stToday.done}/${stToday.goal} · SRS 待温习 ${reqDueSummary} 词${bufDueSummary > 0 ? ` (+${bufDueSummary} 缓冲)` : ''} · 待复习精析 ${pendingNotes.length} 篇${kbCardsSummaryAll.length ? ` · 知识卡熟记 ${kbMasteredSummary}/${kbCardsSummaryAll.length}` : ''}`;
     const analyticsDrawerHtml = `
       <details class="focus-drawer" id="focus-drawer-analytics"${focusAnalyticsDrawerOpen ? ' open' : ''}>
         <summary class="focus-drawer-summary">
@@ -1460,10 +1630,83 @@
     const planBtn = document.getElementById('btn-open-study-plan');
     if (planBtn) planBtn.addEventListener('click', openStudyPlanModal);
 
+    const leaveBtn = document.getElementById('btn-open-leave-popover');
+    if (leaveBtn) leaveBtn.addEventListener('click', openLeaveOverrideModal);
+
     const smoothPeakBtn = document.getElementById('btn-focus-smooth-peaks');
     if (smoothPeakBtn) {
       smoothPeakBtn.addEventListener('click', () => {
         runSrsBacklogSmoothingFromUi();
+      });
+    }
+    const undoSmoothBtn = document.getElementById('btn-focus-undo-smooth');
+    if (undoSmoothBtn) {
+      undoSmoothBtn.addEventListener('click', () => {
+        runSrsBacklogUndoFromUi();
+      });
+    }
+    const reviewAheadBtn = document.getElementById('btn-focus-review-ahead');
+    if (reviewAheadBtn) {
+      reviewAheadBtn.addEventListener('click', () => {
+        const mod = reviewAheadBtn.dataset.reviewAheadMod || 'listening';
+        launchDueReviewForModule(mod, { aheadDays: 1, openLobby: false, returnTo: focusReturnTo });
+      });
+    }
+    container.querySelectorAll('[data-quick-today-override]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.quickTodayOverride;
+        if (typeof setDayOverride === 'function') {
+          setDayOverride(getTodayIso(), mode === 'normal' ? null : mode);
+        }
+      });
+    });
+
+    const wbReanchorBtn = document.getElementById('btn-wb-reanchor');
+    if (wbReanchorBtn) {
+      wbReanchorBtn.addEventListener('click', () => {
+        if (typeof reanchorStudyPlanFromToday === 'function') {
+          reanchorStudyPlanFromToday();
+        }
+      });
+    }
+    const wbMarkOffBtn = document.getElementById('btn-wb-mark-off');
+    if (wbMarkOffBtn) {
+      wbMarkOffBtn.addEventListener('click', () => {
+        const freshData = getMergedData();
+        const snapNow = computeAdaptivePacingSnapshot(freshData);
+        const missed = Array.isArray(snapNow.recentMissedDays) ? snapNow.recentMissedDays : [];
+        if (!missed.length) return;
+        const patch = {};
+        missed.forEach(iso => { patch[iso] = 'off'; });
+        if (typeof setDayOverridesBatch === 'function') {
+          setDayOverridesBatch(patch, { silent: true });
+        }
+        const postSnap = computeAdaptivePacingSnapshot(getMergedData());
+        renderAll();
+        showToast(`已将 ${missed.length} 天未打卡日补标为休整日，连续打卡连击已保护（当前 ${postSnap.streakDays} 天）！`);
+      });
+    }
+    const wbSmoothBtn = document.getElementById('btn-wb-smooth-peaks');
+    if (wbSmoothBtn) {
+      wbSmoothBtn.addEventListener('click', () => {
+        runSrsBacklogSmoothingFromUi();
+      });
+    }
+    const wbUndoSmoothBtn = document.getElementById('btn-wb-undo-smooth');
+    if (wbUndoSmoothBtn) {
+      wbUndoSmoothBtn.addEventListener('click', () => {
+        runSrsBacklogUndoFromUi();
+      });
+    }
+    const wbDismissBtn = document.getElementById('btn-wb-dismiss');
+    if (wbDismissBtn) {
+      wbDismissBtn.addEventListener('click', () => {
+        const banner = document.getElementById('welcome-back-recovery-banner');
+        const sig = banner ? String(banner.dataset.missedSig || '').trim() : '';
+        if (sig && typeof saveUiMemory === 'function') {
+          saveUiMemory({ dismissedRecoverySig: sig });
+        }
+        if (banner && banner.parentNode) banner.parentNode.removeChild(banner);
       });
     }
 
@@ -1814,6 +2057,8 @@
     const studyDaysPerWeek = readNum('sp-days-week', 6);
     const sprintBufferDays = readNum('sp-sprint-days', 7);
     const dailyReviewCap = Math.min(40, Math.max(8, Math.round(readNum('sp-daily-review-cap', 16))));
+    const wpEl = document.getElementById('sp-weekend-pace');
+    const weekendNewPace = (wpEl && wpEl.value === 'uniform') ? 'uniform' : 'mock';
     return {
       examDate,
       targetOverall,
@@ -1824,7 +2069,8 @@
       dailyMinutesBudget,
       studyDaysPerWeek,
       sprintBufferDays,
-      dailyReviewCap
+      dailyReviewCap,
+      weekendNewPace
     };
   }
 
@@ -1931,9 +2177,12 @@
       const pDrill = pctOf(b.drillMin);
       const wkHours = (sh.weeklyTotalMin / 60).toFixed(1);
 
+      const offCapNote = sh.futureOffDaysBeforeSprint > 0
+        ? ` · 已扣考前 ${sh.futureOffDaysBeforeSprint} 天休整`
+        : '';
       const capSummary = sh.inSprint
         ? `周总计 ${wkHours}h · 已进入考前冲刺期（聚焦错词收口 + 全真模考）`
-        : `周总计 ${wkHours}h · 非冲刺期真实净承载 ~${sh.realisticCapacity} 词（当前所选剩 ${sh.selectedRemaining} 词）`;
+        : `周总计 ${wkHours}h${offCapNote} · 非冲刺期真实净承载 ~${sh.realisticCapacity} 词（当前所选剩 ${sh.selectedRemaining} 词）`;
 
       const vel = (rec && rec.velocity) || sh.velocity;
       const velHtml = (vel && vel.calibrated)
@@ -1975,7 +2224,7 @@
             <span><i class="sp-bdot sp-bdot-drill"></i>日常单项实战 <strong>${b.drillMin}m</strong></span>
           </div>
           <div class="sp-rec-cadence">
-            <span>📅 工作日产能上限 <strong>~${sh.weekdayNewEst}词/天</strong> · 🖥️ 周末产能 <strong>~${sh.weekendNewEst}词/天</strong> · 🔁 复习软上限 <strong>${draft.dailyReviewCap}词/科</strong></span>
+            <span>📅 工作日产能上限 <strong>~${sh.weekdayNewEst}词/天</strong> · ${draft.weekendNewPace === 'uniform' ? '⚡ 周末均速' : '🖥️ 周末真题日'}产能 <strong>~${sh.weekendNewEst}词/天</strong> · 🔁 复习软上限 <strong>${draft.dailyReviewCap}词/科</strong></span>
           </div>
           ${velHtml}
           ${adviceHtml}
@@ -2021,6 +2270,17 @@
       } else {
         smoothStatusEl.textContent = '✓ 未来 7 天暂无待复习波峰';
       }
+    }
+
+    const spUndoBtn = document.getElementById('btn-sp-undo-smooth');
+    if (spUndoBtn) {
+      const canUndo = typeof hasSmoothUndoSnapshot === 'function' && hasSmoothUndoSnapshot();
+      spUndoBtn.style.display = canUndo ? '' : 'none';
+    }
+    const spReanchorBtn = document.getElementById('btn-sp-reanchor-today');
+    if (spReanchorBtn) {
+      const todayIso = getTodayIso();
+      spReanchorBtn.disabled = !(draft.examDate && draft.examDate >= todayIso);
     }
 
     const previewEl = document.getElementById('sp-adaptive-preview');
@@ -2086,6 +2346,7 @@
     setVal('sp-days-week', plan.studyDaysPerWeek);
     setVal('sp-sprint-days', plan.sprintBufferDays);
     setVal('sp-daily-review-cap', plan.dailyReviewCap || 16);
+    setVal('sp-weekend-pace', plan.weekendNewPace || 'mock');
     spDraftScopeOverrides = { ...(plan.scopeOverrides || {}) };
     const initialRec = recommendVocabScope(plan, mergedSnap);
     spScopeManualOverride = Boolean(
@@ -2130,7 +2391,7 @@
         updateStudyPlanModalPreview(false);
       });
     }
-    ['sp-exam-date', 'sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking', 'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking', 'sp-weekday-min', 'sp-weekend-min', 'sp-days-week', 'sp-sprint-days', 'sp-daily-review-cap'].forEach(id => {
+    ['sp-exam-date', 'sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking', 'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking', 'sp-weekday-min', 'sp-weekend-min', 'sp-days-week', 'sp-sprint-days', 'sp-daily-review-cap', 'sp-weekend-pace'].forEach(id => {
       const el = document.getElementById(id);
       if (el) {
         const handler = () => updateStudyPlanModalPreview(true);
@@ -2145,6 +2406,36 @@
         const capVal = capInp ? Number(capInp.value) : NaN;
         runSrsBacklogSmoothingFromUi(isNaN(capVal) ? undefined : capVal);
         updateStudyPlanModalPreview(false);
+      });
+    }
+    const btnSpUndoSmooth = document.getElementById('btn-sp-undo-smooth');
+    if (btnSpUndoSmooth) {
+      btnSpUndoSmooth.addEventListener('click', () => {
+        runSrsBacklogUndoFromUi();
+        updateStudyPlanModalPreview(false);
+      });
+    }
+    const btnSpReanchor = document.getElementById('btn-sp-reanchor-today');
+    if (btnSpReanchor) {
+      btnSpReanchor.addEventListener('click', () => {
+        const examInp = document.getElementById('sp-exam-date');
+        const examVal = (examInp && examInp.value || '').trim();
+        const todayIso = getTodayIso();
+        if (!examVal || examVal < todayIso) {
+          showToast('请先填写一个不早于今天的雅思目标考试日期');
+          return;
+        }
+        const curPlan = getStudyPlan(getMergedData());
+        saveStudyPlan({
+          ...curPlan,
+          examDate: examVal,
+          planStartDate: todayIso,
+          _forceReanchor: true
+        });
+        if (typeof resetModuleAutoAlign === 'function') resetModuleAutoAlign();
+        closeStudyPlanModal();
+        renderAll();
+        showToast(`已固定考期 ${examVal} · 从今日（${todayIso}）重新均衡排期！`);
       });
     }
     if (btnSave) {
@@ -2175,6 +2466,7 @@
           scopeOverrides: { ...(spDraftScopeOverrides || {}) },
           weekdayMinutes: wdMin,
           weekendMinutes: weMin,
+          weekendNewPace: (document.getElementById('sp-weekend-pace') && document.getElementById('sp-weekend-pace').value === 'uniform') ? 'uniform' : 'mock',
           studyDaysPerWeek: Number(document.getElementById('sp-days-week').value) || 6,
           dailyReviewCap: (() => {
             const rawC = (document.getElementById('sp-daily-review-cap') && document.getElementById('sp-daily-review-cap').value || '').trim();
@@ -2191,6 +2483,182 @@
         closeStudyPlanModal();
         renderAll();
         showToast('已更新考试计划并同步刷新今日节奏与侧栏倒计时！');
+      });
+    }
+  })();
+
+  // Leave / Light-Day Override & Review-Ahead Modal Controller (V26.5)
+  const leaveOverrideModal = document.getElementById('leave-override-modal');
+
+  function renderLeaveOverrideModalBody() {
+    if (!leaveOverrideModal) return;
+    const data = getMergedData();
+    const plan = getStudyPlan(data);
+    const snap = computeAdaptivePacingSnapshot(data, plan);
+    const today = getTodayIso();
+    const tomorrow = addDaysIso(today, 1);
+    const dayAfter = addDaysIso(today, 2);
+    const yesterday = addDaysIso(today, -1);
+    const overrides = (plan && plan.dayOverrides && typeof plan.dayOverrides === 'object') ? plan.dayOverrides : {};
+
+    const quickRows = [
+      { iso: today, title: '今天', hint: '设为休整/保底立即生效，零红字压力' },
+      { iso: tomorrow, title: '明天', hint: '提前设为休整日：新学词自动避开明日，可提前清明日复习' },
+      { iso: dayAfter, title: '后天', hint: '连休 2 天自动从考前有效学习日扣除' },
+      { iso: yesterday, title: '昨天', hint: '昨天有事忘打卡？补标休整日立即护航恢复连击' }
+    ];
+
+    const quickListEl = document.getElementById('lo-quick-list');
+    if (quickListEl) {
+      quickListEl.innerHTML = quickRows.map(r => {
+        const cur = overrides[r.iso] || 'normal';
+        return `
+          <div class="lo-day-row" data-lo-date="${escapeHtml(r.iso)}">
+            <div class="lo-day-info">
+              <div class="lo-day-head">
+                <strong>${escapeHtml(r.title)}</strong>
+                <span class="lo-day-iso">${escapeHtml(r.iso)}</span>
+              </div>
+              <div class="lo-day-hint">${escapeHtml(r.hint)}</div>
+            </div>
+            <div class="lo-seg-group" role="group" aria-label="${escapeHtml(r.title)}学习模式">
+              <button type="button" class="lo-seg-btn ${cur === 'normal' ? 'active' : ''}" data-lo-set-date="${escapeHtml(r.iso)}" data-lo-set-mode="normal">正常</button>
+              <button type="button" class="lo-seg-btn is-light ${cur === 'light' ? 'active' : ''}" data-lo-set-date="${escapeHtml(r.iso)}" data-lo-set-mode="light">🌿 极简保底</button>
+              <button type="button" class="lo-seg-btn is-off ${cur === 'off' ? 'active' : ''}" data-lo-set-date="${escapeHtml(r.iso)}" data-lo-set-mode="off">🛌 休整日</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    const customDateEl = document.getElementById('lo-custom-date');
+    if (customDateEl && !customDateEl.value) {
+      customDateEl.value = addDaysIso(today, 3);
+    }
+
+    const activeEl = document.getElementById('lo-active-overrides');
+    if (activeEl) {
+      const ovKeys = Object.keys(overrides).sort();
+      const futOff = Number(snap.futureOffDaysBeforeSprint) || 0;
+      if (ovKeys.length) {
+        activeEl.innerHTML = `
+          <div class="lo-active-box">
+            <div class="lo-active-head">
+              <span>已标记日程（共 ${ovKeys.length} 天${futOff > 0 ? ` · 含考前未来 ${futOff} 天休整，已从有效学习日扣除` : ''}）：</span>
+            </div>
+            <div class="lo-active-chips">
+              ${ovKeys.map(dk => {
+                const mv = overrides[dk];
+                const lbl = mv === 'off' ? '🛌 休整' : '🌿 保底';
+                return `<span class="lo-chip is-${escapeHtml(mv)}">${escapeHtml(dk)} ${lbl}<button type="button" class="lo-chip-del" data-lo-set-date="${escapeHtml(dk)}" data-lo-set-mode="normal" title="恢复为正常学习日" aria-label="清除 ${escapeHtml(dk)}">×</button></span>`;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      } else {
+        activeEl.innerHTML = `<div class="lo-empty-note">当前暂无已标记的休整日或保底日（超过 60 天的历史记录会自动清理）。</div>`;
+      }
+    }
+
+    const aheadEl = document.getElementById('lo-review-ahead-box');
+    if (aheadEl && typeof getReviewAheadSummary === 'function') {
+      const aheadSum = getReviewAheadSummary(data, 1);
+      const tmIsOff = overrides[tomorrow] === 'off';
+      const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+      const modButtons = PACING_MOD_ORDER
+        .filter(m => (aheadSum.byMod[m] || 0) > 0)
+        .map(m => `<button type="button" class="btn btn-sm" data-lo-review-ahead-mod="${m}">${modCn[m]} ${aheadSum.byMod[m]} 词</button>`)
+        .join('');
+      if (aheadSum.total > 0) {
+        aheadEl.innerHTML = `
+          <div class="lo-ahead-box ${tmIsOff ? 'is-highlight' : ''}">
+            <div class="lo-ahead-head">
+              <strong>⏩ 提前清明日复习（今日 + 明日共 ${aheadSum.total} 词${aheadSum.aheadOnlyTotal > 0 ? `，含明日到期 ${aheadSum.aheadOnlyTotal} 词` : ''}）</strong>
+              <span class="lo-ahead-sub">${tmIsOff ? '明日已设休整日，强烈建议今晚提前清完明日复习，明天彻底安心休息！' : '若明天没空，可提前 1 天把明天到期复习清掉（不影响今日新词量）。'}</span>
+            </div>
+            <div class="lo-ahead-actions">
+              <button type="button" class="btn btn-accent-soft btn-sm" id="btn-lo-review-ahead-top" data-lo-review-ahead-mod="${escapeHtml(aheadSum.topMod)}">⏩ 提前清明日复习（先开${escapeHtml(modCn[aheadSum.topMod] || '听力')}）</button>
+              ${modButtons}
+            </div>
+          </div>
+        `;
+      } else {
+        aheadEl.innerHTML = `<div class="lo-ahead-box"><span class="lo-ahead-sub">✅ 今日与明日暂无待复习词条，随时可安心休整。</span></div>`;
+      }
+    }
+
+    const reanchorBtn = document.getElementById('btn-lo-reanchor-today');
+    if (reanchorBtn) {
+      reanchorBtn.disabled = !(plan.examDate && plan.examDate >= today);
+    }
+
+    // Bind dynamic buttons inside body
+    leaveOverrideModal.querySelectorAll('[data-lo-set-date]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const dt = btn.dataset.loSetDate;
+        const mode = btn.dataset.loSetMode;
+        if (typeof setDayOverride === 'function') {
+          setDayOverride(dt, mode === 'normal' ? null : mode);
+          renderLeaveOverrideModalBody();
+        }
+      });
+    });
+    leaveOverrideModal.querySelectorAll('[data-lo-review-ahead-mod]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mod = btn.dataset.loReviewAheadMod || 'listening';
+        closeLeaveOverrideModal();
+        launchDueReviewForModule(mod, {
+          aheadDays: 1,
+          openLobby: false,
+          returnTo: { mod: 'focus', view: 'notes', label: '今日学习' }
+        });
+      });
+    });
+  }
+
+  function openLeaveOverrideModal() {
+    if (!leaveOverrideModal) return;
+    renderLeaveOverrideModalBody();
+    leaveOverrideModal.classList.add('open');
+    if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
+  }
+
+  function closeLeaveOverrideModal() {
+    if (!leaveOverrideModal) return;
+    leaveOverrideModal.classList.remove('open');
+    if (typeof resumeDrillTimerFromModal === 'function') resumeDrillTimerFromModal();
+  }
+
+  (function bindLeaveOverrideModalOnce() {
+    if (!leaveOverrideModal) return;
+    const btnClose = document.getElementById('btn-close-leave');
+    const btnDone = document.getElementById('btn-done-leave');
+    const btnReanchor = document.getElementById('btn-lo-reanchor-today');
+    if (btnClose) btnClose.addEventListener('click', closeLeaveOverrideModal);
+    if (btnDone) btnDone.addEventListener('click', closeLeaveOverrideModal);
+    leaveOverrideModal.addEventListener('click', e => {
+      if (e.target === leaveOverrideModal) closeLeaveOverrideModal();
+    });
+    leaveOverrideModal.querySelectorAll('[data-lo-custom-mode]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const dtEl = document.getElementById('lo-custom-date');
+        const dtVal = (dtEl && dtEl.value || '').trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dtVal)) {
+          showToast('请先选择一个有效日期');
+          return;
+        }
+        const mode = btn.dataset.loCustomMode;
+        if (typeof setDayOverride === 'function') {
+          setDayOverride(dtVal, mode === 'normal' ? null : mode);
+          renderLeaveOverrideModalBody();
+        }
+      });
+    });
+    if (btnReanchor) {
+      btnReanchor.addEventListener('click', () => {
+        if (typeof reanchorStudyPlanFromToday === 'function' && reanchorStudyPlanFromToday()) {
+          closeLeaveOverrideModal();
+        }
       });
     }
   })();

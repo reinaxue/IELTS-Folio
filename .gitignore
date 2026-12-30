@@ -7,6 +7,7 @@ dist/personal/
 
 # Build & local artifacts
 dist/
+.cache/
 *.bak
 *.tmp
 

@@ -104,6 +104,7 @@
       const fresh = getMergedData();
       const prevSrc = st.source;
       const nextSrc = srcSel.value;
+      if (nextSrc !== 'due') st.dueAheadDays = 0;
       st.source = nextSrc;
       updLock(true, fresh);
       if (_trIsReviewSource(mod, st)) {
@@ -180,18 +181,25 @@
     return s1 === e1 ? `${s1}` : `${s1}–${e1}`;
   }
 
-  function getSafeDailyReviewPartition(data, mod) {
+  function getSafeDailyReviewPartition(data, mod, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const stMod = (typeof trainerState !== 'undefined' && trainerState && mod) ? trainerState[mod] : null;
+    const inDueSrc = Boolean(stMod && (mod === 'speaking' ? stMod.flashSource === 'due' : stMod.source === 'due'));
+    const aheadDays = o.aheadDays !== undefined
+      ? Math.max(0, Math.min(7, Math.round(Number(o.aheadDays) || 0)))
+      : (inDueSrc && stMod ? Math.max(0, Math.min(7, Math.round(Number(stMod.dueAheadDays) || 0))) : 0);
+    const passOpts = aheadDays > 0 ? { ...o, aheadDays } : o;
     if (typeof window !== 'undefined' && typeof window.getDailyReviewPartition === 'function') {
-      return window.getDailyReviewPartition(data, mod);
+      return window.getDailyReviewPartition(data, mod, passOpts);
     }
     if (typeof getDailyReviewPartition === 'function') {
-      return getDailyReviewPartition(data, mod);
+      return getDailyReviewPartition(data, mod, passOpts);
     }
     const rawCap = (typeof getDailyReviewCap === 'function')
       ? getDailyReviewCap(data)
       : Number(data && data.studyPlan && data.studyPlan.dailyReviewCap);
     const cap = (isFinite(rawCap) && rawCap >= 8 && rawCap <= 40) ? Math.round(rawCap) : 16;
-    const rawDue = typeof getDueSrsList === 'function' ? getDueSrsList(data, mod) : [];
+    const rawDue = typeof getDueSrsList === 'function' ? getDueSrsList(data, mod, passOpts) : [];
     const fullOrderedList = rawDue.slice().sort((a, b) => {
       const la = Math.min(3, Math.max(1, Number(a && a.level) || 1));
       const lb = Math.min(3, Math.max(1, Number(b && b.level) || 1));
@@ -260,6 +268,7 @@
     const pk = target.pack;
     const wantLobby = typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true;
     st.manualSourceLock = false;
+    st.dueAheadDays = 0;
     st._cpAutoAligned = true;
     st._cpNeedsRefresh = false;
     if (typeof buildPackPlanSignature === 'function' && cp) {
@@ -362,15 +371,44 @@
     };
   }
 
+  function formatDueSoftCapStatusInfo(part, meta) {
+    const aheadDays = Math.max(0, Number(part && part.aheadDays) || 0);
+    const effCapLbl = (part && (part.effectiveCap || part.cap)) || 16;
+    const reqCnt = Math.max(0, Number(part && part.requiredCount) || 0);
+    const revToday = Math.max(0, Number(part && part.reviewedToday) || 0);
+    const urgCnt = Math.max(0, Number(part && part.urgentL1L2Count) || 0);
+    const bufCnt = Math.max(0, Number(part && part.bufferedCount) || 0);
+    const aheadOnly = Math.max(0, Number(part && part.aheadOnlyCount) || 0);
+    const isLight = Boolean(part && part.isLightDay);
+    const incBuf = Boolean(meta && meta.includeBuffered);
+    const chunkSz = Math.max(1, Number(meta && meta.chunkSize) || 8);
+
+    const fullTip = aheadDays > 0
+      ? (reqCnt > 0
+        ? `提前清明日复习（+${aheadDays}天）：剩余 ${reqCnt} 词（含明日到期 ${aheadOnly} 词）`
+        : `今日 + 明日复习已全部清零！明日休整无积压`)
+      : (reqCnt > 0
+        ? `今日急需复习剩余 ${reqCnt} 词（每块 ${chunkSz} 词 · 每日软上限 ${effCapLbl} 词${isLight ? ' · 极简保底' : ''}${urgCnt > 0 ? ` · 含高危 L1/L2 ${urgCnt}` : ''}）`
+        : `今日急需复习已达标（今日已复 ${revToday}/${effCapLbl} 词）`);
+
+    const statusText = aheadDays > 0
+      ? (reqCnt > 0
+        ? `⏩ 提前清明日复习（+${aheadDays}天）：剩余 <strong>${reqCnt}</strong> 词<span class="due-sc-meta">${aheadOnly > 0 ? `· 含明日 ${aheadOnly}` : ''}</span>`
+        : `✅ 今日 + 明日复习已全部清零！明日休整无积压`)
+      : (reqCnt > 0
+        ? `${isLight ? '🌿 极简保底复习' : '📌 急需复习'}：剩余 <strong>${reqCnt}</strong> 词<span class="due-sc-meta">· 上限 ${effCapLbl}${urgCnt > 0 ? ` · 高危 ${urgCnt}` : ''}</span>`
+        : `✅ 急需已达标 <strong>${revToday}</strong>/${effCapLbl}${incBuf && bufCnt > 0 ? '<span class="due-sc-meta">· 加练缓冲中</span>' : ''}`);
+
+    return { aheadDays, effCapLbl, fullTip, statusText };
+  }
+
   function renderDueSoftCapBarHtml(data, mod, st) {
     const part = getSafeDailyReviewPartition(data, mod);
     const meta = getModDueChunkMeta(mod, st);
-    const fullTip = part.requiredCount > 0
-      ? `今日急需复习剩余 ${part.requiredCount} 词（每块 ${meta.chunkSize} 词 · 每日软上限 ${part.cap} 词${part.urgentL1L2Count > 0 ? ` · 含高危 L1/L2 ${part.urgentL1L2Count}` : ''}）`
-      : `今日急需复习已达标（今日已复 ${part.reviewedToday}/${part.cap} 词）`;
-    const statusText = part.requiredCount > 0
-      ? `📌 急需复习：剩余 <strong>${part.requiredCount}</strong> 词<span class="due-sc-meta">· 上限 ${part.cap}${part.urgentL1L2Count > 0 ? ` · 高危 ${part.urgentL1L2Count}` : ''}</span>`
-      : `✅ 急需已达标 <strong>${part.reviewedToday}</strong>/${part.cap}${meta.includeBuffered && part.bufferedCount > 0 ? '<span class="due-sc-meta">· 加练缓冲中</span>' : ''}`;
+    const { aheadDays, fullTip, statusText } = formatDueSoftCapStatusInfo(part, meta);
+    const exitAheadHtml = aheadDays > 0
+      ? `<button type="button" class="btn btn-sm" data-due-exit-ahead="${escapeHtml(mod)}" title="退出提前清明日模式，仅看今日到期复习">仅看今日</button>`
+      : '';
 
     const sizeBtnsHtml = `
       <div class="due-size-group" role="group" aria-label="待复习每小块词数">
@@ -402,6 +440,7 @@
           ${chunkPillsHtml}
         </div>
         <div class="due-sc-tools">
+          ${exitAheadHtml}
           ${sizeBtnsHtml}
           ${bufToggleHtml}
         </div>
@@ -414,15 +453,29 @@
     const target = getTodayNewPackTarget(data, mod);
     const st = trainerState && trainerState[mod];
     const meta = getModDueChunkMeta(mod, st || {});
+    const aheadDays = Math.max(0, Number(part && part.aheadDays) || 0);
     const isMet = part.requiredCount === 0 || part.reviewQuotaMet;
     if (isMet) {
+      let nextAheadBtnHtml = '';
+      if (aheadDays > 0 && typeof getReviewAheadSummary === 'function') {
+        const aheadSum = getReviewAheadSummary(data, aheadDays);
+        const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
+        const nextMod = ['listening', 'reading', 'writing', 'speaking'].find(m => m !== mod && (aheadSum.byMod[m] || 0) > 0);
+        if (nextMod) {
+          nextAheadBtnHtml = `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-due-next-ahead-${escapeHtml(mod)}" data-due-next-ahead-mod="${escapeHtml(nextMod)}" data-due-next-ahead-days="${aheadDays}">⏩ 继续提前清下一科（${escapeHtml(modCn[nextMod] || nextMod)} ${aheadSum.byMod[nextMod]} 词）</button>`;
+        }
+      }
+      const primaryLbl = aheadDays > 0
+        ? `✅ 本科今日+明日复习已清零！续刷今日新词（${escapeHtml(target.partLabel)}）`
+        : `▶ 今日急需复习已达标！顺滑续刷今日新词（${escapeHtml(target.partLabel)}）`;
       return `
-        <button type="button" class="btn btn-primary btn-sm" id="btn-due-resume-new-${escapeHtml(mod)}" data-due-resume-new="${escapeHtml(mod)}">▶ 今日急需复习已达标！顺滑续刷今日新词（${escapeHtml(target.partLabel)}）</button>
+        ${nextAheadBtnHtml}
+        <button type="button" class="btn btn-primary btn-sm" id="btn-due-resume-new-${escapeHtml(mod)}" data-due-resume-new="${escapeHtml(mod)}">${primaryLbl}</button>
         ${part.bufferedCount > 0 ? `<button type="button" class="btn btn-sm" id="btn-due-continue-buf-${escapeHtml(mod)}" data-due-continue-buf="${escapeHtml(mod)}">${meta.includeBuffered ? `继续下一小块缓冲词（剩 ${part.bufferedCount} 词）` : `继续顺手巩固缓冲词（${part.bufferedCount} 词）`}</button>` : ''}
       `;
     }
     return `
-      <button type="button" class="btn btn-primary btn-sm" id="btn-due-next-chunk-${escapeHtml(mod)}" data-due-next-chunk="${escapeHtml(mod)}">▶ 继续下一小块急需复习（剩余 ${part.requiredCount} 词）</button>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-due-next-chunk-${escapeHtml(mod)}" data-due-next-chunk="${escapeHtml(mod)}">▶ 继续下一小块${aheadDays > 0 ? '提前复习' : '急需复习'}（剩余 ${part.requiredCount} 词）</button>
     `;
   }
 
@@ -482,6 +535,24 @@
         reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: 0, preservePreview: false, openPreview: false });
         renderAll();
         showToast(nextVal ? '已展开 L3+ 温和缓冲词（仍按微块切分）' : '已收起缓冲词，专注今日急需复习');
+      });
+    });
+    container.querySelectorAll(`[data-due-exit-ahead="${mod}"]`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        st.dueAheadDays = 0;
+        reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: 0, preservePreview: false, openPreview: false });
+        renderAll();
+        showToast('已切回今日急需复习队列');
+      });
+    });
+    container.querySelectorAll(`[data-due-next-ahead-mod]`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nextMod = btn.dataset.dueNextAheadMod || 'listening';
+        const days = Math.max(1, Number(btn.dataset.dueNextAheadDays) || 1);
+        st.dueAheadDays = 0;
+        if (typeof launchDueReviewForModule === 'function') {
+          launchDueReviewForModule(nextMod, { aheadDays: days, openLobby: false });
+        }
       });
     });
     container.querySelectorAll(`[data-due-resume-new="${mod}"]`).forEach(btn => {
@@ -1043,9 +1114,9 @@
           scBar.classList.toggle('is-met', Boolean(part.reviewQuotaMet));
           const stEl = scBar.querySelector('.due-sc-status');
           if (stEl) {
-            stEl.innerHTML = part.requiredCount > 0
-              ? `📌 今日急需复习：剩余 <strong>${part.requiredCount}</strong> 词（每块 ${meta.chunkSize} 词 · 每日软上限 ${part.cap} 词${part.urgentL1L2Count > 0 ? ` · 含高危 L1/L2 ${part.urgentL1L2Count}` : ''}）`
-              : `✅ 今日急需复习已达标（今日已复 <strong>${part.reviewedToday}</strong>/${part.cap} 词${meta.includeBuffered && part.bufferedCount > 0 ? ` · 正在顺手巩固缓冲词` : ''}）`;
+            const info = formatDueSoftCapStatusInfo(part, meta);
+            stEl.title = info.fullTip;
+            stEl.innerHTML = info.statusText;
           }
         }
       }
@@ -1757,6 +1828,7 @@
       : ((cp && cp.activePart) || null);
     const forceMode = Boolean(opts && opts.forceMode);
     const forceReinit = Boolean(opts && opts.forceReinit);
+    st.dueAheadDays = 0;
 
     if (mod === 'listening') {
       if (cpPart) {
@@ -2154,7 +2226,12 @@
     if (mod === 'speaking') {
       if (typeof stopSpeakingShadowPlayback === 'function') stopSpeakingShadowPlayback(st, { stopAudio: true });
       if (typeof window !== 'undefined' && window.spEchoEngine) {
-        try { if (typeof window.spEchoEngine.isRecording === 'function' && window.spEchoEngine.isRecording()) window.spEchoEngine.stopRecord(); } catch (e) {}
+        try {
+          if (typeof window.spEchoEngine.abortRecord === 'function') window.spEchoEngine.abortRecord();
+          else if (typeof window.spEchoEngine.isRecording === 'function' && window.spEchoEngine.isRecording()) {
+            window.spEchoEngine.stopRecord();
+          }
+        } catch (e) {}
         try { if (typeof window.spEchoEngine.cancelEcho === 'function') window.spEchoEngine.cancelEcho(); } catch (e) {}
       }
       if (typeof cleanupSpeakingResources === 'function') cleanupSpeakingResources();
@@ -6823,11 +6900,22 @@
   // =========================================================================
 
   function recordSpeakingOralPractice(deltaOpt, metaOpt) {
-    const delta = Math.max(1, Math.round(Number(deltaOpt) || 1));
+    const meta = (metaOpt && typeof metaOpt === 'object') ? metaOpt : {};
     const today = typeof getTodayIso === 'function'
       ? getTodayIso()
       : new Date().toISOString().slice(0, 10);
+    if (meta.hasSpeech === false || meta.speechDetected === false) {
+      return { ok: false, skipped: true, reason: 'no-speech', date: today, count: 0, meta: metaOpt || null };
+    }
+    const delta = Math.max(1, Math.round(Number(deltaOpt) || 1));
+    const kind = String(meta.kind || '').trim();
+    const isSentence = meta.granularity === 'sentence'
+      || meta.isSentence === true
+      || kind === 'shadow_sent_echo'
+      || kind === 'flash_ex_echo';
     let oralTotalToday = delta;
+    let wordCountToday = 0;
+    let sentCountToday = 0;
     try {
       const merged = typeof getMergedData === 'function' ? getMergedData() : null;
       if (typeof localState !== 'undefined' && localState && typeof localState === 'object') {
@@ -6853,6 +6941,31 @@
           listening: Math.max(0, Number(prevOralMap.listening) || 0),
           reading: Math.max(0, Number(prevOralMap.reading) || 0)
         };
+        const prevWordMap = (rawToday && rawToday.byModOralWord && typeof rawToday.byModOralWord === 'object')
+          ? rawToday.byModOralWord
+          : (curLog.byModOralWord && typeof curLog.byModOralWord === 'object' ? curLog.byModOralWord : {});
+        const prevSentMap = (rawToday && rawToday.byModOralSent && typeof rawToday.byModOralSent === 'object')
+          ? rawToday.byModOralSent
+          : (curLog.byModOralSent && typeof curLog.byModOralSent === 'object' ? curLog.byModOralSent : {});
+        if (isSentence) {
+          curLog.byModOralSent = {
+            writing: Math.max(0, Number(prevSentMap.writing) || 0),
+            speaking: Math.max(0, Number(prevSentMap.speaking) || 0) + delta,
+            listening: Math.max(0, Number(prevSentMap.listening) || 0),
+            reading: Math.max(0, Number(prevSentMap.reading) || 0)
+          };
+          sentCountToday = curLog.byModOralSent.speaking;
+          wordCountToday = Math.max(0, Number(prevWordMap.speaking) || 0);
+        } else {
+          curLog.byModOralWord = {
+            writing: Math.max(0, Number(prevWordMap.writing) || 0),
+            speaking: Math.max(0, Number(prevWordMap.speaking) || 0) + delta,
+            listening: Math.max(0, Number(prevWordMap.listening) || 0),
+            reading: Math.max(0, Number(prevWordMap.reading) || 0)
+          };
+          wordCountToday = curLog.byModOralWord.speaking;
+          sentCountToday = Math.max(0, Number(prevSentMap.speaking) || 0);
+        }
         curLog.minutes = Math.round(((Number(curLog.minutes) || 0) + (delta * 0.3)) * 10) / 10;
         localState.dailyLog[today] = curLog;
         oralTotalToday = curLog.byModOral.speaking;
@@ -6887,7 +7000,15 @@
         updateTrainerChromeBadges(getMergedData(), 'speaking');
       }
     } catch (e) {}
-    return { ok: true, date: today, count: oralTotalToday, meta: metaOpt || null };
+    return {
+      ok: true,
+      date: today,
+      count: oralTotalToday,
+      wordCount: wordCountToday,
+      sentCount: sentCountToday,
+      bucket: isSentence ? 'sentence' : 'word',
+      meta: metaOpt || null
+    };
   }
   if (typeof window !== 'undefined') window.recordSpeakingOralPractice = recordSpeakingOralPractice;
 
@@ -6959,13 +7080,48 @@
   function setSpeakingQuietMode(st, val) {
     const b = Boolean(val);
     if (st) st.quietMode = b;
-    if (b && typeof window !== 'undefined' && window.spEchoEngine) {
-      try { if (typeof window.spEchoEngine.isRecording === 'function' && window.spEchoEngine.isRecording()) window.spEchoEngine.stopRecord(); } catch (e) {}
-    }
+    if (b) cancelSpeakingEchoSafe(true);
     try {
       if (typeof saveUiMemory === 'function') saveUiMemory({ speakingQuietMode: b });
     } catch (e) {}
     return b;
+  }
+
+  const SP_ECHO_PREF_STATE_KEY = Object.freeze({
+    speakingEchoAutoStop: 'echoAutoStop',
+    speakingEchoAutoAb: 'echoAutoAb',
+    speakingEchoAutoPlay: 'echoAutoPlay'
+  });
+
+  function getSpeakingEchoPref(st, uiKey, defaultVal) {
+    const stProp = SP_ECHO_PREF_STATE_KEY[uiKey] || uiKey;
+    if (st && typeof st[stProp] === 'boolean') return st[stProp];
+    if (typeof localState !== 'undefined' && localState && localState.uiMemory && typeof localState.uiMemory[uiKey] === 'boolean') {
+      if (st) st[stProp] = localState.uiMemory[uiKey];
+      return localState.uiMemory[uiKey];
+    }
+    return Boolean(defaultVal);
+  }
+
+  function setSpeakingEchoPref(st, uiKey, val) {
+    const b = Boolean(val);
+    const stProp = SP_ECHO_PREF_STATE_KEY[uiKey] || uiKey;
+    if (st) st[stProp] = b;
+    try {
+      if (typeof saveUiMemory === 'function') saveUiMemory({ [uiKey]: b });
+    } catch (e) {}
+    return b;
+  }
+
+  let _spFlashAutoAbTimer = null;
+  let _spFlashAutoAbSeq = 0;
+
+  function clearPendingSpeakingAutoAb() {
+    _spFlashAutoAbSeq += 1;
+    if (_spFlashAutoAbTimer) {
+      clearTimeout(_spFlashAutoAbTimer);
+      _spFlashAutoAbTimer = null;
+    }
   }
 
   function getSpeakingEchoEngineSafe() {
@@ -6975,15 +7131,88 @@
   }
 
   function cancelSpeakingEchoSafe(stopRecToo) {
+    clearPendingSpeakingAutoAb();
     const eng = getSpeakingEchoEngineSafe();
     if (!eng) return;
     if (stopRecToo) {
-      try { if (typeof eng.isRecording === 'function' && eng.isRecording()) eng.stopRecord(); } catch (e) {}
+      try {
+        if (typeof eng.abortRecord === 'function') eng.abortRecord();
+        else if (typeof eng.isRecording === 'function' && eng.isRecording() && typeof eng.stopRecord === 'function') {
+          eng.stopRecord();
+        }
+      } catch (e) {}
     }
     try { if (typeof eng.cancelEcho === 'function') eng.cancelEcho(); } catch (e) {}
   }
 
-  function computeCalibratedEchoQuality(echoRec) {
+  function extractEchoTickInfo(tick) {
+    if (tick && typeof tick === 'object') {
+      const elapsedSec = Math.max(0, Number(tick.elapsedSec) || 0);
+      const remainingSec = Math.max(0, Number(tick.remainingSec) || 0);
+      const levelPct = Math.min(100, Math.max(4, Math.round(Number(tick.levelPct) || 4)));
+      return {
+        elapsedSec,
+        displaySec: elapsedSec.toFixed(1),
+        remainingSec,
+        levelPct,
+        spoken: Boolean(tick.spoken),
+        silenceAfterSpeechSec: Math.max(0, Number(tick.silenceAfterSpeechSec) || 0)
+      };
+    }
+    const elapsedSec = Math.max(0, Number(tick) || 0);
+    return {
+      elapsedSec,
+      displaySec: elapsedSec.toFixed(1),
+      remainingSec: 0,
+      levelPct: 4,
+      spoken: false,
+      silenceAfterSpeechSec: 0
+    };
+  }
+
+  function isShortEchoTarget(text, echoRec) {
+    let raw = String(text || (echoRec && echoRec.text) || '').trim();
+    if (raw) {
+      // Strip dictionary placeholders & collapse slash alternatives before counting words
+      // so "be used to sth/doing sth" & "be popular with/among sb" stay short phrases!
+      raw = raw
+        .replace(/\bdoing\s+(?:sth\.?|something)\b/gi, ' ')
+        .replace(/([A-Za-z'’-]+)(?:\s*\/\s*[A-Za-z'’-]+)+/g, '$1');
+      if (typeof formatPhraseForTts === 'function') {
+        raw = formatPhraseForTts(raw) || raw;
+      }
+      raw = raw
+        .replace(/\bdoing\s+(?:sth\.?|something)\b/gi, ' ')
+        .replace(/\b(?:sb\.?|sth\.?|somebody|something|someone)(?:['’]s)?\b|\bone['’]s\b/gi, ' ')
+        .replace(/[\u2026]+|\.{2,}/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+    const words = raw ? (raw.match(/[a-zA-Z]+(?:['’][a-zA-Z]+)?/g) || []) : [];
+    if (words.length > 0) return words.length <= 4;
+    const activeSec = Number(echoRec && (echoRec.activeSpeechSec || (echoRec.acoustic && echoRec.acoustic.activeSpeechSec) || echoRec.durationSec)) || 0;
+    return activeSec > 0 && activeSec < 3.0;
+  }
+
+  function buildSpeakingFlashCardKeys(st, item) {
+    const wLow = String((item && item.w) || '').toLowerCase();
+    const src = (st && st.flashSource) || 'pack';
+    const idx = Math.max(0, Number(st && st.flashIdx) || 0);
+    const wordKey = `flash:${src}:${idx}:${wLow}`;
+    const exKey = `flash-ex:${src}:${idx}:${wLow}`;
+    return { cardKey: wordKey, wordKey, exKey, src, idx, wLow };
+  }
+
+  function isSpeakingFlashCardStillActive(st, expectedCardKey) {
+    if (!st || st.mode !== 'flash' || st.flashPreviewOpen || st.flashSessionDone) return false;
+    if (typeof currentModule !== 'undefined' && (currentModule !== 'speaking' || currentView !== 'train')) return false;
+    const cur = st.flashItems && st.flashItems[st.flashIdx];
+    if (!cur) return false;
+    return buildSpeakingFlashCardKeys(st, cur).cardKey === expectedCardKey;
+  }
+
+  function computeCalibratedEchoQuality(echoRec, opts) {
+    const o = opts || {};
     const ac = (echoRec && echoRec.acoustic && typeof echoRec.acoustic === 'object') ? echoRec.acoustic : {};
     const env = (echoRec && echoRec.envelope && typeof echoRec.envelope === 'object') ? echoRec.envelope : {};
     const rawPct = ac.speechPct != null ? Number(ac.speechPct) : (env.speechPct != null ? Number(env.speechPct) : null);
@@ -6992,33 +7221,42 @@
     const maxSilenceSec = !isNaN(rawSil) ? Math.round(Math.max(0, rawSil) * 10) / 10 : 0;
     const pauses = Math.max(0, Number(ac.hesitationPauses != null ? ac.hesitationPauses : env.hesitationPauses) || 0);
     const dur = Math.round(Math.max(0, Number(echoRec && echoRec.durationSec) || 0) * 10) / 10;
+    const activeSec = Math.round(Math.max(0, Number(ac.activeSpeechSec != null ? ac.activeSpeechSec : (env.activeSpeechSec != null ? env.activeSpeechSec : dur)) || 0) * 10) / 10;
+    const shortPhrase = o.shortPhrase != null ? Boolean(o.shortPhrase) : isShortEchoTarget(echoRec && echoRec.text, echoRec);
 
     if (speechPct === null) {
-      return { cls: 'is-warn', label: dur > 0 ? `已录 ${dur}s` : '已录音', speechPct: null, maxSilenceSec, pauses, dur };
+      return { cls: 'is-warn', label: dur > 0 ? `已录 ${dur}s` : '已录音', speechPct: null, maxSilenceSec, pauses, dur, activeSec, shortPhrase };
     }
-    if (speechPct === 0) {
-      return { cls: 'is-bad', label: '未检测到有效人声 (0%)', speechPct: 0, maxSilenceSec, pauses, dur };
+    if (speechPct === 0 || ac.hasSpeech === false) {
+      return { cls: 'is-bad', label: '未检测到有效人声 (0%)', speechPct: 0, maxSilenceSec, pauses, dur, activeSec: 0, shortPhrase };
+    }
+    if (shortPhrase) {
+      if (pauses >= 1 || maxSilenceSec > 0.7) {
+        return { cls: 'is-warn', label: `短语内停顿 ${maxSilenceSec}s · 有效发声 ${activeSec}s`, speechPct, maxSilenceSec, pauses, dur, activeSec, shortPhrase: true };
+      }
+      return { cls: 'is-good', label: `收音连贯 · 有效发声 ${activeSec}s`, speechPct, maxSilenceSec, pauses, dur, activeSec, shortPhrase: true };
     }
     if (speechPct < 55 || maxSilenceSec > 1.8 || pauses >= 3) {
-      return { cls: 'is-warn', label: `卡顿偏多 · 发声 ${speechPct}% · 静音 ${maxSilenceSec}s`, speechPct, maxSilenceSec, pauses, dur };
+      return { cls: 'is-warn', label: `卡顿偏多 · 发声 ${speechPct}% · 静音 ${maxSilenceSec}s`, speechPct, maxSilenceSec, pauses, dur, activeSec, shortPhrase: false };
     }
     if (speechPct < 68 || maxSilenceSec > 1.2 || pauses >= 2) {
-      return { cls: 'is-warn', label: `略显迟疑 · 发声 ${speechPct}%（目标≥68%）`, speechPct, maxSilenceSec, pauses, dur };
+      return { cls: 'is-warn', label: `略显迟疑 · 发声 ${speechPct}%（目标≥68%）`, speechPct, maxSilenceSec, pauses, dur, activeSec, shortPhrase: false };
     }
-    return { cls: 'is-good', label: `连贯饱满 · 发声 ${speechPct}% · ${dur}s`, speechPct, maxSilenceSec, pauses, dur };
+    return { cls: 'is-good', label: `连贯饱满 · 发声 ${speechPct}% · ${dur}s`, speechPct, maxSilenceSec, pauses, dur, activeSec, shortPhrase: false };
   }
 
   function renderEchoResultStripHtml(echoRec, opts) {
     if (!echoRec) return '';
     const o = opts || {};
-    const q = computeCalibratedEchoQuality(echoRec);
+    const shortPhrase = o.shortPhrase != null ? Boolean(o.shortPhrase) : isShortEchoTarget(echoRec.text, echoRec);
+    const q = computeCalibratedEchoQuality(echoRec, { shortPhrase });
     const eng = getSpeakingEchoEngineSafe();
     const activeStage = (eng && typeof eng.getStage === 'function' && o.echoKey && typeof eng.getActiveKey === 'function' && eng.getActiveKey() === o.echoKey)
       ? eng.getStage()
       : 'idle';
     const abLbl = activeStage === 'native'
       ? '🔊 原声中...'
-      : (activeStage === 'self' ? '🎙️ 自录中...' : '🔁 原声→自录 A/B 对听');
+      : (activeStage === 'self' ? '🎙️ 自录中...' : `🔁 原声→自录 A/B${o.abKbdHint || ''}`);
     const abAttr = o.abAttr || 'data-echo-ab="1"';
     const selfAttr = o.selfAttr || 'data-echo-self="1"';
     const bars = Array.isArray(echoRec.envelopeBars) ? echoRec.envelopeBars : (echoRec.envelope && Array.isArray(echoRec.envelope.bars) ? echoRec.envelope.bars : null);
@@ -7028,42 +7266,179 @@
           userSec: q.dur,
           refSec: echoRec.refDurationSec || null,
           speechPct: q.speechPct,
-          compact: Boolean(o.compact)
+          shortPhrase,
+          compact: true
         })
       : '';
-    const fluencyHtml = (typeof renderSpeakingFluencyStripHtml === 'function' && (echoRec.acoustic || echoRec.envelope))
-      ? renderSpeakingFluencyStripHtml(echoRec.acoustic || null, echoRec.envelope || null, { compact: true, durationSec: q.dur })
-      : `<div class="sp-fluency-strip ${q.cls}"><span>${escapeHtml(q.label)}</span></div>`;
+    const fluencyCls = (typeof classifySpeakingFluency === 'function' && (echoRec.acoustic || echoRec.envelope))
+      ? classifySpeakingFluency(echoRec.acoustic || null, { shortPhrase })
+      : null;
+    const assessHtml = (echoRec.assess && typeof renderSpeakingAssessStripHtml === 'function')
+      ? renderSpeakingAssessStripHtml(echoRec.assess, { compact: Boolean(o.compact) })
+      : '';
+    const hasVerifiedAssess = Boolean(echoRec.assess && echoRec.assess.ok);
+    // For short phrases (or Echo Flash compact cards) with dual rhythm bars, merge the fluency badge inline on the action row to keep rating buttons above the fold
+    // When verified pronunciation assessment is displayed, suppress redundant acoustic-only badge to keep Echo Flash compact above the fold!
+    const useInlineBadge = Boolean(!hasVerifiedAssess && (shortPhrase || o.inlineFluencyBadge) && rhythmHtml && fluencyCls);
+    const inlineBadgeMetric = fluencyCls
+      ? (shortPhrase
+        ? (fluencyCls.level !== 'bad' && fluencyCls.activeSpeechSec > 0 ? ` · ${fluencyCls.activeSpeechSec}s` : '')
+        : (fluencyCls.level !== 'bad' && fluencyCls.speechPct > 0 ? ` · ${fluencyCls.speechPct}%` : ''))
+      : '';
+    const inlineShortBadgeHtml = useInlineBadge
+      ? `<span class="sp-fluency-badge is-${fluencyCls.level} sp-echo-inline-badge" data-fluency-level="${fluencyCls.level}" title="${escapeHtml(fluencyCls.detail || fluencyCls.label)}">${escapeHtml(fluencyCls.badge)}${inlineBadgeMetric}</span>`
+      : '';
+    // Deduplicate double bar stack: hide .sp-fluency-mini-bars when dual rhythm track is rendered below
+    const fluencyHtml = (inlineShortBadgeHtml || hasVerifiedAssess)
+      ? ''
+      : ((typeof renderSpeakingFluencyStripHtml === 'function' && (echoRec.acoustic || echoRec.envelope))
+        ? renderSpeakingFluencyStripHtml(echoRec.acoustic || null, echoRec.envelope || null, {
+            compact: true,
+            durationSec: q.dur,
+            shortPhrase,
+            hideMiniBars: Boolean(rhythmHtml)
+          })
+        : `<div class="sp-fluency-strip ${q.cls}"><span>${escapeHtml(q.label)}</span></div>`);
 
     return `
       <div class="sp-echo-result${o.compact ? ' is-compact' : ''}">
         <div class="sp-echo-result-actions">
+          ${o.takeTabsHtml || ''}
+          ${inlineShortBadgeHtml}
           <button type="button" class="btn btn-accent-soft btn-sm sp-echo-ab-btn${activeStage !== 'idle' ? ' is-playing' : ''}" ${abAttr}>${abLbl}</button>
           <button type="button" class="btn btn-sm sp-echo-self-btn" ${selfAttr}>▶ 仅听自录</button>
           ${o.extraBtnHtml || ''}
         </div>
+        ${assessHtml}
         ${fluencyHtml}
         ${rhythmHtml}
       </div>
     `;
   }
 
+  function triggerSpeakingEchoAssess(echoRec, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    if (!echoRec || !echoRec.blob) return Promise.resolve(null);
+    const speechDetected = echoRec.hasSpeech !== false && !(echoRec.acoustic && echoRec.acoustic.speechPct === 0);
+    if (!speechDetected) return Promise.resolve(null);
+    const canAssess = (typeof isLocalSpeechAssessAvailable === 'function' && isLocalSpeechAssessAvailable())
+      || Boolean(o.forceAssess);
+    if (!canAssess || typeof assessSpeakingAudioViaLan !== 'function') return Promise.resolve(null);
+
+    const rawText = String(o.targetText || echoRec.text || '').trim();
+    const spokenTarget = (typeof formatPhraseForTts === 'function' ? (formatPhraseForTts(rawText) || rawText) : rawText).trim();
+    if (!spokenTarget) return Promise.resolve(null);
+    const accent = String(o.accent || (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB');
+    const targetIpa = String(
+      o.targetIpa ||
+      (typeof lookupSpeakingIpa === 'function' ? (lookupSpeakingIpa(rawText) || '') : '')
+    ).trim();
+    const mode = String(o.mode || (isShortEchoTarget(rawText, echoRec) ? 'phrase' : 'sentence'));
+    const isStillValid = typeof o.isStillValid === 'function' ? o.isStillValid : () => true;
+    const onUpdate = typeof o.onUpdate === 'function' ? o.onUpdate : () => {};
+
+    echoRec.assess = { status: 'loading' };
+    try { onUpdate(echoRec); } catch (e) {}
+
+    const wavPromise = echoRec.trimmedBlob
+      ? Promise.resolve(echoRec.trimmedBlob)
+      : (typeof convertAudioBlobToWav16k === 'function'
+        ? Promise.resolve(convertAudioBlobToWav16k(echoRec.blob)).then(r => (r && r.blob) || echoRec.blob).catch(() => echoRec.blob)
+        : Promise.resolve(echoRec.blob));
+
+    return wavPromise
+      .then(wavBlob => {
+        if (!wavBlob || !isStillValid()) return null;
+        return assessSpeakingAudioViaLan(wavBlob, {
+          targetText: spokenTarget,
+          accent,
+          targetIpa,
+          mode,
+          force: Boolean(o.forceAssess)
+        }).then(res => ({ res, wavBlob }));
+      })
+      .then(pack => {
+        if (!pack || !isStillValid()) return null;
+        const { res, wavBlob } = pack;
+        if (!res || !res.ok) {
+          // Quiet graceful degradation to honest acoustic-only (ZERO error popups!)
+          echoRec.assess = null;
+          try { onUpdate(echoRec); } catch (e) {}
+          return null;
+        }
+        const norm = typeof normalizeSpeakingAssessResult === 'function'
+          ? normalizeSpeakingAssessResult(res)
+          : res;
+        if (!norm || !norm.ok) {
+          echoRec.assess = null;
+          try { onUpdate(echoRec); } catch (e) {}
+          return null;
+        }
+        echoRec.assess = norm;
+
+        // Auto-telemetry on genuine weak pronunciation ONLY (NEVER bump pronWeakCount or archive pure noise when speechDetected===false!)
+        if (norm.speechDetected !== false && norm.isWeak && !echoRec._pronWeakTelemetryLogged) {
+          echoRec._pronWeakTelemetryLogged = true;
+          const srsWord = String(o.srsWord || o.rawWord || rawText).trim();
+          if (srsWord && !o.skipSrsWeakBump && typeof incrementSrsPronWeakCount === 'function') {
+            try {
+              incrementSrsPronWeakCount('speaking', srsWord, 1, o.meaning || '');
+              if (typeof o.onPronWeakBumped === 'function') o.onPronWeakBumped(srsWord, norm);
+            } catch (e) {}
+          }
+          if (wavBlob && typeof uploadSpeakingRecordingToLan === 'function') {
+            const safeSlug = srsWord.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'clip';
+            try {
+              Promise.resolve(uploadSpeakingRecordingToLan(wavBlob, {
+                scope: 'echo_weak',
+                topicId: `echo-weak-${safeSlug}`,
+                word: srsWord.slice(0, 48),
+                slotKey: String(o.echoKey || safeSlug).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48),
+                ext: 'wav',
+                mimeType: 'audio/wav',
+                silentAuthPrompt: true
+              })).catch(() => {});
+            } catch (e) {}
+          }
+        }
+
+        try { onUpdate(echoRec); } catch (e) {}
+        return norm;
+      })
+      .catch(() => {
+        if (!isStillValid()) return null;
+        echoRec.assess = null;
+        try { onUpdate(echoRec); } catch (e) {}
+        return null;
+      });
+  }
+  if (typeof window !== 'undefined') window.triggerSpeakingEchoAssess = triggerSpeakingEchoAssess;
+
   function loadRefRhythmForEchoAsync(text, echoRec, onLoaded) {
-    if (!text || !echoRec || echoRec._refLoaded) return;
+    if (!text || !echoRec) return Promise.resolve(null);
+    if (echoRec._refPromise) return echoRec._refPromise;
+    if (echoRec._refLoaded) return Promise.resolve(echoRec);
     echoRec._refLoaded = true;
-    if (typeof loadRefRhythmBarsForText !== 'function') return;
+    if (typeof loadRefRhythmBarsForText !== 'function') return Promise.resolve(null);
     try {
       const acc = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
-      Promise.resolve(loadRefRhythmBarsForText(text, acc)).then(res => {
-        if (!res) return;
+      const spoken = typeof formatPhraseForTts === 'function' ? (formatPhraseForTts(text) || text) : text;
+      const p = Promise.resolve(loadRefRhythmBarsForText(spoken, acc)).then(res => {
+        if (!res) return null;
         const bars = Array.isArray(res) ? res : (Array.isArray(res.bars) ? res.bars : null);
         if (bars && bars.length) {
           echoRec.refBars = bars;
           if (res.durationSec) echoRec.refDurationSec = res.durationSec;
+          if (res.trimmedBlob) echoRec.refBlob = res.trimmedBlob;
           if (typeof onLoaded === 'function') onLoaded(echoRec);
         }
-      }).catch(() => {});
-    } catch (e) {}
+        return echoRec;
+      }).catch(() => null);
+      echoRec._refPromise = p;
+      return p;
+    } catch (e) {
+      return Promise.resolve(null);
+    }
   }
 
   let _spPhraseExCacheSrc = null;
@@ -7106,6 +7481,8 @@
       const en = String(exRaw || '').trim();
       const ph = String(phRaw || '').trim();
       if (!ph || !en) return;
+      // Defense-in-depth CJK guard: never allow Chinese tips/translations into English carrier sentences
+      if (/[\u4e00-\u9fff]/.test(en) || !/[A-Za-z]/.test(en)) return;
       const low = ph.toLowerCase();
       const norm = _normalizePhraseLookupKey(ph);
       const cn = String(cnRaw || '').trim();
@@ -7120,7 +7497,7 @@
         const it = rawSource[i];
         if (!it) continue;
         if (Array.isArray(it)) {
-          pushEntry(it[0], it[4] || it[3], it[2]);
+          pushEntry(it[0], it[4], it[2]);
         } else if (typeof it === 'object') {
           pushEntry(it.phrase || it.w || it.word, it.example || it.ex || it.en, it.cn || it.cnDef || it.m || '');
         }
@@ -7544,19 +7921,34 @@
       if (rating === 2 && typeof localState !== 'undefined' && localState && localState.srs && localState.srs[key]) {
         const prevWrong = Math.max(0, Number(curRec && curRec.wrong) || 0);
         localState.srs[key].wrong = Math.max(Number(localState.srs[key].wrong) || 0, prevWrong + 1);
-        localState.srs[key].pronWeakCount = Math.max(0, Number(curRec && curRec.pronWeakCount) || 0) + 1;
+        const alreadyWeakCredited = Boolean(st._flashPronWeakCreditedKeys instanceof Set && st._flashPronWeakCreditedKeys.has(buildSpeakingFlashCardKeys(st, cur).cardKey));
+        if (!alreadyWeakCredited) {
+          localState.srs[key].pronWeakCount = Math.max(0, Number(localState.srs[key].pronWeakCount || (curRec && curRec.pronWeakCount)) || 0) + 1;
+        }
         if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
         if (typeof markDirty === 'function') markDirty({ srsOnly: true });
       }
     }
 
-    const echoKey = `flash:${st.flashSource}:${st.flashIdx}:${String(cur.w || '').toLowerCase()}`;
-    const usedMic = Boolean(st._flashMicUsedKeys instanceof Set && st._flashMicUsedKeys.has(echoKey));
+    const cardKeys = buildSpeakingFlashCardKeys(st, cur);
+    const hasSpokenTake = k => {
+      const rec = st.flashEchoByKey && st.flashEchoByKey[k];
+      if (rec) return rec.hasSpeech !== false && !(rec.acoustic && rec.acoustic.speechPct === 0);
+      return Boolean(st._flashMicUsedKeys instanceof Set && st._flashMicUsedKeys.has(k));
+    };
+    const wordMicUsed = hasSpokenTake(cardKeys.wordKey);
+    const exMicUsed = hasSpokenTake(cardKeys.exKey);
+    const usedMic = Boolean(wordMicUsed || exMicUsed);
     if (rating === 3 && usedMic) {
       if (!(st._flashOralCreditedKeys instanceof Set)) st._flashOralCreditedKeys = new Set();
-      if (!st._flashOralCreditedKeys.has(echoKey)) {
-        st._flashOralCreditedKeys.add(echoKey);
-        recordSpeakingOralPractice(1, { kind: 'flash_vocal_pass', w: cur.w });
+      if (!st._flashOralCreditedKeys.has(cardKeys.cardKey)) {
+        st._flashOralCreditedKeys.add(cardKeys.cardKey);
+        const isSentTake = Boolean(cur._isShadowSent || (exMicUsed && !wordMicUsed));
+        recordSpeakingOralPractice(1, {
+          kind: isSentTake ? (cur._isShadowSent ? 'shadow_sent_echo' : 'flash_ex_echo') : 'flash_vocal_pass',
+          granularity: isSentTake ? 'sentence' : 'word',
+          w: cur.w
+        });
       }
     }
 
@@ -7594,6 +7986,10 @@
       st.flashSessionDone = true;
     } else {
       st.flashIdx += 1;
+      if (getSpeakingEchoPref(st, 'speakingEchoAutoPlay', false)) {
+        const nextIt = st.flashItems[st.flashIdx];
+        if (nextIt && nextIt.w) speakSpeakingFlashWord(nextIt.w, 1.0);
+      }
     }
     renderTrainerStageOnly('speaking');
     return true;
@@ -7607,12 +8003,20 @@
       st.flashSessionDone = false;
       st.flashIdx = st.flashItems.length - 1;
       st.flashRevealed = true;
+      if (getSpeakingEchoPref(st, 'speakingEchoAutoPlay', false)) {
+        const prevIt = st.flashItems[st.flashIdx];
+        if (prevIt && prevIt.w) speakSpeakingFlashWord(prevIt.w, 1.0);
+      }
       renderTrainerStageOnly('speaking');
       return true;
     }
     if (st.flashIdx <= 0) return false;
     st.flashIdx -= 1;
     st.flashRevealed = true;
+    if (getSpeakingEchoPref(st, 'speakingEchoAutoPlay', false)) {
+      const prevIt = st.flashItems[st.flashIdx];
+      if (prevIt && prevIt.w) speakSpeakingFlashWord(prevIt.w, 1.0);
+    }
     renderTrainerStageOnly('speaking');
     return true;
   }
@@ -7919,11 +8323,25 @@
       ? getPersonalPronunciationTargetWords(data)
       : null;
     const quietMode = getSpeakingQuietMode(st);
-    const echoKey = `flash:${st.flashSource}:${st.flashIdx}:${String(cur.w || '').toLowerCase()}`;
-    const echoRec = (st.flashEchoByKey && st.flashEchoByKey[echoKey]) || null;
+    const cardKeys = buildSpeakingFlashCardKeys(st, cur);
+    const echoKey = cardKeys.wordKey;
+    const exEchoKey = cardKeys.exKey;
+    const wordEchoRec = (st.flashEchoByKey && st.flashEchoByKey[echoKey]) || null;
+    const exEchoRec = (st.flashEchoByKey && st.flashEchoByKey[exEchoKey]) || null;
+    const preferredTakeKey = (st._activeFlashEchoKeyByCard && st._activeFlashEchoKeyByCard[cardKeys.cardKey]) || '';
+    const activeTakeKey = (preferredTakeKey === exEchoKey && exEchoRec) ? exEchoKey : (wordEchoRec ? echoKey : (exEchoRec ? exEchoKey : echoKey));
+    const activeEchoRec = (st.flashEchoByKey && st.flashEchoByKey[activeTakeKey]) || null;
     const eng = getSpeakingEchoEngineSafe();
-    const isEchoRecThis = Boolean(eng && typeof eng.isRecording === 'function' && eng.isRecording() && typeof eng.getActiveKey === 'function' && eng.getActiveKey() === echoKey);
-    const micUsedOnCard = Boolean(echoRec || (st._flashMicUsedKeys instanceof Set && st._flashMicUsedKeys.has(echoKey)));
+    const engActiveKey = (eng && typeof eng.getActiveKey === 'function') ? eng.getActiveKey() : '';
+    const engIsRec = Boolean(eng && typeof eng.isRecording === 'function' && eng.isRecording());
+    const engIsAcq = Boolean(eng && typeof eng.isAcquiring === 'function' && eng.isAcquiring());
+    const isWordRecThis = Boolean(engIsRec && engActiveKey === echoKey);
+    const isExRecThis = Boolean(engIsRec && engActiveKey === exEchoKey);
+    const isAnyRecThis = isWordRecThis || isExRecThis;
+    const micUsedOnCard = Boolean(wordEchoRec || exEchoRec || (st._flashMicUsedKeys instanceof Set && (st._flashMicUsedKeys.has(echoKey) || st._flashMicUsedKeys.has(exEchoKey))));
+    const autoStopOn = getSpeakingEchoPref(st, 'speakingEchoAutoStop', true);
+    const autoAbOn = getSpeakingEchoPref(st, 'speakingEchoAutoAb', true);
+    const autoPlayOn = getSpeakingEchoPref(st, 'speakingEchoAutoPlay', false);
 
     const cnMeaningHtml = cur._isClinicItem
       ? `<div class="sp-flash-clinic-head"><strong>🩺 ${escapeHtml(cur._clinicTitle || cur.w)}</strong>${cur.ipa ? ` <span class="sp-ipa-val">${escapeHtml(cur.ipa)}</span>` : ''}</div><div class="sp-flash-clinic-tip">${escapeHtml(cur.tip || cur.m || '')}</div>`
@@ -7939,11 +8357,12 @@
       : '';
     const spLeechHtml = cur._isShadowSent ? '' : renderLeechPillHtml(data, 'speaking', cur.w);
 
-    const spFlashPhAnalysis = (st.flashRevealed && phMode !== 'clean' && typeof analyzeConnectedSpeech === 'function')
-      ? analyzeConnectedSpeech(cur.w)
-      : null;
-    const spFlashPhLineHtml = (st.flashRevealed && phMode !== 'clean' && typeof renderConnectedSpeechHtml === 'function' && (/\s+/.test(String(cur.w || '').trim()) || (spFlashPhAnalysis && spFlashPhAnalysis.summary.totalMarks > 0)))
-      ? `<div class="sp-flash-ph-line">${renderConnectedSpeechHtml(cur._markedSent || cur.w, { compact: false, mode: phMode, personalTargets, preserveShadowMarkup: Boolean(cur._markedSent) })}</div>`
+    const hasInlineConnectedHead = Boolean(st.flashRevealed && phMode !== 'clean' && typeof renderConnectedSpeechHtml === 'function');
+    const headwordInnerHtml = hasInlineConnectedHead
+      ? `<span class="sp-flash-ph-line">${renderConnectedSpeechHtml(cur._markedSent || cur.w, { compact: false, mode: phMode, personalTargets, preserveShadowMarkup: Boolean(cur._markedSent) })}</span>`
+      : escapeHtml(cur.w);
+    const spFlashCompactIpaHtml = (st.flashRevealed && phMode === 'clean' && !cur._isShadowSent && typeof renderSpeakingInlinePhraseIpaHtml === 'function')
+      ? renderSpeakingInlinePhraseIpaHtml(cur.w, { maxWords: 5 })
       : '';
     const spFlashIpaHtml = (st.flashRevealed && phMode !== 'clean' && typeof renderSpeakingIpaChipsHtml === 'function')
       ? renderSpeakingIpaChipsHtml(cur.w, { variant: 'flash', maxCount: phMode === 'focus' ? 3 : 4 })
@@ -7958,23 +8377,47 @@
         : escapeHtml(carrier.en))
       : '';
 
-    const echoTargetLabel = (carrier && carrier.en && !cur._isShadowSent && !cur._isClinicItem)
-      ? '跟读词块或例句 (3–6s)'
-      : '跟读本条 (3–6s)';
+    const echoTargetLabel = cur._isShadowSent
+      ? '跟读本句 (4–8s)'
+      : (cur._isClinicItem ? '跟读本条 (3–6s)' : '跟读本词 (3–5s)');
+
+    const takeTabsHtml = (wordEchoRec && exEchoRec) ? `
+      <span class="sp-echo-take-tabs" role="group" aria-label="切换本词或例句录音">
+        <button type="button" class="sp-echo-take-tab${activeTakeKey === echoKey ? ' active' : ''}" data-flash-take-key="${escapeHtml(echoKey)}">本词</button>
+        <button type="button" class="sp-echo-take-tab${activeTakeKey === exEchoKey ? ' active' : ''}" data-flash-take-key="${escapeHtml(exEchoKey)}">例句</button>
+      </span>
+    ` : (activeEchoRec && activeTakeKey === exEchoKey ? '<span class="sp-echo-take-badge">例句跟读</span>' : '');
+
+    const activeResultInnerHtml = activeEchoRec ? renderEchoResultStripHtml(activeEchoRec, {
+      echoKey: activeTakeKey,
+      compact: true,
+      inlineFluencyBadge: true,
+      abKbdHint: _trKbdHint('A', { paren: true, space: true }),
+      takeTabsHtml,
+      abAttr: `id="btn-sp-flash-echo-ab" data-flash-echo-ab="${escapeHtml(activeTakeKey)}"`,
+      selfAttr: `id="btn-sp-flash-echo-self" data-flash-echo-self="${escapeHtml(activeTakeKey)}"`
+    }) : '';
+
+    const echoBtnInner = isWordRecThis
+      ? (engIsAcq ? '⏳ 打开麦克风...' : '<span class="rec-live-dot"></span>⏹ 停止跟读 (0.0s)')
+      : `🎙️ ${echoTargetLabel}${_trKbdHint('V', { paren: true, space: true })}`;
+    const echoHintText = isAnyRecThis
+      ? (engIsAcq ? '正在打开麦克风，请稍候...' : (autoStopOn ? '收音中 · 说完停顿自动停录' : '收音中 · 说完松手或点停止'))
+      : (activeEchoRec ? '' : '点按切录或按住开口（松手即停）');
 
     const echoBarHtml = !quietMode ? `
-      <div class="sp-echo-bar" id="sp-flash-echo-bar" data-echo-key="${escapeHtml(echoKey)}">
+      <div class="sp-echo-bar${isAnyRecThis ? ' is-recording' : ''}" id="sp-flash-echo-bar" data-echo-key="${escapeHtml(echoKey)}" data-card-key="${escapeHtml(cardKeys.cardKey)}">
         <div class="sp-echo-bar-main">
-          <button type="button" class="btn ${isEchoRecThis ? 'sp-rec-stop-btn' : 'btn-primary'} sp-echo-rec-btn" id="btn-sp-flash-echo-rec" data-flash-echo-key="${escapeHtml(echoKey)}">
-            ${isEchoRecThis ? '<span class="rec-live-dot"></span>⏹ 停止跟读' : `🎙️ ${echoTargetLabel}`}
-          </button>
-          <span class="sp-echo-bar-hint" id="sp-flash-echo-hint">${isEchoRecThis ? '正在收音，说完点停止即刻 A/B 对听...' : (echoRec ? '已录好 · 点下方 A/B 对听原声与自录差距' : '先听原声，再按住/点此开口跟读 3–6 秒')}</span>
+          <button type="button" class="btn ${isWordRecThis ? (engIsAcq ? 'btn-primary is-acquiring' : 'sp-rec-stop-btn is-recording') : 'btn-primary'} sp-echo-rec-btn" id="btn-sp-flash-echo-rec" data-flash-echo-key="${escapeHtml(echoKey)}">${echoBtnInner}</button>
+          <div class="sp-echo-prefs-row" role="group" aria-label="跟读顺手开关">
+            <button type="button" class="sp-echo-pref-chip${autoStopOn ? ' active' : ''}" data-sp-echo-pref="speakingEchoAutoStop" aria-pressed="${autoStopOn ? 'true' : 'false'}" title="说完停顿约 0.85 秒后自动停止录音">⚡ 自动停录</button>
+            <button type="button" class="sp-echo-pref-chip${autoAbOn ? ' active' : ''}" data-sp-echo-pref="speakingEchoAutoAb" aria-pressed="${autoAbOn ? 'true' : 'false'}" title="录完自动播放原声→自录 A/B 对听">🔁 录完自动A/B</button>
+            <button type="button" class="sp-echo-pref-chip${autoPlayOn ? ' active' : ''}" data-sp-echo-pref="speakingEchoAutoPlay" aria-pressed="${autoPlayOn ? 'true' : 'false'}" title="切到下一词时自动播放原声">🔊 切卡自动听音</button>
+          </div>
+          <span class="sp-echo-bar-hint" id="sp-flash-echo-hint"${echoHintText ? '' : ' hidden'}>${echoHintText}</span>
         </div>
-        ${echoRec ? renderEchoResultStripHtml(echoRec, {
-          echoKey,
-          abAttr: `id="btn-sp-flash-echo-ab" data-flash-echo-ab="${escapeHtml(echoKey)}"`,
-          selfAttr: `id="btn-sp-flash-echo-self" data-flash-echo-self="${escapeHtml(echoKey)}"`
-        }) : ''}
+        <div class="sp-echo-meter" id="sp-flash-echo-meter"${isAnyRecThis ? '' : ' hidden'}><div class="sp-echo-meter-fill" id="sp-flash-echo-meter-fill" style="width:4%"></div></div>
+        <div class="sp-echo-result-host" id="sp-flash-echo-result-host">${activeResultInnerHtml}</div>
       </div>
     ` : `<div class="sp-quiet-hint">🔇 静音通勤模式 · 仅听原声与例句，随时可切回「🎙️ 开口跟读」</div>`;
 
@@ -8009,8 +8452,8 @@
 
           ${!st.flashRevealed ? `
             <div class="sp-flash-audio-cue">
-              <button type="button" class="btn btn-sm" id="btn-sp-flash-front-play" title="先听原声再开口回忆">🔊 听原声</button>
-              <button type="button" class="btn btn-sm" id="btn-sp-flash-front-slow" title="0.85x 慢速清晰听音">🐢 0.85x 慢听</button>
+              <button type="button" class="btn btn-sm" id="btn-sp-flash-front-play" title="先听原声再开口回忆">🔊 听原声${_trKbdHint('R', { paren: true, space: true })}</button>
+              <button type="button" class="btn btn-sm" id="btn-sp-flash-front-slow" title="0.85x 慢速清晰听音">🐢 0.85x 慢听${_trKbdHint('S', { paren: true, space: true })}</button>
             </div>
             <div class="sp-flash-cue">🗣️ 先听原声并开口说出表达，再<span class="kbd-hint">按 <span class="kbd-key">Space</span> 或</span>点击揭示核对</div>
             ${echoBarHtml}
@@ -8019,12 +8462,14 @@
             </div>
           ` : `
             <div class="sp-flash-en-wrap">
-              <div class="sp-flash-en">${escapeHtml(cur.w)}</div>
-              ${spFlashPhLineHtml}
+              <div class="sp-flash-en-head">
+                <div class="sp-flash-en">${headwordInnerHtml}</div>
+                ${spFlashCompactIpaHtml}
+              </div>
               ${spFlashIpaHtml}
               <div class="sp-flash-en-tools">
                 <button type="button" class="btn btn-sm" id="btn-sp-flash-replay">🔊 听原声${_trKbdHint('R', { paren: true, space: true })}</button>
-                <button type="button" class="btn btn-sm" id="btn-sp-flash-slow" title="0.85x 慢速听音模仿">🐢 0.85x 慢听</button>
+                <button type="button" class="btn btn-sm" id="btn-sp-flash-slow" title="0.85x 慢速听音模仿">🐢 0.85x 慢听${_trKbdHint('S', { paren: true, space: true })}</button>
                 ${!cur._isShadowSent ? `<button type="button" class="dict-inline-btn sp-flash-dict-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖 查词</button>` : ''}
                 ${(!cur._isShadowSent && typeof renderVisualLexiconPillHtml === 'function') ? renderVisualLexiconPillHtml(cur.w) : ''}
               </div>
@@ -8040,6 +8485,7 @@
                       <span>${carrierEnHtml}</span>
                       <button type="button" class="tts-btn" data-speak-sentence="${escapeHtml(carrier.en)}" title="原速朗读例句">🔊</button>
                       <button type="button" class="tts-btn" data-speak-slow="${escapeHtml(carrier.en)}" title="0.85x 慢听例句">🐢</button>
+                      ${!quietMode ? `<button type="button" class="sp-sent-echo-btn sp-flash-ex-echo-btn${isExRecThis ? ' is-recording' : ''}${exEchoRec ? ' has-take has-echo' : ''}" id="btn-sp-flash-ex-echo" data-flash-ex-echo-key="${escapeHtml(exEchoKey)}" data-flash-ex-text="${escapeHtml(carrier.en)}" title="跟读完整例句 (8–10s) 并 A/B 对听">${isExRecThis ? '⏹ 停止' : (exEchoRec ? '🎙️ 重录例句' : '🎙️ 跟读例句')}</button>` : ''}
                     </div>
                     ${carrier.cn ? `<div class="sp-flash-ex-cn">${escapeHtml(carrier.cn)}</div>` : ''}
                   </div>
@@ -8050,26 +8496,32 @@
           `}
         </div>
 
-        ${st.flashRevealed ? `
+        ${st.flashRevealed ? (() => {
+          const recRating = (activeEchoRec && activeEchoRec.assess && activeEchoRec.assess.ok)
+            ? Number(activeEchoRec.assess.suggestedRating) || 0
+            : 0;
+          const recBadge = r => (recRating === r ? '<span class="sfr-rec-badge">推荐</span>' : '');
+          return `
           <div class="sp-flash-actions" role="group" aria-label="口语发音流畅度自评">
-            <button type="button" class="sp-flash-rate-btn is-l1" id="btn-sp-flash-rate-1" data-sp-flash-rate="1">
-              <span class="sfr-key">1</span>
+            <button type="button" class="sp-flash-rate-btn is-l1${recRating === 1 ? ' is-ai-recommended' : ''}" id="btn-sp-flash-rate-1" data-sp-flash-rate="1">
+              <span class="sfr-key">1${recBadge(1)}</span>
               <span class="sfr-main">🔴 读偏/卡顿</span>
               <span class="sfr-sub">${cur._isFlashRetry ? '记 L1 推进' : '降 L1 · 本块末尾回炉'}</span>
             </button>
-            <button type="button" class="sp-flash-rate-btn is-l2" id="btn-sp-flash-rate-2" data-sp-flash-rate="2">
-              <span class="sfr-key">2</span>
+            <button type="button" class="sp-flash-rate-btn is-l2${recRating === 2 ? ' is-ai-recommended' : ''}" id="btn-sp-flash-rate-2" data-sp-flash-rate="2">
+              <span class="sfr-key">2${recBadge(2)}</span>
               <span class="sfr-main">🟡 略生硬</span>
               <span class="sfr-sub">记 L2 · 标记发音待打磨</span>
             </button>
-            <button type="button" class="sp-flash-rate-btn is-l3" id="btn-sp-flash-rate-3" data-sp-flash-rate="3">
-              <span class="sfr-key">3 · Enter</span>
+            <button type="button" class="sp-flash-rate-btn is-l3${recRating === 3 ? ' is-ai-recommended' : ''}" id="btn-sp-flash-rate-3" data-sp-flash-rate="3">
+              <span class="sfr-key">3 · Enter${recBadge(3)}</span>
               <span class="sfr-main">🟢 顺口自然</span>
               <span class="sfr-sub">${micUsedOnCard ? '进阶艾宾浩斯 · 已记开口' : '自动进阶艾宾浩斯'}</span>
             </button>
           </div>
           ${spFlashLegendHtml}
-        ` : ''}
+          `;
+        })() : ''}
       </div>
     `;
   }
@@ -8135,10 +8587,10 @@
 
     const kbdTips = `
       <span><span class="kbd-key">Enter</span>预热页开始快刷 / 揭示后顺口自然</span>
-      <span><span class="kbd-key">Space</span>揭示并自动朗读 / 重播原音</span>
-      <span><span class="kbd-key">R</span>重播原音</span>
-      <span><span class="kbd-key">1</span>读偏/卡顿 · <span class="kbd-key">2</span>略生硬 · <span class="kbd-key">3</span>顺口自然</span>
-      <span><span class="kbd-key">←</span>回看上一词</span>
+      <span><span class="kbd-key">Space</span>揭示并朗读 / 重播原音</span>
+      <span><span class="kbd-key">R</span>原速 · <span class="kbd-key">S</span>0.85x慢听</span>
+      <span><span class="kbd-key">V/M</span>跟读录停 · <span class="kbd-key">A</span>A/B对听</span>
+      <span><span class="kbd-key">1/2/3</span>自评 · <span class="kbd-key">←</span>上一词</span>
     `;
 
     return `
@@ -8217,6 +8669,10 @@
     const startFlash = () => {
       st.flashPreviewOpen = false;
       st._flashPreviewScrollTop = 0;
+      if (getSpeakingEchoPref(st, 'speakingEchoAutoPlay', false)) {
+        const firstIt = st.flashItems && st.flashItems[st.flashIdx];
+        if (firstIt && firstIt.w) speakSpeakingFlashWord(firstIt.w, 1.0);
+      }
       renderTrainerStageOnly('speaking');
     };
     onClickId('btn-sp-flash-start', startFlash);
@@ -8285,114 +8741,511 @@
       if (cur) speakSpeakingFlashWord(cur.w, 0.85);
     });
 
-    // Echo Audio-First Micro-Recorder & A/B Compare on Flash Card
+    // Echo Audio-First Micro-Recorder, Push-to-Talk, Silence Auto-Stop & In-Place A/B Compare
     const curItem = st.flashItems && st.flashItems[st.flashIdx];
-    const echoRecBtn = byId('btn-sp-flash-echo-rec');
-    if (echoRecBtn && curItem) {
-      echoRecBtn.addEventListener('click', e => {
-        e.stopPropagation();
-        const eng = getSpeakingEchoEngineSafe();
-        const echoKey = echoRecBtn.dataset.flashEchoKey || `flash:${st.flashSource}:${st.flashIdx}:${String(curItem.w || '').toLowerCase()}`;
-        if (!eng || typeof eng.startRecord !== 'function') {
-          showToast('当前环境麦克风不可用，已切换为听音跟读');
-          return;
-        }
-        if (typeof eng.isRecording === 'function' && eng.isRecording()) {
-          if (typeof eng.getActiveKey === 'function' && eng.getActiveKey() === echoKey) {
-            eng.stopRecord();
-            return;
+    const cardKeys = curItem ? buildSpeakingFlashCardKeys(st, curItem) : null;
+    const echoWordLabel = curItem
+      ? (curItem._isShadowSent ? '跟读本句 (4–8s)' : (curItem._isClinicItem ? '跟读本条 (3–6s)' : '跟读本词 (3–5s)'))
+      : '跟读本词 (3–5s)';
+
+    const setFlashMeterUi = (visible, pct) => {
+      const meterEl = byId('sp-flash-echo-meter');
+      const fillEl = byId('sp-flash-echo-meter-fill');
+      if (meterEl) meterEl.hidden = !visible;
+      if (fillEl) fillEl.style.width = `${Math.min(100, Math.max(4, Math.round(Number(pct) || 4)))}%`;
+    };
+
+    const resetFlashEchoIdleButtons = () => {
+      const barEl = byId('sp-flash-echo-bar');
+      if (barEl) barEl.classList.remove('is-recording', 'is-stage-native', 'is-stage-self');
+      setFlashMeterUi(false, 4);
+      const wordBtn = byId('btn-sp-flash-echo-rec');
+      if (wordBtn) {
+        wordBtn.classList.remove('sp-rec-stop-btn', 'is-recording', 'is-acquiring');
+        wordBtn.classList.add('btn-primary');
+        wordBtn.removeAttribute('aria-busy');
+        wordBtn.innerHTML = `🎙️ ${echoWordLabel}${_trKbdHint('V', { paren: true, space: true })}`;
+      }
+      const exBtn = byId('btn-sp-flash-ex-echo');
+      if (exBtn && cardKeys) {
+        exBtn.classList.remove('is-recording', 'is-acquiring');
+        exBtn.removeAttribute('aria-busy');
+        const hasEx = Boolean(st.flashEchoByKey && st.flashEchoByKey[cardKeys.exKey]);
+        exBtn.classList.toggle('has-take', hasEx);
+        exBtn.classList.toggle('has-echo', hasEx);
+        exBtn.textContent = hasEx ? '🎙️ 重录例句' : '🎙️ 跟读例句';
+      }
+    };
+
+    const triggerFlashAbForKey = (targetKey, abOpts) => {
+      if (!curItem || !cardKeys || !targetKey) return false;
+      const eng = getSpeakingEchoEngineSafe();
+      const recObj = st.flashEchoByKey && st.flashEchoByKey[targetKey];
+      if (!eng || !recObj || !recObj.blob || typeof eng.playAbEcho !== 'function') return false;
+      const isAuto = Boolean(abOpts && abOpts.auto);
+      clearPendingSpeakingAutoAb();
+      const spokenTarget = typeof formatPhraseForTts === 'function'
+        ? (formatPhraseForTts(recObj.text || curItem.w) || (recObj.text || curItem.w))
+        : (recObj.text || curItem.w);
+      const abIdleHtml = `🔁 原声→自录 A/B${_trKbdHint('A', { paren: true, space: true })}`;
+      eng.playAbEcho({
+        key: targetKey,
+        text: spokenTarget,
+        refBlob: recObj.refBlob || null,
+        userBlob: recObj.blob,
+        userTrimmedBlob: recObj.trimmedBlob || null,
+        rate: 1.0,
+        gapMs: 280,
+        onStage: stage => {
+          const barEl = byId('sp-flash-echo-bar');
+          if (barEl) {
+            barEl.classList.toggle('is-stage-native', stage === 'native');
+            barEl.classList.toggle('is-stage-self', stage === 'self');
           }
-          eng.stopRecord();
-        }
-        const echoTargetText = curItem.w;
-        eng.startRecord({
-          key: echoKey,
-          maxSec: curItem._isShadowSent ? 8 : 6,
-          onReady: () => {
-            const btn = byId('btn-sp-flash-echo-rec');
-            if (btn) {
-              btn.classList.remove('btn-primary');
-              btn.classList.add('sp-rec-stop-btn');
-              btn.innerHTML = '<span class="rec-live-dot"></span>⏹ 停止跟读 (0s)';
-            }
+          const b = byId('btn-sp-flash-echo-ab');
+          if (!b) return;
+          b.classList.toggle('is-playing', stage !== 'idle');
+          if (stage === 'native') b.textContent = '🔊 原声中...';
+          else if (stage === 'self') b.textContent = '🎙️ 自录中...';
+          else b.innerHTML = abIdleHtml;
+        },
+        onEnd: info => {
+          if (isAuto && info && info.ok === false && info.reason === 'play-blocked') {
             const hint = byId('sp-flash-echo-hint');
-            if (hint) hint.textContent = '录音中... 说完点停止，即刻解锁 A/B 原声对听';
-          },
-          onTick: sec => {
-            const btn = byId('btn-sp-flash-echo-rec');
-            if (btn) btn.innerHTML = `<span class="rec-live-dot"></span>⏹ 停止跟读 (${Math.max(0, Math.round(Number(sec) || 0))}s)`;
-          },
-          onStop: res => {
-            if (!res || !res.blob) {
-              renderTrainerStageOnly('speaking');
-              return;
+            if (hint) {
+              hint.hidden = false;
+              hint.textContent = '已录好 · 点下方「原声→自录 A/B」播放对比';
             }
-            if (!st.flashEchoByKey || typeof st.flashEchoByKey !== 'object') st.flashEchoByKey = {};
-            if (!(st._flashMicUsedKeys instanceof Set)) st._flashMicUsedKeys = new Set();
-            if (!(st._flashOralCreditedKeys instanceof Set)) st._flashOralCreditedKeys = new Set();
-            const recObj = {
-              blob: res.blob,
-              durationSec: res.durationSec || 0,
-              acoustic: res.acoustic || null,
-              envelopeBars: res.envelopeBars || (res.envelope && res.envelope.bars) || null,
-              envelope: res.envelope || null,
-              text: echoTargetText
-            };
-            st.flashEchoByKey[echoKey] = recObj;
-            st._flashMicUsedKeys.add(echoKey);
-            if (!st._flashOralCreditedKeys.has(echoKey)) {
-              st._flashOralCreditedKeys.add(echoKey);
-              recordSpeakingOralPractice(1, { kind: 'flash_echo', w: curItem.w });
-            }
-            st.flashRevealed = true;
-            loadRefRhythmForEchoAsync(echoTargetText, recObj, () => {
-              if (currentModule === 'speaking' && currentView === 'train' && st.mode === 'flash' && !st.flashPreviewOpen && !st.flashSessionDone) {
-                renderTrainerStageOnly('speaking');
-              }
-            });
-            renderTrainerStageOnly('speaking');
-          },
-          onError: err => {
-            showToast((err && err.message) ? `麦克风提示：${err.message}` : '麦克风启动失败，请检查录音权限');
-            renderTrainerStageOnly('speaking');
+          }
+        }
+      });
+      return true;
+    };
+
+    const blurOnPointerClick = (el, ev) => {
+      if (el && ev && ev.detail > 0 && typeof el.blur === 'function') {
+        try { el.blur(); } catch (e) {}
+      }
+    };
+
+    const bindFlashEchoResultHost = scope => {
+      if (!scope || !curItem || !cardKeys) return;
+      const abBtn = scope.querySelector ? scope.querySelector('[data-flash-echo-ab]') : byId('btn-sp-flash-echo-ab');
+      if (abBtn && !abBtn.dataset.feBound) {
+        abBtn.dataset.feBound = '1';
+        abBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          blurOnPointerClick(abBtn, e);
+          triggerFlashAbForKey(abBtn.dataset.flashEchoAb || '');
+        });
+      }
+      const selfBtn = scope.querySelector ? scope.querySelector('[data-flash-echo-self]') : byId('btn-sp-flash-echo-self');
+      if (selfBtn && !selfBtn.dataset.feBound) {
+        selfBtn.dataset.feBound = '1';
+        selfBtn.addEventListener('click', e => {
+          e.stopPropagation();
+          blurOnPointerClick(selfBtn, e);
+          const eng = getSpeakingEchoEngineSafe();
+          const k = selfBtn.dataset.flashEchoSelf || '';
+          const recObj = st.flashEchoByKey && st.flashEchoByKey[k];
+          if (eng && recObj && recObj.blob && typeof eng.playUserBlob === 'function') {
+            clearPendingSpeakingAutoAb();
+            eng.playUserBlob(recObj.trimmedBlob || recObj.blob, { key: k });
           }
         });
+      }
+      if (scope.querySelectorAll) {
+        scope.querySelectorAll('[data-flash-take-key]').forEach(tabBtn => {
+          if (tabBtn.dataset.feBound) return;
+          tabBtn.dataset.feBound = '1';
+          tabBtn.addEventListener('click', e => {
+            e.stopPropagation();
+            blurOnPointerClick(tabBtn, e);
+            const nextKey = tabBtn.dataset.flashTakeKey || '';
+            if (!nextKey || !st.flashEchoByKey || !st.flashEchoByKey[nextKey]) return;
+            if (!st._activeFlashEchoKeyByCard || typeof st._activeFlashEchoKeyByCard !== 'object') st._activeFlashEchoKeyByCard = {};
+            st._activeFlashEchoKeyByCard[cardKeys.cardKey] = nextKey;
+            refreshFlashEchoResultInPlace(nextKey);
+          });
+        });
+      }
+    };
+
+    const refreshFlashEchoResultInPlace = activeKeyOpt => {
+      if (!curItem || !cardKeys || !isSpeakingFlashCardStillActive(st, cardKeys.cardKey)) return false;
+      const resultHost = byId('sp-flash-echo-result-host');
+      if (!resultHost) return false;
+      const wordRec = (st.flashEchoByKey && st.flashEchoByKey[cardKeys.wordKey]) || null;
+      const exRec = (st.flashEchoByKey && st.flashEchoByKey[cardKeys.exKey]) || null;
+      const prefKey = activeKeyOpt || (st._activeFlashEchoKeyByCard && st._activeFlashEchoKeyByCard[cardKeys.cardKey]) || '';
+      const activeKey = (prefKey === cardKeys.exKey && exRec) ? cardKeys.exKey : (wordRec ? cardKeys.wordKey : (exRec ? cardKeys.exKey : cardKeys.wordKey));
+      const activeRec = (st.flashEchoByKey && st.flashEchoByKey[activeKey]) || null;
+      const takeTabsHtml = (wordRec && exRec) ? `
+        <span class="sp-echo-take-tabs" role="group" aria-label="切换本词或例句录音">
+          <button type="button" class="sp-echo-take-tab${activeKey === cardKeys.wordKey ? ' active' : ''}" data-flash-take-key="${escapeHtml(cardKeys.wordKey)}">本词</button>
+          <button type="button" class="sp-echo-take-tab${activeKey === cardKeys.exKey ? ' active' : ''}" data-flash-take-key="${escapeHtml(cardKeys.exKey)}">例句</button>
+        </span>
+      ` : (activeRec && activeKey === cardKeys.exKey ? '<span class="sp-echo-take-badge">例句跟读</span>' : '');
+      resultHost.innerHTML = activeRec ? renderEchoResultStripHtml(activeRec, {
+        echoKey: activeKey,
+        compact: true,
+        inlineFluencyBadge: true,
+        abKbdHint: _trKbdHint('A', { paren: true, space: true }),
+        takeTabsHtml,
+        abAttr: `id="btn-sp-flash-echo-ab" data-flash-echo-ab="${escapeHtml(activeKey)}"`,
+        selfAttr: `id="btn-sp-flash-echo-self" data-flash-echo-self="${escapeHtml(activeKey)}"`
+      }) : '';
+      bindFlashEchoResultHost(resultHost);
+      const hint = byId('sp-flash-echo-hint');
+      if (hint) {
+        if (activeRec) {
+          hint.textContent = '';
+          hint.hidden = true;
+        } else {
+          hint.textContent = '点按切录或按住开口（松手即停）';
+          hint.hidden = false;
+        }
+      }
+      const rate3Sub = byId('btn-sp-flash-rate-3') && byId('btn-sp-flash-rate-3').querySelector ? byId('btn-sp-flash-rate-3').querySelector('.sfr-sub') : null;
+      if (rate3Sub && activeRec && activeRec.hasSpeech !== false) rate3Sub.textContent = '进阶艾宾浩斯 · 已记开口';
+      // Sync soft-recommendation highlight & subtle "推荐" badge on rating 1/2/3 buttons in-place
+      const recRating = (activeRec && activeRec.assess && activeRec.assess.ok)
+        ? Number(activeRec.assess.suggestedRating) || 0
+        : 0;
+      [1, 2, 3].forEach(r => {
+        const rb = byId(`btn-sp-flash-rate-${r}`);
+        if (!rb) return;
+        const isRec = recRating === r;
+        rb.classList.toggle('is-ai-recommended', isRec);
+        const keySpan = rb.querySelector ? rb.querySelector('.sfr-key') : null;
+        if (keySpan) {
+          const existingBadge = keySpan.querySelector ? keySpan.querySelector('.sfr-rec-badge') : null;
+          if (isRec && !existingBadge && typeof document !== 'undefined') {
+            const b = document.createElement('span');
+            b.className = 'sfr-rec-badge';
+            b.textContent = '推荐';
+            keySpan.appendChild(b);
+          } else if (!isRec && existingBadge) {
+            existingBadge.remove();
+          }
+        }
+      });
+      return true;
+    };
+
+    bindFlashEchoResultHost(byId('sp-flash-echo-result-host'));
+
+    // Toggle chips for Echo preferences (pure local-only uiMemory, zero sync impact)
+    host.querySelectorAll('[data-sp-echo-pref]').forEach(chip => {
+      chip.addEventListener('click', e => {
+        e.stopPropagation();
+        blurOnPointerClick(chip, e);
+        const prefKey = chip.dataset.spEchoPref || '';
+        if (!prefKey) return;
+        const defVal = prefKey !== 'speakingEchoAutoPlay';
+        const nextVal = !getSpeakingEchoPref(st, prefKey, defVal);
+        setSpeakingEchoPref(st, prefKey, nextVal);
+        chip.classList.toggle('active', nextVal);
+        chip.setAttribute('aria-pressed', nextVal ? 'true' : 'false');
+      });
+    });
+
+    const startOrStopFlashEcho = (kind, overrideText, recHooks) => {
+      if (!curItem || !cardKeys) return;
+      const isExample = kind === 'example';
+      const targetKey = isExample ? cardKeys.exKey : cardKeys.wordKey;
+      const targetText = isExample ? String(overrideText || '').trim() : curItem.w;
+      if (!targetText) return;
+      const eng = getSpeakingEchoEngineSafe();
+      if (!eng || typeof eng.startRecord !== 'function') {
+        showToast('当前环境麦克风不可用，已切换为听音跟读');
+        return;
+      }
+      // Guard accidental double-click while getUserMedia() is still initializing!
+      if (typeof eng.isAcquiring === 'function' && eng.isAcquiring() && typeof eng.getActiveKey === 'function' && eng.getActiveKey() === targetKey) {
+        return;
+      }
+      if (typeof eng.isRecording === 'function' && eng.isRecording()) {
+        const wasSame = typeof eng.getActiveKey === 'function' && eng.getActiveKey() === targetKey;
+        if (wasSame) {
+          eng.stopRecord();
+          return;
+        }
+        // Switching target (word <-> example) mid-recording: abort old take & reset sibling button cleanly!
+        if (typeof eng.abortRecord === 'function') eng.abortRecord();
+        else eng.stopRecord();
+        resetFlashEchoIdleButtons();
+      }
+      clearPendingSpeakingAutoAb();
+
+      // Pre-warm trimmed native reference WAV & rhythm bars while the user is speaking!
+      if (typeof loadRefRhythmBarsForText === 'function') {
+        try {
+          const accPre = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
+          const spokenPre = typeof formatPhraseForTts === 'function' ? (formatPhraseForTts(targetText) || targetText) : targetText;
+          loadRefRhythmBarsForText(spokenPre, accPre);
+        } catch (e) {}
+      }
+
+      const expectedCardKey = cardKeys.cardKey;
+      const autoStopOn = getSpeakingEchoPref(st, 'speakingEchoAutoStop', true);
+      const maxSec = isExample ? 10 : (curItem._isShadowSent ? 9 : 5);
+      const silenceStopMs = isExample ? 1050 : (curItem._isShadowSent ? 1000 : 850);
+
+      eng.startRecord({
+        key: targetKey,
+        maxSec,
+        autoStopOnSilence: autoStopOn,
+        silenceStopMs,
+        onAbort: () => {
+          if (isSpeakingFlashCardStillActive(st, expectedCardKey)) resetFlashEchoIdleButtons();
+        },
+        onAcquiring: () => {
+          if (!isSpeakingFlashCardStillActive(st, expectedCardKey)) return;
+          const barEl = byId('sp-flash-echo-bar');
+          if (barEl) barEl.classList.add('is-recording');
+          if (isExample) {
+            const exBtn = byId('btn-sp-flash-ex-echo');
+            if (exBtn) {
+              exBtn.classList.add('is-acquiring');
+              exBtn.setAttribute('aria-busy', 'true');
+              exBtn.textContent = '⏳ 麦克风...';
+            }
+          } else {
+            const btn = byId('btn-sp-flash-echo-rec');
+            if (btn) {
+              btn.classList.add('is-acquiring');
+              btn.setAttribute('aria-busy', 'true');
+              btn.innerHTML = '⏳ 打开麦克风...';
+            }
+          }
+          const hint = byId('sp-flash-echo-hint');
+          if (hint) { hint.hidden = false; hint.textContent = '正在打开麦克风，请稍候...'; }
+        },
+        onReady: () => {
+          if (recHooks && typeof recHooks.onReady === 'function') {
+            try { recHooks.onReady(); } catch (e) {}
+          }
+          if (!isSpeakingFlashCardStillActive(st, expectedCardKey)) return;
+          const barEl = byId('sp-flash-echo-bar');
+          if (barEl) barEl.classList.add('is-recording');
+          setFlashMeterUi(true, 6);
+          if (isExample) {
+            const exBtn = byId('btn-sp-flash-ex-echo');
+            if (exBtn) {
+              exBtn.classList.remove('is-acquiring');
+              exBtn.classList.add('is-recording');
+              exBtn.removeAttribute('aria-busy');
+              exBtn.textContent = '⏹ 0.0s';
+            }
+          } else {
+            const btn = byId('btn-sp-flash-echo-rec');
+            if (btn) {
+              btn.classList.remove('btn-primary', 'is-acquiring');
+              btn.classList.add('sp-rec-stop-btn', 'is-recording');
+              btn.removeAttribute('aria-busy');
+              btn.innerHTML = '<span class="rec-live-dot"></span>⏹ 停止跟读 (0.0s)';
+            }
+          }
+          const hint = byId('sp-flash-echo-hint');
+          if (hint) {
+            hint.hidden = false;
+            hint.textContent = isExample
+              ? (autoStopOn ? '正在录例句 · 说完停顿自动停录' : '正在录例句 · 说完点停止')
+              : (autoStopOn ? '收音中 · 说完停顿自动停录' : '收音中 · 说完松手或点停止');
+          }
+        },
+        onTick: tick => {
+          if (!isSpeakingFlashCardStillActive(st, expectedCardKey)) return;
+          const info = extractEchoTickInfo(tick);
+          setFlashMeterUi(true, info.levelPct);
+          if (isExample) {
+            const exBtn = byId('btn-sp-flash-ex-echo');
+            if (exBtn) exBtn.textContent = `⏹ ${info.displaySec}s`;
+          } else {
+            const btn = byId('btn-sp-flash-echo-rec');
+            if (btn) btn.innerHTML = `<span class="rec-live-dot"></span>⏹ 停止跟读 (${info.displaySec}s)`;
+          }
+          if (info.spoken && autoStopOn) {
+            const hint = byId('sp-flash-echo-hint');
+            if (hint) hint.textContent = '检测到人声 · 说完停顿自动停录';
+          }
+        },
+        onStop: res => {
+          // Guard against card-switch / rating race: NEVER reveal or mutate a different card!
+          if (!isSpeakingFlashCardStillActive(st, expectedCardKey)) return;
+          resetFlashEchoIdleButtons();
+          // Blur record button when take ends so keyboard `Enter` (`3 · Enter`) immediately advances instead of re-recording
+          const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+          if (activeEl && (activeEl.id === 'btn-sp-flash-echo-rec' || activeEl.id === 'btn-sp-flash-ex-echo') && typeof activeEl.blur === 'function') {
+            try { activeEl.blur(); } catch (e) {}
+          }
+          if (!res || !res.blob) {
+            const hint = byId('sp-flash-echo-hint');
+            if (hint) hint.textContent = '未录到音频，点击按钮重录';
+            return;
+          }
+          if (!st.flashEchoByKey || typeof st.flashEchoByKey !== 'object') st.flashEchoByKey = {};
+          if (!st._activeFlashEchoKeyByCard || typeof st._activeFlashEchoKeyByCard !== 'object') st._activeFlashEchoKeyByCard = {};
+          if (!(st._flashMicUsedKeys instanceof Set)) st._flashMicUsedKeys = new Set();
+          if (!(st._flashOralCreditedKeys instanceof Set)) st._flashOralCreditedKeys = new Set();
+          const recObj = {
+            blob: res.blob,
+            trimmedBlob: res.trimmedBlob || null,
+            durationSec: res.durationSec || 0,
+            rawDurationSec: res.rawDurationSec || res.durationSec || 0,
+            activeSpeechSec: res.activeSpeechSec || 0,
+            hasSpeech: res.hasSpeech !== false,
+            autoStopped: Boolean(res.autoStopped),
+            acoustic: res.acoustic || null,
+            envelopeBars: res.envelopeBars || (res.envelope && res.envelope.bars) || null,
+            envelope: res.envelope || null,
+            text: targetText,
+            kind: isExample ? 'example' : 'word'
+          };
+          st.flashEchoByKey[targetKey] = recObj;
+          st._activeFlashEchoKeyByCard[expectedCardKey] = targetKey;
+          const speechDetected = recObj.hasSpeech !== false && !(recObj.acoustic && recObj.acoustic.speechPct === 0);
+          if (speechDetected) {
+            st._flashMicUsedKeys.add(targetKey);
+            const oralCreditKey = isExample ? `${expectedCardKey}:ex` : expectedCardKey;
+            if (!st._flashOralCreditedKeys.has(oralCreditKey)) {
+              st._flashOralCreditedKeys.add(oralCreditKey);
+              const isSentTake = Boolean(isExample || curItem._isShadowSent || !isShortEchoTarget(targetText, recObj));
+              recordSpeakingOralPractice(1, {
+                kind: isExample ? 'flash_ex_echo' : (curItem._isShadowSent ? 'shadow_sent_echo' : 'flash_echo'),
+                granularity: isSentTake ? 'sentence' : 'word',
+                w: curItem.w
+              });
+            }
+          }
+
+          const refPromise = loadRefRhythmForEchoAsync(targetText, recObj, () => {
+            if (!isSpeakingFlashCardStillActive(st, expectedCardKey)) return;
+            refreshFlashEchoResultInPlace(targetKey);
+          });
+
+          // V26.4 Local LAN Pronunciation Assessment (non-blocking; staleness-guarded by expectedCardKey & targetKey)
+          if (speechDetected) {
+            const assessMode = (isExample || curItem._isShadowSent)
+              ? 'sentence'
+              : (isShortEchoTarget(targetText, recObj) ? (/\s/.test(targetText.trim()) ? 'phrase' : 'word') : 'sentence');
+            triggerSpeakingEchoAssess(recObj, {
+              echoKey: targetKey,
+              targetText,
+              rawWord: curItem.w,
+              srsWord: curItem._isShadowSent ? '' : curItem.w,
+              meaning: curItem.m || '',
+              mode: assessMode,
+              skipSrsWeakBump: Boolean(curItem._isShadowSent),
+              isStillValid: () => isSpeakingFlashCardStillActive(st, expectedCardKey) && st.flashEchoByKey && st.flashEchoByKey[targetKey] === recObj,
+              onPronWeakBumped: () => {
+                if (!(st._flashPronWeakCreditedKeys instanceof Set)) st._flashPronWeakCreditedKeys = new Set();
+                st._flashPronWeakCreditedKeys.add(expectedCardKey);
+              },
+              onUpdate: () => {
+                if (!isSpeakingFlashCardStillActive(st, expectedCardKey)) return;
+                refreshFlashEchoResultInPlace(targetKey);
+              }
+            });
+          }
+
+          const wasRevealed = Boolean(st.flashRevealed);
+          if (!wasRevealed) {
+            st.flashRevealed = true;
+            renderTrainerStageOnly('speaking');
+          } else {
+            refreshFlashEchoResultInPlace(targetKey);
+          }
+
+          // Hands-free Auto A/B compare after recording (when enabled and genuine speech was captured)
+          if (speechDetected && getSpeakingEchoPref(st, 'speakingEchoAutoAb', true)) {
+            clearPendingSpeakingAutoAb();
+            const myAbSeq = _spFlashAutoAbSeq;
+            const waitRef = refPromise && typeof refPromise.then === 'function'
+              ? Promise.race([refPromise, new Promise(r => setTimeout(r, 180))])
+              : Promise.resolve();
+            waitRef.then(() => {
+              if (_spFlashAutoAbSeq !== myAbSeq) return;
+              if (!isSpeakingFlashCardStillActive(st, expectedCardKey)) return;
+              const engNow = getSpeakingEchoEngineSafe();
+              if (engNow && typeof engNow.isRecording === 'function' && engNow.isRecording()) return;
+              triggerFlashAbForKey(targetKey, { auto: true });
+            }).catch(() => {});
+          }
+        },
+        onError: err => {
+          if (!isSpeakingFlashCardStillActive(st, expectedCardKey)) return;
+          resetFlashEchoIdleButtons();
+          showToast((err && err.message) ? `麦克风提示：${err.message}` : '麦克风启动失败，请检查录音权限');
+        }
+      });
+    };
+
+    const echoRecBtn = byId('btn-sp-flash-echo-rec');
+    if (echoRecBtn && curItem && cardKeys) {
+      let pttDownAt = 0;
+      let pttReadyAt = 0;
+      let pttActive = false;
+      let suppressNextClick = false;
+      echoRecBtn.addEventListener('pointerdown', e => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.stopPropagation();
+        const eng = getSpeakingEchoEngineSafe();
+        const isRecNow = Boolean(eng && typeof eng.isRecording === 'function' && eng.isRecording());
+        const isSameKey = Boolean(eng && typeof eng.getActiveKey === 'function' && eng.getActiveKey() === cardKeys.wordKey);
+        if (isRecNow && isSameKey) return; // let normal click stop recording
+        pttDownAt = Date.now();
+        pttReadyAt = 0;
+        pttActive = true;
+        suppressNextClick = true;
+        startOrStopFlashEcho('word', '', { onReady: () => { pttReadyAt = Date.now(); } });
+        const onPointerRelease = () => {
+          if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+            window.removeEventListener('pointerup', onPointerRelease);
+            window.removeEventListener('pointercancel', onPointerRelease);
+          }
+          if (typeof echoRecBtn.blur === 'function') {
+            try { echoRecBtn.blur(); } catch (e2) {}
+          }
+          if (!pttActive) return;
+          pttActive = false;
+          const now = Date.now();
+          const heldMs = now - pttDownAt;
+          const engRel = getSpeakingEchoEngineSafe();
+          const stillAcquiring = Boolean(engRel && typeof engRel.isAcquiring === 'function' && engRel.isAcquiring());
+          const readyElapsed = pttReadyAt > 0 ? (now - pttReadyAt) : heldMs;
+          // Never abort while cold getUserMedia() is still initializing; only PTT-stop after real recording ran >= 200ms
+          if (!stillAcquiring && heldMs >= 380 && readyElapsed >= 200) {
+            if (engRel && typeof engRel.isRecording === 'function' && engRel.isRecording() && typeof engRel.getActiveKey === 'function' && engRel.getActiveKey() === cardKeys.wordKey) {
+              engRel.stopRecord();
+            }
+          }
+          setTimeout(() => { suppressNextClick = false; }, 120);
+        };
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+          window.addEventListener('pointerup', onPointerRelease);
+          window.addEventListener('pointercancel', onPointerRelease);
+        }
+      });
+      echoRecBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        blurOnPointerClick(echoRecBtn, e);
+        if (suppressNextClick) {
+          suppressNextClick = false;
+          return;
+        }
+        startOrStopFlashEcho('word');
       });
     }
 
-    const echoAbBtn = byId('btn-sp-flash-echo-ab');
-    if (echoAbBtn && curItem) {
-      echoAbBtn.addEventListener('click', e => {
+    const exEchoBtn = byId('btn-sp-flash-ex-echo');
+    if (exEchoBtn && curItem && cardKeys) {
+      exEchoBtn.addEventListener('click', e => {
         e.stopPropagation();
-        const eng = getSpeakingEchoEngineSafe();
-        const echoKey = echoAbBtn.dataset.flashEchoAb || '';
-        const recObj = st.flashEchoByKey && st.flashEchoByKey[echoKey];
-        if (!eng || !recObj || !recObj.blob) return;
-        const spokenTarget = typeof formatPhraseForTts === 'function' ? (formatPhraseForTts(recObj.text || curItem.w) || curItem.w) : (recObj.text || curItem.w);
-        eng.playAbEcho({
-          key: echoKey,
-          text: spokenTarget,
-          userBlob: recObj.blob,
-          rate: 0.95,
-          onStage: stage => {
-            const b = byId('btn-sp-flash-echo-ab');
-            if (!b) return;
-            b.classList.toggle('is-playing', stage !== 'idle');
-            b.textContent = stage === 'native' ? '🔊 原声中...' : (stage === 'self' ? '🎙️ 自录中...' : '🔁 原声→自录 A/B 对听');
-          }
-        });
-      });
-    }
-    const echoSelfBtn = byId('btn-sp-flash-echo-self');
-    if (echoSelfBtn) {
-      echoSelfBtn.addEventListener('click', e => {
-        e.stopPropagation();
-        const eng = getSpeakingEchoEngineSafe();
-        const echoKey = echoSelfBtn.dataset.flashEchoSelf || '';
-        const recObj = st.flashEchoByKey && st.flashEchoByKey[echoKey];
-        if (eng && recObj && recObj.blob && typeof eng.playUserBlob === 'function') {
-          eng.playUserBlob(recObj.blob);
-        }
+        blurOnPointerClick(exEchoBtn, e);
+        const exText = exEchoBtn.dataset.flashExText || '';
+        if (exText) startOrStopFlashEcho('example', exText);
       });
     }
 
@@ -8428,6 +9281,7 @@
         const prevSrc = st.flashSource;
         const val = srcSel.value;
         const nextSrc = ['due', 'shadow', 'clinic'].includes(val) ? val : 'pack';
+        if (nextSrc !== 'due') st.dueAheadDays = 0;
         st.flashSource = nextSrc;
         const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(fresh, 'speaking') : null;
         const cpId = getCpPartId(cp);
@@ -8544,6 +9398,10 @@
           e.preventDefault();
           e.stopImmediatePropagation();
           st.flashPreviewOpen = false;
+          if (getSpeakingEchoPref(st, 'speakingEchoAutoPlay', false)) {
+            const firstIt = st.flashItems && st.flashItems[st.flashIdx];
+            if (firstIt && firstIt.w) speakSpeakingFlashWord(firstIt.w, 1.0);
+          }
           renderTrainerStageOnly('speaking');
         } else if (isEscLike && !e.__folioEscHandled) {
           e.__folioEscHandled = true;
@@ -8582,10 +9440,29 @@
         e.stopImmediatePropagation();
         if (!st.flashRevealed) revealSpeakingFlashCard();
         else speakSpeakingFlashWord(cur.w);
-      } else if ((e.key === 'r' || e.key === 'R' || e.code === 'KeyR') && st.flashRevealed) {
+      } else if (e.key === 'r' || e.key === 'R' || e.code === 'KeyR') {
         e.preventDefault();
         e.stopImmediatePropagation();
-        speakSpeakingFlashWord(cur.w);
+        speakSpeakingFlashWord(cur.w, 1.0);
+      } else if (e.key === 's' || e.key === 'S' || e.code === 'KeyS') {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        speakSpeakingFlashWord(cur.w, 0.85);
+      } else if (e.key === 'v' || e.key === 'V' || e.code === 'KeyV' || e.key === 'm' || e.key === 'M' || e.code === 'KeyM') {
+        if (!getSpeakingQuietMode(st)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const recBtn = byId('btn-sp-flash-echo-rec');
+          if (recBtn && typeof recBtn.click === 'function') recBtn.click();
+        }
+      } else if (e.key === 'a' || e.key === 'A' || e.code === 'KeyA') {
+        if (!getSpeakingQuietMode(st)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const abBtn = byId('btn-sp-flash-echo-ab');
+          if (abBtn && typeof abBtn.click === 'function') abBtn.click();
+          else showToast('先按 V 跟读本词，录好后即可按 A 原声→自录对听');
+        }
       } else if (st.flashRevealed && ['1', '2', '3'].includes(e.key)) {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -9109,6 +9986,29 @@
         if (txt && typeof speakText === 'function') speakText(txt, { rate: 0.85 });
       });
     });
+    const resetStudioEchoBtnsIdle = () => {
+      host.querySelectorAll('[data-clinic-rec]').forEach(b => {
+        b.classList.remove('is-acquiring', 'sp-rec-stop-btn');
+        b.removeAttribute('aria-busy');
+        b.textContent = '🎙️ 秒录';
+      });
+      host.querySelectorAll('[data-sp-sent-echo]').forEach(b => {
+        b.classList.remove('is-recording', 'is-acquiring');
+        b.removeAttribute('aria-busy');
+        const sIdx = Math.max(0, Number(b.dataset.spSentEcho) || 0);
+        const k = buildShadowSentEchoKey(card, st, sIdx);
+        const hasTake = Boolean(st.sentEchoByKey && st.sentEchoByKey[k]);
+        b.textContent = hasTake ? '🎙️ 重录' : '🎙️ 秒录';
+      });
+      const dockRec = byId('btn-sp-dock-rec');
+      if (dockRec && !st.isRecording) {
+        dockRec.classList.remove('is-recording');
+        const ico = dockRec.querySelector('.sp-dock-ico');
+        const lbl = dockRec.querySelector('.sp-dock-lbl');
+        if (ico) ico.textContent = '🎙️';
+        if (lbl) lbl.textContent = '录音 / 停止';
+      }
+    };
     host.querySelectorAll('[data-clinic-rec]').forEach(btn => {
       btn.addEventListener('click', e => {
         e.stopPropagation();
@@ -9121,49 +10021,102 @@
           showToast('当前环境麦克风不可用，请使用 🐢 0.85x 跟读');
           return;
         }
+        if (typeof eng.isAcquiring === 'function' && eng.isAcquiring() && typeof eng.getActiveKey === 'function' && eng.getActiveKey() === cKey) {
+          return;
+        }
         if (typeof eng.isRecording === 'function' && eng.isRecording()) {
           const wasSame = typeof eng.getActiveKey === 'function' && eng.getActiveKey() === cKey;
-          eng.stopRecord();
-          if (wasSame) return;
+          if (wasSame) {
+            eng.stopRecord();
+            return;
+          }
+          if (typeof eng.abortRecord === 'function') eng.abortRecord();
+          else eng.stopRecord();
+          resetStudioEchoBtnsIdle();
         }
         if (typeof stopSpeakingShadowPlayback === 'function') stopSpeakingShadowPlayback(st, { stopAudio: true });
         const speakTarget = item.speakText || item.title || '';
+        if (speakTarget && typeof loadRefRhythmBarsForText === 'function') {
+          try { loadRefRhythmBarsForText(speakTarget, typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB'); } catch (e2) {}
+        }
+        const snapCardId = card && card.id;
+        const isClinicStillActive = () => currentModule === 'speaking' && currentView === 'train' && st.mode === 'studio' && (!snapCardId || st.activeCardId === snapCardId);
         eng.startRecord({
           key: cKey,
           maxSec: 6,
-          onReady: () => {
-            btn.classList.add('sp-rec-stop-btn');
-            btn.textContent = '⏹ 停止 (0s)';
+          autoStopOnSilence: getSpeakingEchoPref(st, 'speakingEchoAutoStop', true),
+          silenceStopMs: 850,
+          onAbort: () => {
+            btn.classList.remove('is-acquiring', 'sp-rec-stop-btn');
+            btn.removeAttribute('aria-busy');
+            btn.textContent = '🎙️ 秒录';
           },
-          onTick: sec => {
-            btn.textContent = `⏹ 停止 (${Math.max(0, Math.round(Number(sec) || 0))}s)`;
+          onAcquiring: () => {
+            btn.classList.add('is-acquiring');
+            btn.setAttribute('aria-busy', 'true');
+            btn.textContent = '⏳ 打开麦克风...';
+          },
+          onReady: () => {
+            btn.classList.remove('is-acquiring');
+            btn.removeAttribute('aria-busy');
+            btn.classList.add('sp-rec-stop-btn');
+            btn.textContent = '⏹ 停止 (0.0s)';
+          },
+          onTick: tick => {
+            const info = extractEchoTickInfo(tick);
+            btn.textContent = `⏹ 停止 (${info.displaySec}s)`;
           },
           onStop: res => {
+            btn.classList.remove('is-acquiring', 'sp-rec-stop-btn');
+            btn.removeAttribute('aria-busy');
+            if (!isClinicStillActive()) return;
             if (!res || !res.blob) {
+              btn.textContent = '🎙️ 秒录';
               renderTrainerStageOnly('speaking');
               return;
             }
             if (!st.clinicEchoById || typeof st.clinicEchoById !== 'object') st.clinicEchoById = {};
             const recObj = {
               blob: res.blob,
+              trimmedBlob: res.trimmedBlob || null,
               durationSec: res.durationSec || 0,
+              rawDurationSec: res.rawDurationSec || res.durationSec || 0,
+              activeSpeechSec: res.activeSpeechSec || 0,
+              hasSpeech: res.hasSpeech !== false,
               acoustic: res.acoustic || null,
               envelopeBars: res.envelopeBars || (res.envelope && res.envelope.bars) || null,
               envelope: res.envelope || null,
               text: speakTarget
             };
             st.clinicEchoById[item.id] = recObj;
-            recordSpeakingOralPractice(1, { kind: 'clinic_echo', id: item.id });
+            const clinicSpeechDetected = recObj.hasSpeech !== false && !(recObj.acoustic && recObj.acoustic.speechPct === 0);
+            if (clinicSpeechDetected) {
+              const isClinicSent = !isShortEchoTarget(speakTarget, recObj);
+              recordSpeakingOralPractice(1, { kind: 'clinic_echo', granularity: isClinicSent ? 'sentence' : 'word', id: item.id });
+              triggerSpeakingEchoAssess(recObj, {
+                echoKey: cKey,
+                targetText: speakTarget,
+                rawWord: item.title || speakTarget,
+                srsWord: item.title || speakTarget,
+                targetIpa: item.ipa || '',
+                mode: isClinicSent ? 'sentence' : 'phrase',
+                isStillValid: () => isClinicStillActive() && st.clinicEchoById && st.clinicEchoById[item.id] === recObj,
+                onUpdate: () => { if (isClinicStillActive()) renderTrainerStageOnly('speaking'); }
+              });
+            }
             loadRefRhythmForEchoAsync(speakTarget, recObj, () => {
-              if (currentModule === 'speaking' && currentView === 'train' && st.mode === 'studio') {
+              if (isClinicStillActive()) {
                 renderTrainerStageOnly('speaking');
               }
             });
             renderTrainerStageOnly('speaking');
           },
           onError: err => {
+            btn.classList.remove('is-acquiring', 'sp-rec-stop-btn');
+            btn.removeAttribute('aria-busy');
+            btn.textContent = '🎙️ 秒录';
             showToast((err && err.message) ? `麦克风提示：${err.message}` : '麦克风启动失败，请检查录音权限');
-            renderTrainerStageOnly('speaking');
+            if (isClinicStillActive()) renderTrainerStageOnly('speaking');
           }
         });
       });
@@ -9186,8 +10139,11 @@
         eng.playAbEcho({
           key: cKey,
           text: speakTarget,
+          refBlob: recObj.refBlob || null,
           userBlob: recObj.blob,
-          rate: 0.9,
+          userTrimmedBlob: recObj.trimmedBlob || null,
+          rate: 1.0,
+          gapMs: 280,
           onStage: stage => {
             btn.classList.toggle('is-playing', stage !== 'idle');
             btn.textContent = stage === 'native' ? '🔊 原声...' : (stage === 'self' ? '🎙️ 自录...' : '🔁 A/B 对听');
@@ -9203,7 +10159,7 @@
         const recObj = item && st.clinicEchoById && st.clinicEchoById[item.id];
         const eng = getSpeakingEchoEngineSafe();
         if (eng && recObj && recObj.blob && typeof eng.playUserBlob === 'function') {
-          eng.playUserBlob(recObj.blob);
+          eng.playUserBlob(recObj.trimmedBlob || recObj.blob);
         }
       });
     });
@@ -9363,11 +10319,14 @@
           eng.playAbEcho({
             key: sKey,
             text: recObj.text,
+            refBlob: recObj.refBlob || null,
             userBlob: recObj.blob,
+            userTrimmedBlob: recObj.trimmedBlob || null,
             rate: Number(st.shadowRate) === 0.85 ? 0.85 : 1.0,
+            gapMs: 280,
             onStage: stage => {
               abBtn.classList.toggle('is-playing', stage !== 'idle');
-              abBtn.textContent = stage === 'native' ? '🔊 原声中...' : (stage === 'self' ? '🎙️ 自录中...' : '🔁 原声→自录 A/B 对听');
+              abBtn.textContent = stage === 'native' ? '🔊 原声中...' : (stage === 'self' ? '🎙️ 自录中...' : '🔁 原声→自录 A/B');
             }
           });
         });
@@ -9381,7 +10340,7 @@
           const recObj = st.sentEchoByKey && st.sentEchoByKey[sKey];
           const eng = getSpeakingEchoEngineSafe();
           if (eng && recObj && recObj.blob && typeof eng.playUserBlob === 'function') {
-            eng.playUserBlob(recObj.blob);
+            eng.playUserBlob(recObj.trimmedBlob || recObj.blob);
           }
         });
       }
@@ -9402,19 +10361,57 @@
             showToast('当前环境麦克风不可用，请点击句子跟读');
             return;
           }
+          if (typeof eng.isAcquiring === 'function' && eng.isAcquiring() && typeof eng.getActiveKey === 'function' && eng.getActiveKey() === sKey) {
+            return;
+          }
           if (typeof eng.isRecording === 'function' && eng.isRecording()) {
             const wasSame = typeof eng.getActiveKey === 'function' && eng.getActiveKey() === sKey;
-            eng.stopRecord();
-            if (wasSame) return;
+            if (wasSame) {
+              eng.stopRecord();
+              return;
+            }
+            if (typeof eng.abortRecord === 'function') eng.abortRecord();
+            else eng.stopRecord();
+            resetStudioEchoBtnsIdle();
           }
           stopShadowLocal(true);
+          if (cleanSent && typeof loadRefRhythmBarsForText === 'function') {
+            try { loadRefRhythmBarsForText(cleanSent, typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB'); } catch (e2) {}
+          }
           st._lastActiveShadowIdx = sentIdx;
+          const snapCardId = card && card.id;
+          const snapQIdx = st.qIdx;
+          const snapStanceIdx = st.shadowStanceIdx;
+          const isSentStillActive = () => currentModule === 'speaking' && currentView === 'train' && st.mode === 'studio' && st.activeCardId === snapCardId && st.qIdx === snapQIdx && st.shadowStanceIdx === snapStanceIdx;
           eng.startRecord({
             key: sKey,
-            maxSec: 7,
+            maxSec: 8,
+            autoStopOnSilence: getSpeakingEchoPref(st, 'speakingEchoAutoStop', true),
+            silenceStopMs: 1000,
+            onAbort: () => {
+              btn.classList.remove('is-recording', 'is-acquiring');
+              btn.removeAttribute('aria-busy');
+              const hasTake = Boolean(st.sentEchoByKey && st.sentEchoByKey[sKey]);
+              btn.textContent = hasTake ? '🎙️ 重录' : '🎙️ 秒录';
+              const dockRec = byId('btn-sp-dock-rec');
+              if (dockRec && !st.isRecording) {
+                dockRec.classList.remove('is-recording');
+                const ico = dockRec.querySelector('.sp-dock-ico');
+                const lbl = dockRec.querySelector('.sp-dock-lbl');
+                if (ico) ico.textContent = '🎙️';
+                if (lbl) lbl.textContent = '录音 / 停止';
+              }
+            },
+            onAcquiring: () => {
+              btn.classList.add('is-acquiring');
+              btn.setAttribute('aria-busy', 'true');
+              btn.textContent = '⏳...';
+            },
             onReady: () => {
+              btn.classList.remove('is-acquiring');
+              btn.removeAttribute('aria-busy');
               btn.classList.add('is-recording');
-              btn.textContent = '⏹ 0s';
+              btn.textContent = '⏹ 0.0s';
               const dockRec = byId('btn-sp-dock-rec');
               if (dockRec) {
                 dockRec.classList.add('is-recording');
@@ -9424,20 +10421,26 @@
                 if (lbl) lbl.textContent = '停止秒录';
               }
             },
-            onTick: sec => {
-              btn.textContent = `⏹ ${Math.max(0, Math.round(Number(sec) || 0))}s`;
+            onTick: tick => {
+              const info = extractEchoTickInfo(tick);
+              btn.textContent = `⏹ ${info.displaySec}s`;
             },
             onStop: res => {
-              btn.classList.remove('is-recording');
+              btn.classList.remove('is-recording', 'is-acquiring');
+              btn.removeAttribute('aria-busy');
+              if (!isSentStillActive()) return;
               if (!res || !res.blob) {
                 btn.textContent = '🎙️ 秒录';
-                renderTrainerStageOnly('speaking');
                 return;
               }
               if (!st.sentEchoByKey || typeof st.sentEchoByKey !== 'object') st.sentEchoByKey = {};
               const recObj = {
                 blob: res.blob,
+                trimmedBlob: res.trimmedBlob || null,
                 durationSec: res.durationSec || 0,
+                rawDurationSec: res.rawDurationSec || res.durationSec || 0,
+                activeSpeechSec: res.activeSpeechSec || 0,
+                hasSpeech: res.hasSpeech !== false,
                 acoustic: res.acoustic || null,
                 envelopeBars: res.envelopeBars || (res.envelope && res.envelope.bars) || null,
                 envelope: res.envelope || null,
@@ -9448,10 +10451,22 @@
               st._activeShadowEchoKey = sKey;
               btn.classList.add('has-take', 'has-echo');
               btn.textContent = '🎙️ 重录';
-              recordSpeakingOralPractice(1, { kind: 'shadow_sent_echo', cardId: card && card.id, qIdx: st.qIdx, sentIdx });
+              const sentSpeechDetected = recObj.hasSpeech !== false && !(recObj.acoustic && recObj.acoustic.speechPct === 0);
+              if (sentSpeechDetected) {
+                recordSpeakingOralPractice(1, { kind: 'shadow_sent_echo', granularity: 'sentence', cardId: card && card.id, qIdx: st.qIdx, sentIdx });
+                triggerSpeakingEchoAssess(recObj, {
+                  echoKey: sKey,
+                  targetText: cleanSent,
+                  rawWord: cleanSent.slice(0, 48),
+                  mode: 'sentence',
+                  skipSrsWeakBump: true,
+                  isStillValid: () => isSentStillActive() && st.sentEchoByKey && st.sentEchoByKey[sKey] === recObj,
+                  onUpdate: () => { if (isSentStillActive()) refreshSentEchoHostDom(); }
+                });
+              }
               refreshSentEchoHostDom();
               loadRefRhythmForEchoAsync(cleanSent, recObj, () => {
-                if (currentModule === 'speaking' && currentView === 'train' && st.mode === 'studio') {
+                if (isSentStillActive()) {
                   refreshSentEchoHostDom();
                 }
               });
@@ -9471,7 +10486,8 @@
               }
             },
             onError: err => {
-              btn.classList.remove('is-recording');
+              btn.classList.remove('is-recording', 'is-acquiring');
+              btn.removeAttribute('aria-busy');
               btn.textContent = '🎙️ 秒录';
               showToast((err && err.message) ? `麦克风提示：${err.message}` : '麦克风启动失败，请检查录音权限');
             }
@@ -9812,8 +10828,11 @@
         eng.playAbEcho({
           key: sKey,
           text: sentRec.text,
+          refBlob: sentRec.refBlob || null,
           userBlob: sentRec.blob,
-          rate: Number(st.shadowRate) === 0.85 ? 0.85 : 1.0
+          userTrimmedBlob: sentRec.trimmedBlob || null,
+          rate: Number(st.shadowRate) === 0.85 ? 0.85 : 1.0,
+          gapMs: 280
         });
         return;
       }
