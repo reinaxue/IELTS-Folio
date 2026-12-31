@@ -3120,7 +3120,8 @@
         "w": "be used to sth/doing sth",
         "aliases": [
           "get used to",
-          "be used to"
+          "be used to",
+          "be used to doing"
         ],
         "cn": "习惯于（某事/做某事）",
         "tag": "已经适应",
@@ -3155,7 +3156,8 @@
       {
         "w": "make a point of doing sth",
         "aliases": [
-          "make a point of"
+          "make a point of",
+          "make a point of doing"
         ],
         "cn": "特意坚持做某事；务必做到",
         "tag": "用心坚持",
@@ -5106,7 +5108,7 @@
         "vis": {
           "glyph": "box-pack",
           "target": "快时尚/工业流水线",
-          "cue": "批量复制",
+          "cue": "流水线货",
           "accent": "warn"
         }
       }
@@ -5552,7 +5554,8 @@
         "w": "splash out on sth",
         "aliases": [
           "splash out",
-          "splashed out"
+          "splashed out",
+          "splash out on"
         ],
         "cn": "阔绰花大钱买某物",
         "tag": "英式豪购",
@@ -5751,7 +5754,8 @@
         "w": "be worth doing sth",
         "aliases": [
           "well worth visiting",
-          "worth every penny"
+          "worth every penny",
+          "be worth doing"
         ],
         "cn": "值得做某事",
         "tag": "超值推荐",
@@ -7741,7 +7745,8 @@
         "w": "make friends with sb",
         "aliases": [
           "make friends",
-          "befriend"
+          "befriend",
+          "make friends with"
         ],
         "cn": "与某人交朋友",
         "tag": "结识新友",
@@ -7760,7 +7765,8 @@
         "w": "have sth in common",
         "aliases": [
           "have a lot in common",
-          "common ground"
+          "common ground",
+          "have in common"
         ],
         "cn": "有共同之处；志趣相投",
         "tag": "找到共鸣",
@@ -7904,7 +7910,7 @@
         "diff": "Part 1/2 婚礼与家庭喜事题替代 get married 的绝佳地道习语。",
         "colloc": "my cousin is going to tie the knot in October",
         "vis": {
-          "pos": "inner",
+          "pos": "medium",
           "glyph": "arrow-merge",
           "accent": "warn"
         }
@@ -7922,7 +7928,7 @@
         "diff": "除温情拥抱外，还可生动描绘公路沿着海岸蜿蜒紧贴（the road hugs the coast）。",
         "colloc": "gave her a big hug at the airport / the trail hugs the shoreline",
         "vis": {
-          "pos": "center",
+          "pos": "inner",
           "glyph": "heart-care",
           "accent": "ok"
         }
@@ -7959,7 +7965,8 @@
       {
         "w": "be there for sb",
         "aliases": [
-          "always there for me"
+          "always there for me",
+          "be there for"
         ],
         "cn": "在某人需要时始终陪伴支持",
         "tag": "随叫随到",
@@ -8007,7 +8014,8 @@
         "aliases": [
           "lend a helping hand",
           "give sb a hand",
-          "lend sb a helping hand"
+          "lend sb a helping hand",
+          "give a helping hand"
         ],
         "cn": "向某人伸出援手；搭把手",
         "tag": "热情搭手",
@@ -8023,7 +8031,8 @@
         "w": "go out of your way to do sth",
         "aliases": [
           "go out of one's way to do sth",
-          "went out of his way"
+          "went out of his way",
+          "go out of your way to do"
         ],
         "cn": "特意费心去做；不辞辛劳帮忙",
         "tag": "格外费心",
@@ -8151,7 +8160,8 @@
       {
         "w": "rub sb up the wrong way",
         "aliases": [
-          "rub someone the wrong way"
+          "rub someone the wrong way",
+          "rub up the wrong way"
         ],
         "cn": "惹某人不快；让人觉得硌应",
         "tag": "莫名招烦",
@@ -8294,7 +8304,8 @@
         "w": "let sb down",
         "aliases": [
           "let me down",
-          "a real letdown"
+          "a real letdown",
+          "let down"
         ],
         "cn": "让某人失望；辜负信任",
         "tag": "辜负期望",
@@ -8514,7 +8525,8 @@
         "w": "be nervous about sth",
         "aliases": [
           "nervous about",
-          "get butterflies"
+          "get butterflies",
+          "be nervous about"
         ],
         "cn": "对（演讲/面试等）感到紧张",
         "tag": "临场忐忑",
@@ -9254,7 +9266,8 @@
         "w": "take sb by surprise",
         "aliases": [
           "took me by surprise",
-          "caught by surprise"
+          "caught by surprise",
+          "take by surprise"
         ],
         "cn": "出乎某人意料；打个措手不及",
         "tag": "措手不及",
@@ -9352,7 +9365,8 @@
         "w": "open up to sb",
         "aliases": [
           "open up",
-          "opened up"
+          "opened up",
+          "open up to"
         ],
         "cn": "向某人敞开心扉；卸下防备",
         "tag": "卸防倾吐",
@@ -9370,7 +9384,8 @@
         "w": "pour your heart out to sb",
         "aliases": [
           "pour out one's heart",
-          "pour my heart out"
+          "pour my heart out",
+          "pour your heart out to"
         ],
         "cn": "向某人倾诉衷肠；掏心窝子说",
         "tag": "倾囊倾诉",
@@ -9404,7 +9419,8 @@
       {
         "w": "put a brave face on sth",
         "aliases": [
-          "put on a brave face"
+          "put on a brave face",
+          "put a brave face on"
         ],
         "cn": "强颜欢笑；装作坚强乐观",
         "tag": "故作坚强",
@@ -9649,7 +9665,8 @@
         "w": "set sb apart from sb",
         "aliases": [
           "set apart",
-          "sets him apart"
+          "sets him apart",
+          "set apart from"
         ],
         "cn": "使某人与众不同；脱颖而出",
         "tag": "独树一帜",
@@ -9702,7 +9719,8 @@
       {
         "w": "put sb on a pedestal",
         "aliases": [
-          "on a pedestal"
+          "on a pedestal",
+          "put on a pedestal"
         ],
         "cn": "把某人捧上神坛；盲目神化",
         "tag": "过度美化",
@@ -9771,7 +9789,9 @@
         "aliases": [
           "win sb over",
           "won them over",
-          "persuade sb to do"
+          "persuade sb to do",
+          "win over",
+          "win round"
         ],
         "cn": "成功说服某人；赢得支持好感",
         "tag": "化敌为友",
@@ -9904,7 +9924,8 @@
         "aliases": [
           "remind sb of…",
           "remind me of",
-          "reminds me of"
+          "reminds me of",
+          "remind of"
         ],
         "cn": "使某人联想起某事",
         "tag": "触景生情",
@@ -10387,7 +10408,9 @@
         "w": "be popular with/among sb",
         "aliases": [
           "popular with",
-          "popular among"
+          "popular among",
+          "be popular with",
+          "be popular among"
         ],
         "cn": "受某群体喜爱与欢迎",
         "tag": "人气火爆",
@@ -10403,7 +10426,8 @@
         "w": "be famous for sth",
         "aliases": [
           "famous for",
-          "renowned for"
+          "renowned for",
+          "be famous for"
         ],
         "cn": "因……而闻名（特色）",
         "tag": "金字招牌",
@@ -11501,7 +11525,8 @@
         "w": "know something inside out",
         "aliases": [
           "know it inside out",
-          "inside out"
+          "inside out",
+          "know inside out"
         ],
         "cn": "彻底吃透；对某事了如指掌",
         "tag": "里外摸透",
@@ -11531,7 +11556,8 @@
       {
         "w": "be unfamiliar with sth",
         "aliases": [
-          "unfamiliar with"
+          "unfamiliar with",
+          "be unfamiliar with"
         ],
         "cn": "对……不熟悉；陌生",
         "tag": "初涉陌生",
@@ -11547,7 +11573,8 @@
       {
         "w": "be familiar with sth",
         "aliases": [
-          "familiar with"
+          "familiar with",
+          "be familiar with"
         ],
         "cn": "对……熟知熟悉",
         "tag": "主客注意",
@@ -11564,7 +11591,8 @@
         "w": "be good at sth",
         "aliases": [
           "good at",
-          "excel at"
+          "excel at",
+          "be good at"
         ],
         "cn": "擅长做某事",
         "tag": "拿手强项",
@@ -11664,7 +11692,8 @@
         "w": "have sth in mind",
         "aliases": [
           "have… in mind",
-          "keep in mind"
+          "keep in mind",
+          "have in mind"
         ],
         "cn": "心中有具体想法或人选",
         "tag": "心里有谱",
@@ -12456,7 +12485,8 @@
         "w": "scrape through sth",
         "aliases": [
           "scraped through",
-          "barely pass"
+          "barely pass",
+          "scrape through"
         ],
         "cn": "险些挂科；勉强擦边通过",
         "tag": "惊险及格",
@@ -12536,7 +12566,8 @@
       {
         "w": "can't make head or tail of sth",
         "aliases": [
-          "make head or tail of"
+          "make head or tail of",
+          "can't make head or tail of"
         ],
         "cn": "完全摸不着头脑；一点看不懂",
         "tag": "彻底懵圈",
@@ -12772,7 +12803,8 @@
       {
         "w": "bounce ideas off sb",
         "aliases": [
-          "bounce ideas off each other"
+          "bounce ideas off each other",
+          "bounce ideas off"
         ],
         "cn": "与某人碰撞想法；切磋创意",
         "tag": "头脑激荡",
@@ -13066,7 +13098,8 @@
       {
         "w": "take sb under your wing",
         "aliases": [
-          "took me under her wing"
+          "took me under her wing",
+          "take under your wing"
         ],
         "cn": "悉心庇护并带教新人",
         "tag": "前辈带飞",
@@ -13111,7 +13144,8 @@
       {
         "w": "keep one step ahead of sb",
         "aliases": [
-          "stay one step ahead"
+          "stay one step ahead",
+          "keep one step ahead of"
         ],
         "cn": "领先竞争对手一步；抢占先机",
         "tag": "抢占先机",
@@ -13126,7 +13160,8 @@
       {
         "w": "branch out into sth",
         "aliases": [
-          "branch out"
+          "branch out",
+          "branch out into"
         ],
         "cn": "拓展业务；跨界涉足新领域",
         "tag": "开枝散叶",
@@ -13252,7 +13287,8 @@
         "w": "have trouble doing sth",
         "aliases": [
           "have difficulty doing",
-          "have a hard time"
+          "have a hard time",
+          "have trouble doing"
         ],
         "cn": "做某事有困难；感到吃力",
         "tag": "起步遇阻",
@@ -13423,7 +13459,8 @@
         "w": "take sth in your stride",
         "aliases": [
           "take it in my stride",
-          "take in one's stride"
+          "take in one's stride",
+          "take in your stride"
         ],
         "cn": "处变不惊；从容化解",
         "tag": "云淡风轻",
@@ -13551,7 +13588,8 @@
         "w": "be in two minds about sth",
         "aliases": [
           "in two minds about",
-          "in two minds"
+          "in two minds",
+          "be in two minds about"
         ],
         "cn": "举棋不定；犹豫不决",
         "tag": "左右摇摆",
@@ -13608,7 +13646,8 @@
         "w": "think sth through",
         "aliases": [
           "think it through",
-          "thought it through"
+          "thought it through",
+          "think through"
         ],
         "cn": "把事情彻底想透；周全预判后果",
         "tag": "思虑周全",
@@ -13797,7 +13836,7 @@
         "diff": "stay on top of work 指把任务打理得井井有条；on top of that 作口语衔接表“除此之外还”。",
         "colloc": "use a digital planner to stay on top of deadlines",
         "vis": {
-          "pos": "top",
+          "pos": "mid",
           "glyph": "check-ok",
           "accent": "ok"
         }
@@ -13813,7 +13852,7 @@
         "diff": "与 in the driving seat 形成绝妙镜像对照，形容备考期让娱乐暂时靠边站或退居幕后。",
         "colloc": "during exam season, my hobbies inevitably have to take a back seat",
         "vis": {
-          "pos": "bottom",
+          "pos": "left",
           "glyph": "arrow-back",
           "accent": "c1"
         }
@@ -13971,7 +14010,8 @@
       {
         "w": "fall into the trap of doing sth",
         "aliases": [
-          "fall into the trap of"
+          "fall into the trap of",
+          "fall into the trap of doing"
         ],
         "cn": "落入……的思维误区/陷阱",
         "tag": "掉入误区",
@@ -14277,7 +14317,9 @@
         "w": "talk sb into/out of doing sth",
         "aliases": [
           "talk sb into doing",
-          "talk sb out of doing"
+          "talk sb out of doing",
+          "talk into",
+          "talk out of"
         ],
         "cn": "劝服某人做/放弃做某事",
         "tag": "口语说动",
@@ -14346,7 +14388,8 @@
         "w": "go on sth",
         "aliases": [
           "go on a trip",
-          "go on a diet"
+          "go on a diet",
+          "go on"
         ],
         "cn": "去参加/展开（旅行/节食/罢工）",
         "tag": "开启行程",
@@ -14382,7 +14425,8 @@
       {
         "w": "go on to sth",
         "aliases": [
-          "move on to the next stage"
+          "move on to the next stage",
+          "go on to"
         ],
         "cn": "进而转入下一项事物/阶段",
         "tag": "顺势转项",
@@ -14653,7 +14697,8 @@
         "w": "stumble across sth",
         "aliases": [
           "stumbled across",
-          "stumble upon"
+          "stumble upon",
+          "stumble across"
         ],
         "cn": "无意中撞见宝藏（小店/书/秘境）",
         "tag": "意外淘到",
@@ -14714,7 +14759,8 @@
         "w": "hear from sb",
         "aliases": [
           "heard from",
-          "hearing from"
+          "hearing from",
+          "hear from"
         ],
         "cn": "收到某人的来信/电话/近况",
         "tag": "久违音讯",
@@ -15238,7 +15284,8 @@
         "w": "grow on sb",
         "aliases": [
           "grew on me",
-          "growing on me"
+          "growing on me",
+          "grow on"
         ],
         "cn": "（起初无感但）日渐令人喜欢",
         "tag": "日久生爱",
@@ -15283,7 +15330,8 @@
       {
         "w": "catch up with sb",
         "aliases": [
-          "have a proper catch-up"
+          "have a proper catch-up",
+          "catch up with"
         ],
         "cn": "和久未见面的老友叙旧",
         "tag": "老友重聚",
@@ -15398,7 +15446,8 @@
         "w": "have mixed feelings about sth",
         "aliases": [
           "mixed feelings about",
-          "have mixed feelings"
+          "have mixed feelings",
+          "have mixed feelings about"
         ],
         "cn": "对某事喜忧参半；心情复杂",
         "tag": "双面神开场",
@@ -15851,7 +15900,8 @@
       {
         "w": "a sort of sth",
         "aliases": [
-          "a kind of"
+          "a kind of",
+          "a sort of"
         ],
         "cn": "有点像某物的东西",
         "tag": "形象类比",
@@ -16076,7 +16126,8 @@
         "w": "play a part in sth",
         "aliases": [
           "play a vital part in",
-          "play a role in"
+          "play a role in",
+          "play a part in"
         ],
         "cn": "在……中发挥作用；促成",
         "tag": "多因促成",
@@ -16093,7 +16144,8 @@
       {
         "w": "be part and parcel of sth",
         "aliases": [
-          "part and parcel of"
+          "part and parcel of",
+          "be part and parcel of"
         ],
         "cn": "是……必然伴随的组成部分",
         "tag": "密不可分",
@@ -16103,7 +16155,7 @@
         "vis": {
           "glyph": "box-pack",
           "target": "成长代价/职业必然伴随",
-          "cue": "密不可分",
+          "cue": "必然附带",
           "accent": "warn"
         }
       }
@@ -16217,7 +16269,8 @@
         "w": "keep sb in the dark",
         "aliases": [
           "kept in the dark",
-          "in the dark"
+          "in the dark",
+          "keep in the dark"
         ],
         "cn": "将某人蒙在鼓里；刻意隐瞒",
         "tag": "信息封锁",
@@ -16250,7 +16303,8 @@
         "w": "keep sb in the picture",
         "aliases": [
           "in the picture",
-          "keep sb in the loop"
+          "keep sb in the loop",
+          "keep in the picture"
         ],
         "cn": "让某人及时了解最新进展",
         "tag": "信息同步",
@@ -16283,7 +16337,8 @@
         "w": "see through sb/sth",
         "aliases": [
           "see right through",
-          "saw through"
+          "saw through",
+          "see through"
         ],
         "cn": "一眼看穿；识破谎言或伪装",
         "tag": "洞悉真相",
@@ -16312,7 +16367,8 @@
         "w": "not see eye to eye with sb",
         "aliases": [
           "see eye to eye",
-          "don't see eye to eye"
+          "don't see eye to eye",
+          "not see eye to eye with"
         ],
         "cn": "与某人看法不一致；意见相左",
         "tag": "温和不同意",
@@ -16327,7 +16383,8 @@
       {
         "w": "be at odds with sth",
         "aliases": [
-          "at odds with"
+          "at odds with",
+          "be at odds with"
         ],
         "cn": "与……格格不入/严重抵触",
         "tag": "深层冲突",
@@ -16435,7 +16492,8 @@
       {
         "w": "blow sth out of proportion",
         "aliases": [
-          "blown out of proportion"
+          "blown out of proportion",
+          "blow out of proportion"
         ],
         "cn": "小题大做；过度夸大渲染",
         "tag": "过度放大",
@@ -16453,7 +16511,8 @@
         "w": "sweep sth under the carpet",
         "aliases": [
           "sweep under the rug",
-          "swept under the carpet"
+          "swept under the carpet",
+          "sweep under the carpet"
         ],
         "cn": "把丑事难题掩盖藏匿起来",
         "tag": "粉饰太平",
@@ -16470,7 +16529,8 @@
       {
         "w": "give sb the benefit of the doubt",
         "aliases": [
-          "benefit of the doubt"
+          "benefit of the doubt",
+          "give the benefit of the doubt"
         ],
         "cn": "姑且相信某人；做善意推定",
         "tag": "宽容信任",
@@ -16514,7 +16574,8 @@
       {
         "w": "turn a blind eye to sth",
         "aliases": [
-          "turn a blind eye"
+          "turn a blind eye",
+          "turn a blind eye to"
         ],
         "cn": "对违规装看不见；纵容默许",
         "tag": "刻意纵容",
@@ -16586,7 +16647,8 @@
       {
         "w": "nip sth in the bud",
         "aliases": [
-          "nip it in the bud"
+          "nip it in the bud",
+          "nip in the bud"
         ],
         "cn": "将隐患扼杀在萌芽状态",
         "tag": "防微杜渐",
@@ -16692,7 +16754,8 @@
       {
         "w": "open the floodgates to sth",
         "aliases": [
-          "open the floodgates"
+          "open the floodgates",
+          "open the floodgates to"
         ],
         "cn": "打开闸门导致……泛滥失控",
         "tag": "闸开洪涌",
@@ -16747,7 +16810,8 @@
       {
         "w": "bear the brunt of sth",
         "aliases": [
-          "bear the brunt"
+          "bear the brunt",
+          "bear the brunt of"
         ],
         "cn": "首当其冲承受最大冲击",
         "tag": "首当其冲",
@@ -16797,7 +16861,8 @@
         "w": "speak out against sth",
         "aliases": [
           "speak out",
-          "spoke out against"
+          "spoke out against",
+          "speak out against"
         ],
         "cn": "公开大声疾呼反对",
         "tag": "公开发声",
@@ -16815,7 +16880,8 @@
       {
         "w": "pave the way for sth",
         "aliases": [
-          "pave the way"
+          "pave the way",
+          "pave the way for"
         ],
         "cn": "为……铺平道路；创造先决条件",
         "tag": "铺路奠基",
@@ -16834,7 +16900,8 @@
         "w": "on the threshold of sth",
         "aliases": [
           "on the brink of",
-          "on the cusp of"
+          "on the cusp of",
+          "on the threshold of"
         ],
         "cn": "正迈向……的新门槛/前夕",
         "tag": "时代门槛",
@@ -16894,7 +16961,7 @@
         "vis": {
           "glyph": "face-sad",
           "target": "坏消息/计划泡汤铺垫",
-          "cue": "遗憾转折",
+          "cue": "句首惋惜",
           "accent": "err"
         }
       },
@@ -17991,7 +18058,7 @@
         "diff": "解释为何喜欢周末去山林海边露营或短途自驾，彻底脱离工作邮件与城市噪音。",
         "colloc": "rented a wooden cabin by the lake just to get away from it all",
         "vis": {
-          "pos": "outer",
+          "pos": "right",
           "glyph": "tree-forest",
           "accent": "c1"
         }

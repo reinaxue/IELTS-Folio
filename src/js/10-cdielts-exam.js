@@ -562,11 +562,296 @@
     return list;
   }
 
+  const CD_PROPER_PARTICLES = new Set([
+    'van', 'von', 'de', 'da', 'di', 'del', 'della', 'du', 'la', 'le', 'el', 'al', 'bin', 'ibn', 'of', 'and', 'the', 'a', 'an', '&'
+  ]);
+  const CD_HONORIFIC_RE = /^(?:Dr|DR|Mr|MR|Mrs|MRS|Ms|MS|Miss|MISS|Prof|PROF|Professor|PROFESSOR|Sir|Dame|Lord|Lady|Saint|St|Rev|Capt|Col|Gen)\.?\s+[A-Z\u00C0-\u00D6\u00D8-\u00DE]/;
+  const CD_INITIAL_NAME_RE = /^(?:[A-Z]\.\s*){1,3}[A-Z\u00C0-\u00D6\u00D8-\u00DE][a-z\u00DF-\u00F6\u00F8-\u00FF'-]{1,}$/;
+  const CD_DATE_DAY_MONTH_RE = /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)$/i;
+  const CD_ROMAN_OR_CHOICE_RE = /^(?:[A-Z]|i{1,3}|iv|vi{0,3}|ix|x{1,3}|TRUE|FALSE|NOT GIVEN|YES|NO)$/i;
+
+  // Well-known proper places & person/surname guards that must never be mistaken for common English vocab
+  const CD_KNOWN_PROPER_PLACES = new Set((
+    'venice london paris rome athens berlin madrid lisbon vienna prague warsaw moscow tokyo beijing shanghai ' +
+    'seoul sydney melbourne brisbane auckland wellington toronto vancouver montreal chicago boston seattle ' +
+    'miami oxford cambridge edinburgh glasgow manchester liverpool bristol york bath dublin belfast cardiff ' +
+    'england britain scotland wales ireland france germany italy spain portugal greece egypt china japan ' +
+    'korea india brazil argentina chile peru mexico canada russia ukraine poland sweden norway finland denmark ' +
+    'netherlands belgium switzerland austria turkey iran iraq israel kenya nigeria ethiopia morocco australia ' +
+    'europe asia africa america antarctica atlantic pacific mediterranean arctic baltic caribbean ' +
+    'thames nile amazon sahara everest alps andes himalayas yorkshire cornwall devon sussex kent essex'
+  ).split(/\s+/));
+
+  const CD_KNOWN_PROPER_NOUNS = new Set([
+    ...CD_KNOWN_PROPER_PLACES,
+    ...(
+      'keynes darwin einstein newton curie shakespeare freud chomsky hawking turing fleming pasteur galileo ' +
+      'tesla edison goodall antonio copley upton pieter eijk caixia gao markus dotan soussan lovelace franklin ' +
+      'attenborough carson smith jones williams taylor davies evans thomas roberts johnson wilson robinson ' +
+      'wright thompson walker edwards hughes martin jackson clarke lewis harris james jane john mary david ' +
+      'peter paul sarah emily michael richard charles william robert george henry stephen alan nick jon mat ' +
+      'tal ben florence lawrence terence clarence clement inverness julius augustus marcus gregory hilary ' +
+      'zachary canterbury alexis isis'
+    ).split(/\s+/)
+  ]);
+
+  const CD_KNOWN_PROPER_PHRASES = new Set([
+    'united states', 'united kingdom', 'great britain', 'new york', 'new zealand', 'south africa',
+    'south korea', 'north korea', 'saudi arabia', 'hong kong', 'los angeles', 'san francisco',
+    'european union', 'world bank', 'royal society', 'british museum', 'united nations'
+  ]);
+
+  // Built-in compact IELTS/academic core vocabulary fallback (works even when word-family / dict globals are unloaded)
+  const CD_COMMON_ENGLISH_WORDS = new Set((
+    'solar energy transport transportation traffic pollution recycling recycle biodiversity innovation innovate ' +
+    'conservation conserve climate weather change power water air soil food waste noise heat wind wave tidal ' +
+    'coal oil gas fuel carbon oxygen acid salt sugar fat protein vitamin crop seed tree forest wood timber ' +
+    'stone rock sand clay glass metal iron steel gold silver copper plastic paper cotton wool silk leather ' +
+    'rubber cement concrete brick health diet sleep stress pain crime law tax cost price wage salary income ' +
+    'wealth debt loan bank trade market profit loss growth trend data skill job work staff team role goal plan ' +
+    'rule risk rate level scale size speed time space area zone site land city town village road rail port ' +
+    'ship car bus bike bicycle vehicle train plane flight route map park zoo farm shop store mall hotel hostel ' +
+    'cafe school class exam test book film music art sport game play club tour trip visit event show stage ' +
+    'hall room home house flat roof wall door floor yard pool lake river sea ocean coast beach cave hill peak ' +
+    'mountain valley desert island bird fish whale shark coral reef plant leaf root stem fruit grain wheat rice ' +
+    'corn meat milk egg honey tea coffee wine beer bread cake soup salad meal brain heart blood bone skin eye ' +
+    'ear hand foot body mind mood life death birth age youth child adult human people group crowd tribe state ' +
+    'media news press radio phone email text code tool gear wheel light sound voice smell taste touch sight ' +
+    'shape form style brand model type kind sort part piece unit item goods stock craft value trust peace war ' +
+    'fear hope care help aid gift prize award medal badge stamp coin card note list chart graph table board ' +
+    'panel frame mirror clock watch lamp chair desk shelf bench tent camp trail path track lane gate fence ' +
+    'bridge tower dome arch well pump pipe wire cable grid cell gene virus drug dose cure scan lab field study ' +
+    'proof fact idea view claim issue topic theme point focus scope range limit gap shift cycle phase surge ' +
+    'boost link bond chain web core base hub node edge layer tier rank grade score mark check audit trial ' +
+    'pilot draft brief guide index atlas urban rural local global public private lunar polar clean green fresh ' +
+    'pure raw wild rare rich poor high low fast slow long short wide deep heavy hard soft hot cold warm cool ' +
+    'dry wet dark loud safe free open full smart small large major minor main chief prime basic key vital ' +
+    'early late new old young modern ancient future past animal marine fossil nuclear hybrid blue red black ' +
+    'white grey gray wellbeing wildlife ecosystem habitat species drought famine hazard crisis budget policy ' +
+    'supply demand export import output input yield impact effect cause factor driver source origin method ' +
+    'system device engine sensor robot drone laser radar fibre fiber alloy resin compost sewage sludge runoff ' +
+    'smog soot ash dust pollen spore algae fungi insect mammal reptile predator prey parasite microbe bacteria ' +
+    'enzyme hormone neuron cortex tissue organ muscle nerve spine skull joint lung liver kidney stomach immune ' +
+    'allergy asthma cancer stroke obesity diabetes vaccine therapy surgery clinic ward nurse doctor patient ' +
+    'museum gallery theatre theater cinema stadium arena plaza square harbour harbor pier dock canal dam ' +
+    'reservoir aquifer glacier tundra savanna wetland estuary marsh swamp canyon plateau volcano crater lava ' +
+    'mineral ore quartz granite limestone marble amber ivory ceramics pottery textile fabric garment fashion ' +
+    'design patent trademark copyright retail wholesale freight cargo transit commute scooter ferry subway ' +
+    'metro tram railway highway runway airport station depot shelter refuge welfare charity pension subsidy ' +
+    'grant tariff quota embargo treaty charter statute verdict jury court prison police patrol border customs ' +
+    'visa passport census ballot vote voter party senate council mayor office agency bureau ministry sector ' +
+    'industry commerce finance banking credit equity asset share fund merger startup venture campus college ' +
+    'faculty degree thesis essay lecture seminar tutor mentor pupil scholar alumni literacy numeracy archive ' +
+    'library journal portal forum blog podcast video audio image photo pixel screen router server cloud ' +
+    'network signal token battery turbine reactor boiler furnace kiln mill mine quarry orchard vineyard ' +
+    'pasture meadow garden greenhouse nursery sanctuary reserve heritage artifact artefact relic monument ' +
+    'statue temple palace castle fort abbey cathedral mosque shrine tomb pyramid mural mosaic scroll tablet ' +
+    'script dialect accent idiom grammar syntax rhythm melody harmony tempo opera ballet drama comedy myth ' +
+    'legend folklore ritual custom taboo ethic ethics moral morals virtue logic reason doubt belief faith ' +
+    'bias stigma trauma grief anger joy pride shame guilt trust empathy habit hobby leisure travel tourism ' +
+    'resort cruise safari trek hike picnic cuisine recipe spice herb flavour flavor aroma texture colour color ' +
+    'pattern motif symbol emblem logo slogan motto quote proverb theory matrix vector ratio angle orbit pulse ' +
+    'force mass charge atom ion oxide methane ozone nitrogen hydrogen calcium sodium mercury chlorine ethanol ' +
+    'diesel petrol biomass biofuel biogas geothermal hydropower research science nature culture history ' +
+    'society economy politics religion language education medicine justice freedom security privacy safety ' +
+    'quality quantity variety density gravity motion earth world nation region season spring summer autumn ' +
+    'winter north south east west social common shared mixed fair just strong weak good bad best first last ' +
+    'next other same total whole single double triple multi dual solo mass bulk mini mega auto self zero ' +
+    'military cultivation agriculture architecture infrastructure technology environment government management ' +
+    'development employment investment equipment movement treatment assessment experiment achievement ' +
+    'education communication population migration automation exploration adaptation radiation erosion emission ' +
+    'expansion decision division provision efficiency intelligence evidence influence experience confidence ' +
+    'resistance persistence existence importance performance maintenance attendance governance abundance ' +
+    'insurance balance distance substance tolerance violence silence patience absence presence sequence ' +
+    'consequence frequency currency emergency transparency dependency accuracy legacy democracy diplomacy ' +
+    'sustainability creativity productivity flexibility reliability accessibility affordability availability ' +
+    'equality inequality poverty community capacity diversity activity fertility anxiety scarcity stability ' +
+    'mobility electricity publicity awareness happiness illness fitness weakness business effectiveness ' +
+    'homelessness fairness wilderness leadership citizenship partnership ownership membership friendship ' +
+    'relationship scholarship childhood adulthood neighbourhood neighborhood livelihood temperature literature ' +
+    'feature structure furniture sculpture adventure moisture pressure measure leisure pleasure exposure ' +
+    'manufacture expenditure biology ecology psychology sociology geology archaeology anthropology geography ' +
+    'demography photography astronomy autonomy renewable sustainable affordable accessible reliable flexible ' +
+    'available suitable edible portable biodegradable recyclable comfortable profitable vulnerable visible ' +
+    'possible responsible predictable environmental ecological biological technological economic economical ' +
+    'commercial industrial financial cultural natural artificial traditional educational international national ' +
+    'regional political historical medical physical chemical mental digital virtual coastal aquatic organic ' +
+    'genetic electric electronic magnetic domestic alternative effective productive creative innovative ' +
+    'cognitive collective competitive comprehensive conservative constructive cooperative interactive preventive ' +
+    'protective selective sensitive supportive positive negative active passive massive native relative ' +
+    'excessive expensive intensive extensive various serious previous obvious curious dangerous hazardous ' +
+    'poisonous nutritious ambitious conscious continuous enormous famous generous indigenous infectious ' +
+    'mountainous numerous precious prosperous religious spontaneous tremendous harmful helpful useful careful ' +
+    'powerful successful peaceful colourful colorful stressful wasteful harmless homeless wireless primary ' +
+    'secondary temporary voluntary mandatory dietary sedentary sanitary monetary literary ordinary necessary ' +
+    'contemporary extraordinary factory territory category laboratory observatory inventory directory sensory ' +
+    'compulsory regulatory migratory respiratory circulatory reuse reduce protect preserve manage produce ' +
+    'consume create invent develop improve expand grow rise fall drop move flow spend save invest fund build ' +
+    'make learn teach train study test check track heat cool wash cook eat drink live walk run swim drive fly ' +
+    'sail farm mine hunt log clear burn dump sort pack store share lead ban control measure monitor assess ' +
+    'review report record print paint draw write read speak listen watch hear feel think know find seek ' +
+    'choose decide solve fix heal prevent avoid stop start begin end finish keep hold give take bring send ' +
+    'carry lift push pull cut break join connect combine mix blend split divide spread cover fill empty close ' +
+    'lock turn spin roll raise lower sink float melt freeze boil glow shine fade rust rot decay erode drain ' +
+    'filter purify absorb emit release trap block shield guard defend attack fight win gain earn pay charge ' +
+    'owe lend borrow buy sell rent hire employ retire quit stay wait relax enjoy prefer like love hate wish ' +
+    'want need lack miss use apply adopt adapt adjust alter modify update upgrade replace renew restore ' +
+    'revive recover survive thrive flourish decline shrink collapse fail succeed achieve reach attain obtain ' +
+    'acquire collect gather harvest extract refine process convert transform transfer deliver distribute ' +
+    'allocate assign offer provide serve support assist guide direct coach inspire motivate encourage ' +
+    'persuade convince inform warn advise suggest propose recommend argue debate prove verify confirm deny ' +
+    'refuse reject accept agree allow permit enable compel require insist urge promote foster nurture breed ' +
+    'feed house clothe equip finance sponsor insure fine punish reward praise blame criticise criticize judge ' +
+    'count sum average compare contrast match pair order label tag sign seal bind wrap fold load unload ' +
+    'launch land dock anchor steer row pedal ride explore discover observe notice detect sense spot trace ' +
+    'locate plot sketch carve weave knit sew stitch glue weld bolt nail screw drill dig plough plow sow ' +
+    'weed prune pick reap grind bake roast fry steam brew ferment distil distill chill dry cure pickle ' +
+    'sweeten farming mining fishing logging housing funding flooding warming manufacturing advertising ' +
+    'marketing engineering planning training learning teaching working shipping building cleaning cooking ' +
+    'driving reading writing speaking listening swimming running walking cycling camping parking heating ' +
+    'cooling lighting painting drawing printing weaving sewing knitting baking brewing roasting freezing ' +
+    'melting boiling burning smoking drinking eating sleeping breathing ageing aging living growing sharing ' +
+    'trading banking saving spending lending borrowing voting policing testing checking tracking mapping ' +
+    'booking commuting packaging processing recycling'
+  ).split(/\s+/));
+
+  // Airtight academic/common English suffix patterns (len >= 6, proper-noun guard checked first)
+  const CD_COMMON_SUFFIX_RE = /(?:tion|sion|ment|ity|ety|ness|ism|ist|yst|sis|ium|ology|ography|ometry|onomy|able|ible|ance|ence|ancy|ency|ship|hood|ture|sure|ical|ious|eous|tive|sive|ful|less|isation|ization|ising|izing|ised|ized|atory|itory|ular|istic|esque|cracy|pathy|phobia|ental|ional|orial|erial|tial|cial|ual|sphere|scape|ware|proof|worthy|maker|making|keeper|keeping|holder|holding|driven|based)s?$/;
+
+  function isSingleCommonEnglishWord(lowWord) {
+    const w = String(lowWord || '').toLowerCase().trim();
+    if (!w || w.length < 2 || !/^[a-z]+$/.test(w)) return false;
+    if (CD_KNOWN_PROPER_NOUNS.has(w)) return false;
+
+    const cands = [w];
+    if (w.length >= 5 && /ies$/.test(w)) cands.push(w.slice(0, -3) + 'y');
+    if (w.length >= 5 && /(?:ches|shes|xes|zes|ses)$/.test(w)) cands.push(w.slice(0, -2));
+    if (w.length >= 4 && /s$/.test(w) && !/(?:ss|us|is)$/.test(w)) cands.push(w.slice(0, -1));
+    if (w.length >= 6 && /ing$/.test(w)) {
+      const stem = w.slice(0, -3);
+      cands.push(stem, stem + 'e');
+      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) cands.push(stem.slice(0, -1));
+    }
+    if (w.length >= 5 && /ed$/.test(w)) {
+      const stem = w.slice(0, -2);
+      cands.push(stem, stem + 'e');
+      if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2]) cands.push(stem.slice(0, -1));
+    }
+
+    const wfIdx = (typeof getWordFamilyIndex === 'function') ? getWordFamilyIndex() : null;
+    const hasPackCase = (typeof packWordCaseIndex !== 'undefined' && packWordCaseIndex && typeof packWordCaseIndex.get === 'function');
+    const dictLetters = (typeof window !== 'undefined' && window.__IELTS_DICT_API__ && window.__IELTS_DICT_API__.dictState && window.__IELTS_DICT_API__.dictState.letters) || null;
+    const mods = ['listening', 'reading', 'writing', 'speaking'];
+
+    for (let i = 0; i < cands.length; i++) {
+      const c = cands[i];
+      if (!c || c.length < 2) continue;
+      if (i > 0 && CD_KNOWN_PROPER_NOUNS.has(c)) continue;
+      if (CD_COMMON_ENGLISH_WORDS.has(c)) return true;
+      if (wfIdx && wfIdx.has(c)) return true;
+      if (hasPackCase) {
+        for (let mi = 0; mi < mods.length; mi++) {
+          const orig = packWordCaseIndex.get('w:' + mods[mi] + ':' + c);
+          if (orig && /^[a-z]/.test(orig)) return true;
+        }
+      }
+      if (dictLetters) {
+        const shard = dictLetters[c[0]];
+        const tup = shard && shard[c];
+        if (Array.isArray(tup)) {
+          const tags = String(tup[3] || '');
+          const cnDef = String(tup[2] || '');
+          if (/\b(?:ox3000|ox5000|ielts|cet4|cet6|toefl|gre)\b/i.test(tags) &&
+              !/(?:人名|地名|姓氏|男子名|女子名|国名|首都|州名|河名|山脉)/.test(cnDef)) {
+            return true;
+          }
+        }
+      }
+    }
+
+    if (w.length >= 6 && CD_COMMON_SUFFIX_RE.test(w)) return true;
+    return false;
+  }
+
+  function isKnownCommonEnglishWord(tok) {
+    const cleanTok = String(tok || '').replace(/^['"\u2018\u201C(\[]+|['"\u2019\u201D),.:;!?\]]+$/g, '');
+    if (!cleanTok) return false;
+    const low = cleanTok.toLowerCase();
+    if (!/^[a-z-]+$/.test(low)) return false;
+    if (low.includes('-')) {
+      const parts = low.split('-').filter(Boolean);
+      return parts.length > 0 && parts.every(p => isSingleCommonEnglishWord(p));
+    }
+    return isSingleCommonEnglishWord(low);
+  }
+
+  function isCapitalizedNameToken(tok) {
+    const cleanTok = String(tok || '').replace(/^['"\u2018\u201C(\[]+|['"\u2019\u201D),.:;!?\]]+$/g, '');
+    if (!cleanTok) return false;
+    // ALL-CAPS tokens (e.g. POLLUTION, SOLAR, ENERGY, TRANSPORT) are answer-key formatting, NOT capitalized person names
+    const parts = cleanTok.split('-').filter(Boolean);
+    return parts.length > 0 && parts.every(p =>
+      /^[A-Z\u00C0-\u00D6\u00D8-\u00DE](?:[a-z\u00DF-\u00F6\u00F8-\u00FF']+(?:[A-Z\u00C0-\u00D6\u00D8-\u00DE][a-z\u00DF-\u00F6\u00F8-\u00FF']+)?|'[A-Z\u00C0-\u00D6\u00D8-\u00DE][a-z\u00DF-\u00F6\u00F8-\u00FF']+)$/.test(p)
+    );
+  }
+
+  function isProperNounOrNameText(txt) {
+    const clean = String(txt || '').replace(/\*\*/g, '').replace(/\*/g, '').trim();
+    if (!clean) return false;
+    if (CD_HONORIFIC_RE.test(clean)) return true;
+    if (CD_INITIAL_NAME_RE.test(clean)) return true;
+    if (/\d/.test(clean)) return true;
+    if (CD_DATE_DAY_MONTH_RE.test(clean)) return true;
+    const lowNorm = clean.replace(/\s+/g, ' ').toLowerCase();
+    if (CD_KNOWN_PROPER_PHRASES.has(lowNorm)) return true;
+
+    const tokens = clean.split(/\s+/).filter(Boolean);
+    if (!tokens.length) return false;
+
+    // ALL-CAPS text (e.g. "POLLUTION", "SOLAR ENERGY", "TRANSPORT") is Cambridge answer-key formatting, NOT a proper name
+    const isAllCapsText = /[A-Z\u00C0-\u00D6\u00D8-\u00DE]/.test(clean) && !/[a-z\u00DF-\u00F6\u00F8-\u00FF]/.test(clean);
+    if (isAllCapsText) {
+      const rawWords = tokens
+        .map(t => t.replace(/^['"\u2018\u201C(\[]+|['"\u2019\u201D),.:;!?\]]+$/g, '').toLowerCase())
+        .filter(Boolean);
+      if (rawWords.length === 1 && CD_KNOWN_PROPER_PLACES.has(rawWords[0])) return true;
+      if (rawWords.length >= 2 && rawWords.every(w => CD_PROPER_PARTICLES.has(w) || CD_KNOWN_PROPER_PLACES.has(w))) return true;
+      return false;
+    }
+
+    if (tokens.length === 1) {
+      const t0 = tokens[0].replace(/^['"\u2018\u201C(\[]+|['"\u2019\u201D),.:;!?\]]+$/g, '');
+      if (!t0 || !/^[A-Z\u00C0-\u00D6\u00D8-\u00DE]/.test(t0)) return false;
+      if (isKnownCommonEnglishWord(t0)) return false;
+      return isCapitalizedNameToken(t0);
+    }
+
+    let capCount = 0;
+    let nonParticleCount = 0;
+    let commonCount = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const raw = tokens[i].replace(/^['"\u2018\u201C(\[]+|['"\u2019\u201D),.:;!?\]]+$/g, '');
+      if (!raw) continue;
+      const low = raw.toLowerCase();
+      if (CD_PROPER_PARTICLES.has(low) && i < tokens.length - 1) continue;
+      nonParticleCount++;
+      if (isCapitalizedNameToken(raw)) capCount++;
+      if (isKnownCommonEnglishWord(raw)) commonCount++;
+    }
+    if (nonParticleCount === 0) return false;
+    // Title-Case academic concepts/phrases (e.g. "Solar Energy", "Public Transport", "Climate Change") are NOT proper names
+    if (commonCount === nonParticleCount) return false;
+    if (nonParticleCount >= 2 && capCount === nonParticleCount) return true;
+    if (capCount >= 2 && (capCount / Math.max(1, nonParticleCount)) >= 0.75) return true;
+    return false;
+  }
+
   function isObjectiveVocabWord(ansStr) {
     const clean = String(ansStr || '').replace(/\([^)]*\)/g, '').split('/')[0].trim();
     if (!clean || clean.length < 3) return false;
-    if (/^(?:[A-Z]|TRUE|FALSE|NOT GIVEN|YES|NO)$/i.test(clean)) return false;
+    if (CD_ROMAN_OR_CHOICE_RE.test(clean)) return false;
     if (/^[\d.,:%£$€\s-]+$/.test(clean)) return false;
+    if (isProperNounOrNameText(clean)) return false;
     return /[a-zA-Z]{3,}/.test(clean);
   }
 
@@ -582,10 +867,11 @@
   function isSrsWorthyOptionText(txt, isWordBox) {
     const clean = String(txt || '').replace(/\*\*/g, '').replace(/\*/g, '').trim();
     if (!clean || !isObjectiveVocabWord(clean)) return false;
-    if (isWordBox) return true;
-    // For non-wordbox matching groups (e.g. concise flowchart terms), avoid pulling full sentences into SRS
+    if (isProperNounOrNameText(clean)) return false;
     if (/[.?!]$/.test(clean)) return false;
     const words = clean.split(/\s+/).filter(Boolean);
+    if (isWordBox) return clean.length <= 36 && words.length <= 3;
+    // For non-wordbox matching groups (e.g. concise flowchart terms), avoid pulling full sentences into SRS
     return clean.length <= 45 && words.length <= 4;
   }
 
@@ -604,11 +890,12 @@
       const optMap = hasDescOpts ? buildOptionMap(group.optionsBox) : null;
       const isWordBox = hasDescOpts && isSummaryWordBoxGroup(group);
       const isHeadings = hasDescOpts && isMatchingHeadingsGroup(group);
+      const isPeople = hasDescOpts && isMatchingPeopleGroup(group);
       if (r.length === 2) {
         for (let q = r[0]; q <= r[1]; q++) {
           partByQ[q] = partNum;
           typeByQ[q] = group.type || 'gap';
-          if (optMap) optMetaByQ[q] = { optMap, isWordBox, isHeadings };
+          if (optMap) optMetaByQ[q] = { optMap, isWordBox, isHeadings, isPeople };
         }
       }
       if (group.type === 'multi' && r.length === 2) {
@@ -680,9 +967,9 @@
         : userRaw;
 
       let vocabTerm = '';
-      if (resolvedExpectedTxt && !optMeta.isHeadings && isSrsWorthyOptionText(resolvedExpectedTxt, optMeta.isWordBox)) {
+      if (resolvedExpectedTxt && !optMeta.isHeadings && !optMeta.isPeople && isSrsWorthyOptionText(resolvedExpectedTxt, optMeta.isWordBox)) {
         vocabTerm = resolvedExpectedTxt.replace(/\*\*/g, '').replace(/\*/g, '').trim();
-      } else if (isObjectiveVocabWord(displayKey)) {
+      } else if (!optMeta && isObjectiveVocabWord(displayKey)) {
         vocabTerm = displayKey.replace(/\([^)]*\)/g, '').split('/')[0].trim();
       }
       if (!isHit && vocabTerm && !missedWords.includes(vocabTerm)) {
@@ -1266,6 +1553,22 @@
     if (!g || g.type !== 'match' || !Array.isArray(g.optionsBox) || !g.optionsBox.length || isTrivialOptionsBox(g.optionsBox)) return false;
     const allRoman = g.optionsBox.every(o => /^[ivx]+$/i.test(String((o && o.key) || '').trim()));
     return allRoman || /\bheadings?\b/i.test(String(g.instruction || ''));
+  }
+
+  function isMatchingPeopleGroup(g) {
+    if (!g || g.type !== 'match' || !Array.isArray(g.optionsBox) || !g.optionsBox.length || isTrivialOptionsBox(g.optionsBox)) return false;
+    const metaTxt = `${g.instruction || ''} ${g.title || ''} ${g.optionsTitle || ''}`;
+    if (/\blist\s+of\s+(?:people|researchers?|experts?|scientists?|authors?|writers?|psychologists?|historians?|organisations?|organizations?|companies|institutions?|countries|places|cities|regions|periods|dates|years|names)\b/i.test(metaTxt)) {
+      return true;
+    }
+    const texts = g.optionsBox
+      .map(o => String((o && o.text) || '').replace(/\*\*/g, '').replace(/\*/g, '').trim())
+      .filter(Boolean);
+    if (texts.length >= 2) {
+      const properHits = texts.filter(t => isProperNounOrNameText(t)).length;
+      if ((properHits / texts.length) >= 0.6) return true;
+    }
+    return false;
   }
 
   function isSummaryWordBoxGroup(g) {
@@ -2433,6 +2736,9 @@
     const launchWithTestObj = testObj => {
       const targetTest = testObj || buildHistoryFallbackTestObj(rec);
       const hasSavedAnswers = Boolean(rec.answers && typeof rec.answers === 'object' && Object.keys(rec.answers).length);
+      const rawScoreNum = (rec.rawScore != null && !isNaN(Number(rec.rawScore))) ? Number(rec.rawScore) : null;
+      const totalQNum = (rec.totalQuestions != null && !isNaN(Number(rec.totalQuestions)) && Number(rec.totalQuestions) > 0) ? Number(rec.totalQuestions) : null;
+      const isFullScoreRec = Boolean(rawScoreNum !== null && totalQNum !== null && rawScoreNum >= totalQNum);
       const subScoresFromRec = (rec.subScores && typeof rec.subScores === 'object')
         ? { ...rec.subScores }
         : (rec.aiFeedback && rec.aiFeedback.criteria ? { ...rec.aiFeedback.criteria } : null);
@@ -2451,11 +2757,14 @@
         report: {
           durationSec: Number(rec.durationSec) || 0,
           band: typeof rec.band === 'number' ? rec.band : null,
-          rawScore: rec.rawScore != null ? rec.rawScore : null,
-          totalQuestions: rec.totalQuestions != null ? rec.totalQuestions : null,
+          rawScore: rawScoreNum,
+          totalQuestions: totalQNum,
           missedWords: Array.isArray(rec.missedWords) ? rec.missedWords.slice() : [],
           subScores: subScoresFromRec,
-          _legacyMissedItems: (!hasSavedAnswers && Array.isArray(rec.missedItems)) ? rec.missedItems.slice() : null
+          _legacyMissedItems: !hasSavedAnswers
+            ? (Array.isArray(rec.missedItems) ? rec.missedItems.slice() : (isFullScoreRec ? [] : null))
+            : null,
+          _missingSavedAnswers: !hasSavedAnswers
         },
         _fromHistory: true,
         _historyDate: rec.date || '',
@@ -3014,20 +3323,69 @@
       if (mod === 'listening' || mod === 'reading') {
         const hasAns = Boolean(ro && ro.answers && Object.keys(ro.answers).length);
         const hasSectionAns = Boolean(sectionData && sectionData.answers && Object.keys(sectionData.answers).length);
-        if (!hasAns && ro && ro._fromHistory && Array.isArray(rr._legacyMissedItems)) {
-          const legRows = rr._legacyMissedItems.map(it => ({
-            q: it.q,
-            partNum: it.partNum || 1,
-            type: it.type || 'gap',
-            user: it.user || '',
-            userDisplay: it.user || '',
-            expected: it.expected || '',
-            expectedDisplay: it.expected || '',
-            vocabTerm: isObjectiveVocabWord(it.expected) ? String(it.expected).replace(/\([^)]*\)/g, '').split('/')[0].trim() : '',
-            correct: false
-          }));
-          const rawScore = typeof rr.rawScore === 'number' ? rr.rawScore : Math.max(0, (Number(rr.totalQuestions) || 40) - legRows.length);
-          const totalQuestions = Number(rr.totalQuestions) || 40;
+        const sectionAnsCount = hasSectionAns ? Object.keys(sectionData.answers).length : 0;
+        const savedRaw = (typeof rr.rawScore === 'number' && isFinite(rr.rawScore)) ? rr.rawScore : null;
+        const savedTotal = (typeof rr.totalQuestions === 'number' && isFinite(rr.totalQuestions) && rr.totalQuestions > 0) ? rr.totalQuestions : null;
+        const inferredTotal = savedTotal || sectionAnsCount || 40;
+        const isSavedFullScore = Boolean(savedRaw !== null && inferredTotal > 0 && savedRaw >= inferredTotal);
+        const hasLegacyMissedArr = Array.isArray(rr._legacyMissedItems);
+        const isZeroMissFullScore = Boolean(
+          !hasAns && (
+            isSavedFullScore ||
+            (ro && ro._fromHistory && hasLegacyMissedArr && rr._legacyMissedItems.length === 0 && (savedRaw === null || savedRaw >= inferredTotal))
+          )
+        );
+
+        if (isZeroMissFullScore) {
+          const finalTotal = inferredTotal;
+          const finalRaw = savedRaw !== null ? Math.min(finalTotal, savedRaw) : finalTotal;
+          if (hasSectionAns) {
+            // Reconstruct clean all-green full-score rows from official paper key (never mark 40 red-X!)
+            const template = gradeObjectiveModule(mod, sectionData, {});
+            const fullRows = (template.rows || []).map(row => ({
+              ...row,
+              user: row.expected || '',
+              userDisplay: '✓ (历史满分全对)',
+              correct: true
+            }));
+            restoredReport = {
+              rawScore: finalRaw,
+              totalQuestions: template.totalQuestions || finalTotal,
+              band: typeof rr.band === 'number' ? rr.band : convertBand(mod, finalRaw, template.totalQuestions || finalTotal),
+              rows: fullRows,
+              missedWords: [],
+              durationSec: Number(rr.durationSec) || 0
+            };
+          } else {
+            restoredReport = {
+              rawScore: finalRaw,
+              totalQuestions: finalTotal,
+              band: typeof rr.band === 'number' ? rr.band : convertBand(mod, finalRaw, finalTotal),
+              rows: [],
+              missedWords: [],
+              durationSec: Number(rr.durationSec) || 0,
+              isLegacySummaryOnly: true
+            };
+          }
+        } else if (!hasAns && ro && ro._fromHistory) {
+          // Legacy saved history record missing per-question answers: NEVER fall back to gradeObjectiveModule(..., {}) marking all 40 questions red-X!
+          const legRows = hasLegacyMissedArr
+            ? rr._legacyMissedItems.map(it => ({
+                q: it.q,
+                partNum: it.partNum || 1,
+                type: it.type || 'gap',
+                user: it.user || '',
+                userDisplay: it.user || '',
+                expected: it.expected || '',
+                expectedDisplay: it.expected || '',
+                vocabTerm: isObjectiveVocabWord(it.expected) ? String(it.expected).replace(/\([^)]*\)/g, '').split('/')[0].trim() : '',
+                correct: false
+              }))
+            : [];
+          const totalQuestions = inferredTotal;
+          const rawScore = savedRaw !== null
+            ? savedRaw
+            : (hasLegacyMissedArr ? Math.max(0, totalQuestions - legRows.length) : 0);
           restoredReport = {
             rawScore,
             totalQuestions,
@@ -3041,12 +3399,11 @@
           const reGraded = gradeObjectiveModule(mod, sectionData, (ro && ro.answers) || {});
           restoredReport = {
             ...reGraded,
-            durationSec: Number(rr.durationSec) || 0,
-            ...(typeof rr.rawScore === 'number' && !hasAns ? { rawScore: rr.rawScore, band: typeof rr.band === 'number' ? rr.band : reGraded.band } : {})
+            durationSec: Number(rr.durationSec) || 0
           };
         } else {
-          const rawScore = typeof rr.rawScore === 'number' ? rr.rawScore : 0;
-          const totalQuestions = Number(rr.totalQuestions) || 40;
+          const rawScore = savedRaw !== null ? savedRaw : 0;
+          const totalQuestions = inferredTotal;
           restoredReport = {
             rawScore,
             totalQuestions,
@@ -3268,6 +3625,12 @@
     const s = cdState.session;
     const el = document.getElementById('cd-timer-el');
     if (!s || !el) return;
+    if (s.submitted) {
+      el.textContent = s.mode === 'exam' ? '✓ Submitted' : '✓ 已交卷';
+      el.className = 'cd-timer is-submitted';
+      if (el.setAttribute) el.setAttribute('title', s.mode === 'exam' ? 'Completed' : '已交卷');
+      return;
+    }
     if (s.pausedByReload) {
       if (isListeningExamAudioDriven(s)) {
         const parts = (s.sectionData && s.sectionData.parts) || [];
@@ -3897,7 +4260,7 @@
         return;
       }
     }
-    if (s.submitted) return;
+    if (s.submitted && !s.reportContextReview) return;
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
       if (keyLow === 'n' || e.code === 'KeyN') {
         e.preventDefault();
@@ -3907,7 +4270,7 @@
         e.preventDefault();
         e.stopPropagation();
         stepQuestion(-1);
-      } else if (keyLow === 'r' || e.code === 'KeyR') {
+      } else if (!s.submitted && (keyLow === 'r' || e.code === 'KeyR')) {
         e.preventDefault();
         e.stopPropagation();
         toggleReviewQ(s.activeQ);
@@ -3954,7 +4317,7 @@
   function jumpToQuestion(q) {
     const s = cdState.session;
     if (!s) return;
-    if (s.module === 'listening' && s.mode === 'exam' && s.listenPhase === 'playing') {
+    if (!s.submitted && s.module === 'listening' && s.mode === 'exam' && s.listenPhase === 'playing') {
       const targetPart = findPartIndexForQ(s, q);
       if (targetPart !== s.partIdx) {
         cdToast('全真听力播放中，将随音频自动切换下一 Part');
@@ -3986,7 +4349,7 @@
       const anchor = ov.querySelector(`[data-q-anchor="${q}"]`) || inp;
       if (anchor && anchor.classList && anchor.classList.contains('cd-qitem')) anchor.classList.add('is-active');
       if (anchor && anchor.scrollIntoView) anchor.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      if (inp && inp.focus) inp.focus();
+      if (!s.submitted && inp && inp.focus) inp.focus();
     }, 30);
   }
 
@@ -4607,6 +4970,14 @@
         text: '已由本地离线 ASR 忠实还原原声逐字稿（保留 um/uh 与停顿）。'
       };
     }
+    if (status === 'local-asr-offline') {
+      if (hasText && !isRec) return null;
+      return {
+        tone: 'info',
+        badge: '本地离线转写未就绪',
+        text: `本地离线转写未就绪（.wav 原声已完整保存，可试听或交卷供 AI 考官盲听）。如需本地核对，可${cdGetAsrFallbackHint()}或粘贴英文文本。`
+      };
+    }
     if (hasText && !isRec) return null;
     const asrFallback = cdGetAsrFallbackHint();
     switch (status) {
@@ -4669,7 +5040,11 @@
 
   function updateCdAsrHintDom(s, slotKey, isRec) {
     const el = document.getElementById('cd-sp-asr-hint');
-    if (!el || !s) return;
+    if (!el || !s || cdState.session !== s) return;
+    if (s.module === 'speaking' && slotKey) {
+      const activeInfo = getSpeakingPromptInfo(s);
+      if (!activeInfo || activeInfo.slotKey !== slotKey) return;
+    }
     const st = getCdAsrState(s, slotKey);
     const hasText = Boolean(s.speakingTranscripts && String(s.speakingTranscripts[slotKey] || '').trim());
     const info = buildCdAsrHintInfo(st.status, st.errorCode, isRec, hasText);
@@ -4844,12 +5219,25 @@
             const durSnap = cdState.spRecSec;
             setCdAsrState(s, slotKey, 'local-asr-loading', '');
             const wavConvP = (typeof window.convertAudioBlobToWav16k === 'function')
-              ? Promise.resolve(window.convertAudioBlobToWav16k(blob)).then(r => (r && r.blob) || blob).catch(() => blob)
-              : Promise.resolve(blob);
+              ? Promise.resolve(window.convertAudioBlobToWav16k(blob)).catch(() => ({ blob, converted: false }))
+              : Promise.resolve({ blob, converted: /wav/i.test(String((blob && blob.type) || '')) });
             wavConvP
-              .then(wavBlob => window.transcribeSpeakingAudioViaLan(wavBlob, { accent, preserveDisfluencies: true }))
+              .then(conv => {
+                if (cdState.session !== s || !s.speakingBlobs || s.speakingBlobs[slotKey] !== blob) return null;
+                const wavBlob = (conv && conv.blob) || blob;
+                const isWav = Boolean(
+                  (conv && conv.converted) ||
+                  /wav/i.test(String((wavBlob && wavBlob.type) || (blob && blob.type) || ''))
+                );
+                if (!isWav) {
+                  return { ok: false, skippedNonWav: true, status: 0, error: 'non_wav_decode_failed' };
+                }
+                return window.transcribeSpeakingAudioViaLan(wavBlob, { accent, preserveDisfluencies: true });
+              })
               .then(asrRes => {
-                if (cdState.session !== s || !s.speakingBlobs || s.speakingBlobs[slotKey] !== blob) return;
+                if (!asrRes || cdState.session !== s || !s.speakingBlobs || s.speakingBlobs[slotKey] !== blob) return;
+                const activeInfo = getSpeakingPromptInfo(s);
+                const isActiveSlot = Boolean(activeInfo && activeInfo.slotKey === slotKey);
                 if (asrRes && asrRes.ok) {
                   const metrics = typeof window.computeVerbatimAsrMetrics === 'function'
                     ? window.computeVerbatimAsrMetrics(asrRes, durSnap)
@@ -4860,22 +5248,40 @@
                     if (!s.speakingAsrMetrics) s.speakingAsrMetrics = {};
                     s.speakingAsrMetrics[slotKey] = metrics;
                     setCdAsrState(s, slotKey, 'local-asr-ok', '');
-                    const ta = document.getElementById('cd-sp-transcript');
-                    if (ta && document.activeElement !== ta) ta.value = verbatim;
                     triggerCdSnapSave();
-                    renderExamOverlay();
+                    if (isActiveSlot) {
+                      const ta = document.getElementById('cd-sp-transcript');
+                      if (ta && document.activeElement !== ta) ta.value = verbatim;
+                      renderExamOverlay();
+                    }
                     return;
                   }
                 }
                 const curTxt = String((s.speakingTranscripts && s.speakingTranscripts[slotKey]) || '').trim();
-                setCdAsrState(s, slotKey, curTxt ? 'ok' : 'no-speech', curTxt ? '' : 'local-asr-unavailable');
-                updateCdAsrHintDom(s, slotKey, false);
+                const isWorkerOffline = Boolean(
+                  !asrRes.ok && (
+                    asrRes.skippedNonWav ||
+                    asrRes.status === 503 ||
+                    asrRes.offline ||
+                    asrRes.unavailable ||
+                    /503|unavailable|offline|non_wav/i.test(String(asrRes.error || asrRes.reason || ''))
+                  )
+                );
+                setCdAsrState(
+                  s,
+                  slotKey,
+                  curTxt ? 'ok' : (isWorkerOffline ? 'local-asr-offline' : 'no-speech'),
+                  curTxt ? '' : (isWorkerOffline ? 'local-asr-unavailable' : 'no-speech')
+                );
+                if (isActiveSlot) updateCdAsrHintDom(s, slotKey, false);
               })
               .catch(() => {
                 if (cdState.session !== s || !s.speakingBlobs || s.speakingBlobs[slotKey] !== blob) return;
+                const activeInfo = getSpeakingPromptInfo(s);
+                const isActiveSlot = Boolean(activeInfo && activeInfo.slotKey === slotKey);
                 const curTxt = String((s.speakingTranscripts && s.speakingTranscripts[slotKey]) || '').trim();
-                setCdAsrState(s, slotKey, curTxt ? 'ok' : 'no-speech', curTxt ? '' : 'local-asr-unavailable');
-                updateCdAsrHintDom(s, slotKey, false);
+                setCdAsrState(s, slotKey, curTxt ? 'ok' : 'local-asr-offline', curTxt ? '' : 'local-asr-unavailable');
+                if (isActiveSlot) updateCdAsrHintDom(s, slotKey, false);
               });
           }
         }
@@ -5283,6 +5689,7 @@
     if (!s || s.submitted) return;
     saveZoneHighlightsToCache();
     stopExamTimersAndAudio();
+    s.pausedByReload = false;
     s.submitted = true;
     const durationSec = Math.max(1, Math.round((Date.now() - s.startedAt) / 1000));
     if (s.module === 'listening' || s.module === 'reading') {
@@ -5821,9 +6228,27 @@
       if (examinerFb) noteObj.examinerFeedback = examinerFb;
     }
 
-    const existIdx = localState.addedNotes.findIndex(n => n && n.id === noteId);
-    if (existIdx >= 0) localState.addedNotes[existIdx] = noteObj;
-    else localState.addedNotes.push(noteObj);
+    const isBakedNote = Boolean(
+      typeof baseData !== 'undefined' && baseData && Array.isArray(baseData.notes) &&
+      baseData.notes.some(n => n && n.id === noteId)
+    );
+    if (Array.isArray(localState.deletedNoteIds) && localState.deletedNoteIds.includes(noteId)) {
+      localState.deletedNoteIds = localState.deletedNoteIds.filter(id => id !== noteId);
+    }
+    if (isBakedNote) {
+      if (!localState.editedNotes || typeof localState.editedNotes !== 'object') {
+        localState.editedNotes = {};
+      }
+      localState.editedNotes[noteId] = noteObj;
+      localState.addedNotes = localState.addedNotes.filter(n => n && n.id !== noteId);
+    } else {
+      const existIdx = localState.addedNotes.findIndex(n => n && n.id === noteId);
+      if (existIdx >= 0) localState.addedNotes[existIdx] = noteObj;
+      else localState.addedNotes.push(noteObj);
+      if (localState.editedNotes && typeof localState.editedNotes === 'object' && Object.prototype.hasOwnProperty.call(localState.editedNotes, noteId)) {
+        delete localState.editedNotes[noteId];
+      }
+    }
     if (typeof baseData !== 'undefined' && baseData && baseData.meta) {
       baseData.meta.lastUpdated = cdToday();
     }
@@ -6656,7 +7081,7 @@
         <div class="cd-bot-row cd-bot-single-row">
           <div class="cd-bot-nav-groups">${partGroupsHtml}</div>
           <div class="cd-bot-controls">
-            <button type="button" class="cd-part-tab cd-bot-review-btn ${s.reviewed.has(s.activeQ) ? 'is-marked' : ''}" id="cd-bot-review" title="标记当前题 Review 复查${cdIsTouchInputMode() ? '' : ` (${cdFormatShortcutLabel('Alt+R')})`}">${revLbl}</button>
+            ${isPostReview ? '' : `<button type="button" class="cd-part-tab cd-bot-review-btn ${s.reviewed.has(s.activeQ) ? 'is-marked' : ''}" id="cd-bot-review" title="标记当前题 Review 复查${cdIsTouchInputMode() ? '' : ` (${cdFormatShortcutLabel('Alt+R')})`}">${revLbl}</button>`}
             <button type="button" class="cd-part-tab cd-bot-step-btn" id="cd-bot-prev" title="上一题${cdIsTouchInputMode() ? '' : ` (${cdFormatShortcutLabel('Alt+P')})`}">◀</button>
             <button type="button" class="cd-part-tab cd-bot-step-btn" id="cd-bot-next" title="下一题${cdIsTouchInputMode() ? '' : ` (${cdFormatShortcutLabel('Alt+N')})`}">▶</button>
           </div>
@@ -6829,7 +7254,10 @@
     if (s.module === 'listening' || s.module === 'reading') {
       const pct = Math.round((r.rawScore * 100) / Math.max(1, r.totalQuestions));
       const missedList = Array.isArray(r.missedWords) ? r.missedWords : [];
-      const wrongCount = (r.rows || []).filter(row => row && !row.correct).length;
+      const rowWrongCount = (r.rows || []).filter(row => row && !row.correct).length;
+      const wrongCount = (r.isLegacySummaryOnly && !(r.rows && r.rows.length))
+        ? Math.max(0, (Number(r.totalQuestions) || 0) - (Number(r.rawScore) || 0))
+        : rowWrongCount;
       const hasContextParts = Boolean(
         s.sectionData && (
           (s.module === 'listening' && Array.isArray(s.sectionData.parts) && s.sectionData.parts.length) ||
@@ -6837,28 +7265,35 @@
         )
       );
       const missedStripHtml = missedList.length
-        ? `<div class="cd-qgroup"><strong style="font-size:13.5px;">🔍 错题高频词速查（点击 📖 查离线牛津词典）</strong><div class="cd-missed-chips">${missedList.map(w => `<span class="cd-missed-chip"><span>${cdEsc(w)}</span><button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${cdEsc(w)}" title="查牛津离线词典">📖</button></span>`).join('')}</div></div>`
+        ? `<div class="cd-qgroup"><strong style="font-size:13.5px;">🔍 错题高频词速查（点击 📖 查离线牛津词典 / 🎨 辨析）</strong><div class="cd-missed-chips">${missedList.map(w => {
+          const vlPill = typeof renderVisualLexiconPillHtml === 'function'
+            ? renderVisualLexiconPillHtml(w, { compact: true, allowFamilyFallback: true })
+            : '';
+          return `<span class="cd-missed-chip"><span>${cdEsc(w)}</span><button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${cdEsc(w)}" title="查牛津离线词典">📖</button>${vlPill}</span>`;
+        }).join('')}</div></div>`
         : '';
-      const rowsHtml = (r.rows || []).map(row => {
-        const cleanQuery = row.vocabTerm
-          || (isObjectiveVocabWord(row.expected)
-            ? String(row.expected || '').replace(/\([^)]*\)/g, '').split('/')[0].trim()
-            : '');
-        const dictBtn = cleanQuery
-          ? ` <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${cdEsc(cleanQuery)}" title="查牛津离线词典">📖</button>`
-          : '';
-        const qCell = hasContextParts
-          ? `<button type="button" class="cd-rep-qjump-btn" data-cd-rep-jump-q="${row.q}" title="定位至原卷 Q${row.q} 上下文">Q${row.q}</button>`
-          : `<strong>Q${row.q}</strong>`;
-        return `
-        <tr class="${row.correct ? 'cd-diff-row-ok' : 'cd-diff-row-bad'}">
-          <td>${qCell}</td>
-          <td>${s.module === 'listening' ? `Part ${row.partNum}` : `P${row.partNum}`}</td>
-          <td>${cdEsc(row.userDisplay || row.user || '(空)')}</td>
-          <td><strong>${cdEsc(row.expectedDisplay || row.expected)}</strong>${dictBtn}</td>
-          <td>${row.correct ? '✅ 正确' : '❌ 错/漏'}</td>
-        </tr>`;
-      }).join('');
+      const rowsHtml = (r.rows && r.rows.length)
+        ? r.rows.map(row => {
+            const cleanQuery = row.vocabTerm
+              || (isObjectiveVocabWord(row.expected)
+                ? String(row.expected || '').replace(/\([^)]*\)/g, '').split('/')[0].trim()
+                : '');
+            const dictBtn = cleanQuery
+              ? ` <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${cdEsc(cleanQuery)}" title="查牛津离线词典">📖</button>`
+              : '';
+            const qCell = hasContextParts
+              ? `<button type="button" class="cd-rep-qjump-btn" data-cd-rep-jump-q="${row.q}" title="定位至原卷 Q${row.q} 上下文">Q${row.q}</button>`
+              : `<strong>Q${row.q}</strong>`;
+            return `
+            <tr class="${row.correct ? 'cd-diff-row-ok' : 'cd-diff-row-bad'}">
+              <td>${qCell}</td>
+              <td>${s.module === 'listening' ? `Part ${row.partNum}` : `P${row.partNum}`}</td>
+              <td>${cdEsc(row.userDisplay || row.user || '(空)')}</td>
+              <td><strong>${cdEsc(row.expectedDisplay || row.expected)}</strong>${dictBtn}</td>
+              <td>${row.correct ? '✅ 正确' : '❌ 错/漏'}</td>
+            </tr>`;
+          }).join('')
+        : `<tr><td colspan="5" style="text-align:center;padding:16px;opacity:.78;">${(Number(r.totalQuestions) > 0 && Number(r.rawScore) >= Number(r.totalQuestions)) ? '🎉 本场满分全对，无错题记录' : '📜 历史归档仅保留总分摘要（未保存逐题作答明细）'}</td></tr>`;
 
       let noteReviewExtraHtml = '';
       if (s.testObj && s.testObj.isNoteExam && s.testObj.noteMeta) {
@@ -6913,7 +7348,7 @@
           </div>
           ${missedStripHtml}
           <div class="cd-rep-filter-bar">
-            <strong style="font-size:13.5px;">📋 逐题作答对照表（${r.isLegacySummaryOnly ? `历史错题 ${r.rows.length} 题` : `共 ${r.totalQuestions} 题`}）</strong>
+            <strong style="font-size:13.5px;">📋 逐题作答对照表（${r.isLegacySummaryOnly ? (r.rows.length ? `历史错题 ${r.rows.length} 题` : (wrongCount === 0 ? '历史满分全对 · 无错题' : '历史总分摘要')) : `共 ${r.totalQuestions} 题`}）</strong>
             <label class="cd-rep-only-wrong-lbl">
               <input type="checkbox" id="cd-rep-only-wrong" ${s.onlyWrongFilter ? 'checked' : ''}>
               <span>仅看错题 (${wrongCount} 题)</span>
@@ -7180,6 +7615,7 @@
       });
     }
     b('cd-timer-el', () => {
+      if (s.submitted) return;
       if (s.pausedByReload) {
         resumeCdSessionFromReload();
         cdToast('⏱ 已恢复考场倒计时');
@@ -7801,11 +8237,7 @@
       });
     });
 
-    // Enforce strictly ascending numeric Tab order on all gap inputs (including cached DOM)
-    ov.querySelectorAll('input[type="text"][data-cd-q]').forEach(inp => {
-      const qNum = Number(inp.dataset.cdQ);
-      if (qNum > 0) inp.tabIndex = qNum;
-    });
+    // Preserve natural DOM Tab order on gap inputs (no positive tabIndex jumps)
 
     // Official IDP Drag & Drop + Effortless 2-Click Placement (Summary Word Box, Matching Headings & Flowcharts)
     const advanceActiveSlotInGroup = (groupKey, fromQ) => {
@@ -8620,7 +9052,15 @@
     isTrivialOptionsBox,
     getMatchOptionKeys,
     isMatchingHeadingsGroup,
+    isMatchingPeopleGroup,
+    isProperNounOrNameText,
+    isObjectiveVocabWord,
+    isSrsWorthyOptionText,
     isSummaryWordBoxGroup,
+    updateTimerDom,
+    submitCurrentModule,
+    updateCdAsrHintDom,
+    setCdAsrState,
     cdFormatInlineMd,
     rehydrateVisualSlotsFromSession,
     getGroupVisualHtml,

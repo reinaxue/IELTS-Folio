@@ -258,7 +258,7 @@
           "accent": "primary",
           "glyph": "coin-money",
           "target": "research / education / arts",
-          "cue": "公共拨款"
+          "cue": "经费扶持"
         }
       },
       {
@@ -695,7 +695,7 @@
           "accent": "primary",
           "glyph": "hand-point",
           "target": "trends / that-clause / shift",
-          "cue": "数据指向"
+          "cue": "客观显示"
         }
       },
       {
@@ -1065,7 +1065,7 @@
           "accent": "c1",
           "glyph": "flame-out",
           "target": "flames / hope / traditions",
-          "cue": "彻底熄灭"
+          "cue": "归零扑灭"
         }
       }
     ]
@@ -1332,7 +1332,8 @@
           "engaged",
           "engaging",
           "engage with",
-          "engagement"
+          "engagement",
+          "engage in"
         ],
         "cn": "从事；深度投入",
         "tag": "身心/持续投入",
@@ -2134,7 +2135,7 @@
           "accent": "c2",
           "glyph": "brain-idea",
           "target": "mysteries / causes / trends",
-          "cue": "透光解惑"
+          "cue": "洞见明朗"
         }
       }
     ]
@@ -2165,7 +2166,7 @@
           "accent": "primary",
           "glyph": "cut-scissors",
           "target": "procedures / rules / models",
-          "cue": "删繁就简"
+          "cue": "降低门槛"
         }
       },
       {
@@ -3388,7 +3389,7 @@
           "accent": "c1",
           "glyph": "cal-deadline",
           "target": "schedules / items / seats",
-          "cue": "有序排布"
+          "cue": "统筹筹备"
         }
       },
       {
@@ -4420,7 +4421,8 @@
           "compensation for sth",
           "compensate",
           "compensates",
-          "compensated"
+          "compensated",
+          "compensate for"
         ],
         "cn": "弥补不足；赔付损失",
         "tag": "差额填补/赔偿",
@@ -4485,7 +4487,7 @@
           "accent": "primary",
           "glyph": "brain-focus",
           "target": "options / factors / sth vital",
-          "cue": "全面斟酌"
+          "cue": "审慎权衡"
         }
       },
       {
@@ -4543,7 +4545,7 @@
           "accent": "err",
           "glyph": "brain-doubt",
           "target": "risks / mood / timing",
-          "cue": "研判失准"
+          "cue": "误估形势"
         }
       }
     ]
@@ -5964,7 +5966,8 @@
       {
         "w": "regardless of sth",
         "aliases": [
-          "regardless"
+          "regardless",
+          "regardless of"
         ],
         "cn": "不管；不顾(一视同仁)",
         "tag": "不受变量左右",
@@ -6174,7 +6177,8 @@
           "define",
           "defines",
           "defined",
-          "definition"
+          "definition",
+          "define as"
         ],
         "cn": "将某事严格定义为",
         "tag": "厘清概念边界",
@@ -6208,7 +6212,9 @@
       {
         "w": "recognize… as sth",
         "aliases": [
-          "recognise… as sth"
+          "recognise… as sth",
+          "recognize as",
+          "recognise as"
         ],
         "cn": "正式承认/公认为",
         "tag": "权威公认背书",
@@ -6467,7 +6473,8 @@
         "w": "be instrumental in sth",
         "aliases": [
           "play an important role in",
-          "play a role in sth"
+          "play a role in sth",
+          "be instrumental in"
         ],
         "cn": "对促成某事起关键推动作用",
         "tag": "促成结果推手",
@@ -6483,7 +6490,8 @@
       {
         "w": "be central to sth",
         "aliases": [
-          "lie at the heart of sth"
+          "lie at the heart of sth",
+          "be central to"
         ],
         "cn": "处于某事核心地位",
         "tag": "居于中心枢纽",
@@ -6499,7 +6507,8 @@
       {
         "w": "be crucial to sth",
         "aliases": [
-          "be essential to/for sth"
+          "be essential to/for sth",
+          "be crucial to"
         ],
         "cn": "对某事成败至关重要的",
         "tag": "决定成败分水岭",
@@ -6515,7 +6524,8 @@
       {
         "w": "be vital to sth",
         "aliases": [
-          "be vital for"
+          "be vital for",
+          "be vital to"
         ],
         "cn": "对某事生死攸关的",
         "tag": "维持生命线",
@@ -6645,7 +6655,8 @@
       {
         "w": "expose sth to sth",
         "aliases": [
-          "expose… to…"
+          "expose… to…",
+          "expose to"
         ],
         "cn": "使接触/暴露于(风险/新事物)",
         "tag": "输入外部刺激",
@@ -6725,7 +6736,10 @@
           "arrow": "forward",
           "accent": "ok",
           "glyph": "leaf-sprout"
-        }
+        },
+        "aliases": [
+          "adaptation to"
+        ]
       }
     ]
   },
@@ -6778,7 +6792,8 @@
         "aliases": [
           "translate",
           "translates",
-          "translated"
+          "translated",
+          "translate into"
         ],
         "cn": "转化为实际成果",
         "tag": "投入变现落地",
@@ -6809,13 +6824,14 @@
       {
         "w": "divide into sth",
         "aliases": [
-          "split"
+          "split",
+          "divide into"
         ],
         "cn": "划分为若干类别/部分",
         "tag": "整体拆分为子项",
         "reg": "小作文/阅读",
-        "diff": "divide into 强调主动或客观拆分（可被动 be divided into）；fall into 为不及物，优雅表示“自然归入某几大类”。",
-        "colloc": "respondents fall into three distinct age brackets / split into rival factions",
+        "diff": "divide into 强调主动划分或客观分类（常用被动 be divided into 若干组/阶段）；近义 split into 偏突然分裂成对立阵营或对半分拆。",
+        "colloc": "be divided into three age brackets / divide the budget into four phases / split into factions",
         "vis": {
           "accent": "warn",
           "glyph": "arrow-split",
@@ -6837,7 +6853,8 @@
       {
         "w": "be rooted in sth",
         "aliases": [
-          "lie in sth"
+          "lie in sth",
+          "be rooted in"
         ],
         "cn": "深植/根源于某根因",
         "tag": "深层土壤根因",
@@ -6871,7 +6888,8 @@
       {
         "w": "trace sth to sth",
         "aliases": [
-          "trace back to"
+          "trace back to",
+          "trace to"
         ],
         "cn": "将某事追查溯源至",
         "tag": "逆向追查源头",
@@ -6897,7 +6915,10 @@
           "arrow": "forward",
           "accent": "ok",
           "glyph": "leaf-sprout"
-        }
+        },
+        "aliases": [
+          "evolve from"
+        ]
       },
       {
         "w": "be descended from sb",
@@ -6911,7 +6932,10 @@
           "arrow": "forward",
           "accent": "warn",
           "glyph": "road-path"
-        }
+        },
+        "aliases": [
+          "be descended from"
+        ]
       }
     ]
   },
@@ -7000,7 +7024,8 @@
       {
         "w": "be eligible for sth",
         "aliases": [
-          "eligible"
+          "eligible",
+          "be eligible for"
         ],
         "cn": "符合法定资格享有",
         "tag": "达标享法定资格",
@@ -7059,7 +7084,8 @@
         "w": "limit sth to sth",
         "aliases": [
           "limit… to…",
-          "limitation"
+          "limitation",
+          "limit to"
         ],
         "cn": "把某事定量限制在某事以内",
         "tag": "设定数量上限",
@@ -7237,7 +7263,8 @@
       {
         "w": "be prone to sth",
         "aliases": [
-          "be prone to do"
+          "be prone to do",
+          "be prone to"
         ],
         "cn": "易于遭受；有某事不良倾向",
         "tag": "高发易感体质",
@@ -7257,7 +7284,8 @@
           "suffer",
           "suffers",
           "suffered",
-          "suffering"
+          "suffering",
+          "suffer from"
         ],
         "cn": "饱受(疾病/缺陷)折磨",
         "tag": "持续承受痛楚",
@@ -7276,7 +7304,8 @@
         "aliases": [
           "succumb",
           "succumbs",
-          "succumbed"
+          "succumbed",
+          "succumb to"
         ],
         "cn": "抵挡不住；屈服于/死于",
         "tag": "防线失守沦陷",
@@ -7441,7 +7470,9 @@
         "aliases": [
           "link",
           "links",
-          "linked"
+          "linked",
+          "be linked to",
+          "be linked with"
         ],
         "cn": "被证实与某事存在挂钩",
         "tag": "研究发现挂钩",
@@ -7546,13 +7577,15 @@
           "cue": "渠道供应"
         },
         "aliases": [
-          "supply sth to…"
+          "supply sth to…",
+          "supply to"
         ]
       },
       {
         "w": "deprive sb of sth",
         "aliases": [
-          "deprive someone of leisure time"
+          "deprive someone of leisure time",
+          "deprive of"
         ],
         "cn": "剥夺某人的(权利/时间)",
         "tag": "制度/环境剥夺",
@@ -7628,7 +7661,8 @@
       {
         "w": "be known for sth",
         "aliases": [
-          "be noted for sth"
+          "be noted for sth",
+          "be known for"
         ],
         "cn": "因某特色/成就而闻名",
         "tag": "以长处著称",
@@ -7645,7 +7679,8 @@
       {
         "w": "be accessible to sb",
         "aliases": [
-          "access to sth"
+          "access to sth",
+          "be accessible to"
         ],
         "cn": "对某人可及/易懂/负担得起",
         "tag": "物理+经济+理解可及",
@@ -7671,7 +7706,10 @@
           "glyph": "check-ok",
           "target": "with data / principles",
           "cue": "吻合自洽"
-        }
+        },
+        "aliases": [
+          "be consistent with"
+        ]
       }
     ]
   },
@@ -7718,7 +7756,8 @@
       {
         "w": "blame… for sth",
         "aliases": [
-          "blame on"
+          "blame on",
+          "blame for"
         ],
         "cn": "因某错责怪；归咎于",
         "tag": "主观问责指责",
@@ -7801,7 +7840,8 @@
         "w": "point to sth",
         "aliases": [
           "point",
-          "pointer"
+          "pointer",
+          "point to"
         ],
         "cn": "指向；清晰预示某结论",
         "tag": "证据一致指向",
@@ -8040,7 +8080,8 @@
       {
         "w": "a range of sth",
         "aliases": [
-          "range"
+          "range",
+          "a range of"
         ],
         "cn": "一系列涵盖不同层级的",
         "tag": "连续跨度系列",
@@ -8057,7 +8098,8 @@
         "w": "a variety of sth",
         "aliases": [
           "variety",
-          "various"
+          "various",
+          "a variety of"
         ],
         "cn": "各式各样不同种类的",
         "tag": "强调品类丰富",
@@ -8089,7 +8131,8 @@
       {
         "w": "a wealth of sth",
         "aliases": [
-          "wealth"
+          "wealth",
+          "a wealth of"
         ],
         "cn": "极为丰富的(宝贵资源)",
         "tag": "高价值丰厚积累",
@@ -8105,7 +8148,8 @@
       {
         "w": "masses of sth",
         "aliases": [
-          "mass"
+          "mass",
+          "masses of"
         ],
         "cn": "海量的；成堆大批的",
         "tag": "体量庞大堆积",
@@ -8677,7 +8721,8 @@
       {
         "w": "the potential for sth",
         "aliases": [
-          "potential"
+          "potential",
+          "the potential for"
         ],
         "cn": "潜在可能；发展潜质",
         "tag": "尚未兑现的潜能",
@@ -10707,11 +10752,11 @@
     "items": [
       {
         "w": "bit",
-        "cn": "微量一点；层级刻度",
-        "tag": "微尘/分级刻度",
+        "cn": "微量一点；少量片段；比特",
+        "tag": "微量/一点点",
         "reg": "通用基础",
-        "diff": "bit 口语指极小一点（信息学为“比特”）；小作文务必善用 level（水平高度）、rank（排位等级）与 scale（规模/刻度）。",
-        "colloc": "on an unprecedented scale / income levels / rank highest in renewable output",
+        "diff": "指极小的一点或一小段（a bit of / bit by bit 循序渐进），信息学中指“比特”；在雅思学术写作中宜替换为 a small amount of 或 modest / minimal 以提升语域。",
+        "colloc": "a bit of patience / improve bit by bit / every bit as effective / a tiny bit",
         "vis": {
           "rank": 18,
           "accent": "c1",
@@ -14196,7 +14241,7 @@
         "diff": "大型委员会下设的专门调查小组；federation / commonwealth 指多个邦或自治政体组成的联邦与联合体。",
         "colloc": "parliamentary ethics subcommittee / trade federation / Commonwealth nations",
         "vis": {
-          "pos": "mid",
+          "pos": "medium",
           "accent": "ok",
           "glyph": "bridge-link"
         }
@@ -14359,7 +14404,8 @@
       {
         "w": "sentence someone to imprisonment",
         "aliases": [
-          "life imprisonment"
+          "life imprisonment",
+          "sentence to imprisonment"
         ],
         "cn": "判处监禁；终身监禁",
         "tag": "剥夺自由羁押",
@@ -14945,7 +14991,8 @@
       {
         "w": "an alternative to sth",
         "aliases": [
-          "alternative"
+          "alternative",
+          "an alternative to"
         ],
         "cn": "某事物的可行替代方案",
         "tag": "必配介词 to",
@@ -14971,7 +15018,10 @@
           "glyph": "clock-slow",
           "target": "prior to launch / reform",
           "cue": "先于节点"
-        }
+        },
+        "aliases": [
+          "prior to"
+        ]
       },
       {
         "w": "impose sth on sb",
@@ -14987,7 +15037,8 @@
           "cue": "强制施加"
         },
         "aliases": [
-          "impose sth on…"
+          "impose sth on…",
+          "impose on"
         ]
       },
       {
@@ -15004,7 +15055,8 @@
           "cue": "倾力投入"
         },
         "aliases": [
-          "devote… to…"
+          "devote… to…",
+          "devote to"
         ]
       },
       {
@@ -15019,7 +15071,11 @@
           "glyph": "sun-bright",
           "target": "from reforms / training",
           "cue": "从中获益"
-        }
+        },
+        "aliases": [
+          "benefit from",
+          "benefit by"
+        ]
       }
     ]
   },
@@ -15739,7 +15795,10 @@
           "rank": 68,
           "accent": "warn",
           "glyph": "eye-scan"
-        }
+        },
+        "aliases": [
+          "hunt for"
+        ]
       },
       {
         "w": "scour",
@@ -16719,7 +16778,10 @@
           "glyph": "arrow-back",
           "target": "vulnerable groups / legacy",
           "cue": "抛在身后"
-        }
+        },
+        "aliases": [
+          "leave behind"
+        ]
       },
       {
         "w": "meet with sb",
@@ -16750,20 +16812,23 @@
           "glyph": "building-city",
           "target": "city centre / midst of crisis",
           "cue": "核心腹地"
-        }
+        },
+        "aliases": [
+          "in the heart of"
+        ]
       },
       {
         "w": "as if/though",
-        "cn": "仿佛似乎(常引虚拟反衬)",
-        "tag": "修辞反讽/比较",
+        "cn": "仿佛；好像（常引虚拟反衬）",
+        "tag": "修辞反讽/虚拟",
         "reg": "阅读语法",
-        "diff": "as if/though 常跟虚拟语气表达“明明不是却装得好像是”；due 作形容词兼指“预期的（be due to arrive）”与“应得的权益”。",
-        "colloc": "consume finite resources as if they were limitless / funding is due to expire",
+        "diff": "as if 与 as though 含义基本等价，后接虚拟语气（过去式/were）表达与事实相反的假象，在雅思阅读中常用来传达作者的质疑或讽刺态度。",
+        "colloc": "consume finite resources as if they were limitless / act as though nothing had happened",
         "vis": {
           "accent": "c2",
           "glyph": "brain-doubt",
           "target": "counterfactual comparison",
-          "cue": "仿佛/预期"
+          "cue": "仿佛好像"
         }
       }
     ]
@@ -16934,7 +16999,7 @@
         "diff": "与垂直 convection 相对，advection 专指风或洋流把热量、水汽沿水平方向长距离搬运；windward 指山脉多雨的迎风坡。",
         "colloc": "warm air advection melts coastal snow / heavy rain on windward mountain slopes / rising aridity",
         "vis": {
-          "pos": "mid",
+          "pos": "right",
           "accent": "c1",
           "glyph": "arrow-right"
         }
@@ -17117,7 +17182,7 @@
         "diff": "地质指位于地壳与地核之间的炽热厚层；人文新闻中 take up the mantle 意为“接过前辈的重任与衣钵”。",
         "colloc": "convection within the Earth's mantle / assume the mantle of climate leadership",
         "vis": {
-          "pos": "mid",
+          "pos": "medium",
           "accent": "warn",
           "glyph": "shield-guard"
         }
@@ -18304,16 +18369,16 @@
       },
       {
         "w": "stitch",
-        "cn": "缝合针脚；接缝矿层；脉络",
-        "tag": "线性连接/岩层矿脉",
-        "reg": "工艺地质",
-        "diff": "stitch 指外科伤口缝合或纺织针脚；seam 除衣缝外在矿业阅读专指“煤层矿脉”；strand 既指发丝 DNA 单链，也喻指论证中的“一条思想脉络”。",
-        "colloc": "coal seams underground / weave multiple strands of evidence / airtight seal",
+        "cn": "缝合；一针针脚；精密拼缀",
+        "tag": "针脚缝合/拼缀",
+        "reg": "工艺/医疗",
+        "diff": "指用针线将织物、皮革或外科伤口缝合（stitch up）；也可比喻把零散片段/影像拼接为完整画面（stitch together），区别于靠模具定型的 mould。",
+        "colloc": "stitch up a deep wound / stitch leather panels together / fine hand-stitched seams",
         "vis": {
           "accent": "c1",
           "glyph": "bridge-link",
-          "target": "fabric / seams / DNA strands",
-          "cue": "缝合/矿脉"
+          "target": "fabric / wounds / panels",
+          "cue": "针脚缝合"
         }
       },
       {
@@ -19588,7 +19653,8 @@
       {
         "w": "avoid doing sth",
         "aliases": [
-          "avoid"
+          "avoid",
+          "avoid doing"
         ],
         "cn": "主动规避不良做法",
         "tag": "后必接doing",
@@ -19742,7 +19808,10 @@
           "glyph": "hand-point",
           "target": "specific subgroup / cases",
           "cue": "分情讨论"
-        }
+        },
+        "aliases": [
+          "in the case of"
+        ]
       }
     ]
   },

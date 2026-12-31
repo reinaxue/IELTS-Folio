@@ -5585,7 +5585,7 @@
         "colloc": "preclude the possibility of / injury precluded him from competing",
         "vis": {
           "accent": "err",
-          "pos": "outer",
+          "pos": "wide",
           "glyph": "shield-guard",
           "hl": "*pre*clude"
         }

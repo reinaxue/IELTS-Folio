@@ -84,6 +84,65 @@
     writing: 'write', wrote: 'write', written: 'write', writes: 'write'
   };
 
+  // Mirrors Python build_visual_lexicon.py INFLECTION_COLLISION_BLOCKLIST + runtime false-stem guards
+  // so suffix stripping (-ed/-er/-ly/-ing/-es/-s) NEVER maps distinct headwords to unrelated roots
+  // (e.g. feed -/-> fee, cover -/-> cove, layer -/-> lay, curly -/-> cure).
+  const VL_INFLECTION_COLLISION_BLOCKLIST = new Set([
+    'found', 'left', 'lay', 'saw', 'fell', 'felt', 'ground', 'bound', 'wound', 'rose',
+    'band', 'cord', 'feed', 'need', 'seed', 'weed', 'reed', 'deed', 'heed',
+    'bleed', 'breed', 'creed', 'greed', 'speed', 'steed',
+    'lead', 'read', 'wind', 'tear', 'bear', 'wear', 'close', 'use',
+    'being', 'doing', 'going', 'having',
+    'ring', 'sing', 'king', 'wing', 'thing', 'bring', 'spring', 'string',
+    'long', 'song', 'strong', 'wrong',
+    'even', 'ever', 'over', 'under', 'after', 'other',
+    'better', 'best', 'worse', 'worst', 'less', 'least', 'more', 'most',
+    'still', 'well', 'just', 'only', 'very', 'quite',
+    'mine', 'fine', 'line', 'side', 'wide', 'hide', 'ride',
+    'shed', 'bed', 'red', 'fed', 'led', 'aid', 'paid', 'laid', 'said', 'made',
+    'mode', 'code', 'node', 'rode',
+    'hand', 'land', 'sand', 'bond', 'fond', 'pond', 'fund', 'kind', 'mind',
+    'bold', 'cold', 'fold', 'gold', 'hold', 'sold', 'told',
+    'card', 'hard', 'ward', 'yard', 'word', 'lord', 'bird', 'herd',
+    'axes', 'bases', 'lives', 'leaves',
+    // Additional runtime -er / -ly / -ed false-stem guards
+    'cover', 'layer', 'curly', 'surly', 'burly', 'early',
+    'holly', 'tally', 'rally', 'belly', 'bully', 'folly', 'gully', 'jolly', 'silly',
+    'holy', 'ugly', 'ally', 'apply', 'reply', 'imply', 'comply', 'supply', 'rely',
+    'shower', 'flower', 'tower', 'power', 'drawer', 'sewer', 'prayer',
+    'corner', 'border', 'order', 'number', 'member', 'letter', 'matter', 'butter',
+    'manner', 'banner', 'dinner', 'offer', 'differ', 'buffer', 'suffer',
+    'liver', 'river', 'lever', 'fever', 'clever', 'never', 'sever', 'hover', 'clover',
+    'master', 'foster', 'poster', 'counter', 'former', 'tender', 'render', 'cater',
+    'water', 'filter', 'shelter', 'alter', 'meter', 'deter', 'enter', 'center', 'centre',
+    'career', 'pioneer', 'peer', 'steer', 'cheer', 'sheer', 'sober', 'fiber', 'fibre',
+    'rubber', 'copper', 'pepper', 'proper', 'bother', 'mother', 'father', 'rather',
+    'gather', 'weather', 'feather', 'leather', 'together', 'whether', 'either', 'neither',
+    'further', 'another', 'sled', 'fled', 'bled', 'bred', 'sped', 'shred', 'tread',
+    'dread', 'bread', 'spread', 'thread', 'ahead', 'instead', 'dead', 'head', 'stead'
+  ]);
+
+  // Distinct high-frequency phrasal idioms that stripping possessive placeholders
+  // (one's / sb's / someone's) MUST NEVER collapse into (e.g. "take one's place" != "take place").
+  const VL_PROTECTED_POSSESSIVE_COLLAPSE = new Set([
+    'take place',
+    'take time',
+    'take part',
+    'take leave',
+    'take turn',
+    'in place',
+    'out of place',
+    'put in place',
+    'make way',
+    'give way',
+    'lose heart',
+    'keep time',
+    'hold ground',
+    'stand ground',
+    'give word',
+    'keep cool'
+  ]);
+
   const VL_BROWSER_FILTERS = [
     { id: 'all', label: '全部' },
     { id: 'lookalike', label: '形近·象形词' },
@@ -99,6 +158,7 @@
 
   const vlState = {
     lexicon: null,
+    rawLexiconRef: null,
     promise: null,
     failed: false,
     svgUid: 0,
@@ -107,6 +167,12 @@
     modalPrevFocus: null,
     statsCacheLex: null,
     statsCacheVal: null,
+    normIdxLex: null,
+    normIdxMap: null,
+    searchRowsLex: null,
+    searchRows: null,
+    packVocabCache: null,
+    userVocabCache: null,
     browser: {
       query: '',
       filter: 'all',
@@ -212,6 +278,15 @@
     const segs = vlParseHlSegments(hl, w);
     if (!segs) return vlEscXml(w);
     return segs.map(s => (s.hl ? `<mark class="vl-hl-char">${vlEscXml(s.text)}</mark>` : vlEscXml(s.text))).join('');
+  }
+
+  function vlRenderInlineDiffHtml(diffStr) {
+    const escaped = vlEscXml(diffStr);
+    if (escaped.indexOf('*') < 0) return escaped;
+    return escaped.replace(/\*([^*]+)\*/g, (full, inner) => {
+      if (!inner || /^\s|\s$/.test(inner)) return full;
+      return `<mark class="vl-hl-char">${inner}</mark>`;
+    });
   }
 
   function vlTokenizeWrappable(str, maxWidth, fontSize, isBold) {
@@ -1521,13 +1596,15 @@
         cursorY += rowH + gap;
 
         let g = `<rect x="${bldX + 6}" y="${vlNum(ry + 4)}" width="${bldW - 12}" height="${rowH - 8}" rx="7" fill="${acc.bg}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2.2' : '1.2'}"/>`;
-        if (String(vis.pos || '').toLowerCase() === 'bottom') {
+        const posLow = String(vis.pos || '').toLowerCase();
+        if (posLow === 'bottom') {
           g += `<line x1="${bldX - 14}" y1="${vlNum(ry + 2)}" x2="${bldX + bldW + 14}" y2="${vlNum(ry + 2)}" stroke="var(--ochre)" stroke-width="2" stroke-dasharray="5 3"/>`;
-        } else if (String(vis.pos || '').toLowerCase() === 'edge') {
+        } else if (posLow === 'edge') {
           g += `<rect x="${bldX + bldW - 4}" y="${vlNum(ry + 12)}" width="18" height="${rowH - 18}" rx="4" fill="${acc.bg}" stroke="${acc.stroke}" stroke-width="1.6"/>`;
         }
         g += vlTextEl(bldX + bldW / 2, midY + 4, it.tag || it.cn, { size: 12, bold: true, fill: acc.text, maxW: bldW - 26 });
-        g += `<path d="M ${bldX + bldW + 8} ${vlNum(midY)} H ${cardX - 8}" stroke="${acc.stroke}" stroke-width="2.2" stroke-linecap="round" marker-end="${vlMarkerUrl(uid, accKey)}"/>`;
+        const arrowX0 = posLow === 'edge' ? (bldX + bldW + 16) : (bldX + bldW + 8);
+        g += `<path d="M ${arrowX0} ${vlNum(midY)} H ${cardX - 8}" stroke="${acc.stroke}" stroke-width="2.2" stroke-linecap="round" marker-end="${vlMarkerUrl(uid, accKey)}"/>`;
         g += `<rect x="${cardX}" y="${vlNum(ry)}" width="${cardW}" height="${rowH}" rx="11" fill="${isActive ? acc.bg : 'var(--paper)'}" stroke="${isActive ? acc.stroke : acc.border}" stroke-width="${isActive ? '2' : '1.2'}"/>`;
         g += vlWordTextEl(cardX + 14, midY + 5, it, { size: 13, bold: true, anchor: 'start', fill: 'var(--ink)', hlFill: acc.stroke, maxW: wordMaxW, maxLines: 3, valign: 'center' });
         g += vlTextEl(cardX + cardW - 12, midY + 5, it.cn, { size: 12, anchor: 'end', fill: 'var(--ink-muted)', maxW: cardW - 186 });
@@ -1827,12 +1904,182 @@
   }
 
   // =========================================================================
-  // Zero-CORS Lazy Loader (./dict/visuals.js) & Inflection-Aware Word Lookup
+  // Zero-CORS Lazy Loader (./dict/visuals.js), Lossless V2 Hydration & Lookup
   // =========================================================================
+  function vlHydrateV2Payload(raw) {
+    if (!raw || typeof raw !== 'object' || raw.version !== 2) return raw;
+    const cats = Array.isArray(raw.cats) ? raw.cats : [];
+    const archs = Array.isArray(raw.archs) ? raw.archs : [];
+    const layouts = Array.isArray(raw.layouts) ? raw.layouts : [];
+    const regs = Array.isArray(raw.regs) ? raw.regs : [];
+    const accs = Array.isArray(raw.accs) ? raw.accs : [];
+    const shapes = Array.isArray(raw.shapes) ? raw.shapes : [];
+    const glyphs = Array.isArray(raw.glyphs) ? raw.glyphs : [];
+    const poses = Array.isArray(raw.poses) ? raw.poses : [];
+    const roles = Array.isArray(raw.roles) ? raw.roles : [];
+    const arrows = Array.isArray(raw.arrows) ? raw.arrows : [];
+    const rawGroups = Array.isArray(raw.groups) ? raw.groups : [];
+
+    const groupIds = new Array(rawGroups.length);
+    for (let i = 0; i < rawGroups.length; i++) {
+      const g = rawGroups[i];
+      groupIds[i] = Array.isArray(g) ? String(g[0] || '') : '';
+    }
+
+    const groupsMap = Object.create(null);
+    const indexMap = Object.create(null);
+    const addIdx = (rawKey, gid) => {
+      if (!rawKey) return;
+      const k = String(rawKey).trim().toLowerCase().replace(/\s+/g, ' ');
+      if (!k) return;
+      const bucket = indexMap[k];
+      if (!bucket) {
+        indexMap[k] = [gid];
+      } else if (bucket.indexOf(gid) < 0) {
+        bucket.push(gid);
+      }
+    };
+
+    for (let gi = 0; gi < rawGroups.length; gi++) {
+      const tup = rawGroups[gi];
+      if (!Array.isArray(tup) || tup.length < 5) continue;
+      const gid = groupIds[gi];
+      const title = tup[1];
+      const category = typeof tup[2] === 'number' ? (cats[tup[2]] || '') : String(tup[2] || '');
+      const arch = typeof tup[3] === 'number' ? (archs[tup[3]] || '') : String(tup[3] || '');
+      const rawItems = Array.isArray(tup[4]) ? tup[4] : [];
+      const items = new Array(rawItems.length);
+
+      for (let ii = 0; ii < rawItems.length; ii++) {
+        const it = rawItems[ii];
+        const w = it[0];
+        const regRaw = it[3];
+        const reg = typeof regRaw === 'number' ? (regs[regRaw] || '') : String(regRaw || '');
+        const rv = it[6];
+        let vis;
+        if (Array.isArray(rv)) {
+          vis = { accent: typeof rv[0] === 'number' ? accs[rv[0]] : rv[0] };
+          if (arch === 'curve') {
+            if (rv.length > 1 && rv[1] != null) vis.shape = typeof rv[1] === 'number' ? shapes[rv[1]] : rv[1];
+            if (rv.length > 2 && rv[2] != null) vis.level = rv[2];
+            if (rv.length > 3 && rv[3] != null) vis.glyph = typeof rv[3] === 'number' ? glyphs[rv[3]] : rv[3];
+            if (rv.length > 4 && rv[4] != null) vis.hl = rv[4];
+          } else if (arch === 'scale') {
+            if (rv.length > 1 && rv[1] != null) vis.rank = rv[1];
+            if (rv.length > 2 && rv[2] != null) vis.glyph = typeof rv[2] === 'number' ? glyphs[rv[2]] : rv[2];
+            if (rv.length > 3 && rv[3] != null) vis.hl = rv[3];
+          } else if (arch === 'scene') {
+            if (rv.length > 1 && rv[1] != null) vis.glyph = typeof rv[1] === 'number' ? glyphs[rv[1]] : rv[1];
+            if (rv.length > 2 && rv[2] != null) vis.hl = rv[2];
+          } else if (arch === 'space') {
+            if (rv.length > 1 && rv[1] != null) vis.pos = typeof rv[1] === 'number' ? poses[rv[1]] : rv[1];
+            if (rv.length > 2 && rv[2] != null) vis.glyph = typeof rv[2] === 'number' ? glyphs[rv[2]] : rv[2];
+            if (rv.length > 3 && rv[3] != null) vis.hl = rv[3];
+          } else if (arch === 'matrix') {
+            if (rv.length > 1 && rv[1] != null) vis.glyph = typeof rv[1] === 'number' ? glyphs[rv[1]] : rv[1];
+            if (rv.length > 2 && rv[2] != null) vis.target = rv[2];
+            if (rv.length > 3 && rv[3] != null) vis.cue = rv[3];
+            if (rv.length > 4 && rv[4] != null) vis.hl = rv[4];
+          } else if (arch === 'flow') {
+            if (rv.length > 1 && rv[1] != null) vis.glyph = typeof rv[1] === 'number' ? glyphs[rv[1]] : rv[1];
+            if (rv.length > 2 && rv[2] != null) vis.arrow = typeof rv[2] === 'number' ? arrows[rv[2]] : rv[2];
+            if (rv.length > 3 && rv[3] != null) vis.step = rv[3];
+            if (rv.length > 4 && rv[4] != null) vis.role = typeof rv[4] === 'number' ? roles[rv[4]] : rv[4];
+            if (rv.length > 5 && rv[5] != null) vis.hl = rv[5];
+          }
+        } else {
+          vis = rv && typeof rv === 'object' ? rv : {};
+        }
+
+        const itemObj = {
+          w,
+          cn: it[1],
+          tag: it[2],
+          reg,
+          diff: it[4],
+          colloc: it[5],
+          vis
+        };
+        if (it.length > 7 && Array.isArray(it[7]) && it[7].length) {
+          itemObj.aliases = it[7];
+        }
+        items[ii] = itemObj;
+
+        addIdx(w, gid);
+        if (itemObj.aliases) {
+          for (let ai = 0; ai < itemObj.aliases.length; ai++) {
+            addIdx(itemObj.aliases[ai], gid);
+          }
+        }
+      }
+
+      const grpObj = {
+        id: gid,
+        title,
+        category,
+        archetype: arch,
+        items
+      };
+      if (tup.length > 6 && tup[6] != null) {
+        grpObj.layout = typeof tup[6] === 'number' ? layouts[tup[6]] : String(tup[6]);
+      }
+      if (tup.length > 5 && Array.isArray(tup[5]) && tup[5].length) {
+        const relOut = new Array(tup[5].length);
+        for (let ri = 0; ri < tup[5].length; ri++) {
+          const rv = tup[5][ri];
+          relOut[ri] = typeof rv === 'number' ? groupIds[rv] : String(rv);
+        }
+        grpObj.relatedGroups = relOut;
+      }
+      groupsMap[gid] = grpObj;
+    }
+
+    const delta = raw.deltaIdx && typeof raw.deltaIdx === 'object' ? raw.deltaIdx : null;
+    if (delta) {
+      const dKeys = Object.keys(delta);
+      for (let i = 0; i < dKeys.length; i++) {
+        const k = dKeys[i];
+        const v = delta[k];
+        if (typeof v === 'number') {
+          const gid = groupIds[v];
+          if (gid) addIdx(k, gid);
+        } else if (Array.isArray(v)) {
+          for (let j = 0; j < v.length; j++) {
+            const rv = v[j];
+            const gid = typeof rv === 'number' ? groupIds[rv] : String(rv || '');
+            if (gid) addIdx(k, gid);
+          }
+        }
+      }
+    }
+
+    return {
+      version: 1,
+      groupCount: Number(raw.groupCount) || rawGroups.length,
+      wordCount: Number(raw.wordCount) || 0,
+      indexCount: Number(raw.indexCount) || Object.keys(indexMap).length,
+      groups: groupsMap,
+      index: indexMap
+    };
+  }
+
   function getVisualLexiconSync() {
     const g = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
     if (g && g.__IELTS_VISUAL_LEXICON__ && typeof g.__IELTS_VISUAL_LEXICON__ === 'object') {
-      vlState.lexicon = g.__IELTS_VISUAL_LEXICON__;
+      const raw = g.__IELTS_VISUAL_LEXICON__;
+      if (raw.version === 2) {
+        if (vlState.rawLexiconRef === raw && vlState.lexicon) {
+          return vlState.lexicon;
+        }
+        const hydrated = vlHydrateV2Payload(raw);
+        g.__IELTS_VISUAL_LEXICON__ = hydrated;
+        vlState.rawLexiconRef = hydrated;
+        vlState.lexicon = hydrated;
+        vlState.failed = false;
+        return hydrated;
+      }
+      vlState.rawLexiconRef = raw;
+      vlState.lexicon = raw;
       vlState.failed = false;
       return vlState.lexicon;
     }
@@ -1840,7 +2087,11 @@
   }
 
   function resetVisualLexiconFailed() {
+    const wasFailed = Boolean(vlState.failed);
     vlState.failed = false;
+    if (wasFailed && !vlState.lexicon) {
+      vlState.promise = null;
+    }
     return true;
   }
 
@@ -1902,6 +2153,31 @@
     return vlState.promise;
   }
 
+  function vlExpandSlashVariants(str) {
+    const s = String(str || '').trim();
+    if (!s || s.indexOf('/') < 0) return [];
+    const tokens = s.split(' ');
+    let variants = [''];
+    for (let ti = 0; ti < tokens.length; ti++) {
+      const tok = tokens[ti];
+      const alts = tok.indexOf('/') >= 0
+        ? tok.split('/').map(x => x.trim()).filter(Boolean)
+        : [tok];
+      if (!alts.length) continue;
+      const next = [];
+      for (let vi = 0; vi < variants.length; vi++) {
+        const pref = variants[vi];
+        for (let ai = 0; ai < alts.length; ai++) {
+          next.push(pref ? `${pref} ${alts[ai]}` : alts[ai]);
+          if (next.length >= 8) break;
+        }
+        if (next.length >= 8) break;
+      }
+      variants = next;
+    }
+    return variants.filter(v => v && v !== s);
+  }
+
   function vlBuildLookupCandidates(rawWord) {
     const raw = String(rawWord || '').trim().toLowerCase();
     if (!raw) return [];
@@ -1909,6 +2185,26 @@
     const add = s => {
       const v = String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
       if (v && !cands.includes(v)) cands.push(v);
+    };
+    const stripEllipsis = s => String(s || '').replace(/…|\.{3}/g, ' ').replace(/\s+/g, ' ').trim();
+    const normPossessive = s => String(s || '').replace(/\b(?:sb's|someone's)\b/g, "one's").replace(/\s+/g, ' ').trim();
+    const stripPlaceholders = s => {
+      const rawStr = String(s || '');
+      const hasPoss = /\b(?:one's|sb's|someone's)\b/.test(rawStr);
+      // Strip object placeholders only without splitting sb's / someone's
+      const objStripped = rawStr
+        .replace(/\b(?:sb(?!'s)\.?|sth\.?|someone(?!'s)|something)\b/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!hasPoss) return objStripped;
+      const fullStripped = objStripped
+        .replace(/\b(?:one's|sb's|someone's)\b/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!fullStripped || VL_PROTECTED_POSSESSIVE_COLLAPSE.has(fullStripped)) {
+        return objStripped;
+      }
+      return fullStripped;
     };
 
     const stripped = raw
@@ -1918,54 +2214,100 @@
     if (stripped) add(stripped);
 
     const base = stripped || raw;
-    // Multi-word phrasal verb head lemmatization (e.g. putting off -> put off, took over -> take over)
-    if (base.includes(' ')) {
-      const cleanedPhr = base.replace(/\b(?:sb\.?|sth\.?|someone|something|one's|sb's)\b/g, '').replace(/\s+/g, ' ').trim();
-      if (cleanedPhr) add(cleanedPhr);
-      const parts = (cleanedPhr || base).split(' ');
-      if (parts.length >= 2) {
-        const head = parts[0];
-        const tail = parts.slice(1).join(' ');
-        if (VL_PHRASAL_IRREG_HEADS[head]) add(`${VL_PHRASAL_IRREG_HEADS[head]} ${tail}`);
-        if (head.endsWith('ing') && head.length >= 5) {
-          const st = head.slice(0, -3);
-          add(`${st} ${tail}`);
-          add(`${st}e ${tail}`);
-          if (st.length >= 3 && st[st.length - 1] === st[st.length - 2]) add(`${st.slice(0, -1)} ${tail}`);
-        } else if (head.endsWith('ed') && head.length >= 4) {
-          const st = head.slice(0, -2);
-          add(`${st} ${tail}`);
-          add(`${st}e ${tail}`);
-          if (st.length >= 3 && st[st.length - 1] === st[st.length - 2]) add(`${st.slice(0, -1)} ${tail}`);
-        } else if (head.endsWith('ies') && head.length >= 5) {
-          add(`${head.slice(0, -3)}y ${tail}`);
-        } else if (head.endsWith('es') && head.length >= 4) {
-          add(`${head.slice(0, -2)} ${tail}`);
-          add(`${head.slice(0, -1)} ${tail}`);
-        } else if (head.endsWith('s') && head.length >= 4 && !head.endsWith('ss')) {
-          add(`${head.slice(0, -1)} ${tail}`);
+    const noEll = stripEllipsis(base);
+    if (noEll && noEll !== base) add(noEll);
+
+    // Expand slash alternatives (e.g. "take/do a course" -> "take a course", "do a course"; "as if/though" -> "as if", "as though")
+    const slashSeeds = [base];
+    if (noEll && noEll !== base) slashSeeds.push(noEll);
+    for (let si = 0; si < slashSeeds.length; si++) {
+      const seed = slashSeeds[si];
+      const possNorm = normPossessive(seed);
+      if (possNorm && possNorm !== seed) add(possNorm);
+      if (seed.indexOf('/') >= 0) {
+        const expanded = vlExpandSlashVariants(seed);
+        for (let ei = 0; ei < expanded.length; ei++) {
+          add(expanded[ei]);
+          const expPoss = normPossessive(expanded[ei]);
+          if (expPoss && expPoss !== expanded[ei]) add(expPoss);
+          const cl = stripPlaceholders(expanded[ei]);
+          if (cl) add(cl);
         }
+      }
+      const cleanSeed = stripPlaceholders(seed);
+      if (cleanSeed && cleanSeed !== seed) {
+        add(cleanSeed);
+        const clPoss = normPossessive(cleanSeed);
+        if (clPoss && clPoss !== cleanSeed) add(clPoss);
+        if (cleanSeed.indexOf('/') >= 0) {
+          const expandedCl = vlExpandSlashVariants(cleanSeed);
+          for (let ei = 0; ei < expandedCl.length; ei++) add(expandedCl[ei]);
+        }
+      }
+    }
+
+    const lemmatizePhrasalHead = phr => {
+      const parts = String(phr || '').split(' ');
+      if (parts.length < 2) return;
+      const head = parts[0];
+      const tail = parts.slice(1).join(' ');
+      if (VL_PHRASAL_IRREG_HEADS[head]) add(`${VL_PHRASAL_IRREG_HEADS[head]} ${tail}`);
+      if (VL_INFLECTION_COLLISION_BLOCKLIST.has(head)) return;
+      if (head.endsWith('ing') && head.length >= 6) {
+        const st = head.slice(0, -3);
+        add(`${st} ${tail}`);
+        add(`${st}e ${tail}`);
+        if (st.length >= 3 && st[st.length - 1] === st[st.length - 2]) add(`${st.slice(0, -1)} ${tail}`);
+      } else if (head.endsWith('ed') && head.length >= 5 && !head.endsWith('eed')) {
+        const st = head.slice(0, -2);
+        add(`${st} ${tail}`);
+        add(`${st}e ${tail}`);
+        if (st.length >= 3 && st[st.length - 1] === st[st.length - 2]) add(`${st.slice(0, -1)} ${tail}`);
+      } else if (head.endsWith('ies') && head.length >= 5) {
+        add(`${head.slice(0, -3)}y ${tail}`);
+      } else if (head.endsWith('es') && head.length >= 4) {
+        if (/(?:ch|sh|x|z|s|o)es$/.test(head)) add(`${head.slice(0, -2)} ${tail}`);
+        add(`${head.slice(0, -1)} ${tail}`);
+      } else if (head.endsWith('s') && head.length >= 4 && !head.endsWith('ss')) {
+        add(`${head.slice(0, -1)} ${tail}`);
+      }
+    };
+
+    // Multi-word phrasal verb head lemmatization (e.g. putting off -> put off, leaving… behind -> leave behind)
+    if (base.includes(' ') || (noEll && noEll.includes(' '))) {
+      const multiSnap = cands.slice(0, 12);
+      for (let mi = 0; mi < multiSnap.length; mi++) {
+        const phr = multiSnap[mi];
+        if (!phr || !phr.includes(' ') || phr.indexOf('/') >= 0 || phr.indexOf('…') >= 0) continue;
+        lemmatizePhrasalHead(phr);
       }
       return cands;
     }
 
-    // Single-word UK/US variants & inflection lemmas
+    // Single-word UK/US spelling variants (always safe even for blocklisted headwords)
     if (typeof UK_US_EQUIV !== 'undefined' && UK_US_EQUIV && UK_US_EQUIV[base]) add(UK_US_EQUIV[base]);
     if (typeof wfGetSpellingVariants === 'function') {
       try { wfGetSpellingVariants(base).forEach(add); } catch (_) {}
     }
-    if (typeof getInflectionLemmaCandidates === 'function') {
-      try { getInflectionLemmaCandidates(base).forEach(add); } catch (_) {}
+
+    // Never strip inflections or map homographs for collision-blocklisted distinct headwords
+    if (VL_INFLECTION_COLLISION_BLOCKLIST.has(base)) {
+      return cands;
     }
-    if (typeof lemmatizeSingleWord === 'function') {
+
+    // Safe irregular lemma lookups (no unguarded -er chopping or derivational leakage)
+    if (typeof getDictIrregLemmas === 'function') {
       try {
-        const lem = lemmatizeSingleWord(base);
-        if (lem) add(lem);
+        const irregMap = getDictIrregLemmas();
+        if (irregMap && irregMap[base]) add(irregMap[base]);
       } catch (_) {}
+    }
+    if (typeof WU_REV_IRREG_MAP !== 'undefined' && WU_REV_IRREG_MAP && WU_REV_IRREG_MAP[base]) {
+      add(WU_REV_IRREG_MAP[base]);
     }
     if (VL_PHRASAL_IRREG_HEADS[base]) add(VL_PHRASAL_IRREG_HEADS[base]);
 
-    // Lightweight suffix fallback (works even in standalone unit tests without 09-command-palette.js)
+    // Collision-guarded inflection suffix fallback (works identically with or without 09-command-palette.js)
     if (base.length >= 5 && base.endsWith('ies')) add(base.slice(0, -3) + 'y');
     if (base.length >= 5 && base.endsWith('ied')) add(base.slice(0, -3) + 'y');
     if (base.length >= 5 && base.endsWith('ier')) add(base.slice(0, -3) + 'y');
@@ -1975,29 +2317,57 @@
       add(base.slice(0, -3) + 'fe');
     }
     if (base.length >= 5 && base.endsWith('ing')) {
-      const st = base.slice(0, -3);
-      add(st);
-      add(st + 'e');
-      if (st.length >= 3 && st[st.length - 1] === st[st.length - 2]) add(st.slice(0, -1));
-      if (base.endsWith('ying')) add(base.slice(0, -4) + 'ie');
+      if (base.endsWith('ying')) {
+        add(base.slice(0, -4) + 'ie');
+        if (base.length >= 6) add(base.slice(0, -3));
+      } else if (base.length >= 6) {
+        const st = base.slice(0, -3);
+        add(st);
+        add(st + 'e');
+        if (st.length >= 3 && st[st.length - 1] === st[st.length - 2]) add(st.slice(0, -1));
+      } else if (/^[aeiou]/.test(base)) {
+        // 5-letter vowel-initial -ing forms (e.g. using -> use, aging -> age, owing -> owe)
+        add(base.slice(0, -3) + 'e');
+      }
     }
     if (base.length >= 4 && base.endsWith('ed')) {
-      const st = base.slice(0, -2);
-      add(st);
-      add(st + 'e');
-      if (st.length >= 3 && st[st.length - 1] === st[st.length - 2]) add(st.slice(0, -1));
+      if (base.endsWith('eed')) {
+        // Guarded -eed past forms (e.g. agreed -> agree, freed -> free; feed/seed/need/bleed/speed are blocklisted)
+        if (base.length >= 5) add(base.slice(0, -1));
+      } else if (base.length >= 5) {
+        const st = base.slice(0, -2);
+        add(st);
+        add(st + 'e');
+        if (st.length >= 3 && st[st.length - 1] === st[st.length - 2]) add(st.slice(0, -1));
+      } else if (!/^(?:sh|sl|fl|bl|br|sp|pl|cr|tr|dr|sk|st|sn|sw|tw)ed$/.test(base)) {
+        // 4-letter -e + d verbs only (e.g. used -> use, aged -> age, owed -> owe, tied -> tie)
+        add(base.slice(0, -1));
+      }
+    }
+    if (base.length >= 6 && base.endsWith('ses')) {
+      add(base.slice(0, -2) + 'is');
     }
     if (base.length >= 4 && base.endsWith('es')) {
-      add(base.slice(0, -2));
+      if (/(?:ch|sh|x|z|s|o)es$/.test(base)) add(base.slice(0, -2));
       add(base.slice(0, -1));
     }
     if (base.length >= 4 && base.endsWith('s') && !base.endsWith('ss') && !base.endsWith('us') && !base.endsWith('is')) {
       add(base.slice(0, -1));
     }
     if (base.length >= 5 && base.endsWith('ly')) {
-      if (base.endsWith('ily')) add(base.slice(0, -3) + 'y');
-      add(base.slice(0, -2));
-      add(base.slice(0, -2) + 'e');
+      if (base === 'truly') add('true');
+      else if (base === 'duly') add('due');
+      else if (base === 'wholly') add('whole');
+      else if (base.endsWith('ily')) add(base.slice(0, -3) + 'y');
+      else if (base.endsWith('ically') && base.length >= 8) {
+        add(base.slice(0, -2));
+        add(base.slice(0, -4));
+      } else if (/(?:ab|ib|ub|mb|mp|nt|st|bt|id)ly$/.test(base)) {
+        add(base.slice(0, -1) + 'e');
+        add(base.slice(0, -2));
+      } else if (base.length >= 6 || (base.length === 5 && !/(?:rly|lly|ply|ely|oly|uly)$/.test(base))) {
+        add(base.slice(0, -2));
+      }
     }
     // Also add UK/US spelling variants for derived lemma candidates
     if (typeof wfGetSpellingVariants === 'function') {
@@ -2007,6 +2377,37 @@
       }
     }
     return cands;
+  }
+
+  function vlGetNormFallbackIndex(lex) {
+    if (!lex || !lex.index) return null;
+    if (vlState.normIdxLex === lex && vlState.normIdxMap) return vlState.normIdxMap;
+    const map = Object.create(null);
+    const keys = Object.keys(lex.index);
+    const needsNormRe = /…|\.{3}|\/|\b(?:sb's|someone's|one's|sb\.?|sth\.?|someone|something)\b/;
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (!needsNormRe.test(k)) continue;
+      const gids = lex.index[k];
+      if (!Array.isArray(gids) || !gids.length) continue;
+      const forms = vlBuildLookupCandidates(k);
+      for (let fi = 0; fi < forms.length; fi++) {
+        const f = forms[fi];
+        if (!f || f === k || lex.index[f]) continue;
+        let bucket = map[f];
+        if (!bucket) {
+          bucket = gids.slice();
+          map[f] = bucket;
+        } else {
+          for (let gi = 0; gi < gids.length; gi++) {
+            if (bucket.indexOf(gids[gi]) < 0) bucket.push(gids[gi]);
+          }
+        }
+      }
+    }
+    vlState.normIdxLex = lex;
+    vlState.normIdxMap = map;
+    return map;
   }
 
   function vlMatchCanonicalItem(group, candidates) {
@@ -2023,6 +2424,15 @@
         if (Array.isArray(it.aliases) && it.aliases.some(a => String(a || '').trim().toLowerCase() === cand)) {
           return it;
         }
+      }
+    }
+    // Normalized fallback (matches e.g. "leave behind" -> "leave… behind" or "as though" -> "as if/though")
+    const candSet = new Set(candidates);
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      const wForms = vlBuildLookupCandidates(it.w);
+      for (let fi = 0; fi < wForms.length; fi++) {
+        if (candSet.has(wForms[fi])) return it;
       }
     }
     return items[0];
@@ -2057,11 +2467,12 @@
     if (!cands.length) return [];
 
     const qStr = String(word || '').trim();
+    const normFallback = vlGetNormFallbackIndex(lex);
     const seenIds = new Set();
     const hits = [];
     for (let i = 0; i < cands.length; i++) {
       const cand = cands[i];
-      const gIds = lex.index[cand];
+      const gIds = lex.index[cand] || (normFallback && normFallback[cand]);
       if (!Array.isArray(gIds) || !gIds.length) continue;
       for (let gi = 0; gi < gIds.length; gi++) {
         const gid = gIds[gi];
@@ -2118,7 +2529,7 @@
       const bestByGroup = new Map();
       for (let si = 0; si < siblingList.length; si++) {
         const sib = siblingList[si];
-        const gIds = lex.index[sib];
+        const gIds = lex.index[sib] || (normFallback && normFallback[sib]);
         if (!Array.isArray(gIds) || !gIds.length) continue;
         for (let gi = 0; gi < gIds.length; gi++) {
           const gid = gIds[gi];
@@ -2126,12 +2537,13 @@
           if (!grp) continue;
           const items = Array.isArray(grp.items) ? grp.items : [];
           const canonMatch = items.find(it => String(it.w || '').trim().toLowerCase() === sib);
+          const isCanon = Boolean(canonMatch);
           const matchedItem = canonMatch || vlMatchCanonicalItem(grp, [sib]);
-          const score = (canonMatch ? 25 : 10)
+          const score = (isCanon ? 100 : 10)
             + vlSharedPrefixLen(baseLow, sib) * 3
             - Math.abs(sib.length - baseLow.length) * 0.4;
           const prev = bestByGroup.get(gid);
-          if (!prev || score > prev.score) {
+          if (!prev || (isCanon && !prev.isCanon) || (isCanon === prev.isCanon && score > prev.score)) {
             bestByGroup.set(gid, {
               group: grp,
               groupId: gid,
@@ -2140,6 +2552,7 @@
               queryWord: qStr,
               isFamilyFallback: true,
               familyBridgeWord: canonMatch ? canonMatch.w : sib,
+              isCanon,
               score
             });
           }
@@ -2148,7 +2561,11 @@
 
       if (bestByGroup.size) {
         const ranked = Array.from(bestByGroup.values())
-          .sort((a, b) => (b.score - a.score) || String(a.groupId).localeCompare(String(b.groupId)))
+          .sort((a, b) =>
+            (Number(b.isCanon) - Number(a.isCanon)) ||
+            (b.score - a.score) ||
+            String(a.groupId).localeCompare(String(b.groupId))
+          )
           .slice(0, 2);
         return ranked.map(r => ({
           group: r.group,
@@ -2329,6 +2746,7 @@
       : '';
 
     const jumpBtnLabel = contextMode === 'dict' ? `📖 查「${selWord}」` : `📖 词典查「${selWord}」`;
+    const isWideDiagram = items.length >= 4 || String(group.archetype || '').toLowerCase() === 'matrix';
 
     return `
       <div class="vl-card" data-vl-group-id="${vlEscXml(group.id)}" data-vl-group-ids="${vlEscXml(groupIdsCsv)}" data-vl-context="${vlEscXml(contextMode)}" data-vl-dict-word="${vlEscXml(o.currentDictWord || '')}"${familyMapAttr ? ` data-vl-family-map="${vlEscXml(familyMapAttr)}"` : ''}>
@@ -2341,7 +2759,7 @@
           </div>
           ${groupTabsHtml}
         </div>
-        <div class="vl-svg-stage">${svgHtml}</div>
+        <div class="vl-svg-stage${isWideDiagram ? ' is-wide-diagram' : ''}">${svgHtml}</div>
         <div class="vl-sibling-bar" role="group" aria-label="同组易混词切换">${siblingPillsHtml}</div>
         <div class="vl-detail-panel is-acc-${selAccKey}">
           <div class="vl-detail-top">
@@ -2354,7 +2772,7 @@
             ${showDictJumpBtn ? `<button type="button" class="btn btn-sm vl-dict-jump-btn" data-vl-dict-jump="${vlEscXml(selWord)}" title="在离线牛津词典中查看完整词条">${vlEscXml(jumpBtnLabel)}</button>` : ''}
           </div>
           <div class="vl-detail-cn">${vlEscXml(selItem.cn || '')}</div>
-          ${selItem.diff ? `<div class="vl-detail-diff"><span class="vl-detail-lbl">辨析要点</span><span>${vlEscXml(selItem.diff)}</span></div>` : ''}
+          ${selItem.diff ? `<div class="vl-detail-diff"><span class="vl-detail-lbl">辨析要点</span><span>${vlRenderInlineDiffHtml(selItem.diff)}</span></div>` : ''}
           ${selItem.colloc ? `<div class="vl-detail-colloc"><span class="vl-detail-lbl">高频搭配</span><code>${vlEscXml(selItem.colloc)}</code></div>` : ''}
         </div>
         ${relatedHtml}
@@ -2362,7 +2780,44 @@
     `;
   }
 
-  function vlRefreshCardInPlace(cardEl, nextGroupId, nextWord) {
+  function vlFocusElSafe(el) {
+    if (!el || typeof el.focus !== 'function') return false;
+    try { el.focus({ preventScroll: true }); return true; }
+    catch (_) {
+      try { el.focus(); return true; } catch (__) { return false; }
+    }
+  }
+
+  function vlRestoreFocusInsideCard(newCard, focusHint) {
+    if (!newCard || !focusHint || typeof newCard.querySelectorAll !== 'function') return false;
+    if (focusHint.type === 'group' && focusHint.gid) {
+      const tabs = newCard.querySelectorAll('[data-vl-switch-group]');
+      for (let i = 0; i < tabs.length; i++) {
+        if (tabs[i] && tabs[i].getAttribute && tabs[i].getAttribute('data-vl-switch-group') === focusHint.gid) {
+          return vlFocusElSafe(tabs[i]);
+        }
+      }
+    }
+    const wantLow = String(focusHint.word || '').trim().toLowerCase();
+    const nodes = newCard.querySelectorAll('[data-vl-select-word]');
+    let exactPreferred = null;
+    let exactAny = null;
+    let firstPill = null;
+    for (let i = 0; i < nodes.length; i++) {
+      const nd = nodes[i];
+      if (!nd || typeof nd.getAttribute !== 'function') continue;
+      const isPill = Boolean(nd.classList && nd.classList.contains('vl-sib-pill'));
+      if (!firstPill && isPill) firstPill = nd;
+      const wLow = String(nd.getAttribute('data-vl-select-word') || '').trim().toLowerCase();
+      if (wantLow && wLow === wantLow) {
+        if (!exactAny) exactAny = nd;
+        if (Boolean(focusHint.isPill) === isPill && !exactPreferred) exactPreferred = nd;
+      }
+    }
+    return vlFocusElSafe(exactPreferred || exactAny || firstPill);
+  }
+
+  function vlRefreshCardInPlace(cardEl, nextGroupId, nextWord, opts) {
     if (!cardEl) return false;
     const lex = getVisualLexiconSync();
     if (!lex || !lex.groups) return false;
@@ -2374,10 +2829,37 @@
     const groups = rawIds.map(id => lex.groups[id]).filter(Boolean);
     if (!groups.some(g => g.id === targetGroup.id)) groups.push(targetGroup);
 
+    const resolvedWord = nextWord || (targetGroup.items && targetGroup.items[0] ? targetGroup.items[0].w : '');
+    const o = opts || {};
+    const doc = typeof document !== 'undefined' ? document : null;
+    const activeEl = doc && doc.activeElement ? doc.activeElement : null;
+    const hadFocusInside = Boolean(activeEl && typeof cardEl.contains === 'function' && cardEl.contains(activeEl));
+    let focusHint = null;
+    if (hadFocusInside) {
+      if (activeEl.hasAttribute && activeEl.hasAttribute('data-vl-select-word')) {
+        focusHint = {
+          type: 'word',
+          word: resolvedWord || activeEl.getAttribute('data-vl-select-word') || '',
+          isPill: Boolean(activeEl.classList && activeEl.classList.contains('vl-sib-pill'))
+        };
+      } else if (activeEl.hasAttribute && activeEl.hasAttribute('data-vl-switch-group')) {
+        focusHint = { type: 'group', gid: targetGroup.id, word: resolvedWord, isPill: true };
+      } else {
+        focusHint = { type: 'word', word: resolvedWord, isPill: true };
+      }
+    } else if (o.restoreFocus) {
+      focusHint = {
+        type: o.focusType || 'word',
+        gid: targetGroup.id,
+        word: resolvedWord,
+        isPill: o.preferPill !== false
+      };
+    }
+
     const context = cardEl.getAttribute('data-vl-context') || 'dict';
     const currentDictWord = cardEl.getAttribute('data-vl-dict-word') || '';
     const familyBridgeMap = vlParseFamilyMap(cardEl.getAttribute('data-vl-family-map'));
-    const html = renderVisualLexiconCardHtml(groups, nextWord || (targetGroup.items && targetGroup.items[0] ? targetGroup.items[0].w : ''), {
+    const html = renderVisualLexiconCardHtml(groups, resolvedWord, {
       activeGroupId: targetGroup.id,
       context,
       currentDictWord,
@@ -2396,6 +2878,7 @@
       const browserEl = newCard.closest ? newCard.closest('.vl-browser') : null;
       if (browserEl) {
         browserEl.setAttribute('data-vl-state-active-group', targetGroup.id);
+        browserEl.setAttribute('data-vl-state-active-word', resolvedWord);
         const metaEl = browserEl.querySelector ? browserEl.querySelector('.vl-browser-detail-meta') : null;
         if (metaEl) {
           const archLbl = VL_ARCHETYPE_LABELS[String(targetGroup.archetype || '').toLowerCase()] || '场景图解';
@@ -2405,12 +2888,13 @@
         const embedMode = browserEl.getAttribute('data-vl-state-embed') || 'modal';
         if (embedMode === 'cmdp' && typeof cmdpState !== 'undefined' && cmdpState) {
           cmdpState.visualActiveGroupId = targetGroup.id;
-          cmdpState.visualActiveWord = nextWord || '';
+          cmdpState.visualActiveWord = resolvedWord;
         } else if (embedMode === 'modal') {
           vlState.browser.activeGroupId = targetGroup.id;
-          vlState.browser.activeWord = nextWord || '';
+          vlState.browser.activeWord = resolvedWord;
         }
       }
+      if (focusHint) vlRestoreFocusInsideCard(newCard, focusHint);
       return true;
     }
     return false;
@@ -2477,30 +2961,91 @@
   }
 
   function vlBuildUserVocabLookup(data) {
-    const vocabSet = new Set();
-    const weakSet = new Set();
-    const l1Set = new Set();
     const src = data !== undefined
       ? data
       : (typeof getMergedData === 'function' ? getMergedData() : null);
     if (!src || typeof src !== 'object') {
-      return { vocabSet, weakSet, l1Set };
+      return { vocabSet: new Set(), weakSet: new Set(), l1Set: new Set() };
     }
+
     const packs = Array.isArray(src.packs) ? src.packs : [];
+    const pRev = typeof _packsRev !== 'undefined' ? _packsRev : -1;
+    const sRev = typeof _stateRev !== 'undefined' ? _stateRev : -1;
+    let totalPackItems = 0;
+    let firstPackW = '';
+    let lastPackW = '';
     for (let pi = 0; pi < packs.length; pi++) {
-      const pk = packs[pi];
-      const items = pk && Array.isArray(pk.items) ? pk.items : [];
-      for (let ii = 0; ii < items.length; ii++) {
-        const it = items[ii];
-        const w = String((it && it.w) || '').trim().toLowerCase().replace(/\s+/g, ' ');
-        if (w) vocabSet.add(w);
+      const items = packs[pi] && Array.isArray(packs[pi].items) ? packs[pi].items : null;
+      if (items && items.length) {
+        totalPackItems += items.length;
+        if (!firstPackW && items[0] && items[0].w) firstPackW = String(items[0].w);
+        const tail = items[items.length - 1];
+        if (tail && tail.w) lastPackW = String(tail.w);
       }
     }
+    const packSig = `${pRev}|${packs.length}|${totalPackItems}|${firstPackW}|${lastPackW}`;
+
     const srsMap = src.srs && typeof src.srs === 'object' ? src.srs : null;
-    if (srsMap) {
-      const keys = Object.keys(srsMap);
-      for (let ki = 0; ki < keys.length; ki++) {
-        const k = keys[ki];
+    const srsKeys = srsMap ? Object.keys(srsMap) : [];
+    const srsCount = srsKeys.length;
+    let srsSig = '0';
+    if (srsCount > 0) {
+      const metaEdit = (src.meta && src.meta.lastMeaningfulEditAt) || '';
+      const localUpd = (typeof localState !== 'undefined' && localState && (localState.stateUpdatedAt || localState.lastMeaningfulEditAt)) || '';
+      if (srsCount <= 128) {
+        let h = srsCount;
+        for (let i = 0; i < srsCount; i++) {
+          const k = srsKeys[i];
+          const r = srsMap[k];
+          const lv = Array.isArray(r) ? (Number(r[0]) || 0) : (r && typeof r === 'object' ? (Number(r.level) || 0) : 0);
+          const upd = Array.isArray(r) ? String(r[1] || '') : (r && typeof r === 'object' ? String(r.updatedAt || r.updated || '') : '');
+          h = ((h * 31) + lv + k.length + upd.length) | 0;
+        }
+        srsSig = `${sRev}|${srsCount}|${h}|${srsKeys[0]}|${srsKeys[srsCount - 1]}|${metaEdit}|${localUpd}`;
+      } else {
+        const k0 = srsKeys[0];
+        const kMid = srsKeys[srsCount >> 1];
+        const kLast = srsKeys[srsCount - 1];
+        const lvOf = r => (Array.isArray(r) ? (Number(r[0]) || 0) : (r && typeof r === 'object' ? (Number(r.level) || 0) : 0));
+        srsSig = `${sRev}|${srsCount}|${metaEdit}|${localUpd}|${k0}:${lvOf(srsMap[k0])}|${kMid}:${lvOf(srsMap[kMid])}|${kLast}:${lvOf(srsMap[kLast])}`;
+      }
+    }
+
+    const cached = vlState.userVocabCache;
+    if (
+      cached &&
+      cached.packsRef === packs &&
+      cached.packSig === packSig &&
+      cached.srsRef === srsMap &&
+      cached.srsSig === srsSig
+    ) {
+      return cached.value;
+    }
+
+    // Stage 1: Memoize the heavy 7,000+ pack-item scan independently from SRS mutations
+    let packCache = vlState.packVocabCache;
+    if (!packCache || packCache.packsRef !== packs || packCache.packSig !== packSig) {
+      const pSet = new Set();
+      for (let pi = 0; pi < packs.length; pi++) {
+        const pk = packs[pi];
+        const items = pk && Array.isArray(pk.items) ? pk.items : [];
+        for (let ii = 0; ii < items.length; ii++) {
+          const it = items[ii];
+          const w = String((it && it.w) || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          if (w) pSet.add(w);
+        }
+      }
+      packCache = { packsRef: packs, packSig, vocabSet: pSet };
+      vlState.packVocabCache = packCache;
+    }
+
+    // Stage 2: Overlay SRS entries onto pack vocabulary
+    const vocabSet = new Set(packCache.vocabSet);
+    const weakSet = new Set();
+    const l1Set = new Set();
+    if (srsMap && srsCount > 0) {
+      for (let ki = 0; ki < srsCount; ki++) {
+        const k = srsKeys[ki];
         const rec = srsMap[k];
         if (!rec) continue;
         let w = '';
@@ -2524,66 +3069,178 @@
         }
       }
     }
-    return { vocabSet, weakSet, l1Set };
+
+    const value = { vocabSet, weakSet, l1Set };
+    vlState.userVocabCache = { packsRef: packs, packSig, srsRef: srsMap, srsSig, value };
+    return value;
+  }
+
+  function vlGetSearchRows(lex) {
+    if (!lex || !lex.groups) return [];
+    if (vlState.searchRowsLex === lex && vlState.searchRows) return vlState.searchRows;
+    const groupsArr = Object.values(lex.groups);
+    const rows = new Array(groupsArr.length);
+    let rLen = 0;
+    for (let i = 0; i < groupsArr.length; i++) {
+      const grp = groupsArr[i];
+      if (!grp || !grp.id) continue;
+      const isLk = vlIsLookalikeGroup(grp);
+      const arch = String(grp.archetype || 'scene').trim().toLowerCase();
+      const titleLow = String(grp.title || '').toLowerCase();
+      const catLow = String(grp.category || '').toLowerCase();
+      const tipLow = String(grp.tip || '').toLowerCase();
+      const rawItems = Array.isArray(grp.items) ? grp.items : [];
+      const preItems = [];
+      const blobParts = [titleLow, catLow];
+      if (tipLow) blobParts.push(tipLow);
+
+      for (let j = 0; j < rawItems.length; j++) {
+        const it = rawItems[j];
+        if (!it || !it.w) continue;
+        const wLow = String(it.w).trim().toLowerCase().replace(/\s+/g, ' ');
+        const rawAliases = Array.isArray(it.aliases) ? it.aliases : [];
+        const aliasLows = [];
+        for (let ai = 0; ai < rawAliases.length; ai++) {
+          const al = String(rawAliases[ai] || '').trim().toLowerCase().replace(/\s+/g, ' ');
+          if (al) aliasLows.push(al);
+        }
+        const cnLow = String(it.cn || '').toLowerCase();
+        const tagLow = String(it.tag || '').toLowerCase();
+        const diffLow = String(it.diff || '').toLowerCase();
+        const collocLow = String(it.colloc || '').toLowerCase();
+        const exLow = String(it.ex || '').toLowerCase();
+        preItems.push({ w: it.w, wLow, aliasLows, cnLow, tagLow, diffLow, collocLow, exLow });
+        blobParts.push(wLow);
+        if (aliasLows.length) blobParts.push(aliasLows.join(' '));
+        if (cnLow) blobParts.push(cnLow);
+        if (tagLow) blobParts.push(tagLow);
+        if (diffLow) blobParts.push(diffLow);
+        if (collocLow) blobParts.push(collocLow);
+        if (exLow) blobParts.push(exLow);
+      }
+
+      rows[rLen++] = {
+        grp,
+        id: grp.id,
+        isLk,
+        arch,
+        titleLow,
+        catLow,
+        tipLow,
+        firstW: preItems.length ? preItems[0].w : '',
+        items: preItems,
+        blobLow: blobParts.join(' '),
+        origIdx: i
+      };
+    }
+    rows.length = rLen;
+    vlState.searchRowsLex = lex;
+    vlState.searchRows = rows;
+    return rows;
+  }
+
+  function vlEscapeRegExp(str) {
+    return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function vlBuildQueryMatcherCtx(query) {
+    const qRaw = String(query || '').trim();
+    const qLow = qRaw.toLowerCase().replace(/\s+/g, ' ');
+    const qTokens = qLow ? qLow.split(/\s+/).filter(Boolean) : [];
+    const hasCjk = /[\u2E80-\u9FFF\uF900-\uFAFF]/.test(qLow);
+    const isLatin = Boolean(qLow && !hasCjk && /[a-z]/.test(qLow));
+    const isLatinSingle = isLatin && qTokens.length === 1;
+    const isLatinMulti = isLatin && qTokens.length > 1;
+    const escaped = isLatin ? vlEscapeRegExp(qLow) : '';
+    const wbRe = isLatin ? new RegExp('(?:^|[^a-z0-9])' + escaped + '(?:$|[^a-z0-9])') : null;
+    const prefixRe = isLatin ? new RegExp('(?:^|[^a-z0-9])' + escaped) : null;
+    const lookupCands = qLow ? vlBuildLookupCandidates(qLow) : [];
+    const lookupCandSet = new Set(lookupCands);
+    return {
+      qRaw,
+      qLow,
+      qTokens,
+      hasCjk,
+      isLatin,
+      isLatinSingle,
+      isLatinMulti,
+      wbRe,
+      prefixRe,
+      lookupCands,
+      lookupCandSet
+    };
   }
 
   function searchVisualLexiconGroups(query, opts) {
     const lex = getVisualLexiconSync();
     if (!lex || !lex.groups) return [];
     const o = opts || {};
-    const qRaw = String(query || '').trim();
-    const qLow = qRaw.toLowerCase().replace(/\s+/g, ' ');
-    const qTokens = qLow ? qLow.split(/\s+/).filter(Boolean) : [];
+    const qCtx = vlBuildQueryMatcherCtx(query);
+    const { qLow, qTokens, isLatin, isLatinSingle, isLatinMulti, wbRe, prefixRe, lookupCands, lookupCandSet } = qCtx;
     const filter = String(o.filter || 'all').trim().toLowerCase();
     const onlyMyVocab = Boolean(o.onlyMyVocab);
     const userVocab = vlBuildUserVocabLookup(o.data);
 
-    // Pre-resolve direct/inflected index hits when query is non-empty
+    // Pre-resolve direct/inflected/normalized index hits when query is non-empty
     const directHitGroupIds = new Set();
     if (qLow && lex.index) {
-      const cands = vlBuildLookupCandidates(qLow);
-      for (let ci = 0; ci < cands.length; ci++) {
-        const gids = lex.index[cands[ci]];
+      const normFallback = vlGetNormFallbackIndex(lex);
+      for (let ci = 0; ci < lookupCands.length; ci++) {
+        const gids = lex.index[lookupCands[ci]] || (normFallback && normFallback[lookupCands[ci]]);
         if (Array.isArray(gids)) {
           for (let gi = 0; gi < gids.length; gi++) directHitGroupIds.add(gids[gi]);
         }
       }
     }
 
-    const groupsArr = Object.values(lex.groups);
+    const rows = vlGetSearchRows(lex);
     const out = [];
+    let hasLatinStrongHit = false;
 
-    for (let i = 0; i < groupsArr.length; i++) {
-      const grp = groupsArr[i];
-      if (!grp || !grp.id) continue;
-      const isLk = vlIsLookalikeGroup(grp);
-      const arch = String(grp.archetype || 'scene').trim().toLowerCase();
-
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
       if (filter && filter !== 'all') {
         if (filter === 'lookalike') {
-          if (!isLk) continue;
-        } else if (arch !== filter) {
+          if (!row.isLk) continue;
+        } else if (row.arch !== filter) {
           continue;
         }
       }
 
-      const items = Array.isArray(grp.items) ? grp.items : [];
+      const isDirectHit = qLow ? directHitGroupIds.has(row.id) : false;
+      if (qLow && !isDirectHit) {
+        if (isLatin) {
+          // Fast pre-filter before detailed item scoring (never scattered bag-of-words across blobLow)
+          if (row.blobLow.indexOf(qLow) < 0) continue;
+        } else if (qTokens.length <= 1) {
+          if (row.blobLow.indexOf(qLow) < 0) continue;
+        } else {
+          let allMatch = true;
+          for (let ti = 0; ti < qTokens.length; ti++) {
+            if (row.blobLow.indexOf(qTokens[ti]) < 0) {
+              allMatch = false;
+              break;
+            }
+          }
+          if (!allMatch) continue;
+        }
+      }
+
+      const preItems = row.items;
       const myVocabWords = [];
       const weakWords = [];
       let l1Count = 0;
 
-      for (let j = 0; j < items.length; j++) {
-        const it = items[j];
-        if (!it || !it.w) continue;
-        const wLow = String(it.w).trim().toLowerCase().replace(/\s+/g, ' ');
-        const aliases = Array.isArray(it.aliases) ? it.aliases : [];
+      for (let j = 0; j < preItems.length; j++) {
+        const pit = preItems[j];
+        const wLow = pit.wLow;
+        const aliasLows = pit.aliasLows;
         let inVocab = userVocab.vocabSet.has(wLow);
         let isWeak = userVocab.weakSet.has(wLow);
         let isL1 = userVocab.l1Set.has(wLow);
         if (!inVocab || !isWeak || !isL1) {
-          for (let ai = 0; ai < aliases.length; ai++) {
-            const al = String(aliases[ai] || '').trim().toLowerCase().replace(/\s+/g, ' ');
-            if (!al) continue;
+          for (let ai = 0; ai < aliasLows.length; ai++) {
+            const al = aliasLows[ai];
             if (!inVocab && userVocab.vocabSet.has(al)) inVocab = true;
             if (!isWeak && userVocab.weakSet.has(al)) isWeak = true;
             if (!isL1 && userVocab.l1Set.has(al)) isL1 = true;
@@ -2597,76 +3254,168 @@
       if (onlyMyVocab && myVocabWords.length === 0) continue;
 
       let score = 0;
-      let matchedWord = items[0] ? items[0].w : '';
+      let matchedWord = row.firstW;
+      let matchTier = 0; // 1 = exact/lemma, 2 = whole-word/contiguous phrase, 3 = prefix
 
       if (qLow) {
-        const titleLow = String(grp.title || '').toLowerCase();
-        const catLow = String(grp.category || '').toLowerCase();
-        let bestItemScore = 0;
+        if (isLatinSingle) {
+          let bestItemScore = 0;
+          let bestItemTier = 0;
 
-        if (directHitGroupIds.has(grp.id)) {
-          score = Math.max(score, 95);
-        }
-        if (titleLow.includes(qLow)) score = Math.max(score, 52);
-        if (catLow.includes(qLow)) score = Math.max(score, 44);
+          for (let j = 0; j < preItems.length; j++) {
+            const pit = preItems[j];
+            const wLow = pit.wLow;
+            const aliasLows = pit.aliasLows;
 
-        for (let j = 0; j < items.length; j++) {
-          const it = items[j];
-          if (!it) continue;
-          const wLow = String(it.w || '').trim().toLowerCase();
-          const aliases = Array.isArray(it.aliases) ? it.aliases : [];
-          const cnLow = String(it.cn || '').toLowerCase();
-          const tagLow = String(it.tag || '').toLowerCase();
-          const diffLow = String(it.diff || '').toLowerCase();
-          const collocLow = String(it.colloc || '').toLowerCase();
+            let itScore = 0;
+            let itTier = 0;
+            if (wLow === qLow) {
+              itScore = 128; itTier = 1;
+            } else if (aliasLows.indexOf(qLow) >= 0) {
+              itScore = 120; itTier = 1;
+            } else if (isDirectHit && (lookupCandSet.has(wLow) || aliasLows.some(a => lookupCandSet.has(a)))) {
+              itScore = 110; itTier = 1;
+            } else if (wbRe.test(wLow)) {
+              itScore = 104; itTier = 2;
+            } else if (aliasLows.some(a => wbRe.test(a))) {
+              itScore = 96; itTier = 2;
+            } else if (qLow.length >= 4 && prefixRe.test(wLow)) {
+              itScore = 74; itTier = 3;
+            } else if (qLow.length >= 4 && aliasLows.some(a => prefixRe.test(a))) {
+              itScore = 68; itTier = 3;
+            }
 
-          let itScore = 0;
-          if (wLow === qLow) itScore = 120;
-          else if (aliases.some(a => String(a || '').trim().toLowerCase() === qLow)) itScore = 104;
-          else if (wLow.startsWith(qLow)) itScore = 84;
-          else if (aliases.some(a => String(a || '').trim().toLowerCase().startsWith(qLow))) itScore = 72;
-          else if (wLow.includes(qLow)) itScore = 60;
-          else if (aliases.some(a => String(a || '').trim().toLowerCase().includes(qLow))) itScore = 54;
-          else if (cnLow.includes(qLow)) itScore = 48;
-          else if (tagLow.includes(qLow)) itScore = 36;
-          else if (diffLow.includes(qLow)) itScore = 30;
-          else if (collocLow.includes(qLow)) itScore = 26;
-
-          if (itScore > bestItemScore) {
-            bestItemScore = itScore;
-            matchedWord = it.w;
+            if (itScore > bestItemScore) {
+              bestItemScore = itScore;
+              bestItemTier = itTier;
+              matchedWord = pit.w;
+            }
           }
-        }
-        score = Math.max(score, bestItemScore);
 
-        // Multi-token fallback (all tokens appear somewhere in the group)
-        if (score === 0 && qTokens.length > 1) {
-          const blob = `${titleLow} ${catLow} ` + items.map(it =>
-            `${it.w || ''} ${(it.aliases || []).join(' ')} ${it.cn || ''} ${it.tag || ''} ${it.diff || ''} ${it.colloc || ''}`
-          ).join(' ').toLowerCase();
-          if (qTokens.every(tk => blob.includes(tk))) {
+          if (bestItemScore === 0 && isDirectHit) {
+            const matchedIt = vlMatchCanonicalItem(row.grp, lookupCands);
+            if (matchedIt && matchedIt.w) matchedWord = matchedIt.w;
+            bestItemScore = 108;
+            bestItemTier = 1;
+          }
+
+          score = bestItemScore;
+          matchTier = bestItemTier;
+          if (score === 0) continue;
+          if (matchTier === 1 || matchTier === 2) hasLatinStrongHit = true;
+        } else if (isLatinMulti) {
+          let bestItemScore = 0;
+          let bestItemTier = 0;
+
+          for (let j = 0; j < preItems.length; j++) {
+            const pit = preItems[j];
+            const wLow = pit.wLow;
+            const aliasLows = pit.aliasLows;
+
+            let itScore = 0;
+            let itTier = 0;
+            if (wLow === qLow) {
+              itScore = 128; itTier = 1;
+            } else if (aliasLows.indexOf(qLow) >= 0) {
+              itScore = 120; itTier = 1;
+            } else if (isDirectHit && (lookupCandSet.has(wLow) || aliasLows.some(a => lookupCandSet.has(a)))) {
+              itScore = 112; itTier = 1;
+            } else if (wbRe.test(wLow)) {
+              itScore = 104; itTier = 2;
+            } else if (aliasLows.some(a => wbRe.test(a))) {
+              itScore = 98; itTier = 2;
+            } else if (pit.exLow && wbRe.test(pit.exLow)) {
+              itScore = 82; itTier = 2;
+            } else if (qLow.length >= 4 && prefixRe.test(wLow)) {
+              itScore = 74; itTier = 3;
+            } else if (qLow.length >= 4 && aliasLows.some(a => prefixRe.test(a))) {
+              itScore = 68; itTier = 3;
+            }
+
+            if (itScore > bestItemScore) {
+              bestItemScore = itScore;
+              bestItemTier = itTier;
+              matchedWord = pit.w;
+            }
+          }
+
+          if (bestItemScore === 0 && isDirectHit) {
+            const matchedIt = vlMatchCanonicalItem(row.grp, lookupCands);
+            if (matchedIt && matchedIt.w) matchedWord = matchedIt.w;
+            bestItemScore = 110;
+            bestItemTier = 1;
+          }
+
+          score = bestItemScore;
+          matchTier = bestItemTier;
+          if (score === 0) continue;
+          if (matchTier === 1 || matchTier === 2) hasLatinStrongHit = true;
+        } else {
+          // Chinese / CJK / non-Latin substring search (unchanged)
+          let bestItemScore = 0;
+
+          if (isDirectHit) score = Math.max(score, 95);
+          if (row.titleLow.indexOf(qLow) >= 0) score = Math.max(score, 52);
+          if (row.catLow.indexOf(qLow) >= 0) score = Math.max(score, 44);
+          if (row.tipLow && row.tipLow.indexOf(qLow) >= 0) score = Math.max(score, 28);
+
+          for (let j = 0; j < preItems.length; j++) {
+            const pit = preItems[j];
+            const wLow = pit.wLow;
+            const aliasLows = pit.aliasLows;
+
+            let itScore = 0;
+            if (wLow === qLow) itScore = 120;
+            else if (aliasLows.indexOf(qLow) >= 0) itScore = 104;
+            else if (wLow.startsWith(qLow)) itScore = 84;
+            else if (aliasLows.some(a => a.startsWith(qLow))) itScore = 72;
+            else if (wLow.indexOf(qLow) >= 0) itScore = 60;
+            else if (aliasLows.some(a => a.indexOf(qLow) >= 0)) itScore = 54;
+            else if (pit.cnLow.indexOf(qLow) >= 0) itScore = 48;
+            else if (pit.tagLow.indexOf(qLow) >= 0) itScore = 36;
+            else if (pit.diffLow.indexOf(qLow) >= 0) itScore = 30;
+            else if (pit.collocLow.indexOf(qLow) >= 0) itScore = 26;
+
+            if (itScore > bestItemScore) {
+              bestItemScore = itScore;
+              matchedWord = pit.w;
+            }
+          }
+          score = Math.max(score, bestItemScore);
+
+          // Multi-token fallback for CJK/mixed queries (all tokens already verified present in row.blobLow above)
+          if (score === 0 && qTokens.length > 1) {
             score = 22;
           }
+          if (score === 0) continue;
         }
-        if (score === 0) continue;
       }
 
       out.push({
-        group: grp,
-        groupId: grp.id,
+        group: row.grp,
+        groupId: row.id,
         matchedWord,
         score,
-        isLookalike: isLk,
+        isLookalike: row.isLk,
         myVocabCount: myVocabWords.length,
         weakCount: weakWords.length,
         l1Count,
         weakWords,
         myVocabWords,
-        _origIdx: i
+        _matchTier: matchTier,
+        _origIdx: row.origIdx
       });
     }
 
-    out.sort((a, b) => {
+    // For Latin queries with an exact/whole-word Tier 1/2 hit:
+    // - Suppress Tier 3 prefix collisions on short stems (<= 6 chars, e.g. feed->feedback, cover->covert/coverage, part->participate)
+    // - Suppress Tier 3 partial-prefix phrase hits when an exact/whole-phrase hit exists
+    let filteredOut = out;
+    if (isLatin && hasLatinStrongHit && (isLatinMulti || qLow.length <= 6)) {
+      filteredOut = out.filter(r => r._matchTier !== 3);
+    }
+
+    filteredOut.sort((a, b) => {
       if (qLow && b.score !== a.score) return b.score - a.score;
       if (b.l1Count !== a.l1Count) return b.l1Count - a.l1Count;
       if (b.weakCount !== a.weakCount) return b.weakCount - a.weakCount;
@@ -2675,7 +3424,7 @@
     });
 
     const lim = Number(o.limit);
-    const finalList = (lim > 0 && out.length > lim) ? out.slice(0, lim) : out;
+    const finalList = (lim > 0 && filteredOut.length > lim) ? filteredOut.slice(0, lim) : filteredOut;
     return finalList.map(r => ({
       group: r.group,
       groupId: r.groupId,
@@ -2776,7 +3525,25 @@
     if (weakGroupCount > 0) summaryParts.push(`含 ${weakGroupCount} 组 L1/L2 生疏词优先`);
     const summaryHtml = `<div class="vl-browser-summary">${summaryParts.join(' · ')}</div>`;
 
-    const qLow = query.toLowerCase();
+    const chipQ = vlBuildQueryMatcherCtx(query);
+    const qLow = chipQ.qLow;
+    const hasStrongResultForChip = chipQ.isLatin && results.some(r => Number(r.score) >= 95);
+    const allowPrefixChip = chipQ.isLatin && qLow.length >= 4 && (!hasStrongResultForChip || (!chipQ.isLatinMulti && qLow.length >= 7));
+    const isChipQueryHit = it => {
+      if (!qLow) return false;
+      const wLow = String(it.w || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      const aliasLows = Array.isArray(it.aliases)
+        ? it.aliases.map(a => String(a || '').trim().toLowerCase().replace(/\s+/g, ' ')).filter(Boolean)
+        : [];
+      if (chipQ.isLatin) {
+        if (wLow === qLow || aliasLows.indexOf(qLow) >= 0) return true;
+        if (chipQ.lookupCandSet.has(wLow) || aliasLows.some(a => chipQ.lookupCandSet.has(a))) return true;
+        if (chipQ.wbRe.test(wLow) || aliasLows.some(a => chipQ.wbRe.test(a))) return true;
+        if (allowPrefixChip && (chipQ.prefixRe.test(wLow) || aliasLows.some(a => chipQ.prefixRe.test(a)))) return true;
+        return false;
+      }
+      return Boolean(wLow.includes(qLow) || aliasLows.some(a => a.includes(qLow)));
+    };
     let gridHtml = '';
     if (!visible.length) {
       gridHtml = `
@@ -2804,7 +3571,7 @@
         const wordsHtml = items.map(it => {
           const wLow = String(it.w || '').trim().toLowerCase();
           const isW = weakSetLocal.has(wLow);
-          const isHit = Boolean(qLow && (wLow.includes(qLow) || (Array.isArray(it.aliases) && it.aliases.some(a => String(a || '').toLowerCase().includes(qLow)))));
+          const isHit = isChipQueryHit(it);
           return `<span class="vl-browser-word-chip${isW ? ' is-weak' : ''}${isHit ? ' is-hit' : ''}">${vlRenderHighlightedWordHtml(it)}</span>`;
         }).join('');
 
@@ -2995,6 +3762,7 @@
     }
     vlState.modalOpen = true;
     vlState.modalMode = 'single';
+    if (typeof window !== 'undefined') window.__VL_RETURN_CTX__ = null;
     vlSetModalBrowserMode(modal, false);
     syncVisualLexModalCloseLabel();
 
@@ -3078,6 +3846,7 @@
 
     vlState.modalOpen = true;
     vlState.modalMode = 'browser';
+    if (typeof window !== 'undefined') window.__VL_RETURN_CTX__ = null;
     vlState.browser = {
       query: String(o.query || '').trim(),
       filter: VL_BROWSER_FILTERS.some(f => f.id === o.filter) ? o.filter : 'all',
@@ -3158,6 +3927,8 @@
     const wasOpen = vlState.modalOpen || Boolean(modal && modal.classList && modal.classList.contains('open'));
     vlState.modalOpen = false;
     vlState.modalMode = 'single';
+    vlState.browser.activeGroupId = '';
+    vlState.browser.activeWord = '';
     vlSetModalBrowserMode(modal, false);
     if (modal && modal.classList) modal.classList.remove('open');
     const bodyEl = typeof document !== 'undefined' ? document.getElementById('vl-modal-body') : null;
@@ -3177,6 +3948,44 @@
     return wasOpen;
   }
 
+  function restoreVisualLexiconReturnCtx() {
+    const g = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+    const ctx = g && g.__VL_RETURN_CTX__ && typeof g.__VL_RETURN_CTX__ === 'object' ? g.__VL_RETURN_CTX__ : null;
+    if (!ctx) return false;
+    g.__VL_RETURN_CTX__ = null;
+
+    const restoredLimit = Math.max(12, Number(ctx.pageLimit) || VL_BROWSER_PAGE_STEP);
+    if (ctx.source === 'cmdp') {
+      if (typeof openCommandPalette === 'function') {
+        openCommandPalette(ctx.query || '', {
+          scope: 'visuals',
+          filter: ctx.filter || 'all',
+          onlyMyVocab: Boolean(ctx.onlyMyVocab),
+          activeGroupId: ctx.activeGroupId || '',
+          activeWord: ctx.activeWord || '',
+          pageLimit: restoredLimit
+        });
+        if (typeof cmdpState !== 'undefined' && cmdpState && cmdpState.visualPageLimit !== restoredLimit) {
+          cmdpState.visualPageLimit = restoredLimit;
+          if (typeof renderCommandPaletteResults === 'function') renderCommandPaletteResults();
+        }
+        return true;
+      }
+    }
+
+    if (typeof closeCommandPalette === 'function') {
+      closeCommandPalette(false);
+    }
+    return openVisualLexiconBrowser({
+      query: ctx.query || '',
+      filter: ctx.filter || 'all',
+      onlyMyVocab: Boolean(ctx.onlyMyVocab),
+      activeGroupId: ctx.activeGroupId || '',
+      activeWord: ctx.activeWord || '',
+      pageLimit: restoredLimit
+    });
+  }
+
   // =========================================================================
   // Unified Event Delegation (Click + Input + Keyboard + Single-Topmost Esc/⌘.)
   // =========================================================================
@@ -3184,11 +3993,30 @@
     if (typeof document === 'undefined' || document.__ieltsVisualLexBound) return;
     document.__ieltsVisualLexBound = true;
 
-    const handleSelectWordEl = targetEl => {
+    const handleSelectWordEl = (targetEl, opts) => {
       const word = targetEl.getAttribute('data-vl-select-word') || '';
       const card = targetEl.closest ? targetEl.closest('.vl-card') : null;
       if (!word || !card) return false;
-      return vlRefreshCardInPlace(card, card.getAttribute('data-vl-group-id'), word);
+      return vlRefreshCardInPlace(card, card.getAttribute('data-vl-group-id'), word, opts);
+    };
+
+    const vlFocusGalleryBackTarget = (rootEl, prevGid, fallbackInputEl) => {
+      if (rootEl && prevGid && typeof rootEl.querySelectorAll === 'function') {
+        const cards = rootEl.querySelectorAll('[data-vl-browser-open-group]');
+        for (let i = 0; i < cards.length; i++) {
+          if (cards[i] && cards[i].getAttribute && cards[i].getAttribute('data-vl-browser-open-group') === prevGid) {
+            if (typeof focusIfKbdMode === 'function') focusIfKbdMode(cards[i]);
+            else vlFocusElSafe(cards[i]);
+            return true;
+          }
+        }
+      }
+      if (fallbackInputEl) {
+        if (typeof focusIfKbdMode === 'function') focusIfKbdMode(fallbackInputEl);
+        else vlFocusElSafe(fallbackInputEl);
+        return true;
+      }
+      return false;
     };
 
     const resolveBrowserHost = ctrlEl => {
@@ -3354,6 +4182,44 @@
         e.stopPropagation();
         const w = dictJumpBtn.getAttribute('data-vl-dict-jump') || '';
         if (!w) return;
+
+        // Save 1-step Gallery -> Dict return context when launched from Gallery (#cmdp-modal visuals tab OR #visual-lex-modal.is-browser)
+        const gWin = typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : null);
+        const modalIsBrowser = Boolean(modalEl && modalEl.classList.contains('open') && vlState.modalMode === 'browser');
+        const directBrowser = dictJumpBtn.closest ? dictJumpBtn.closest('.vl-browser') : null;
+        const cmdpIsVisuals = Boolean(
+          typeof cmdpState !== 'undefined' && cmdpState &&
+          cmdpState.open && cmdpState.scope === 'visuals' &&
+          ((dictJumpBtn.closest && dictJumpBtn.closest('#cmdp-results')) || (directBrowser && directBrowser.getAttribute('data-vl-state-embed') === 'cmdp'))
+        );
+        if (gWin && (directBrowser || modalIsBrowser || cmdpIsVisuals)) {
+          const hostForCtx = directBrowser || resolveBrowserHost(dictJumpBtn);
+          const st = hostForCtx ? readBrowserStateFromEl(hostForCtx) : {
+            embedMode: cmdpIsVisuals ? 'cmdp' : 'modal',
+            query: cmdpIsVisuals ? String((cmdpState && cmdpState.query) || '') : String(vlState.browser.query || ''),
+            filter: cmdpIsVisuals ? String((cmdpState && cmdpState.visualFilter) || 'all') : String(vlState.browser.filter || 'all'),
+            onlyMyVocab: cmdpIsVisuals ? Boolean(cmdpState && cmdpState.visualOnlyMyVocab) : Boolean(vlState.browser.onlyMyVocab),
+            activeGroupId: cmdpIsVisuals ? String((cmdpState && cmdpState.visualActiveGroupId) || '') : String(vlState.browser.activeGroupId || ''),
+            activeWord: cmdpIsVisuals ? String((cmdpState && cmdpState.visualActiveWord) || '') : String(vlState.browser.activeWord || ''),
+            pageLimit: cmdpIsVisuals ? Math.max(12, Number(cmdpState && cmdpState.visualPageLimit) || VL_BROWSER_PAGE_STEP) : Math.max(12, Number(vlState.browser.pageLimit) || VL_BROWSER_PAGE_STEP)
+          };
+          const cardForCtx = dictJumpBtn.closest ? dictJumpBtn.closest('.vl-card') : null;
+          const activeGid = String(st.activeGroupId || (cardForCtx && cardForCtx.getAttribute('data-vl-group-id')) || '');
+          const lex = getVisualLexiconSync();
+          const grpForCtx = lex && lex.groups && activeGid ? lex.groups[activeGid] : null;
+          gWin.__VL_RETURN_CTX__ = {
+            source: (st.embedMode === 'cmdp' || cmdpIsVisuals) ? 'cmdp' : 'modal',
+            query: String(st.query || ''),
+            filter: String(st.filter || 'all'),
+            onlyMyVocab: Boolean(st.onlyMyVocab),
+            activeGroupId: activeGid,
+            activeWord: String(st.activeWord || w || ''),
+            pageLimit: Math.max(12, Number(st.pageLimit) || VL_BROWSER_PAGE_STEP),
+            groupTitle: String((grpForCtx && grpForCtx.title) || ''),
+            jumpedWord: String(w)
+          };
+        }
+
         if (modalEl && modalEl.classList.contains('open')) {
           closeVisualLexiconModal(false);
         }
@@ -3426,7 +4292,7 @@
       }, 80);
     });
 
-    // Capture-phase Escape / ⌘. single-topmost handler + SVG keyboard selection
+    // Capture-phase Escape / ⌘. single-topmost handler + Gallery Detail->Grid Esc stepping + SVG keyboard selection
     document.addEventListener('keydown', e => {
       if (!e) return;
       const isEsc = typeof isEscapeLikeKey === 'function'
@@ -3437,21 +4303,64 @@
         if (e.__folioEscHandled) return;
         const confirmEl = document.getElementById('folio-confirm-modal');
         if (confirmEl && confirmEl.classList && confirmEl.classList.contains('open')) return;
+
+        // 1. Standalone #visual-lex-modal (step Detail -> Gallery Grid FIRST before closing!)
         const modalEl = document.getElementById('visual-lex-modal');
         if (modalEl && modalEl.classList && modalEl.classList.contains('open')) {
           e.preventDefault();
           e.stopPropagation();
           if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
           e.__folioEscHandled = true;
+          if (vlState.modalMode === 'browser' && vlState.browser.activeGroupId) {
+            const modalBody = document.getElementById('vl-modal-body');
+            const browserEl = (modalBody && modalBody.querySelector ? modalBody.querySelector('.vl-browser') : null) || modalBody;
+            if (browserEl) {
+              const prevGid = vlState.browser.activeGroupId;
+              const st = readBrowserStateFromEl(browserEl);
+              st.activeGroupId = '';
+              st.activeWord = '';
+              vlSyncBrowserContainer(browserEl, st);
+              vlFocusGalleryBackTarget(modalBody, prevGid, document.getElementById('vl-browser-search-input'));
+              return;
+            }
+          }
           closeVisualLexiconModal(true);
           return;
+        }
+
+        // 2. Embedded #cmdp-modal `visuals` tab Detail view (step Detail -> Gallery Grid FIRST before closing #cmdp-modal!)
+        const cmdpEl = document.getElementById('cmdp-modal');
+        if (
+          cmdpEl && cmdpEl.classList && cmdpEl.classList.contains('open') &&
+          typeof cmdpState !== 'undefined' && cmdpState &&
+          cmdpState.open && cmdpState.scope === 'visuals' &&
+          cmdpState.visualActiveGroupId
+        ) {
+          const resultsEl = document.getElementById('cmdp-results');
+          const browserEl = (resultsEl && resultsEl.querySelector ? resultsEl.querySelector('.vl-browser') : null) || resultsEl;
+          if (browserEl) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+            e.__folioEscHandled = true;
+            const prevGid = cmdpState.visualActiveGroupId;
+            const st = readBrowserStateFromEl(browserEl);
+            st.activeGroupId = '';
+            st.activeWord = '';
+            vlSyncBrowserContainer(browserEl, st);
+            vlFocusGalleryBackTarget(resultsEl, prevGid, document.getElementById('cmdp-input'));
+            return;
+          }
         }
       }
 
       if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.getAttribute && e.target.getAttribute('data-vl-select-word')) {
         e.preventDefault();
         e.stopPropagation();
-        handleSelectWordEl(e.target);
+        handleSelectWordEl(e.target, {
+          restoreFocus: true,
+          preferPill: Boolean(e.target.classList && e.target.classList.contains('vl-sib-pill'))
+        });
       }
     }, true);
   })();
@@ -3470,10 +4379,14 @@
     window.openVisualLexiconModal = openVisualLexiconModal;
     window.closeVisualLexiconModal = closeVisualLexiconModal;
     window.resetVisualLexiconFailed = resetVisualLexiconFailed;
+    window.restoreVisualLexiconReturnCtx = restoreVisualLexiconReturnCtx;
     window.__IELTS_VISUAL_LEXICON_API__ = {
       GLYPH_IDS: Object.keys(VL_GLYPH_BUILDERS),
       ACCENT_MAP: VL_ACCENT_MAP,
       getVisualLexiconSync,
+      vlHydrateV2Payload,
+      vlRenderInlineDiffHtml,
+      vlBuildLookupCandidates,
       ensureVisualLexiconLoaded,
       resetVisualLexiconFailed,
       lookupVisualGroupsForWord,
@@ -3486,6 +4399,7 @@
       renderVisualLexiconCardHtml,
       renderVisualLexiconPillHtml,
       openVisualLexiconModal,
-      closeVisualLexiconModal
+      closeVisualLexiconModal,
+      restoreVisualLexiconReturnCtx
     };
   }

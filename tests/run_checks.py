@@ -971,7 +971,7 @@ def test_v24_daily_review_cap_validation_and_merge() -> None:
 
 
 def test_v25_dynamic_sw_fingerprint() -> None:
-    """Verify V25 /sw.js dynamic APP_CACHE fingerprint refreshes immediately on entry HTML (mtime_ns, size) change."""
+    """Verify V25/V26.8 /sw.js dynamic content-hash fingerprints refresh on content change while keeping stable buckets and resisting mtime-only bumps."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp_root = Path(tmp)
         data_root = tmp_root / "data"
@@ -1030,7 +1030,8 @@ def test_v25_dynamic_sw_fingerprint() -> None:
             assert "no-cache" in hdrs1.get("cache-control", "").lower()
             assert 'const APP_CACHE = "ielts-folio-app-v1"' in sw1, "APP_CACHE must stay stable (ielts-folio-app-v1) across rebuilds"
             assert f'const APP_FINGERPRINT = "{ver1}"' in sw1, f"Missing APP_FINGERPRINT {ver1} in /sw.js"
-            assert f'const PAPERS_CACHE = "ielts-folio-papers-v1-{pver1}"' in sw1, f"Missing pver1 {pver1} in /sw.js"
+            assert 'const PAPERS_CACHE = "ielts-folio-papers-v1"' in sw1, "PAPERS_CACHE must stay stable (ielts-folio-papers-v1) across rebuilds"
+            assert f'const PAPERS_FINGERPRINT = "{pver1}"' in sw1, f"Missing pver1 {pver1} in /sw.js"
             assert "const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE, AUDIO_PACK_CACHE])" in sw1
             assert "AUDIO_PACK_CLIP_RE" in sw1 and "/audio/manifest.js" in sw1
             assert "buildRangeResponseFromFull" in sw1 and "status: 206" in sw1 and "CACHE_AUDIO_URLS" in sw1
@@ -1053,18 +1054,28 @@ def test_v25_dynamic_sw_fingerprint() -> None:
             assert 'const APP_CACHE = "ielts-folio-app-v1"' in sw2
             assert f'const APP_FINGERPRINT = "{ver2}"' in sw2
 
-            # 2) Mutate ONLY mtime while keeping identical byte size
+            # 2) Mutate ONLY mtime while keeping identical bytes -> V26.8 content-hash fingerprint stays immune!
             cur_st = entry_path.stat()
             os.utime(str(entry_path), ns=(cur_st.st_atime_ns, cur_st.st_mtime_ns + 5_000_000_000))
             ver3, sig3 = srv_mod.compute_app_cache_version(entry_path)
-            assert sig3[1] == sig2[1], "Size must stay equal for mtime-only test"
-            assert sig3[0] != sig2[0] and ver3 != ver2, "mtime_ns bump must produce a fresh fingerprint"
+            assert sig3 == sig2 and ver3 == ver2, "V26.8 content-hash APP_FINGERPRINT must stay immune to mtime-only bumps"
             st3, _hdrs3, sw3 = fetch_sw()
-            assert st3 == 200 and sw3 != sw2
-            assert 'const APP_CACHE = "ielts-folio-app-v1"' in sw3
-            assert f'const APP_FINGERPRINT = "{ver3}"' in sw3
+            assert st3 == 200 and sw3 == sw2
 
-            # 3) Mutate /papers/cam17.js content/size -> PAPERS_CACHE fingerprint must refresh immediately
+            # 2b) Mutate content bytes while keeping identical byte size -> APP_FINGERPRINT must rotate!
+            entry_path.write_text(
+                "<!DOCTYPE html><html><body>v3 rebuilt with extra bytes</body></html>",
+                encoding="utf-8",
+            )
+            ver3b, sig3b = srv_mod.compute_app_cache_version(entry_path)
+            assert sig3b[1] == sig2[1], "Size must stay equal for same-size content mutation test"
+            assert sig3b[0] != sig2[0] and ver3b != ver2, "Same-size byte edit must rotate content-hash APP_FINGERPRINT"
+            st3b, _hdrs3b, sw3b = fetch_sw()
+            assert st3b == 200 and sw3b != sw2
+            assert 'const APP_CACHE = "ielts-folio-app-v1"' in sw3b
+            assert f'const APP_FINGERPRINT = "{ver3b}"' in sw3b
+
+            # 3) Mutate /papers/cam17.js content -> PAPERS_FINGERPRINT refreshes while PAPERS_CACHE stays stable
             cam_sample.write_text(
                 "window.__IELTS_PAPERS__ = {}; window.__IELTS_PAPERS__['cam17'] = {updated: true};\n",
                 encoding="utf-8",
@@ -1072,22 +1083,24 @@ def test_v25_dynamic_sw_fingerprint() -> None:
             pver2, psig2 = srv_mod.compute_papers_cache_version(papers_dir)
             assert pver2 != pver1 and psig2 != psig1
             st4, _hdrs4, sw4 = fetch_sw()
-            assert st4 == 200 and sw4 != sw3
-            assert f'const PAPERS_CACHE = "ielts-folio-papers-v1-{pver2}"' in sw4
+            assert st4 == 200 and sw4 != sw3b
+            assert 'const PAPERS_CACHE = "ielts-folio-papers-v1"' in sw4
+            assert f'const PAPERS_FINGERPRINT = "{pver2}"' in sw4
 
-            # 4) Mutate ONLY /papers/cam17.js mtime -> PAPERS_CACHE fingerprint must still refresh
+            # 4) Mutate ONLY /papers/cam17.js mtime -> V26.8 content-hash PAPERS_FINGERPRINT stays immune!
             pst = cam_sample.stat()
             os.utime(str(cam_sample), ns=(pst.st_atime_ns, pst.st_mtime_ns + 5_000_000_000))
             pver3, psig3 = srv_mod.compute_papers_cache_version(papers_dir)
-            assert pver3 != pver2 and psig3 != psig2
+            assert pver3 == pver2 and psig3 == psig2, "V26.8 content-hash PAPERS_FINGERPRINT must stay immune to mtime-only bumps"
             st5, _hdrs5, sw5 = fetch_sw()
-            assert st5 == 200 and sw5 != sw4
-            assert f'const PAPERS_CACHE = "ielts-folio-papers-v1-{pver3}"' in sw5
+            assert st5 == 200 and sw5 == sw4
+            assert 'const PAPERS_CACHE = "ielts-folio-papers-v1"' in sw5
+            assert f'const PAPERS_FINGERPRINT = "{pver2}"' in sw5
         finally:
             httpd.shutdown()
             httpd.server_close()
 
-    print("  [PASS] V25 /sw.js dynamic APP_CACHE & PAPERS_CACHE fingerprints refresh immediately on HTML/papers (mtime_ns, size) change")
+    print("  [PASS] V25/V26.8 /sw.js dynamic content-hash APP_FINGERPRINT & PAPERS_FINGERPRINT with stable buckets & mtime-bump immunity")
 
 
 def test_v254_offline_audio_pack_and_server_tts() -> None:
@@ -2017,6 +2030,8 @@ def test_v26_visual_lexicon_build_validate_and_sw() -> None:
         assert "\u542c\u5199" not in shard_txt
         assert not re.findall(r"https?://[^\s\"'<>`]+", shard_txt, re.IGNORECASE)
         payload = json.loads(shard_txt[len("window.__IELTS_VISUAL_LEXICON__="):].rstrip(";\n"))
+        if payload.get("version") == 2 and hasattr(bvl_mod, "hydrate_visual_payload_v2"):
+            payload = bvl_mod.hydrate_visual_payload_v2(payload)
         assert payload["groupCount"] == stats["groups"] and payload["wordCount"] == stats["words"]
         for probe in ("surge", "peer", "aisle", "mitigate", "put off", "adapt", "dessert"):
             assert probe in payload["index"], f"Expected spotlight key {probe!r} in visual lexicon index"
@@ -2449,12 +2464,12 @@ def test_v262_lan_sync_recordings_swr_and_dual_stack() -> None:
             assert hdrs.get("content-range") == f"bytes 0-63/{len(fake_wav)}"
             assert hdrs.get("accept-ranges") == "bytes"
 
-            # 2d. /sw.js v26.2 SWR & handleRefreshAppCache without cache: 'reload'
+            # 2d. /sw.js SWR & handleRefreshAppCache without cache: 'reload'
             st, _h, sw_raw = req_raw("GET", "/sw.js")
             assert st == 200
             sw_txt = sw_raw.decode("utf-8")
-            assert srv_mod.SW_SCHEMA_VERSION == "v26.2"
-            assert 'const SW_VERSION = "v26.2"' in sw_txt
+            assert srv_mod.SW_SCHEMA_VERSION == "v26.8"
+            assert f'const SW_VERSION = "{srv_mod.SW_SCHEMA_VERSION}"' in sw_txt
             ref_idx = sw_txt.index("async function handleRefreshAppCache")
             ref_end = sw_txt.index("async function handleCacheAudioUrls")
             ref_fn = sw_txt[ref_idx:ref_end]
@@ -3149,9 +3164,11 @@ def main():
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--cache-dir", default="")
+    p.add_argument("--parent-pid", type=int, default=0)
+    p.add_argument("--idle-timeout", type=float, default=0.0)
     args = p.parse_args()
     expected_tok = os.environ.get("FOLIO_SPEECH_WORKER_TOKEN", "")
-    parent_pid = int(os.environ.get("FOLIO_PARENT_PID", "0") or "0")
+    parent_pid = args.parent_pid or int(os.environ.get("FOLIO_PARENT_PID", "0") or "0")
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -3199,6 +3216,8 @@ def main():
                     "ok": True,
                     "pid": os.getpid(),
                     "parentPid": parent_pid,
+                    "cliParentPid": args.parent_pid,
+                    "cliIdleTimeout": args.idle_timeout,
                     "cacheDir": args.cache_dir,
                     "pythonNoUserSite": os.environ.get("PYTHONNOUSERSITE", ""),
                     "hasPythonHome": "PYTHONHOME" in os.environ,
@@ -3652,6 +3671,1380 @@ def test_v265_day_overrides_weekend_pace_and_due_shift_sync() -> None:
     print("  [PASS] V26.5 studyPlan.dayOverrides (pruning/clear/merge/updatedAt), weekendNewPace & 9-slot SRS dueShiftSec live HTTP anti-rollback sync & schema validation")
 
 
+def test_v266_sw_dict_versioning_delete_echo_and_watchdog() -> None:
+    """Verify V26.6 server/SW/worker/launcher fixes:
+    - Versioned DICT_CACHE via compute_dict_cache_version(dict_dir), no eager /dict/visuals.js install fetch,
+      DICT_TIMEOUT_MS=6000, SW_SCHEMA_VERSION='v26.6', public no-cache on dict/papers/audio-manifest,
+      and SW { cache: 'no-cache' } on dict/papers/audio-manifest fetches;
+    - GZIP_CACHE_MAX_ITEMS >= 64 (>= 24 MiB), TTS lock + semaphore(2), _lan_lock snapshot reads;
+    - If-None-Match -> 304 on non-Range GET of speaking recordings (Range still 206);
+    - DELETE /api/speaking/recordings/echo/<fn> (401/429/403/400/404/200, never touches normal recordings);
+    - Speech worker --parent-pid + --idle-timeout 1800 CLI args + FOLIO_PARENT_PID env fallback;
+    - Launchers (.bat & .sh) FOLIO_SPEECH_PYTHON=none/off/0 opt-out, V26.6 labels, and ASR status on reuse.
+    """
+    # 1. Server constants & concurrency primitives
+    assert srv_mod.SW_SCHEMA_VERSION == "v26.8", f"Expected SW_SCHEMA_VERSION='v26.8', got {srv_mod.SW_SCHEMA_VERSION!r}"
+    assert srv_mod.GZIP_CACHE_MAX_ITEMS >= 64, f"Expected GZIP_CACHE_MAX_ITEMS >= 64, got {srv_mod.GZIP_CACHE_MAX_ITEMS}"
+    assert srv_mod.GZIP_CACHE_MAX_TOTAL_BYTES >= 24 * 1024 * 1024
+
+    # Launcher static checks + live Windows .bat opt-out / parentheses path check
+    bat_txt = (ROOT / "start_ielts_exam.bat").read_text(encoding="utf-8")
+    sh_txt = (ROOT / "start_ielts_exam.sh").read_text(encoding="utf-8")
+    assert "V26.6" in bat_txt and "V26.2" not in bat_txt and "V26.4" not in bat_txt
+    assert "V26.6" in sh_txt and "V26.4" not in sh_txt
+    assert "speechAssessConfigured" in bat_txt and "speechAssessReady" in bat_txt
+    assert "speechAssessConfigured" in sh_txt and "speechAssessReady" in sh_txt
+    assert "${CONDA_PREFIX}/python.exe" in sh_txt, "start_ielts_exam.sh must also check ${CONDA_PREFIX}/python.exe"
+    for sentinel in ("none", "off", "0"):
+        assert sentinel in bat_txt.lower() and sentinel in sh_txt.lower()
+
+    worker_src = (ROOT / "scripts" / "speech_assess_worker.py").read_text(encoding="utf-8")
+    assert 'os.environ.get("FOLIO_PARENT_PID"' in worker_src, (
+        "speech_assess_worker.py must read FOLIO_PARENT_PID env fallback when --parent-pid is omitted"
+    )
+    assert "_is_uk_fronted_goat_segment" in worker_src, "Missing British GOAT acoustic calibration helper"
+
+    fake_wav = b"RIFF" + b"\x24\x01\x00\x00" + b"WAVEfmt " + (b"\x7E" * 256)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        data_root = tmp_root / "data"
+        pdir = _create_temp_profile(data_root, "personal")
+        serve_dir = tmp_root / "dist" / "personal"
+        dict_dir = serve_dir / "dict"
+        papers_dir = serve_dir / "papers"
+        audio_dir = serve_dir / "audio"
+        dict_dir.mkdir(parents=True, exist_ok=True)
+        papers_dir.mkdir(parents=True, exist_ok=True)
+        audio_dir.mkdir(parents=True, exist_ok=True)
+
+        (serve_dir / "ielts-notes.html").write_text("<!doctype html><html><body>v266</body></html>", encoding="utf-8")
+        (dict_dir / "manifest.js").write_text("window.__IELTS_DICT_MANIFEST__={v:1};\n", encoding="utf-8")
+        vis_file = dict_dir / "visuals.js"
+        vis_file.write_text("window.__IELTS_VISUAL_LEXICON__={version:2,groups:[]};\n", encoding="utf-8")
+        (papers_dir / "index.js").write_text("window.__IELTS_PAPER_INDEX__=[];\n", encoding="utf-8")
+        (audio_dir / "manifest.js").write_text("window.__IELTS_AUDIO_MANIFEST__={};\n", encoding="utf-8")
+
+        # 2. compute_dict_cache_version rotates on size & mtime-only changes
+        dver1, dsig1 = srv_mod.compute_dict_cache_version(dict_dir)
+        assert re.fullmatch(r"[0-9a-f]{8}", dver1), f"Expected 8-hex dict fingerprint, got {dver1!r}"
+        assert len(dsig1) == 2
+
+        class SimLanV266Handler(srv_mod.RangeExamRequestHandler):
+            def _client_ip(self) -> str:
+                sim = (self.headers.get("X-Test-Peer-IP") or "").strip()
+                return sim if sim else super()._client_ip()
+
+            def _client_is_loopback(self) -> bool:
+                sim = (self.headers.get("X-Test-Peer-IP") or "").strip()
+                return srv_mod.is_loopback_ip(sim) if sim else super()._client_is_loopback()
+
+        # Mock speech worker verifying BOTH CLI --parent-pid / --idle-timeout AND FOLIO_PARENT_PID env
+        mock_worker = tmp_root / "mock_v266_worker.py"
+        mock_worker.write_text(
+            """#!/usr/bin/env python3
+import argparse, json, os, urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--cache-dir", default="")
+    p.add_argument("--parent-pid", type=int, default=0)
+    p.add_argument("--idle-timeout", type=float, default=0.0)
+    args = p.parse_args()
+    tok = os.environ.get("FOLIO_SPEECH_WORKER_TOKEN", "")
+    env_ppid = int(os.environ.get("FOLIO_PARENT_PID", "0") or "0")
+
+    class H(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, fmt, *a): pass
+        def _json(self, code, obj):
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+        def do_GET(self):
+            if (self.headers.get("Authorization") or "") != "Bearer " + tok:
+                return self._json(401, {"ok": False})
+            self._json(200, {"ok": True, "ready": True, "engines": {"assess": "mock"}})
+        def do_POST(self):
+            if (self.headers.get("Authorization") or "") != "Bearer " + tok:
+                return self._json(401, {"ok": False})
+            cl = int(self.headers.get("Content-Length") or "0")
+            if cl > 0:
+                self.rfile.read(cl)
+            self._json(200, {
+                "ok": True,
+                "score": 91,
+                "cliParentPid": args.parent_pid,
+                "cliIdleTimeout": args.idle_timeout,
+                "envParentPid": env_ppid,
+            })
+
+    ThreadingHTTPServer((args.host, args.port), H).serve_forever(poll_interval=0.05)
+
+if __name__ == "__main__":
+    main()
+""",
+            encoding="utf-8",
+        )
+
+        port = srv_mod.find_free_port("127.0.0.1", 19360)
+        cfg = srv_mod.FolioServerConfig(
+            serve_dir=serve_dir,
+            entry_file="ielts-notes.html",
+            profile="personal",
+            data_dir=data_root,
+            host="127.0.0.1",
+            port=port,
+            lan_enabled=True,
+            pair_code="266777",
+            https_enabled=False,
+            lan_ip="192.168.60.10",
+            asr_python=sys.executable,
+            asr_cache_dir=tmp_root / "speech_cache",
+            asr_worker_script=mock_worker,
+        )
+        assert hasattr(cfg, "_offline_tts_lock") and hasattr(cfg, "_offline_tts_sem")
+
+        httpd = srv_mod.FolioHTTPServer(
+            ("127.0.0.1", port),
+            lambda *a, **kw: SimLanV266Handler(*a, directory=str(serve_dir), **kw),
+            config=cfg,
+        )
+        thr = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        thr.start()
+
+        def req(method: str, path: str, *, headers=None, body: bytes | None = None):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                conn.request(method, path, body=body, headers=headers or {})
+                resp = conn.getresponse()
+                raw = resp.read()
+                hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                return resp.status, hdrs, raw
+            finally:
+                conn.close()
+
+        lan_hdr = {"X-Test-Peer-IP": "192.168.60.55"}
+        auth_lan = {"X-Test-Peer-IP": "192.168.60.55", "X-Folio-Token": "266777"}
+        same_origin = {"Origin": f"http://127.0.0.1:{port}", "Sec-Fetch-Site": "same-origin"}
+
+        try:
+            # 3. /sw.js stable DICT_CACHE + dynamic DICT_FINGERPRINT, no eager visuals.js in install, DICT_TIMEOUT_MS=6000, { cache: 'no-cache' }
+            st, _h, sw_raw1 = req("GET", "/sw.js")
+            assert st == 200
+            sw1 = sw_raw1.decode("utf-8")
+            assert 'const SW_VERSION = "v26.8"' in sw1
+            assert 'const DICT_CACHE = "ielts-folio-dict-v1"' in sw1, "DICT_CACHE must stay stable (ielts-folio-dict-v1) in V26.8"
+            assert f'const DICT_FINGERPRINT = "{dver1}"' in sw1, f"Missing DICT_FINGERPRINT {dver1} in /sw.js"
+            assert "const DICT_TIMEOUT_MS = 6000;" in sw1
+            inst_start = sw1.index("self.addEventListener('install'")
+            inst_end = sw1.index("self.addEventListener('activate'")
+            inst_body = sw1[inst_start:inst_end]
+            assert "/dict/manifest.js" in inst_body and "/dict/visuals.js" not in inst_body, (
+                "SW install must keep /dict/manifest.js lightweight and NOT eagerly fetch 3.82 MiB /dict/visuals.js"
+            )
+            for fn_name in ("handleDictCacheFirst", "handlePaperNetworkFirst", "handleAudioPackClip"):
+                idx_fn = sw1.index(f"async function {fn_name}")
+                fn_slice = sw1[idx_fn : idx_fn + 900]
+                assert "cache: 'no-cache'" in fn_slice, f"{fn_name} must pass {{ cache: 'no-cache' }}"
+
+            # Mutate dict/visuals.js content -> DICT_FINGERPRINT rotates immediately while DICT_CACHE stays stable
+            vis_file.write_text("window.__IELTS_VISUAL_LEXICON__={version:2,groups:[1,2,3]};\n", encoding="utf-8")
+            dver2, _ = srv_mod.compute_dict_cache_version(dict_dir)
+            assert dver2 != dver1
+            st, _h, sw_raw2 = req("GET", "/sw.js")
+            sw2 = sw_raw2.decode("utf-8")
+            assert st == 200 and 'const DICT_CACHE = "ielts-folio-dict-v1"' in sw2 and f'const DICT_FINGERPRINT = "{dver2}"' in sw2
+
+            # Mutate dict/visuals.js mtime only -> V26.8 content-hash DICT_FINGERPRINT stays immune!
+            vst = vis_file.stat()
+            os.utime(str(vis_file), ns=(vst.st_atime_ns, vst.st_mtime_ns + 5_000_000_000))
+            dver3, _ = srv_mod.compute_dict_cache_version(dict_dir)
+            assert dver3 == dver2, "V26.8 content-hash DICT_FINGERPRINT must stay immune to mtime-only bumps"
+            st, _h, sw_raw3 = req("GET", "/sw.js")
+            sw3 = sw_raw3.decode("utf-8")
+            assert st == 200 and 'const DICT_CACHE = "ielts-folio-dict-v1"' in sw3 and f'const DICT_FINGERPRINT = "{dver2}"' in sw3
+
+            # 4. Cache-Control: public, no-cache on dict/*.js, papers/*.js, audio/manifest.js (+ 304 ETag!)
+            for static_path in ("/dict/visuals.js", "/dict/manifest.js", "/papers/index.js", "/audio/manifest.js"):
+                st, hdrs, _b = req("GET", static_path)
+                assert st == 200
+                cc = hdrs.get("cache-control", "").lower()
+                assert cc == "public, no-cache", f"Expected 'public, no-cache' on {static_path}, got {cc!r}"
+                et = hdrs.get("etag", "")
+                assert et
+                st304, _h304, b304 = req("GET", static_path, headers={"If-None-Match": et})
+                assert st304 == 304 and b304 == b"", f"Expected 304 on {static_path} with matching ETag"
+
+            # 5. Upload 1 normal + 2 echo_weak recordings -> test If-None-Match 304 + Range 206 + DELETE echo
+            st, _h, raw = req(
+                "POST",
+                "/api/speaking/recordings?noteId=S-266&slotKey=Q1&ext=wav",
+                headers={**auth_lan, **same_origin, "Content-Type": "audio/wav"},
+                body=fake_wav,
+            )
+            norm_fn = json.loads(raw.decode("utf-8"))["filename"]
+            assert st == 200
+
+            echo_fns: list[str] = []
+            for word_tag in ("hopeful", "cope"):
+                st, _h, raw = req(
+                    "POST",
+                    f"/api/speaking/recordings?scope=echo_weak&word={word_tag}&ext=wav",
+                    headers={**auth_lan, **same_origin, "Content-Type": "audio/wav"},
+                    body=fake_wav,
+                )
+                assert st == 200
+                echo_fns.append(json.loads(raw.decode("utf-8"))["filename"])
+
+            # 5a. If-None-Match -> 304 on non-Range GET of recording, while Range GET still returns 206
+            st, hdrs_rec, body_rec = req("GET", f"/api/speaking/recordings/echo/{echo_fns[0]}", headers=auth_lan)
+            assert st == 200 and body_rec == fake_wav and hdrs_rec.get("etag")
+            rec_etag = hdrs_rec["etag"]
+            st304, _h304, b304 = req(
+                "GET",
+                f"/api/speaking/recordings/echo/{echo_fns[0]}",
+                headers={**auth_lan, "If-None-Match": rec_etag},
+            )
+            assert st304 == 304 and b304 == b"", f"Expected 304 Not Modified on recording If-None-Match, got {st304}"
+            st206, _h206, b206 = req(
+                "GET",
+                f"/api/speaking/recordings/echo/{echo_fns[0]}",
+                headers={**auth_lan, "If-None-Match": rec_etag, "Range": "bytes=0-15"},
+            )
+            assert st206 == 206 and b206 == fake_wav[:16], "Range GET must still return 206 even when If-None-Match sent"
+
+            # 5b. DELETE /api/speaking/recordings/echo/<fn>: 401, 403 CSRF, 400 traversal, 404 missing/normal, 200 delete
+            st, _h, _b = req("DELETE", f"/api/speaking/recordings/echo/{echo_fns[0]}", headers={**lan_hdr, **same_origin})
+            assert st == 401, f"Unauthenticated DELETE must return 401, got {st}"
+
+            for csrf_hdr in (
+                {**auth_lan, "Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+                {**auth_lan, "Referer": "https://evil.example/x"},
+            ):
+                st, _h, _b = req("DELETE", f"/api/speaking/recordings/echo/{echo_fns[0]}", headers=csrf_hdr)
+                assert st == 403, f"Cross-site DELETE must return 403, got {st}"
+
+            for bad_del in ("..%2Fmeta.json", "..%5Cmeta.json", ".hidden.wav", "sub%2Fclip.wav", "bad.txt", ""):
+                st, _h, _b = req(
+                    "DELETE",
+                    f"/api/speaking/recordings/echo/{bad_del}",
+                    headers={**auth_lan, **same_origin},
+                )
+                assert st in (400, 403), f"Bad DELETE target {bad_del!r} must return 400/403, got {st}"
+
+            # Missing echo clip & normal recording filename -> 404 (normal recording NEVER deleted!)
+            st, _h, _b = req("DELETE", "/api/speaking/recordings/echo/nonexistent_clip.wav", headers={**auth_lan, **same_origin})
+            assert st == 404
+            st, _h, _b = req("DELETE", f"/api/speaking/recordings/echo/{norm_fn}", headers={**auth_lan, **same_origin})
+            assert st == 404 and (pdir / "recordings" / norm_fn).is_file()
+
+            # Valid authenticated DELETE -> 200 { ok: true, deleted, remainingCount: 1 }
+            st, _h, raw = req(
+                "DELETE",
+                f"/api/speaking/recordings/echo/{echo_fns[0]}",
+                headers={**auth_lan, **same_origin},
+            )
+            del_res = json.loads(raw.decode("utf-8"))
+            assert st == 200 and del_res == {"ok": True, "deleted": echo_fns[0], "remainingCount": 1}, (
+                f"Unexpected DELETE response: {st} {del_res}"
+            )
+            assert not (pdir / "recordings" / "echo" / echo_fns[0]).exists()
+            assert (pdir / "recordings" / "echo" / echo_fns[1]).is_file()
+
+            # Rate-limited IP -> 429 on DELETE
+            bad_ip_hdr = {"X-Test-Peer-IP": "192.168.60.99", "X-Folio-Token": "000000", **same_origin}
+            for _ in range(srv_mod.AUTH_RATE_LIMIT_MAX_FAILURES):
+                req("DELETE", f"/api/speaking/recordings/echo/{echo_fns[1]}", headers=bad_ip_hdr)
+            st_429, hdrs_429, _b = req("DELETE", f"/api/speaking/recordings/echo/{echo_fns[1]}", headers=bad_ip_hdr)
+            assert st_429 == 429 and "retry-after" in hdrs_429
+
+            # 6. SpeechAssessWorkerManager passes explicit --parent-pid <pid> & --idle-timeout 1800 (+ FOLIO_PARENT_PID env)
+            st, _h, raw = req(
+                "POST",
+                "/api/speaking/assess?targetText=hopeful&accent=en-GB",
+                headers={**auth_lan, **same_origin, "Content-Type": "audio/wav"},
+                body=fake_wav,
+            )
+            r_w = json.loads(raw.decode("utf-8"))
+            assert st == 200 and r_w["ok"] is True
+            assert r_w["cliParentPid"] == os.getpid(), f"Expected --parent-pid {os.getpid()}, got {r_w}"
+            assert r_w["cliIdleTimeout"] == 1800.0, f"Expected --idle-timeout 1800, got {r_w}"
+            assert r_w["envParentPid"] == os.getpid(), f"Expected FOLIO_PARENT_PID={os.getpid()}, got {r_w}"
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+
+        # 7. Live Windows .bat opt-out sentinel & parentheses-in-path test
+        if sys.platform == "win32":
+            env_none = os.environ.copy()
+            env_none["FOLIO_SPEECH_PYTHON"] = "none"
+            p_none = subprocess.run(
+                ["cmd", "/c", str(ROOT / "start_ielts_exam.bat"), "--help"],
+                env=env_none,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=15,
+            )
+            out_none = (p_none.stdout or b"").decode("utf-8", errors="replace")
+            assert p_none.returncode == 0 and "[ASR] Disabled via FOLIO_SPEECH_PYTHON" in out_none, (
+                f"start_ielts_exam.bat ignored FOLIO_SPEECH_PYTHON=none: rc={p_none.returncode} out={out_none[:200]!r}"
+            )
+            assert "[ASR] Ready:" not in out_none
+
+            paren_dir = tmp_root / "folio test (x86)"
+            paren_dir.mkdir(parents=True, exist_ok=True)
+            fake_py = paren_dir / "python.exe"
+            fake_py.write_bytes(b"")
+            env_paren = os.environ.copy()
+            env_paren["FOLIO_SPEECH_PYTHON"] = str(fake_py)
+            p_paren = subprocess.run(
+                ["cmd", "/c", str(ROOT / "start_ielts_exam.bat"), "--help"],
+                env=env_paren,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=15,
+            )
+            out_paren = (p_paren.stdout or b"").decode("utf-8", errors="replace")
+            assert p_paren.returncode == 0 and "[ASR] Ready:" in out_paren and "(x86)" in out_paren, (
+                f"start_ielts_exam.bat broke on ')' in path: rc={p_paren.returncode} out={out_paren[:200]!r}"
+            )
+
+    print("  [PASS] V26.6 SW versioned DICT_CACHE + public no-cache, recording ETag 304, DELETE /api/speaking/recordings/echo/<fn>, worker --parent-pid/--idle-timeout + FOLIO_PARENT_PID, GZIP_CACHE=64 & launchers")
+
+
+def test_v267_sync_merge_and_sw_migration() -> None:
+    """Verify V26.7 Track A & Track B backend, schema, and SW cache-migration fixes:
+    - _merge_srs cross-generation dueShiftSec guard (older L3 smooth NEVER clobbers newer L4 due);
+    - _merge_daily_log startTargetsUpdatedAt clear/refresh arbitration & byMod >= byModNew + byModReview;
+    - _merge_mock_history / _merge_mock_pair 5-field preservation + explicit empty missedItems[] for 40/40;
+    - _merge_ui_memory cleared activeDrafts tombstones, dictHistoryUpdatedAt empty-clear, 3 dismiss keys;
+    - SW v26.7 activate migrateCacheBucket presence, schema properties, and SAPI5 CREATE_NO_WINDOW.
+    """
+    # 1. _merge_srs cross-generation dueShiftSec guard (tuple & dict, both directions)
+    t1_study = 1798300000  # Dec 27 (older L3 study)
+    t2_study = 1798500000  # Dec 29 (newer L4 study)
+    t3_shift = 1798600000  # Dec 30 (smooth of stale L3, newer wall-clock than t2_study!)
+    d_l4 = 20825           # 2027-01-07
+    d_l3_sm = 20830        # 2027-01-12
+    # Tuple: [level, due_day, streak, wrong, typos, meaning, upd_sec, pron_weak, due_shift_sec]
+    l3_smoothed_tup = [3, d_l3_sm, 2, 0, None, "v. 缓解", t1_study, 0, t3_shift]
+    l4_studied_tup = [4, d_l4, 3, 0, None, "v. 缓解", t2_study, 0, 0]
+
+    # Case 1a: existing has newer L4, incoming has stale smoothed L3 (even with inc_is_newer=True)
+    m_srs_a = sync_mod._merge_srs(
+        {"w:writing:mitigate": l4_studied_tup},
+        {"w:writing:mitigate": l3_smoothed_tup},
+        inc_is_newer=True,
+    )
+    res_a = sync_mod._unpack_srs_entry(m_srs_a["w:writing:mitigate"])
+    assert res_a is not None
+    assert res_a["level"] == 4, f"V26.7: newer L4 level must survive stale L3 smooth, got {res_a}"
+    assert res_a["due_day"] == d_l4, f"V26.7: stale L3 dueShiftSec MUST NOT clobber newer L4 due ({res_a['due_day']} != {d_l4})"
+    assert res_a["dueShiftSec"] == 0, f"V26.7: stale L3 dueShiftSec must be dropped on L4 winner, got {res_a['dueShiftSec']}"
+
+    # Case 1b: reverse direction (existing has stale smoothed L3, incoming has newer L4)
+    m_srs_b = sync_mod._merge_srs(
+        {"w:writing:mitigate": l3_smoothed_tup},
+        {"w:writing:mitigate": l4_studied_tup},
+        inc_is_newer=False,
+    )
+    res_b = sync_mod._unpack_srs_entry(m_srs_b["w:writing:mitigate"])
+    assert res_b is not None and res_b["level"] == 4 and res_b["due_day"] == d_l4 and res_b["dueShiftSec"] == 0
+
+    # Case 1c: same study generation (upd_sec equal) -> newer dueShiftSec STILL wins due!
+    l3_unsmoothed_tup = [3, 20819, 2, 0, None, "v. 缓解", t1_study, 0, 0]
+    m_srs_same = sync_mod._merge_srs(
+        {"w:writing:mitigate": l3_unsmoothed_tup},
+        {"w:writing:mitigate": l3_smoothed_tup},
+        inc_is_newer=False,
+    )
+    res_same = sync_mod._unpack_srs_entry(m_srs_same["w:writing:mitigate"])
+    assert res_same is not None and res_same["due_day"] == d_l3_sm and res_same["dueShiftSec"] == t3_shift
+
+    # Case 1d: dict-format cross-gen guard
+    m_srs_dict = sync_mod._merge_srs(
+        {
+            "w:reading:curb": {
+                "mod": "reading", "w": "curb", "level": 4, "due": "2027-01-07",
+                "streak": 3, "wrong": 0, "updated": "2026-12-29", "updatedAt": "2026-12-29T10:00:00Z",
+            }
+        },
+        {
+            "w:reading:curb": {
+                "mod": "reading", "w": "curb", "level": 3, "due": "2027-01-12",
+                "streak": 2, "wrong": 0, "updated": "2026-12-27", "updatedAt": "2026-12-27T10:00:00Z",
+                "dueShiftSec": t3_shift,
+            }
+        },
+        inc_is_newer=True,
+    )
+    assert m_srs_dict["w:reading:curb"]["level"] == 4
+    assert m_srs_dict["w:reading:curb"]["due"] == "2027-01-07"
+    assert "dueShiftSec" not in m_srs_dict["w:reading:curb"]
+
+    # 2. _merge_daily_log startTargetsUpdatedAt clear/refresh & byMod consistency
+    day_k = "2026-12-31"
+    existing_dl = {
+        day_k: {
+            "done": 15,
+            "correct": 14,
+            "minutes": 20,
+            "byMod": {"listening": 5, "reading": 10},
+            "byModNew": {"listening": 5, "reading": 0},
+            "byModReview": {"listening": 0, "reading": 10},
+            "startTargets": {"listening": 40, "reading": 50, "writing": 30, "speaking": 20},
+            "startTargetsUpdatedAt": "2026-12-31T01:00:00Z",
+        }
+    }
+    # 2a: Clear tombstone (startTargets=None with strictly newer startTargetsUpdatedAt) clears stale targets!
+    inc_clear_dl = {
+        day_k: {
+            "done": 15,
+            "byMod": {"listening": 5, "reading": 10},
+            "byModNew": {"listening": 6, "reading": 4},
+            "byModReview": {"listening": 7, "reading": 10},
+            "startTargets": None,
+            "startTargetsUpdatedAt": "2026-12-31T02:00:00Z",
+        }
+    }
+    m_dl_clear = sync_mod._merge_daily_log(existing_dl, inc_clear_dl, inc_is_newer=False)
+    assert "startTargets" not in m_dl_clear[day_k], f"V26.7: newer startTargetsUpdatedAt clear must remove stale startTargets: {m_dl_clear[day_k]}"
+    assert m_dl_clear[day_k]["startTargetsUpdatedAt"] == "2026-12-31T02:00:00Z"
+    # Verify _ensure_by_mod_consistency: byMod >= byModNew + byModReview (6+7=13 for listening, 4+10=14 for reading)
+    assert m_dl_clear[day_k]["byMod"]["listening"] >= 13, f"V26.7: byMod.listening must be >= byModNew+byModReview (13), got {m_dl_clear[day_k]['byMod']}"
+    assert m_dl_clear[day_k]["byMod"]["reading"] >= 14, f"V26.7: byMod.reading must be >= byModNew+byModReview (14), got {m_dl_clear[day_k]['byMod']}"
+
+    # 2b: Older stale payload trying to resurrect startTargets after newer clear MUST lose!
+    m_dl_no_resurrect = sync_mod._merge_daily_log(m_dl_clear, existing_dl, inc_is_newer=True)
+    assert "startTargets" not in m_dl_no_resurrect[day_k], "V26.7: older startTargetsUpdatedAt must NOT resurrect cleared startTargets"
+    assert m_dl_no_resurrect[day_k]["startTargetsUpdatedAt"] == "2026-12-31T02:00:00Z"
+
+    # 3. _merge_mock_history / _merge_mock_pair 5-field preservation + 40/40 perfect missedItems: []
+    rich_mock = {
+        "id": "mk_v267_r1",
+        "testId": "C20-T1",
+        "bookId": "cam20",
+        "module": "reading",
+        "mode": "exam",
+        "date": "2026-12-31",
+        "updatedAt": "2026-12-31T01:00:00Z",
+        "rawScore": 36,
+        "totalQuestions": 40,
+        "band": 8.0,
+        "testTitle": "Cambridge 20 Test 1",
+        "answers": {"1": "mining", "2": ["A", "C"]},
+        "subScores": {"TR": 7.5, "CC": 0.0},
+        "srsAdded": True,
+        "noteSavedId": "R-042",
+        "missedItems": [{"q": 4, "partNum": 1, "user": "foo", "expected": "bar", "type": "gap"}],
+    }
+    stripped_newer = {
+        "id": "mk_v267_r1",
+        "testId": "C20-T1",
+        "bookId": "cam20",
+        "module": "reading",
+        "mode": "exam",
+        "date": "2026-12-31",
+        "updatedAt": "2026-12-31T02:00:00Z",
+        "rawScore": 36,
+        "totalQuestions": 40,
+        "band": 8.0,
+        "testTitle": "",
+        "answers": {},
+        "subScores": {},
+        "srsAdded": False,
+        "noteSavedId": "",
+        "missedItems": [],
+    }
+    m_mocks = sync_mod._merge_mock_history([rich_mock], [stripped_newer], inc_is_newer=True)
+    assert len(m_mocks) == 1
+    mm = m_mocks[0]
+    assert mm["answers"] == {"1": "mining", "2": ["A", "C"]}, f"V26.7: stripped {{}} must not clobber answers: {mm}"
+    assert mm["subScores"] == {"TR": 7.5, "CC": 0.0}, f"V26.7: subScores (incl 0.0) must survive merge: {mm}"
+    assert mm["testTitle"] == "Cambridge 20 Test 1"
+    assert mm["noteSavedId"] == "R-042"
+    assert mm["srsAdded"] is True, "V26.7: srsAdded must merge monotonically"
+    assert len(mm["missedItems"]) == 1, "V26.7: non-perfect stripped missedItems:[] must not erase rich missedItems"
+
+    # 40/40 perfect objective attempt preserves explicit missedItems: []
+    perfect_mock = {
+        "id": "mk_v267_perf",
+        "testId": "C20-T2",
+        "bookId": "cam20",
+        "module": "listening",
+        "mode": "exam",
+        "date": "2026-12-31",
+        "updatedAt": "2026-12-31T03:00:00Z",
+        "rawScore": 40,
+        "totalQuestions": 40,
+        "band": 9.0,
+        "missedItems": [],
+    }
+    m_perf = sync_mod._merge_mock_history([], [perfect_mock], inc_is_newer=True)
+    assert m_perf[0]["missedItems"] == []
+
+    # 4. _merge_ui_memory: cleared activeDrafts tombstone, dictHistoryUpdatedAt empty-clear, & 3 new dismiss keys
+    for req_key in ("dismissedRecoverySig", "dismissedAdviceSig", "sprintT1DismissedExamDate", "dictHistoryUpdatedAt"):
+        assert req_key in sync_mod.SYNCED_UI_MEMORY_KEYS, f"V26.7: missing {req_key} in SYNCED_UI_MEMORY_KEYS"
+
+    ui_existing = {
+        "activeDrafts": {
+            "W-001": {"text": "old draft text", "updatedAt": "2026-12-31T01:00:00Z"},
+            "W-002": {"text": "", "cleared": True, "updatedAt": "2026-12-31T01:00:00Z"},
+        },
+        "dictHistory": ["mitigate", "ubiquitous"],
+        "dictHistoryUpdatedAt": "2026-12-31T01:00:00Z",
+        "dismissedRecoverySig": "sig-old",
+        "dismissedAdviceSig": "adv-old",
+        "sprintT1DismissedExamDate": "2027-01-30",
+        "speakingEchoAutoStop": True,
+    }
+    ui_incoming = {
+        "activeDrafts": {
+            "W-001": {"text": "", "cleared": True, "updatedAt": "2026-12-31T02:00:00Z"},
+            "W-002": {"text": "freshly typed draft", "updatedAt": "2026-12-31T02:00:00Z"},
+        },
+        "dictHistory": [],
+        "dictHistoryUpdatedAt": "2026-12-31T02:00:00Z",
+        "dismissedRecoverySig": "sig-new",
+        "dismissedAdviceSig": "adv-new",
+        "sprintT1DismissedExamDate": "2027-02-15",
+        "speakingEchoAutoAb": True,
+    }
+    m_ui = sync_mod._merge_ui_memory(ui_existing, ui_incoming, inc_is_newer=True)
+    assert m_ui["activeDrafts"]["W-001"]["cleared"] is True and m_ui["activeDrafts"]["W-001"]["text"] == ""
+    assert m_ui["activeDrafts"]["W-002"]["text"] == "freshly typed draft" and not m_ui["activeDrafts"]["W-002"].get("cleared")
+    assert m_ui["dictHistory"] == [], f"V26.7: newer dictHistoryUpdatedAt empty clear must NOT union-resurrect: {m_ui['dictHistory']}"
+    assert m_ui["dictHistoryUpdatedAt"] == "2026-12-31T02:00:00Z"
+    assert m_ui["dismissedRecoverySig"] == "sig-new"
+    assert m_ui["dismissedAdviceSig"] == "adv-new"
+    assert m_ui["sprintT1DismissedExamDate"] == "2027-02-15"
+    # Reverse check: older non-empty dictHistory MUST NOT resurrect after newer clear!
+    m_ui_rev = sync_mod._merge_ui_memory(m_ui, ui_existing, inc_is_newer=False)
+    assert m_ui_rev["dictHistory"] == [], "V26.7: older non-empty dictHistory must not resurrect after newer empty clear"
+
+    # 5. SW v26.8 activate migrateCacheBucket presence & SAPI5 CREATE_NO_WINDOW & schema check
+    srv_src = (SCRIPTS_DIR / "start_exam_server.py").read_text(encoding="utf-8")
+    assert srv_mod.SW_SCHEMA_VERSION == "v26.8"
+    assert "CREATE_NO_WINDOW" in srv_src, "V26.7: Windows SAPI5 TTS fallback must pass CREATE_NO_WINDOW"
+    sw_js = srv_mod.build_pwa_sw_bytes(
+        "ielts-notes.html",
+        paper_files=["/papers/index.js", "/papers/cam20.js"],
+        app_version="a1b2c3d4",
+        papers_version="p1b2c3d4",
+        dict_version="d1b2c3d4",
+    ).decode("utf-8")
+    assert 'const SW_VERSION = "v26.8"' in sw_js
+    assert "async function migrateCacheBucket(" in sw_js, "V26.7: SW must define migrateCacheBucket"
+    act_start = sw_js.index("self.addEventListener('activate'")
+    act_end = sw_js.index("async function fetchWithTimeout")
+    act_body = sw_js[act_start:act_end]
+    assert "migrateCacheBucket(oldKey, dictCache" in act_body, "V26.7: SW activate must migrate old dict buckets before deletion"
+    assert "migrateCacheBucket(oldKey, papersCache" in act_body, "V26.7: SW activate must migrate old paper buckets before deletion"
+    assert act_body.index("migrateCacheBucket(oldKey, dictCache") < act_body.index("caches.delete(k)"), (
+        "V26.7: SW activate must migrate old cache buckets BEFORE caches.delete"
+    )
+
+    schema_obj = json.loads((ROOT / "schema" / "ielts-folio.schema.json").read_text(encoding="utf-8"))
+    meta_props = schema_obj["properties"]["meta"]["properties"]
+    dl_props = meta_props["dailyLog"]["additionalProperties"]["properties"]
+    assert "startTargetsUpdatedAt" in dl_props, "Schema missing dailyLog.startTargetsUpdatedAt"
+    ui_props = meta_props["uiMemory"]["properties"]
+    for sk in ("dictHistoryUpdatedAt", "dismissedRecoverySig", "dismissedAdviceSig", "sprintT1DismissedExamDate", "clearedClinicKeys", "activeDrafts"):
+        assert sk in ui_props, f"Schema missing uiMemory.{sk}"
+    mh_props = meta_props["mockHistory"]["items"]["properties"]
+    for mk in ("answers", "subScores", "testTitle", "srsAdded", "noteSavedId", "missedItems"):
+        assert mk in mh_props, f"Schema missing mockHistory[].{mk}"
+
+    print("  [PASS] V26.7 backend/schema/SW: _merge_srs cross-gen dueShiftSec guard, _merge_daily_log startTargetsUpdatedAt + byMod consistency, _merge_mock_pair 5-field + 40/40 guard, _merge_ui_memory cleared draft tombstones + dictHistoryUpdatedAt clear + dismiss keys, SW activate migrateCacheBucket & SAPI5 CREATE_NO_WINDOW")
+
+
+def test_v267_hardening_sync_and_ahead_review() -> None:
+    """V26.7 Hardening: _merge_study_plan authoritative overrides delete + delta no-ts guard + cleared dismissedAdviceSig, sync_content_and_meta 2nd-edit monotonic updatedAt, & byModAheadReview/creditedAheadReview."""
+    # 1. P2-2: _merge_study_plan authoritative scopeOverrides & stageOverrides deletion on strictly newer updatedAt
+    ex_sp = {
+        "examDate": "2027-02-20",
+        "planStartDate": "2026-12-31",
+        "vocabScope": "T1+T2",
+        "scopeOverrides": {"listening": "T1-T3", "reading": "ALL"},
+        "stageOverrides": {"listening": "T2", "writing": "T1"},
+        "dismissedAdviceSig": "adv-old-sig",
+        "updatedAt": "2026-12-31T10:00:00Z",
+    }
+    # 1a: Strictly newer single-key deletion + cleared dismissedAdviceSig: ""
+    inc_sp_del1 = {
+        "examDate": "2027-02-20",
+        "planStartDate": "2026-12-31",
+        "vocabScope": "T1+T2",
+        "scopeOverrides": {"reading": "ALL"},
+        "stageOverrides": {"writing": "T1"},
+        "dismissedAdviceSig": "",
+        "updatedAt": "2026-12-31T10:05:00Z",
+    }
+    m_sp_del1 = sync_mod._merge_study_plan(ex_sp, inc_sp_del1, inc_is_newer=False)
+    assert m_sp_del1.get("scopeOverrides") == {"reading": "ALL"}, f"P2-2: single-key scopeOverrides delete resurrected: {m_sp_del1}"
+    assert m_sp_del1.get("stageOverrides") == {"writing": "T1"}, f"P2-2: single-key stageOverrides delete resurrected: {m_sp_del1}"
+    assert m_sp_del1.get("dismissedAdviceSig") == "", f"P2-3: explicit empty dismissedAdviceSig must stay '': {m_sp_del1}"
+
+    # 1b: Strictly newer full {} clear & omission must NOT resurrect loser keys; None dismissedAdviceSig -> ""
+    inc_sp_clear = {
+        "examDate": "2027-02-20",
+        "planStartDate": "2026-12-31",
+        "vocabScope": "T1+T2",
+        "scopeOverrides": {},
+        "stageOverrides": {},
+        "dismissedAdviceSig": None,
+        "updatedAt": "2026-12-31T10:10:00Z",
+    }
+    m_sp_clear = sync_mod._merge_study_plan(ex_sp, inc_sp_clear, inc_is_newer=False)
+    assert m_sp_clear.get("scopeOverrides") == {}, f"P2-2: {{}} clear of scopeOverrides failed: {m_sp_clear}"
+    assert m_sp_clear.get("stageOverrides") == {}, f"P2-2: {{}} clear of stageOverrides failed: {m_sp_clear}"
+    assert m_sp_clear.get("dismissedAdviceSig") == "", f"P2-3: None dismissedAdviceSig on newer plan must clear to '': {m_sp_clear}"
+
+    inc_sp_omit = {
+        "examDate": "2027-02-20",
+        "planStartDate": "2026-12-31",
+        "vocabScope": "T1+T2",
+        "updatedAt": "2026-12-31T10:15:00Z",
+    }
+    m_sp_omit = sync_mod._merge_study_plan(ex_sp, inc_sp_omit, inc_is_newer=True)
+    assert not m_sp_omit.get("scopeOverrides"), f"P2-2: omitted scopeOverrides on strictly newer plan must not resurrect: {m_sp_omit}"
+    assert not m_sp_omit.get("stageOverrides"), f"P2-2: omitted stageOverrides on strictly newer plan must not resurrect: {m_sp_omit}"
+
+    # 1c: Exact timestamp tie (sp_cmp == 0) preserves union merge
+    inc_sp_tie = {
+        "examDate": "2027-02-20",
+        "planStartDate": "2026-12-31",
+        "vocabScope": "T1+T2",
+        "scopeOverrides": {"speaking": "T1-T3"},
+        "stageOverrides": {"speaking": "T2"},
+        "updatedAt": "2026-12-31T10:00:00Z",
+    }
+    m_sp_tie = sync_mod._merge_study_plan(ex_sp, inc_sp_tie, inc_is_newer=True)
+    assert m_sp_tie.get("scopeOverrides") == {"listening": "T1-T3", "reading": "ALL", "speaking": "T1-T3"}
+    assert m_sp_tie.get("stageOverrides") == {"listening": "T2", "writing": "T1", "speaking": "T2"}
+
+    # 2. P2-3: delta=True legacy payload WITHOUT studyPlan.updatedAt MUST NOT clobber timestamped server studyPlan
+    server_sp = {
+        "examDate": "2027-03-15",
+        "planStartDate": "2026-12-31",
+        "vocabScope": "T1+T2",
+        "weekdayMinutes": 180,
+        "dailyReviewCap": 20,
+        "dayOverrides": {"2027-01-02": "off"},
+        "updatedAt": "2026-12-31T12:00:00Z",
+    }
+    legacy_delta_no_ts = {
+        "examDate": "2027-01-20",
+        "weekdayMinutes": 60,
+        "dailyReviewCap": 10,
+        "dayOverrides": {},
+    }
+    m_delta_guard = sync_mod._merge_study_plan(server_sp, legacy_delta_no_ts, inc_is_newer=True, delta=True)
+    assert m_delta_guard["examDate"] == "2027-03-15", f"P2-3: legacy no-updatedAt delta clobbered server examDate: {m_delta_guard}"
+    assert m_delta_guard["weekdayMinutes"] == 180
+    assert m_delta_guard["dailyReviewCap"] == 20
+    assert m_delta_guard.get("dayOverrides") == {"2027-01-02": "off"}
+
+    # Also verify _merge_ui_memory explicit None -> "" clear on synced string keys
+    m_ui_clear_none = sync_mod._merge_ui_memory(
+        {"dismissedAdviceSig": "old-adv", "dismissedRecoverySig": "old-rec"},
+        {"dismissedAdviceSig": None, "dismissedRecoverySig": ""},
+        inc_is_newer=True,
+    )
+    assert m_ui_clear_none.get("dismissedAdviceSig") == ""
+    assert m_ui_clear_none.get("dismissedRecoverySig") == ""
+
+    # 3. P1-C: sync_content_and_meta 2nd-edit monotonic updatedAt bump (even with equal timestamp / clock lag)
+    with tempfile.TemporaryDirectory() as tmpd:
+        pdir = Path(tmpd)
+        base_ts = "2026-12-31T10:00:00Z"
+        baked_note = {
+            "id": "R-001",
+            "module": "reading",
+            "date": "2026-12-31",
+            "updatedAt": base_ts,
+            "source": "Cam20",
+            "title": "Baked Original Title",
+            "band": "7.0",
+            "prompt": "Original prompt",
+            "attempt": "Original attempt",
+            "verdict": "",
+            "diagnosis": [],
+            "baseline": "",
+            "writingVersions": [],
+            "extensions": [],
+            "tags": ["Reading"],
+        }
+        (pdir / "meta.json").write_text(
+            json.dumps({"version": "3.0", "notebookId": "t-p1c", "lastUpdated": "2026-12-31", "stateUpdatedAt": base_ts}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (pdir / "reading.json").write_text(
+            json.dumps({"notes": [baked_note], "knowledge": [], "packs": []}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        # Edit #1 with same timestamp as baked note -> server must monotonically bump updatedAt
+        edit1 = dict(baked_note, title="Edit 1 Title", attempt="Edit 1 body", updatedAt=base_ts)
+        sync_mod.sync_content_and_meta(
+            pdir,
+            {"meta": {"stateUpdatedAt": "2026-12-31T10:00:01Z"}, "notes": [edit1]},
+            delta=True,
+        )
+        r_after1 = json.loads((pdir / "reading.json").read_text(encoding="utf-8"))["notes"][0]
+        ts1 = r_after1["updatedAt"]
+        assert r_after1["title"] == "Edit 1 Title"
+        assert sync_mod._iso_compare(ts1, base_ts) > 0, f"P1-C: Edit #1 updatedAt ({ts1}) must strictly exceed base ({base_ts})"
+
+        # Edit #2 arriving with EQUAL updatedAt == ts1 (same-second / wall-clock lag) -> MUST strictly bump updatedAt > ts1 & save Edit #2!
+        edit2 = dict(baked_note, title="Edit 2 Title", attempt="Edit 2 body", updatedAt=ts1)
+        sync_mod.sync_content_and_meta(
+            pdir,
+            {"meta": {"stateUpdatedAt": ts1}, "notes": [edit2]},
+            delta=True,
+        )
+        r_after2 = json.loads((pdir / "reading.json").read_text(encoding="utf-8"))["notes"][0]
+        ts2 = r_after2["updatedAt"]
+        assert r_after2["title"] == "Edit 2 Title", f"P1-C: Edit #2 must overwrite Edit #1, got {r_after2['title']}"
+        assert r_after2["attempt"] == "Edit 2 body"
+        assert sync_mod._iso_compare(ts2, ts1) > 0, f"P1-C: Edit #2 updatedAt ({ts2}) must strictly exceed Edit #1 ({ts1})"
+
+        # No-op resend with identical body and equal updatedAt == ts2 must leave updatedAt untouched!
+        noop = dict(r_after2)
+        sync_mod.sync_content_and_meta(
+            pdir,
+            {"meta": {"stateUpdatedAt": ts2}, "notes": [noop]},
+            delta=True,
+        )
+        r_after_noop = json.loads((pdir / "reading.json").read_text(encoding="utf-8"))["notes"][0]
+        assert r_after_noop["updatedAt"] == ts2, f"P1-C: no-op resend must not spuriously bump updatedAt ({r_after_noop['updatedAt']} != {ts2})"
+
+    # 4. P1-3: _merge_daily_log byModAheadReview + _merge_ui_memory srsTodayTrack.creditedAheadReview + schema
+    day_k = "2026-12-31"
+    m_ui_ahead = sync_mod._merge_ui_memory(
+        {
+            "srsTodayTrack": {
+                "date": day_k,
+                "creditedNew": ["w:reading:alpha"],
+                "creditedReview": ["w:reading:beta"],
+                "creditedAheadReview": ["w:reading:tom1", "w:reading:beta"],
+                "untracked": ["w:reading:tom2", "w:reading:other"],
+            }
+        },
+        {
+            "srsTodayTrack": {
+                "date": day_k,
+                "creditedNew": [],
+                "creditedReview": [],
+                "creditedAheadReview": ["w:reading:tom2", "w:reading:tom3", "w:reading:alpha"],
+                "untracked": ["w:reading:tom1"],
+            }
+        },
+        inc_is_newer=True,
+    )
+    tr = m_ui_ahead["srsTodayTrack"]
+    assert set(tr["creditedAheadReview"]) == {"w:reading:tom1", "w:reading:tom2", "w:reading:tom3"}, (
+        f"P1-3: creditedAheadReview must union and stay disjoint from creditedNew/creditedReview: {tr}"
+    )
+    assert "w:reading:tom1" not in tr["untracked"] and "w:reading:tom2" not in tr["untracked"]
+    assert tr["untracked"] == ["w:reading:other"]
+
+    m_dl_ahead = sync_mod._merge_daily_log(
+        {
+            day_k: {
+                "done": 2,
+                "vocabDone": 2,
+                "byMod": {"reading": 2},
+                "byModNew": {"reading": 1},
+                "byModReview": {"reading": 1},
+                "byModAheadReview": {"reading": 1, "listening": 2},
+            }
+        },
+        {
+            day_k: {
+                "done": 3,
+                "vocabDone": 3,
+                "byMod": {"reading": 2},
+                "byModAheadReview": {"reading": 3, "writing": 4},
+            }
+        },
+        inc_is_newer=True,
+        srs_today_track=tr,
+    )
+    d_out = m_dl_ahead[day_k]
+    assert d_out["byModAheadReview"] == {"reading": 3, "listening": 2, "writing": 4}, f"P1-3: byModAheadReview max-merge failed: {d_out}"
+    assert d_out["byModReview"] == {"reading": 1}, f"P1-3: byModReview must stay isolated from ahead reviews: {d_out}"
+    assert d_out["byMod"]["reading"] >= 5, f"P1-3: byMod.reading must lift to >= 1+1+3=5, got {d_out['byMod']}"
+    assert d_out["vocabDone"] >= 5 and d_out["done"] >= 5, f"P1-3: union_cnt (5) must lift vocabDone/done floor: {d_out}"
+
+    schema_obj = json.loads((ROOT / "schema" / "ielts-folio.schema.json").read_text(encoding="utf-8"))
+    meta_props = schema_obj["properties"]["meta"]["properties"]
+    assert "byModAheadReview" in meta_props["dailyLog"]["additionalProperties"]["properties"], "Schema missing dailyLog.byModAheadReview"
+    assert "creditedAheadReview" in meta_props["uiMemory"]["properties"]["srsTodayTrack"]["properties"], "Schema missing srsTodayTrack.creditedAheadReview"
+
+    print("  [PASS] V26.7 Hardening (Python): _merge_study_plan authoritative overrides delete + delta no-updatedAt guard + cleared dismissedAdviceSig, sync_content_and_meta 2nd-edit monotonic updatedAt, & byModAheadReview/creditedAheadReview + schema")
+
+
+def test_v268_pwa_zero_wipe_and_304_sync() -> None:
+    """Verify V26.8 PWA Zero-Wipe, write-if-changed mtime_ns invariance, content-hash ETags + HTTP 304, & SW v26.8."""
+    import importlib.util
+
+    def _load_script(name: str):
+        spec = importlib.util.spec_from_file_location(name, SCRIPTS_DIR / f"{name}.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    bvl = _load_script("build_visual_lexicon")
+    bds = _load_script("build_dict_shards")
+    boa = _load_script("build_offline_audio")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+
+        # 1. Write-if-changed mtime_ns invariance across build_visual_lexicon, build.py --profile demo,
+        #    build_dict_shards.write_jsonp_shard, and build_offline_audio.write_manifest_js (ignoring generatedAt)
+        vis_out = tmp_root / "vis_single" / "visuals.js"
+        ok1, p1, errs1, _st1 = bvl.build_visual_shard(vis_out)
+        assert ok1 and p1 is not None and not errs1, f"build_visual_shard #1 failed: {errs1}"
+        # Rewind mtime to prove write-if-changed does not touch mtime even across clock ticks
+        old_ns = vis_out.stat().st_mtime_ns - 60_000_000_000
+        os.utime(str(vis_out), ns=(old_ns, old_ns))
+        mt_vis_1 = vis_out.stat().st_mtime_ns
+        ok2, p2, errs2, _st2 = bvl.build_visual_shard(vis_out)
+        assert ok2 and p2 is not None and not errs2, f"build_visual_shard #2 failed: {errs2}"
+        assert vis_out.stat().st_mtime_ns == mt_vis_1, (
+            f"V26.8: build_visual_shard() must preserve mtime_ns when unchanged ({vis_out.stat().st_mtime_ns} != {mt_vis_1})"
+        )
+
+        # Running build.py --profile demo twice keeps visuals.js mtime_ns unchanged
+        demo_out = tmp_root / "demo_twice" / "index.html"
+        demo_vis = demo_out.parent / "dict" / "visuals.js"
+        b_ok1, _bp1, b_errs1 = build_mod.build_profile("demo", out_path=demo_out, minify=False)
+        assert b_ok1 and not b_errs1 and demo_vis.is_file(), f"build_profile('demo') #1 failed: {b_errs1}"
+        old_demo_ns = demo_vis.stat().st_mtime_ns - 60_000_000_000
+        os.utime(str(demo_vis), ns=(old_demo_ns, old_demo_ns))
+        mt_demo_vis_1 = demo_vis.stat().st_mtime_ns
+        b_ok2, _bp2, b_errs2 = build_mod.build_profile("demo", out_path=demo_out, minify=False)
+        assert b_ok2 and not b_errs2, f"build_profile('demo') #2 failed: {b_errs2}"
+        assert demo_vis.stat().st_mtime_ns == mt_demo_vis_1, (
+            f"V26.8: running build.py --profile demo twice must keep visuals.js mtime_ns unchanged ({demo_vis.stat().st_mtime_ns} != {mt_demo_vis_1})"
+        )
+
+        # build_dict_shards.write_jsonp_shard mtime_ns invariance
+        shard_out = tmp_root / "dict_test" / "a.js"
+        bds.write_jsonp_shard(shard_out, "window.__onIeltsDictShard(", {"a": ["a", "n. sample"]}, ");")
+        old_sh_ns = shard_out.stat().st_mtime_ns - 60_000_000_000
+        os.utime(str(shard_out), ns=(old_sh_ns, old_sh_ns))
+        mt_sh_1 = shard_out.stat().st_mtime_ns
+        bds.write_jsonp_shard(shard_out, "window.__onIeltsDictShard(", {"a": ["a", "n. sample"]}, ");")
+        assert shard_out.stat().st_mtime_ns == mt_sh_1, "V26.8: write_jsonp_shard must preserve mtime_ns when unchanged"
+
+        # build_offline_audio.write_manifest_js mtime_ns invariance (ignoring generatedAt)
+        audio_dir_tmp = tmp_root / "audio_test"
+        mp3_sample = audio_dir_tmp / "en-gb" / "03" / "03628f56f0ec.mp3"
+        mp3_sample.parent.mkdir(parents=True, exist_ok=True)
+        mp3_sample.write_bytes(b"ID3" + (b"\x00" * 600))
+        accent_voices = {"en-gb": "en-GB-LibbyNeural"}
+        boa.write_manifest_js(audio_dir_tmp, accent_voices)
+        amf = audio_dir_tmp / "manifest.js"
+        assert amf.is_file()
+        old_amf_ns = amf.stat().st_mtime_ns - 60_000_000_000
+        os.utime(str(amf), ns=(old_amf_ns, old_amf_ns))
+        mt_amf_1 = amf.stat().st_mtime_ns
+        boa.write_manifest_js(audio_dir_tmp, accent_voices)
+        assert amf.stat().st_mtime_ns == mt_amf_1, (
+            "V26.8: write_manifest_js must preserve mtime_ns when only generatedAt would differ"
+        )
+
+        # 2. Content-hash ETags & HTTP 304 Not Modified on all PWA/static endpoints (personal + demo), immune to os.utime bumps
+        data_root = tmp_root / "data"
+        _create_temp_profile(data_root, "personal")
+        _create_temp_profile(data_root, "demo")
+
+        for prof_name, entry_file in (("personal", "ielts-notes.html"), ("demo", "index.html")):
+            serve_dir = tmp_root / f"serve_{prof_name}"
+            dict_dir = serve_dir / "dict"
+            papers_dir = serve_dir / "papers"
+            audio_dir = serve_dir / "audio"
+            dict_dir.mkdir(parents=True, exist_ok=True)
+            papers_dir.mkdir(parents=True, exist_ok=True)
+            audio_dir.mkdir(parents=True, exist_ok=True)
+
+            entry_p = serve_dir / entry_file
+            entry_p.write_text(
+                f"<!doctype html><html><head><title>{prof_name}</title></head><body>" + ("x" * 1600) + "</body></html>",
+                encoding="utf-8",
+            )
+            (dict_dir / "manifest.js").write_text("window.__IELTS_DICT_MANIFEST__={v:1};\n", encoding="utf-8")
+            vis_p = dict_dir / "visuals.js"
+            vis_p.write_text("window.__IELTS_VISUAL_LEXICON__={version:2,groups:{},index:{}};\n" + (" " * 1200), encoding="utf-8")
+            (papers_dir / "index.js").write_text('window.__IELTS_PAPER_INDEX__=[{scriptFile:"cam17.js"}];\n', encoding="utf-8")
+            cam_p = papers_dir / "cam17.js"
+            cam_p.write_text("window.__IELTS_PAPERS__={cam17:{tests:[]}};\n" + (" " * 1200), encoding="utf-8")
+            am_p = audio_dir / "manifest.js"
+            am_p.write_text('window.__IELTS_AUDIO_MANIFEST={accents:{}};\n', encoding="utf-8")
+
+            port = srv_mod.find_free_port("127.0.0.1", 19410 if prof_name == "personal" else 19430)
+            cfg = srv_mod.FolioServerConfig(
+                serve_dir=serve_dir,
+                entry_file=entry_file,
+                profile=prof_name,
+                data_dir=data_root,
+                host="127.0.0.1",
+                port=port,
+                lan_enabled=False,
+                pair_code="",
+                https_enabled=False,
+            )
+            httpd = srv_mod.FolioHTTPServer(
+                ("127.0.0.1", port),
+                lambda *a, _sd=str(serve_dir), **kw: srv_mod.RangeExamRequestHandler(*a, directory=_sd, **kw),
+                config=cfg,
+            )
+            thr = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            thr.start()
+
+            def _req(path: str, headers: dict | None = None, _p: int = port):
+                conn = http.client.HTTPConnection("127.0.0.1", _p, timeout=5)
+                try:
+                    conn.request("GET", path, headers=headers or {})
+                    resp = conn.getresponse()
+                    raw = resp.read()
+                    hdrs = {k.lower(): v for k, v in resp.getheaders()}
+                    return resp.status, hdrs, raw
+                finally:
+                    conn.close()
+
+            try:
+                # Manifest JSON must declare stable "id" matching /<entry_file>
+                st_mf, hdrs_mf, body_mf = _req("/manifest.webmanifest")
+                assert st_mf == 200 and hdrs_mf.get("etag")
+                mf_json = json.loads(body_mf.decode("utf-8"))
+                assert mf_json.get("id") == f"/{entry_file}", f"manifest.webmanifest missing id='/{entry_file}': {mf_json}"
+                assert mf_json.get("start_url") == f"/{entry_file}"
+
+                endpoints = [
+                    "/sw.js",
+                    "/manifest.webmanifest",
+                    "/icon.svg",
+                    "/icon-180.png",
+                    "/dict/visuals.js",
+                    "/papers/index.js",
+                    "/papers/cam17.js",
+                    "/audio/manifest.js",
+                    f"/{entry_file}",
+                ]
+                etags: dict[str, str] = {}
+                for ep in endpoints:
+                    st, hdrs, body = _req(ep)
+                    assert st == 200 and len(body) > 0, f"GET {ep} failed: status={st}"
+                    et = hdrs.get("etag", "")
+                    assert et.startswith('"') and et.endswith('"'), f"Expected strong ETag on {ep}, got {et!r}"
+                    etags[ep] = et
+                    st304, _h304, b304 = _req(ep, headers={"If-None-Match": et})
+                    assert st304 == 304 and b304 == b"", f"Expected 304 Not Modified on {ep} with ETag {et}, got {st304}"
+
+                # Bump mtime_ns on disk for HTML, dict/visuals.js, papers/cam17.js, audio/manifest.js
+                for fp in (entry_p, vis_p, cam_p, am_p):
+                    fst = fp.stat()
+                    os.utime(str(fp), ns=(fst.st_atime_ns, fst.st_mtime_ns + 10_000_000_000))
+
+                # Every single ETag (including /sw.js!) MUST remain 100% immune to os.utime bumps -> still 304!
+                for ep in ("/sw.js", "/dict/visuals.js", "/papers/cam17.js", "/audio/manifest.js", f"/{entry_file}"):
+                    st304_ut, hdrs304_ut, b304_ut = _req(ep, headers={"If-None-Match": etags[ep]})
+                    assert st304_ut == 304 and b304_ut == b"", (
+                        f"V26.8: {ep} ETag must be immune to os.utime bump (got status={st304_ut}, new_etag={hdrs304_ut.get('etag')})"
+                    )
+
+                # Mutate actual content of /dict/visuals.js -> ETag rotates & old If-None-Match returns 200
+                vis_p.write_text("window.__IELTS_VISUAL_LEXICON__={version:2,groups:{g1:1},index:{}};\n", encoding="utf-8")
+                st_mut, hdrs_mut, _b_mut = _req("/dict/visuals.js", headers={"If-None-Match": etags["/dict/visuals.js"]})
+                assert st_mut == 200 and hdrs_mut.get("etag") != etags["/dict/visuals.js"]
+                st_sw_mut, hdrs_sw_mut, sw_mut_raw = _req("/sw.js", headers={"If-None-Match": etags["/sw.js"]})
+                assert st_sw_mut == 200 and hdrs_sw_mut.get("etag") != etags["/sw.js"]
+
+                if prof_name == "personal":
+                    sw_code = sw_mut_raw.decode("utf-8")
+                    # 3. Static /sw.js V26.8 invariants
+                    assert srv_mod.SW_SCHEMA_VERSION == "v26.8"
+                    assert 'const SW_VERSION = "v26.8"' in sw_code
+                    assert 'const SW_SCHEMA_VERSION = SW_VERSION;' in sw_code
+                    assert 'const APP_CACHE = "ielts-folio-app-v1"' in sw_code
+                    assert 'const DICT_CACHE = "ielts-folio-dict-v1"' in sw_code
+                    assert 'const PAPERS_CACHE = "ielts-folio-papers-v1"' in sw_code
+                    assert 'const AUDIO_PACK_CACHE = "ielts-folio-audio-v1"' in sw_code
+                    assert "const DICT_FINGERPRINT =" in sw_code and "const PAPERS_FINGERPRINT =" in sw_code
+
+                    # Every single .match(...) call in /sw.js must pass { ignoreVary: true }
+                    match_calls = re.findall(r"\.match\([^;\n]*\)", sw_code)
+                    assert len(match_calls) >= 20, f"Expected >=20 cache.match calls in /sw.js, found {len(match_calls)}"
+                    for mc in match_calls:
+                        assert "ignoreVary: true" in mc, f"V26.8: cache.match missing {{ ignoreVary: true }}: {mc}"
+
+                    # failed === 0 guard before caches.delete(oldKey) in activate
+                    act_start = sw_code.index("self.addEventListener('activate'")
+                    act_end = sw_code.index("async function fetchWithTimeout")
+                    act_body = sw_code[act_start:act_end]
+                    assert "res && res.ok && res.failed === 0" in act_body, "activate must check res.failed === 0 before deleting old bucket"
+                    assert "await appCache.delete('/', { ignoreVary: true })" in act_body, "activate must reclaim duplicate '/' copy"
+
+                    # Single-copy install (no duplicate '/')
+                    inst_start = sw_code.index("self.addEventListener('install'")
+                    inst_body = sw_code[inst_start:act_start]
+                    assert "const appUrls = [ENTRY_PATH, '/manifest.webmanifest', '/icon.svg', '/icon-180.png'];" in inst_body
+
+                    # 4. Node VM behavioral verification of SW v26.8
+                    node_bin = shutil.which("node")
+                    if node_bin:
+                        sw_tmp = tmp_root / "sw_v268_vm.js"
+                        sw_tmp.write_text(sw_code, encoding="utf-8")
+                        chk = subprocess.run([node_bin, "--check", str(sw_tmp)], capture_output=True, text=True, timeout=15)
+                        assert chk.returncode == 0, f"node --check failed on /sw.js v26.8: {chk.stderr}"
+                        vm_code = r"""
+const fs = require('fs');
+const vm = require('vm');
+const swCode = fs.readFileSync(process.argv[1], 'utf8');
+const listeners = {};
+const cacheStore = new Map();
+let quotaFailTargetKey = null;
+const putStatuses = [];
+const postedMessages = [];
+
+class FakeResponse {
+  constructor(body, init = {}) {
+    this.body = body;
+    this.status = init.status !== undefined ? init.status : 200;
+    this.statusText = init.statusText || '';
+    this.type = init.type || 'basic';
+    this.ok = this.status >= 200 && this.status < 300;
+    const hdrMap = {};
+    for (const [k, v] of Object.entries(init.headers || {})) hdrMap[k.toLowerCase()] = v;
+    this.headers = { get: (k) => hdrMap[String(k).toLowerCase()] || null };
+  }
+  clone() { return new FakeResponse(this.body, { status: this.status, statusText: this.statusText, type: this.type, headers: this._rawHeaders() }); }
+  _rawHeaders() {
+    const out = {};
+    for (const h of ['etag', 'content-type', 'cache-control']) {
+      const v = this.headers.get(h);
+      if (v !== null) out[h] = v;
+    }
+    return out;
+  }
+  async text() { return String(this.body || ''); }
+}
+
+const openCache = (name) => {
+  if (!cacheStore.has(name)) cacheStore.set(name, new Map());
+  const m = cacheStore.get(name);
+  return {
+    async put(k, v) {
+      const key = typeof k === 'string' ? k : new URL(k.url, 'https://host.local:8765').pathname;
+      if (v && v.status === 304) throw new Error('FORBIDDEN: cache.put() called with HTTP 304 on ' + key);
+      if (quotaFailTargetKey && name === 'ielts-folio-dict-v1' && key === quotaFailTargetKey) {
+        const e = new Error('QuotaExceededError');
+        e.name = 'QuotaExceededError';
+        throw e;
+      }
+      putStatuses.push({ cache: name, key, status: v ? v.status : 0 });
+      m.set(key, v);
+    },
+    async match(k, opts) {
+      if (!opts || opts.ignoreVary !== true) throw new Error('FORBIDDEN: cache.match without { ignoreVary: true }');
+      const key = typeof k === 'string' ? k : new URL(k.url, 'https://host.local:8765').pathname;
+      return m.get(key) || null;
+    },
+    async delete(k) {
+      const key = typeof k === 'string' ? k : new URL(k.url, 'https://host.local:8765').pathname;
+      return m.delete(key);
+    },
+    async keys() { return Array.from(m.keys()).map((u) => ({ url: 'https://host.local:8765' + u })); }
+  };
+};
+
+let fetchHandler = async () => new FakeResponse('', { status: 404 });
+const ctx = {
+  URL, Set, Map, Promise, Error, Object, Array, String, Number, Boolean, setTimeout, clearTimeout,
+  Response: FakeResponse,
+  Request: class FakeRequest { constructor(u, init = {}) { this.url = u; this.method = init.method || 'GET'; } },
+  caches: {
+    async open(n) { return openCache(n); },
+    async keys() { return Array.from(cacheStore.keys()); },
+    async delete(k) { return cacheStore.delete(k); }
+  },
+  fetch: (req, init) => fetchHandler(req, init),
+  self: {
+    location: { origin: 'https://host.local:8765' },
+    addEventListener(ev, fn) { listeners[ev] = fn; },
+    skipWaiting: async () => {},
+    clients: {
+      claim: async () => {},
+      matchAll: async () => [{ id: 'c1', postMessage: (msg) => postedMessages.push(msg) }]
+    }
+  }
+};
+vm.createContext(ctx);
+vm.runInContext(swCode, ctx);
+
+(async () => {
+  // A. Legacy activate migration: clean migration deletes old bucket; QuotaExceededError preserves old bucket; duplicate '/' reclaimed
+  const appB = await ctx.caches.open('ielts-folio-app-v1');
+  await appB.put('/ielts-notes.html', new FakeResponse('<html>app</html>', { status: 200, headers: { 'Content-Type': 'text/html', ETag: '"app-etag-1"' } }));
+  await appB.put('/', new FakeResponse('<html>dup</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }));
+
+  const oldGood = await ctx.caches.open('ielts-folio-dict-v1-good1111');
+  await oldGood.put('/dict/manifest.js', new FakeResponse('mf', { status: 200, headers: { ETag: '"mf-1"' } }));
+  await oldGood.put('/dict/a.js', new FakeResponse('a-data', { status: 200, headers: { ETag: '"a-1"' } }));
+
+  const oldFail = await ctx.caches.open('ielts-folio-dict-v1-fail2222');
+  await oldFail.put('/dict/b.js', new FakeResponse('b-data', { status: 200, headers: { ETag: '"b-1"' } }));
+  quotaFailTargetKey = '/dict/b.js';
+
+  const actWaits = [];
+  listeners.activate({ waitUntil(p) { actWaits.push(p); } });
+  await Promise.all(actWaits);
+  quotaFailTargetKey = null;
+
+  if (cacheStore.get('ielts-folio-app-v1').has('/')) throw new Error('activate failed to reclaim duplicate "/" in APP_CACHE');
+  if (!cacheStore.get('ielts-folio-app-v1').has('/ielts-notes.html')) throw new Error('activate lost ENTRY_PATH');
+  if (cacheStore.has('ielts-folio-dict-v1-good1111')) throw new Error('activate did not delete cleanly migrated old dict bucket');
+  if (!cacheStore.get('ielts-folio-dict-v1').has('/dict/a.js')) throw new Error('activate did not migrate /dict/a.js');
+  if (!cacheStore.has('ielts-folio-dict-v1-fail2222')) throw new Error('activate MUST preserve old dict bucket when failed > 0 (QuotaExceededError)');
+
+  // B. REFRESH_APP_CACHE with 304 -> { ok: true, updated: false, unchanged: true }, 0 cache.put on 304
+  const seenIfNoneMatch = [];
+  fetchHandler = async (u, init) => {
+    const hdr = init && init.headers ? init.headers['If-None-Match'] : '';
+    seenIfNoneMatch.push({ u, hdr });
+    if (hdr === '"app-etag-1"') return new FakeResponse('', { status: 304, headers: { ETag: '"app-etag-1"' } });
+    return new FakeResponse('<html>v2</html>', { status: 200, headers: { 'Content-Type': 'text/html', ETag: '"app-etag-2"' } });
+  };
+  postedMessages.length = 0;
+  let mWaits = [];
+  listeners.message({ data: { type: 'REFRESH_APP_CACHE' }, waitUntil(p) { mWaits.push(p); } });
+  await Promise.all(mWaits);
+  const refMsg = postedMessages.find((m) => m.type === 'APP_CACHE_REFRESHED');
+  if (!refMsg || !refMsg.ok || refMsg.updated !== false || refMsg.unchanged !== true) {
+    throw new Error('REFRESH_APP_CACHE 304 mismatch: ' + JSON.stringify(refMsg));
+  }
+  if (cacheStore.get('ielts-folio-app-v1').size !== 1) throw new Error('APP_CACHE must keep single copy');
+
+  // C. CACHE_ALL_DICT: first pass 200 caches all 30 shards, second pass returns 304 for all 30 -> unchanged=30, updated=0, failed=0, 0 cache.put on 304
+  const dictBucket = cacheStore.get('ielts-folio-dict-v1');
+  dictBucket.clear();
+  fetchHandler = async (u, init) => {
+    const hdr = init && init.headers ? init.headers['If-None-Match'] : '';
+    const et = '"et-' + u + '"';
+    if (hdr === et) return new FakeResponse('', { status: 304, headers: { ETag: et } });
+    return new FakeResponse('/* ' + u + ' */', { status: 200, headers: { ETag: et } });
+  };
+  postedMessages.length = 0;
+  mWaits = [];
+  listeners.message({ data: { type: 'CACHE_ALL_DICT', silent: false, mode: 'incremental' }, waitUntil(p) { mWaits.push(p); } });
+  await Promise.all(mWaits);
+  const d1 = postedMessages.find((m) => m.type === 'DICT_CACHE_DONE');
+  if (!d1 || d1.updated !== 30 || d1.unchanged !== 0 || d1.failed !== 0 || d1.actualCachedCount !== 30) {
+    throw new Error('CACHE_ALL_DICT pass 1 mismatch: ' + JSON.stringify(d1));
+  }
+
+  putStatuses.length = 0;
+  postedMessages.length = 0;
+  mWaits = [];
+  listeners.message({ data: { type: 'CACHE_ALL_DICT', silent: true, mode: 'incremental' }, waitUntil(p) { mWaits.push(p); } });
+  await Promise.all(mWaits);
+  const d2 = postedMessages.find((m) => m.type === 'DICT_CACHE_DONE');
+  if (!d2 || d2.updated !== 0 || d2.unchanged !== 30 || d2.failed !== 0 || d2.actualCachedCount !== 30 || d2.silent !== true) {
+    throw new Error('CACHE_ALL_DICT pass 2 (304) mismatch: ' + JSON.stringify(d2));
+  }
+  if (putStatuses.length !== 0) throw new Error('Expected 0 cache.put calls on 30x HTTP 304');
+  if (postedMessages.some((m) => m.type === 'DICT_CACHE_PROGRESS')) throw new Error('silent:true must not emit DICT_CACHE_PROGRESS');
+
+  // D. GET_CACHE_STATUS exact stageAudioUrls intersection
+  const audB = await ctx.caches.open('ielts-folio-audio-v1');
+  await audB.put('/audio/en-gb/aa/111111111111.mp3', new FakeResponse('mp3', { status: 200 }));
+  await audB.put('/audio/en-gb/bb/222222222222.mp3', new FakeResponse('mp3', { status: 200 }));
+  await audB.put('/audio/en-us/cc/333333333333.mp3', new FakeResponse('mp3', { status: 200 }));
+  await audB.put('/audio/en-us/dd/444444444444.mp3', new FakeResponse('mp3', { status: 200 }));
+  postedMessages.length = 0;
+  mWaits = [];
+  listeners.message({
+    data: {
+      type: 'GET_CACHE_STATUS',
+      stageAudioUrls: [
+        '/audio/en-gb/aa/111111111111.mp3',
+        '/audio/en-gb/bb/222222222222.mp3',
+        '/audio/en-gb/ee/555555555555.mp3'
+      ]
+    },
+    waitUntil(p) { mWaits.push(p); }
+  });
+  await Promise.all(mWaits);
+  const stMsg = postedMessages.find((m) => m.type === 'CACHE_STATUS');
+  if (!stMsg || stMsg.audioCachedCount !== 4 || stMsg.stageAudioCachedCount !== 2 || stMsg.stageAudioTotal !== 3) {
+    throw new Error('GET_CACHE_STATUS stageAudioUrls intersection mismatch: ' + JSON.stringify(stMsg));
+  }
+  if (!stMsg.dictFingerprint || !stMsg.papersFingerprint || stMsg.swSchemaVersion !== 'v26.8') {
+    throw new Error('GET_CACHE_STATUS missing fingerprints/schema: ' + JSON.stringify(stMsg));
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+                        vm_res = subprocess.run([node_bin, "-e", vm_code, str(sw_tmp)], capture_output=True, text=True, timeout=15)
+                        assert vm_res.returncode == 0, f"V26.8 SW Node VM behavioral check failed:\n{vm_res.stderr}\n{vm_res.stdout}"
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
+        # 5. V26.8.1 HTML code-hash fingerprinting, SRS-only invariance & SW GET_SW_VERSION
+        code_hash_meta_re = re.compile(r'<meta\s+name="ielts-folio-code-hash"\s+content="([a-f0-9]{12})">', re.IGNORECASE)
+        demo_out_head = demo_out.read_text(encoding="utf-8")[:8192]
+        m_demo_tmp = code_hash_meta_re.search(demo_out_head)
+        assert m_demo_tmp is not None, "V26.8.1: temp-built demo index.html missing <meta name='ielts-folio-code-hash' content='[a-f0-9]{12}'>"
+        assert srv_mod.extract_html_code_hash(demo_out) == m_demo_tmp.group(1).lower(), (
+            "V26.8.1: extract_html_code_hash(demo_out) mismatch"
+        )
+
+        built_demo_html = ROOT / "dist" / "demo" / "index.html"
+        if built_demo_html.is_file():
+            built_demo_head = built_demo_html.read_text(encoding="utf-8")[:8192]
+            m_demo_dist = code_hash_meta_re.search(built_demo_head)
+            assert m_demo_dist is not None, (
+                "V26.8.1: built dist/demo/index.html missing <meta name='ielts-folio-code-hash' content='[a-f0-9]{12}'>"
+            )
+            assert srv_mod.extract_html_code_hash(built_demo_html) == m_demo_dist.group(1).lower(), (
+                "V26.8.1: extract_html_code_hash(dist/demo/index.html) mismatch"
+            )
+
+        inv_dir = tmp_root / "v2681_invariance"
+        inv_dir.mkdir(parents=True, exist_ok=True)
+        inv_entry = inv_dir / "ielts-notes.html"
+        code_hash_v1 = "a1b2c3d4e5f6"
+        code_hash_v2 = "fedcba987654"
+        inv_entry.write_text(
+            f'<!doctype html><html><head><meta charset="UTF-8"><meta name="ielts-folio-code-hash" content="{code_hash_v1}"><title>P</title></head>'
+            '<body><script id="ielts-data-store" type="application/json">{"meta":{"srs":{"w1":{"due":"2026-12-31"}}}}</script></body></html>',
+            encoding="utf-8",
+        )
+        assert srv_mod.extract_html_code_hash(inv_entry) == code_hash_v1, "V26.8.1: extract_html_code_hash failed on v1 HTML"
+
+        inv_cfg = srv_mod.FolioServerConfig(
+            serve_dir=inv_dir,
+            entry_file="ielts-notes.html",
+            profile="personal",
+            data_dir=data_root,
+            host="127.0.0.1",
+            port=19450,
+            lan_enabled=False,
+            pair_code="",
+            https_enabled=False,
+        )
+        ver_1, sig_1 = srv_mod.compute_app_cache_version(inv_entry)
+        sw_bytes_1 = inv_cfg.get_pwa_sw_bytes()
+        sw_text_1 = sw_bytes_1.decode("utf-8")
+        assert f'const APP_CODE_HASH = "{code_hash_v1}";' in sw_text_1, "V26.8.1: /sw.js missing APP_CODE_HASH"
+        assert "GET_SW_VERSION" in sw_text_1 and "SW_VERSION_INFO" in sw_text_1, "V26.8.1: /sw.js missing GET_SW_VERSION / SW_VERSION_INFO"
+        assert "appCodeHash: APP_CODE_HASH" in sw_text_1, "V26.8.1: /sw.js missing appCodeHash in payloads"
+
+        # Mutate ONLY the non-code HTML body (SRS payload) while keeping <meta name="ielts-folio-code-hash"> identical
+        inv_entry.write_text(
+            f'<!doctype html><html><head><meta charset="UTF-8"><meta name="ielts-folio-code-hash" content="{code_hash_v1}"><title>P</title></head>'
+            '<body><script id="ielts-data-store" type="application/json">{"meta":{"srs":{"w1":{"due":"2027-01-15","reps":9},"w2":{"due":"2027-01-20"}}}}</script>'
+            + ("<!-- srs-delta -->" * 40)
+            + "</body></html>",
+            encoding="utf-8",
+        )
+        ver_2, sig_2 = srv_mod.compute_app_cache_version(inv_entry)
+        sw_bytes_2 = inv_cfg.get_pwa_sw_bytes()
+        assert ver_2 == ver_1 and sig_2 == sig_1, (
+            f"V26.8.1: compute_app_cache_version must stay invariant on SRS-only HTML body change ({ver_2}/{sig_2} != {ver_1}/{sig_1})"
+        )
+        assert sw_bytes_2 == sw_bytes_1, "V26.8.1: /sw.js bytes must stay 100% invariant when only non-code HTML body changes"
+
+        # Mutate the code-hash meta tag -> version & /sw.js bytes MUST rotate
+        inv_entry.write_text(
+            f'<!doctype html><html><head><meta charset="UTF-8"><meta name="ielts-folio-code-hash" content="{code_hash_v2}"><title>P</title></head>'
+            '<body><script id="ielts-data-store" type="application/json">{}</script></body></html>',
+            encoding="utf-8",
+        )
+        assert srv_mod.extract_html_code_hash(inv_entry) == code_hash_v2
+        ver_3, sig_3 = srv_mod.compute_app_cache_version(inv_entry)
+        sw_bytes_3 = inv_cfg.get_pwa_sw_bytes()
+        assert ver_3 != ver_1 and sig_3 != sig_1 and sw_bytes_3 != sw_bytes_1, (
+            "V26.8.1: code-hash change must rotate APP_FINGERPRINT and /sw.js bytes"
+        )
+        assert f'const APP_CODE_HASH = "{code_hash_v2}";' in sw_bytes_3.decode("utf-8")
+
+        # Verify GET_SW_VERSION (MessageChannel port + broadcast) & CACHE_STATUS.appCodeHash in Node VM
+        node_bin_v2681 = shutil.which("node")
+        if node_bin_v2681:
+            sw_v2681_path = tmp_root / "sw_v2681_vm.js"
+            sw_v2681_path.write_bytes(sw_bytes_3)
+            vm_v2681 = r"""
+const fs = require('fs');
+const vm = require('vm');
+const swCode = fs.readFileSync(process.argv[1], 'utf8');
+const listeners = {};
+const posted = [];
+const ctx = {
+  URL, Set, Map, Promise, Error, Object, Array, String, Number, Boolean, setTimeout, clearTimeout,
+  Response: class { constructor(b, i = {}) { this.body = b; this.status = i.status || 200; this.headers = { get: () => null }; } },
+  Request: class { constructor(u) { this.url = u; } },
+  caches: {
+    async open() { return { async match() { return null; }, async keys() { return []; }, async put() {}, async delete() {} }; },
+    async keys() { return []; },
+    async delete() { return true; }
+  },
+  fetch: async () => ({ status: 404, headers: { get: () => null } }),
+  self: {
+    location: { origin: 'https://host.local:8765' },
+    addEventListener(ev, fn) { listeners[ev] = fn; },
+    skipWaiting: async () => {},
+    clients: {
+      claim: async () => {},
+      matchAll: async () => [{ id: 'c1', postMessage: (m) => posted.push(m) }]
+    }
+  }
+};
+vm.createContext(ctx);
+vm.runInContext(swCode, ctx);
+(async () => {
+  const portReplies = [];
+  const waits = [];
+  listeners.message({
+    data: { type: 'GET_SW_VERSION' },
+    ports: [{ postMessage: (m) => portReplies.push(m) }],
+    waitUntil(p) { waits.push(p); }
+  });
+  await Promise.all(waits);
+  if (portReplies.length !== 1 || portReplies[0].type !== 'SW_VERSION_INFO' || portReplies[0].appCodeHash !== 'fedcba987654') {
+    throw new Error('GET_SW_VERSION port reply mismatch: ' + JSON.stringify(portReplies));
+  }
+  const waits2 = [];
+  listeners.message({
+    data: { type: 'GET_CACHE_STATUS' },
+    waitUntil(p) { waits2.push(p); }
+  });
+  await Promise.all(waits2);
+  const st = posted.find((m) => m.type === 'CACHE_STATUS');
+  if (!st || st.appCodeHash !== 'fedcba987654') {
+    throw new Error('CACHE_STATUS appCodeHash mismatch: ' + JSON.stringify(st));
+  }
+})().catch((e) => { console.error(e); process.exit(1); });
+"""
+            vm_r = subprocess.run([node_bin_v2681, "-e", vm_v2681, str(sw_v2681_path)], capture_output=True, text=True, timeout=15)
+            assert vm_r.returncode == 0, f"V26.8.1 SW GET_SW_VERSION Node VM check failed:\n{vm_r.stderr}\n{vm_r.stdout}"
+
+    print("  [PASS] V26.8/V26.8.1 PWA Zero-Wipe, 304 Sync & Code-Hash Fingerprinting: write-if-changed mtime_ns invariance, content-hash ETags/304 (mtime-bump immune), manifest.id, SW v26.8 ignoreVary + failed===0 migration guard + single-copy APP_CACHE + 304 incremental + stageAudioUrls intersection + code-hash meta/invariance/GET_SW_VERSION")
+
+
 def main() -> int:
     print("Running IELTS Folio Python regression checks...")
     test_py_compile()
@@ -3674,6 +5067,10 @@ def main() -> int:
     test_v263_visual_lexicon_ukus_inflections_and_coverage()
     test_v264_speech_assess_proxy_and_echo_weak_retention()
     test_v265_day_overrides_weekend_pace_and_due_shift_sync()
+    test_v266_sw_dict_versioning_delete_echo_and_watchdog()
+    test_v267_sync_merge_and_sw_migration()
+    test_v267_hardening_sync_and_ahead_review()
+    test_v268_pwa_zero_wipe_and_304_sync()
     print("ALL PYTHON REGRESSION CHECKS PASSED.")
     return 0
 

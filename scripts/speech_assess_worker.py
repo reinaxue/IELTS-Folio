@@ -897,6 +897,96 @@ def _enrich_en_target_allophones(target: dict[str, Any]) -> dict[str, Any]:
     return target
 
 
+def _lpc_formants(frame: np.ndarray, sr: int = TARGET_SR, order: int = 14) -> list[float]:
+    """Estimate lowest 3 vocal-tract formant frequencies (Hz) via pure-NumPy autocorrelation LPC."""
+    x = np.asarray(frame, dtype=np.float64)
+    if len(x) < 160:
+        return []
+    x = x - float(np.mean(x))
+    x = np.append(x[0], x[1:] - 0.97 * x[:-1])
+    x = x * np.hamming(len(x))
+    r = np.correlate(x, x, mode="full")[len(x) - 1 : len(x) + order]
+    if r[0] < 1e-10:
+        return []
+    idx = np.abs(np.arange(order)[:, None] - np.arange(order)[None, :])
+    try:
+        a = np.linalg.solve(r[idx] + np.eye(order) * 1e-8, -r[1 : order + 1])
+    except Exception:
+        return []
+    roots = np.roots(np.concatenate([[1.0], a]))
+    roots = roots[np.imag(roots) >= 0.01]
+    if len(roots) == 0:
+        return []
+    angles = np.arctan2(np.imag(roots), np.real(roots))
+    freqs = angles * (sr / (2.0 * np.pi))
+    bws = -0.5 * (sr / (2.0 * np.pi)) * np.log(np.maximum(np.abs(roots), 1e-9))
+    return sorted([float(f) for f, bw in zip(freqs, bws) if 180.0 < f < 4500.0 and bw < 520.0])[:3]
+
+
+def _estimate_speaker_vtl_scale(pcm: np.ndarray, sr: int = TARGET_SR) -> float:
+    """Estimate vocal-tract length normalization factor from median voiced F3 (female-equivalent 2850 Hz)."""
+    frame_len = int(sr * 0.030)
+    hop = int(sr * 0.020)
+    if len(pcm) < frame_len:
+        return 1.0
+    n_f = 1 + (len(pcm) - frame_len) // hop
+    if n_f <= 0:
+        return 1.0
+    rms = np.array(
+        [float(np.sqrt(np.mean(pcm[i * hop : i * hop + frame_len] ** 2))) for i in range(n_f)],
+        dtype=np.float64,
+    )
+    max_r = float(np.max(rms)) if len(rms) else 0.0
+    if max_r < 1e-6:
+        return 1.0
+    thr = max_r * 0.35
+    f3s: list[float] = []
+    step = max(1, n_f // 12)
+    for i in range(0, n_f, step):
+        if rms[i] >= thr:
+            fs = _lpc_formants(pcm[i * hop : i * hop + frame_len], sr=sr)
+            if len(fs) >= 3 and 2150.0 <= fs[2] <= 3550.0:
+                f3s.append(fs[2])
+    if not f3s:
+        return 1.0
+    return float(max(0.85, min(1.32, 2850.0 / float(np.median(f3s)))))
+
+
+def _is_uk_fronted_goat_segment(pcm: np.ndarray, t0: float, t1: float, sr: int = TARGET_SR) -> bool:
+    """Verify acoustically that a vowel segment is British fronted GOAT [əʉ]/[əʊ] rather than PRICE [aɪ] or FACE [eɪ].
+
+    Modern RP / SSB fronts GOAT /əʊ/ toward [əʉ], which `pronunciada`'s US English acoustic adapter often
+    maps to `aɪ` or `eɪ`. Speaker-normalized onset/offset formants cleanly separate British fronted GOAT
+    (mid onset F1, central F2, close rounded offset F1) from genuine PRICE (open low onset F1 + large F2
+    glide + open offset) and FACE (front high F2 onset/offset).
+    """
+    i0 = max(0, int(t0 * sr))
+    i1 = min(len(pcm), int(t1 * sr))
+    seg = pcm[i0:i1]
+    if len(seg) < 400:
+        c = (i0 + i1) // 2
+        seg = pcm[max(0, c - 360) : min(len(pcm), c + 360)]
+    if len(seg) < 256:
+        return False
+    scale = _estimate_speaker_vtl_scale(pcm, sr=sr)
+    n = len(seg)
+    f_on = _lpc_formants(seg[: max(256, int(n * 0.48))], sr=sr)
+    f_off = _lpc_formants(seg[min(n - 256, int(n * 0.52)) :], sr=sr)
+    if len(f_on) < 2 or len(f_off) < 2:
+        return False
+    f1_on, f2_on = f_on[0] * scale, f_on[1] * scale
+    f1_off, f2_off = f_off[0] * scale, f_off[1] * scale
+    df2 = f2_off - f2_on
+
+    is_price = (
+        (f1_off >= 615.0)
+        or (f1_on >= 900.0 and df2 >= 520.0)
+        or (f1_on >= 860.0 and f1_off >= 565.0 and df2 >= 420.0)
+    )
+    is_face = (f2_on >= 2130.0) or (f2_off >= 2370.0 and f2_on >= 1980.0)
+    return (not is_price) and (not is_face) and (f1_off <= 610.0)
+
+
 def _format_display_ipa(phone_ipa: str, accent: str) -> str:
     if accent.lower().startswith("en-gb"):
         return DISPLAY_IPA_MAP.get(phone_ipa, phone_ipa)
@@ -1102,6 +1192,7 @@ class PronunciationEngine:
 
         self.ensure_loaded()
 
+        uk_goat_calibrated_phones: set[tuple[int, int]] = set()
         with self._lock:
             target_mode = "en"
             if use_raw_ipa or (not clean_text and target_ipa):
@@ -1112,6 +1203,44 @@ class PronunciationEngine:
                 tgt, target_mode = self._build_target_for_en_gb(clean_text, target_ipa, norm_accent)
                 if tgt is not None:
                     res = self._score_phones(wav_16k, TARGET_SR, tgt, "en")
+                    # British GOAT /əʊ/ acoustic calibration: Modern RP/SSB fronts /əʊ/ -> [əʉ],
+                    # which US-trained acoustic adapters often misclassify as `aɪ` or `eɪ`.
+                    # Validate via speaker-normalized formants before adding targeted GOAT alt
+                    # so genuine PRICE/FACE substitutions (e.g. rise vs rose, mate vs moat) stay rejected!
+                    if norm_accent == "en-GB":
+                        tgt_words = tgt.get("words") or []
+                        goat_patched = False
+                        for wi, wo in enumerate(res.words or []):
+                            if wi >= len(tgt_words):
+                                break
+                            w_phones = list(wo.phones or [])
+                            other_probs = [float(p.prob) for p in w_phones if p.ipa != "oʊ"]
+                            if other_probs and (sum(other_probs) / len(other_probs)) < 0.42:
+                                continue
+                            tgt_flat = [
+                                p
+                                for sy in (tgt_words[wi].get("syllables") or [])
+                                for p in (sy.get("phones") or [])
+                            ]
+                            for pi, po in enumerate(w_phones):
+                                if po.ipa != "oʊ" or float(po.prob) >= 0.65 or pi >= len(tgt_flat):
+                                    continue
+                                try:
+                                    c_go = res.contrast(wi, pi)
+                                except Exception:
+                                    c_go = None
+                                rival = str(c_go.get("against") or "") if isinstance(c_go, dict) else ""
+                                if rival in ("aɪ", "eɪ") and _is_uk_fronted_goat_segment(
+                                    wav_16k, float(po.start), float(po.end), TARGET_SR
+                                ):
+                                    alts = tgt_flat[pi].setdefault("alts", [])
+                                    existing_alts = {a[0] for a in alts if a}
+                                    if rival not in existing_alts:
+                                        alts.append([rival, -1.5])
+                                    uk_goat_calibrated_phones.add((wi, pi))
+                                    goat_patched = True
+                        if goat_patched:
+                            res = self._score_phones(wav_16k, TARGET_SR, tgt, "en")
                 else:
                     res = self._pronunciada.score((wav_16k, TARGET_SR), clean_text, lang="en")
                     target_mode = "en"
@@ -1202,6 +1331,11 @@ class PronunciationEngine:
                                 ("u", "ə"), ("u", "ʊ"), ("ʊ", "ə"), ("ʊ", "u"),
                             )
                         )
+                        is_uk_goat_fronting = (
+                            (wi, pi) in uk_goat_calibrated_phones
+                            and p.ipa == "oʊ"
+                            and c_against in ("aɪ", "eɪ")
+                        )
                         is_high_impact = pair in CONTRAST_TIPS
                         # Require strong evidence for non-high-impact pairs so rare phones (e.g. ʒ vs ʃ
                         # on native 'leisure' with p_prob=0.59) aren't falsely flagged as errors.
@@ -1214,6 +1348,7 @@ class PronunciationEngine:
                             and c_against != p.ipa
                             and pair not in BENIGN_ALLOPHONE_PAIRS
                             and not is_weak_vowel_reduction
+                            and not is_uk_goat_fronting
                             and passes_threshold
                         ):
                             heard_as = c_against
@@ -2464,7 +2599,21 @@ def run_self_test(cache_dir: Path, asr_engine: str = DEFAULT_ASR_ENGINE) -> int:
     # 3. Real native en-GB pronunciation assessment + UK IPA + minimal pair + wrong word
     print("\n--- Real en-GB Audio Assessment (/assess) ---", flush=True)
     sample_clips: dict[str, np.ndarray] = {}
-    for phrase in ("routine", "leisure", "celebrate", "schedule", "bit", "beat", "at the end of the day"):
+    for phrase in (
+        "routine",
+        "leisure",
+        "celebrate",
+        "schedule",
+        "bit",
+        "beat",
+        "at the end of the day",
+        "hopeful",
+        "cope",
+        "process",
+        "on one's own",
+        "rise",
+        "mate",
+    ):
         mp3 = _find_repo_en_gb_mp3(phrase)
         if mp3:
             pcm = _decode_mp3_for_selftest(mp3)
@@ -2539,6 +2688,33 @@ def run_self_test(cache_dir: Path, asr_engine: str = DEFAULT_ASR_ENGINE) -> int:
             check(
                 r_ec_sch["score"] >= 85 and r_ec_sch["suggestedRating"] == 3,
                 f"ECDICT US->UK override 'schedule' ('skedʒuәl) -> score={r_ec_sch['score']} mode={r_ec_sch['targetMode']}",
+            )
+
+        # British GOAT /əʊ/ acoustic calibration checks (native en-GB >= 75, genuine PRICE/FACE swaps still rejected!)
+        for goat_w, goat_ipa in (
+            ("hopeful", "ˈhəʊpfʊl"),
+            ("cope", "kəʊp"),
+            ("process", "ˈprəʊses"),
+            ("on one's own", None),
+        ):
+            if goat_w not in sample_clips:
+                continue
+            r_goat = assess.assess(sample_clips[goat_w], goat_w, accent="en-GB", target_ipa=goat_ipa)
+            check(
+                r_goat["ok"] and r_goat["score"] >= 75 and r_goat["suggestedRating"] == 3,
+                f"en-GB GOAT '{goat_w}' -> score={r_goat['score']} rating={r_goat['suggestedRating']} ({r_goat['latencyMs']}ms)",
+            )
+        if "rise" in sample_clips:
+            r_goat_neg1 = assess.assess(sample_clips["rise"], "rose", accent="en-GB")
+            check(
+                r_goat_neg1["ok"] and r_goat_neg1["score"] < 50 and r_goat_neg1["suggestedRating"] <= 2,
+                f"GOAT minimal-pair guard ('rise' vs 'rose') -> score={r_goat_neg1['score']} rating={r_goat_neg1['suggestedRating']}",
+            )
+        if "mate" in sample_clips:
+            r_goat_neg2 = assess.assess(sample_clips["mate"], "moat", accent="en-GB")
+            check(
+                r_goat_neg2["ok"] and r_goat_neg2["score"] < 50 and r_goat_neg2["suggestedRating"] <= 2,
+                f"GOAT minimal-pair guard ('mate' vs 'moat') -> score={r_goat_neg2['score']} rating={r_goat_neg2['suggestedRating']}",
             )
     else:
         print("  [SKIP] No local dist/personal/audio/en-GB MP3s or ffmpeg found for real-audio checks", flush=True)
@@ -2715,11 +2891,23 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _request_shutdown)
 
+    # Resolve parent PID watchdog target: explicit --parent-pid wins, else FOLIO_PARENT_PID env fallback
+    parent_pid = int(args.parent_pid or 0)
+    if parent_pid <= 0:
+        env_ppid = os.environ.get("FOLIO_PARENT_PID", "").strip()
+        if env_ppid:
+            try:
+                parsed_ppid = int(env_ppid)
+                if parsed_ppid > 0:
+                    parent_pid = parsed_ppid
+            except ValueError:
+                pass
+
     # Watchdog thread for parent-PID exit and idle timeout
-    if args.parent_pid > 0 or args.idle_timeout > 0.0:
+    if parent_pid > 0 or args.idle_timeout > 0.0:
         def _watchdog() -> None:
             while not stop_event.wait(1.5):
-                if args.parent_pid > 0 and not _is_pid_alive(args.parent_pid):
+                if parent_pid > 0 and not _is_pid_alive(parent_pid):
                     _request_shutdown()
                     return
                 if args.idle_timeout > 0.0:
@@ -2737,6 +2925,8 @@ def main(argv: list[str] | None = None) -> int:
         "host": bound_host,
         "port": bound_port,
         "pid": os.getpid(),
+        "parentPid": parent_pid,
+        "idleTimeoutSec": float(args.idle_timeout),
         "cacheDir": str(cache_dir),
         "authRequired": bool(token),
         "engines": {

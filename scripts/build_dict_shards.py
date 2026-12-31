@@ -1018,7 +1018,15 @@ def write_jsonp_shard(path: Path, prefix: str, payload: Any, suffix: str) -> int
     content = f"{prefix}{_escape_js_json(payload)}{suffix}\n"
     if "听写" in content:
         raise RuntimeError(f"Sanitization failed: forbidden term detected in {path}")
-    path.write_text(content, encoding="utf-8")
+    if path.is_file():
+        try:
+            if path.read_text(encoding="utf-8") == content:
+                return path.stat().st_size
+        except OSError:
+            pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as fh:
+        fh.write(content)
     return path.stat().st_size
 
 

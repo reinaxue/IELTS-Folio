@@ -299,6 +299,10 @@
     return true;
   }
 
+  function resetDictFailedShards(opts) {
+    return resetFailedShards(opts);
+  }
+
   function isStrictExamActive() {
     if (typeof window !== 'undefined' && window.__CD_IELTS_STRICT_ACTIVE__) return true;
     try {
@@ -1421,8 +1425,18 @@
       ? `<button type="button" class="btn btn-sm dict-reset-srs-btn" id="btn-dict-reset-srs" data-dict-reset-srs="1" title="手动将该词重置为 L1 生疏并排入今日复习">↺ 重置为 L1 今日复习</button>`
       : '';
 
+    const hasVlReturnCtx = Boolean(
+      typeof window !== 'undefined' &&
+      window.__VL_RETURN_CTX__ &&
+      typeof window.restoreVisualLexiconReturnCtx === 'function'
+    );
+    const vlReturnBtnHtml = hasVlReturnCtx
+      ? `<button type="button" class="btn btn-sm dict-vl-return-btn" data-vl-return-gallery="1" title="返回刚才浏览的辨析图鉴">← 返回辨析图鉴</button>`
+      : '';
+
     return `
       <div class="dict-detail-card" data-dict-word="${escapeHtml(entry.word)}">
+        ${vlReturnBtnHtml ? `<div class="dict-vl-return-bar">${vlReturnBtnHtml}</div>` : ''}
         ${folioBannerHtml}
         <div class="dict-card-head">
           <div class="dict-head-left">
@@ -1458,7 +1472,7 @@
   function renderDictCandidateRowHtml(entry, idx, isActive) {
     const firstCn = String(entry.cnDef || entry.enDef || '').replace(/\r?\n+/g, ' · ').slice(0, 64);
     const inFolio = Array.isArray(entry.folioHits) && entry.folioHits.length > 0;
-    const hasVisual = typeof hasVisualLexiconHit === 'function' && hasVisualLexiconHit(entry.word);
+    const hasVisual = typeof hasVisualLexiconHit === 'function' && hasVisualLexiconHit(entry.word, { allowFamilyFallback: true });
     const pillsMini = (entry.pills || []).slice(0, 2).map(p => `<span class="dict-badge is-mini ${escapeHtml(p.cls || '')}">${escapeHtml(p.label)}</span>`).join('');
     return `
       <div class="cmdp-item dict-cand-item ${isActive ? 'is-active' : ''}" data-cmdp-idx="${idx}" data-dict-cand-idx="${idx}" role="option" aria-selected="${isActive ? 'true' : 'false'}">
@@ -1499,9 +1513,7 @@
           out.push(s);
         }
       }
-      if (out.length || !cmdpState.dictHistory.length) {
-        cmdpState.dictHistory = out;
-      }
+      cmdpState.dictHistory = out;
     } catch (e) {}
     return cmdpState.dictHistory;
   }
@@ -1509,7 +1521,7 @@
   function pushDictHistory(q) {
     const clean = String(q || '').trim();
     if (!clean || clean.length > 48) return;
-    const base = cmdpState.dictHistory.length ? cmdpState.dictHistory : loadDictHistoryFromMemory();
+    const base = loadDictHistoryFromMemory();
     cmdpState.dictHistory = [clean, ...base.filter(x => x.toLowerCase() !== clean.toLowerCase())].slice(0, DICT_HISTORY_MAX);
     if (typeof saveUiMemory === 'function') {
       try { saveUiMemory({ dictHistory: cmdpState.dictHistory.slice() }); } catch (e) {}
@@ -1864,6 +1876,15 @@
         keywords: 'speaking train chunks 口语 专项 词块 开口 训练 alt+4',
         featured: true,
         run: () => jumpToModuleCheckpoint('speaking', 'train')
+      },
+      {
+        id: 'cmd-leave-override',
+        icon: '📅',
+        title: '临时请假 / 极简保底日程管理',
+        meta: '标记休整日或极简保底 · 提前清明日复习 · 零断签保护',
+        keywords: 'leave override rest off light vacation day 临时 请假 休整 极简 保底 日程 提前 明日 复习',
+        featured: true,
+        run: () => { if (typeof openLeaveOverrideModal === 'function') openLeaveOverrideModal(); }
       },
       {
         id: 'cmd-quick-note',
@@ -2422,7 +2443,15 @@
     if (!list.length) {
       cmdpState.items = [];
       cmdpState.activeIdx = -1;
-      resultsEl.innerHTML = `${unmountedTip}<div class="cmdp-empty">未找到与「<strong>${escapeHtml(q)}</strong>」匹配的离线词典或本库词条，请检查拼写或换个关键词试试。</div>`;
+      const hasVlRet = Boolean(
+        typeof window !== 'undefined' &&
+        window.__VL_RETURN_CTX__ &&
+        typeof window.restoreVisualLexiconReturnCtx === 'function'
+      );
+      const vlRetBar = hasVlRet
+        ? `<div class="dict-vl-return-bar"><button type="button" class="btn btn-sm dict-vl-return-btn" data-vl-return-gallery="1" title="返回刚才浏览的辨析图鉴">← 返回辨析图鉴</button></div>`
+        : '';
+      resultsEl.innerHTML = `${vlRetBar}${unmountedTip}<div class="cmdp-empty">未找到与「<strong>${escapeHtml(q)}</strong>」匹配的离线词典或本库词条，请检查拼写或换个关键词试试。</div>`;
       resultsEl.scrollTop = 0;
       if (statEl) statEl.textContent = `未找到匹配 · ${dtMs}ms`;
       return;
@@ -2600,7 +2629,7 @@
 
     if (!q) {
       if (scope === 'all' || scope === 'commands') {
-        const cmds = scope === 'commands' ? getCmdpCommands() : getCmdpCommands().filter(c => c.featured).slice(0, 8);
+        const cmds = scope === 'commands' ? getCmdpCommands() : getCmdpCommands().filter(c => c.featured).slice(0, 10);
         const rows = cmds.map(cmd => {
           const idx = flatItems.length;
           flatItems.push({ type: 'command', payload: cmd });
@@ -2974,6 +3003,7 @@
   if (typeof window !== 'undefined') {
     window.openDictLookup = openDictLookup;
     window.isStrictExamActive = isStrictExamActive;
+    window.resetDictFailedShards = resetDictFailedShards;
     window.__IELTS_DICT_API__ = {
       dictState,
       ensureDictManifest,
@@ -2981,6 +3011,7 @@
       ensureDictCn,
       ensureDictPhrases,
       resetFailedShards,
+      resetDictFailedShards,
       searchOfflineDict,
       parseDictExchange,
       parseDictTags,
@@ -3036,6 +3067,9 @@
     cmdpState.visualActiveGroupId = '';
     cmdpState.visualActiveWord = '';
     cmdpState.visualPageLimit = 36;
+    if (restoreFocus !== false && typeof window !== 'undefined' && window.__VL_RETURN_CTX__) {
+      window.__VL_RETURN_CTX__ = null;
+    }
 
     const prev = cmdpState.prevFocusEl;
     cmdpState.prevFocusEl = null;
@@ -3069,6 +3103,9 @@
       if (dictTrigger) {
         e.preventDefault();
         e.stopPropagation();
+        if (typeof window !== 'undefined' && window.__VL_RETURN_CTX__) {
+          window.__VL_RETURN_CTX__ = null;
+        }
         if (typeof closeMobileMenu === 'function') closeMobileMenu();
         openDictLookup(dictTrigger.dataset.dictQuery || '');
         return;
@@ -3110,6 +3147,9 @@
         const nextScope = tab.dataset.cmdpScope || 'all';
         if (['all', 'vocab', 'notes', 'commands', 'dict', 'visuals'].includes(nextScope)) {
           clearCmdpInputDebounce();
+          if (typeof window !== 'undefined' && window.__VL_RETURN_CTX__) {
+            window.__VL_RETURN_CTX__ = null;
+          }
           cmdpState.scope = nextScope;
           if (nextScope === 'visuals') {
             cmdpState.visualActiveGroupId = '';
@@ -3134,6 +3174,9 @@
     if (inputEl) {
       inputEl.addEventListener('input', () => {
         cmdpState.query = inputEl.value;
+        if (typeof window !== 'undefined' && window.__VL_RETURN_CTX__) {
+          window.__VL_RETURN_CTX__ = null;
+        }
         if (cmdpState.scope === 'visuals') {
           cmdpState.visualActiveGroupId = '';
           cmdpState.visualActiveWord = '';
@@ -3159,6 +3202,14 @@
         updateCmdpActiveHighlight(cmdpState.activeIdx - 1);
       } else if (e.key === 'Enter') {
         if (e.isComposing) return;
+        const tgt = e.target;
+        const isInteractiveOrEmbed = Boolean(
+          tgt && tgt.closest && (
+            tgt.closest('button, a, summary, select, textarea') ||
+            (tgt !== inputEl && tgt.closest('.vl-browser, .dict-detail-card, .vl-card'))
+          )
+        );
+        if (isInteractiveOrEmbed) return;
         e.preventDefault();
         if (cmdpInputDebounceTimer) {
           clearCmdpInputDebounce();
@@ -3170,12 +3221,28 @@
       } else if (typeof isEscapeLikeKey === 'function' ? isEscapeLikeKey(e) : e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
+        if (cmdpState.scope === 'visuals' && cmdpState.visualActiveGroupId) {
+          cmdpState.visualActiveGroupId = '';
+          cmdpState.visualActiveWord = '';
+          renderCommandPaletteResults();
+          return;
+        }
         closeCommandPalette(true);
       }
     });
 
     if (resultsEl) {
       resultsEl.addEventListener('click', e => {
+        // 0. Return to Visual Lexicon Gallery chip inside Dict detail header
+        const vlReturnBtn = e.target && e.target.closest ? e.target.closest('[data-vl-return-gallery]') : null;
+        if (vlReturnBtn) {
+          e.preventDefault();
+          e.stopPropagation();
+          if (typeof window !== 'undefined' && typeof window.restoreVisualLexiconReturnCtx === 'function') {
+            window.restoreVisualLexiconReturnCtx();
+          }
+          return;
+        }
         // 1. Speak button or derivative chip: play audio WITHOUT closing palette
         const speakBtn = e.target && e.target.closest ? e.target.closest('[data-speak]') : null;
         if (speakBtn) {
@@ -3191,6 +3258,9 @@
         const quickChip = e.target && e.target.closest ? e.target.closest('[data-dict-quick-q]') : null;
         if (quickChip) {
           e.stopPropagation();
+          if (typeof window !== 'undefined' && window.__VL_RETURN_CTX__) {
+            window.__VL_RETURN_CTX__ = null;
+          }
           const qVal = quickChip.dataset.dictQuickQ || '';
           cmdpState.query = qVal;
           if (inputEl) inputEl.value = qVal;

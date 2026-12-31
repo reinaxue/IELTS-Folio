@@ -1,0 +1,4741 @@
+[
+  {
+    "id": "vg_ph3_pv_add_build",
+    "title": "ADD / BUILD 增量筑基流：加进去 → 积少成多 → 附加增色 → 借势拓展",
+    "category": "动词短语家族",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_ph3_pv_build_embed_couple",
+      "vg_t4_accumulate_amass",
+      "vg_ac2_strengthen_augment_enrich"
+    ],
+    "items": [
+      {
+        "w": "add in",
+        "aliases": [
+          "added in",
+          "adding in",
+          "adds in"
+        ],
+        "cn": "加进去；把…纳入计算",
+        "tag": "纳入算入",
+        "reg": "阅读高频",
+        "diff": "强调将遗漏的成本、要素或配料“算进/加进”原有整体中，常用于预算核算与配方步骤。",
+        "colloc": "add in the delivery costs / add in extra data points",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "box-pack",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "add up",
+        "aliases": [
+          "added up",
+          "adding up",
+          "adds up"
+        ],
+        "cn": "积少成多；合计；合情合理",
+        "tag": "积少成多",
+        "reg": "阅读高频",
+        "diff": "不及物指零碎开支或微小变化“越积越多”，否定句 don't add up 则表“数字/说辞对不上号”。",
+        "colloc": "small daily expenses soon add up / the figures do not add up",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "coin-money",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "add sth to sth",
+        "aliases": [
+          "add to",
+          "added to",
+          "adding to",
+          "adds to"
+        ],
+        "cn": "把…增加到；给…增添特色",
+        "tag": "附加增色",
+        "reg": "写作高频",
+        "diff": "及物双宾结构，既指客观数量累加，也常指给问题“雪上加霜”或给城市“增添文化魅力”。",
+        "colloc": "add pressure to the healthcare system / add vibrancy to urban life",
+        "vis": {
+          "step": 3,
+          "role": "continue",
+          "arrow": "forward",
+          "glyph": "arrow-merge",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "build on sth",
+        "aliases": [
+          "build on",
+          "built on",
+          "building on",
+          "builds on",
+          "build upon"
+        ],
+        "cn": "在…基础上进一步发展",
+        "tag": "夯基拓展",
+        "reg": "高阶写作",
+        "diff": "Task 2 政策递进高频短语，强调依托既有成果或经验继续深耕拓展，而非推倒重来。",
+        "colloc": "build on previous research / build on the success of the pilot scheme",
+        "vis": {
+          "step": 4,
+          "role": "effect",
+          "arrow": "forward",
+          "glyph": "building-city",
+          "accent": "ok"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_pv_build_embed_couple",
+    "title": "嵌入、结合、配备与灌输短语矩阵 (build into / couple with / equip with / imbue with)",
+    "category": "动词短语家族",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ph3_pv_add_build",
+      "vg_t4_combine_synthesize",
+      "vg_ac2_nurture_cultivate_inculcate"
+    ],
+    "items": [
+      {
+        "w": "build sth into sth",
+        "aliases": [
+          "build into",
+          "built into",
+          "building into",
+          "builds into"
+        ],
+        "cn": "把…嵌入；设为固有组成部分",
+        "tag": "内置嵌入",
+        "reg": "阅读高频",
+        "diff": "指设计阶段就把某功能或机制直接“筑入”体系内部，被动 be built into 尤为高频。",
+        "colloc": "build safeguards into the policy / be built into the curriculum",
+        "vis": {
+          "accent": "primary",
+          "glyph": "gear-work",
+          "target": "systems / curriculum / design",
+          "cue": "架构内置"
+        }
+      },
+      {
+        "w": "couple A with B",
+        "aliases": [
+          "couple… with…",
+          "couple with",
+          "coupled with",
+          "coupling with",
+          "couples with"
+        ],
+        "cn": "把…与…结合起来",
+        "tag": "双效叠加",
+        "reg": "高阶阅读",
+        "diff": "正式书面语，常以过去分词 coupled with 作状语，表两个因素叠加共同促成重大结果。",
+        "colloc": "rapid growth coupled with weak oversight / couple theory with practice",
+        "vis": {
+          "accent": "c1",
+          "glyph": "bridge-link",
+          "target": "factors / policy + funding",
+          "cue": "双因联动"
+        }
+      },
+      {
+        "w": "equip… with sth",
+        "aliases": [
+          "equip with",
+          "equipped with",
+          "equipping with",
+          "equips with"
+        ],
+        "cn": "给…装备；使具备(能力)",
+        "tag": "装配赋能",
+        "reg": "写作高频",
+        "diff": "既可指给场馆配备硬件设施，更常用于教育写作指“使人具备应对未来的技能与知识”。",
+        "colloc": "equip hospitals with modern scanners / equip graduates with skills",
+        "vis": {
+          "accent": "ok",
+          "glyph": "shield-guard",
+          "target": "hardware / essential skills",
+          "cue": "软硬配备"
+        }
+      },
+      {
+        "w": "imbue with",
+        "aliases": [
+          "imbued with",
+          "imbuing with",
+          "imbues with",
+          "be imbued with"
+        ],
+        "cn": "向…灌输；使充满(精神/情感)",
+        "tag": "精神浸润",
+        "reg": "高阶写作",
+        "diff": "8 分级书面动词短语，比 fill with 更具人文深度，常以被动 be imbued with 表达文化或价值观浸润。",
+        "colloc": "imbue young people with civic pride / be imbued with optimism",
+        "vis": {
+          "accent": "c2",
+          "glyph": "heart-care",
+          "target": "values / pride / passion",
+          "cue": "理念浸润"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_pv_come_return_escape",
+    "title": "进入、脱身与回归动作流：进入流行 → 逃离摆脱 → 重返原状 → 回到议题",
+    "category": "动词短语家族",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_t4_pv_come",
+      "vg_t2_mov_chase_flee",
+      "vg_ph3_pv_look_search_emerge"
+    ],
+    "items": [
+      {
+        "w": "come in",
+        "aliases": [
+          "came in",
+          "coming in",
+          "comes in"
+        ],
+        "cn": "进入；兴起流行；起作用",
+        "tag": "入场兴起",
+        "reg": "读写高频",
+        "diff": "阅读与写作一词多义高频：除“进屋/到货”外，还常表“法规生效、风尚流行”或“发挥作用”。",
+        "colloc": "new regulations come in next month / where technology comes in",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "door-enter",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "escape from",
+        "aliases": [
+          "escaped from",
+          "escaping from",
+          "escapes from"
+        ],
+        "cn": "从(管制/险境)中逃脱",
+        "tag": "脱困逃离",
+        "reg": "阅读高频",
+        "diff": "强调从具体牢笼、险境或抽象压力中“挣脱出来”；注意 escape 直接接宾语常表“避开厄运/被遗忘”。",
+        "colloc": "escape from poverty / escape from the hustle of city life",
+        "vis": {
+          "step": 2,
+          "role": "reverse",
+          "arrow": "dashed",
+          "glyph": "arrow-away",
+          "accent": "err"
+        }
+      },
+      {
+        "w": "return to sth",
+        "aliases": [
+          "return to",
+          "returned to",
+          "returning to",
+          "returns to"
+        ],
+        "cn": "回到…；恢复原状；重启",
+        "tag": "重返复原",
+        "reg": "阅读高频",
+        "diff": "既指空间上“返回原地”，阅读中更常指经济、气温或生活节奏“恢复到原先常态”。",
+        "colloc": "return to pre-pandemic levels / return to traditional farming",
+        "vis": {
+          "step": 3,
+          "role": "continue",
+          "arrow": "backward",
+          "glyph": "arrow-back",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "come back to sth",
+        "aliases": [
+          "come back to",
+          "came back to",
+          "coming back to",
+          "comes back to"
+        ],
+        "cn": "回到(主题/想法)上来",
+        "tag": "重提旧题",
+        "reg": "阅读高频",
+        "diff": "比 return to 更侧重“讨论、演讲或思路兜转一圈后重新回到核心论题或旧记忆上”。",
+        "colloc": "let us come back to the central issue / memories come back to me",
+        "vis": {
+          "step": 4,
+          "role": "after",
+          "arrow": "forward",
+          "glyph": "arrow-loop",
+          "accent": "c1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_pv_look_search_emerge",
+    "title": "审视、搜寻、浮现与吸引链：考察看待 → 刻意搜寻 → 破暗浮现 → 吸引关注",
+    "category": "动词短语家族",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_t4_pv_look",
+      "vg_ac2_search_hunt_scour_enquire",
+      "vg_t4_attract_appeal"
+    ],
+    "items": [
+      {
+        "w": "look at",
+        "aliases": [
+          "looked at",
+          "looking at",
+          "looks at"
+        ],
+        "cn": "审视；仔细检查；看待",
+        "tag": "审视看待",
+        "reg": "阅读高频",
+        "diff": "学术阅读中远不止“看一眼”，高频指“检视数据、诊断问题或从特定视角看待争议”。",
+        "colloc": "look at the issue from another angle / look closely at the evidence",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "eye-scan",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "search out",
+        "aliases": [
+          "searched out",
+          "searching out",
+          "searches out"
+        ],
+        "cn": "刻意找出；搜寻到",
+        "tag": "深挖寻获",
+        "reg": "阅读高频",
+        "diff": "加副词 out 突出“带着明确目标费一番功夫并最终找到”，比单纯 search for 更强调结果达成。",
+        "colloc": "search out hidden archival records / search out rare species",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "magnifier",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "emerge from sth",
+        "aliases": [
+          "emerge from",
+          "emerged from",
+          "emerging from",
+          "emerges from"
+        ],
+        "cn": "从暗处显现；走出困境",
+        "tag": "破局浮现",
+        "reg": "高阶阅读",
+        "diff": "既可写实指物体从阴影/水下露头，阅读高频引申为“从衰退或危机中脱颖而出、真相浮出水面”。",
+        "colloc": "emerge from an economic downturn / clear patterns emerge from the data",
+        "vis": {
+          "step": 3,
+          "role": "effect",
+          "arrow": "forward",
+          "glyph": "sun-bright",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "draw sb to sth",
+        "aliases": [
+          "draw to",
+          "drew to",
+          "drawn to",
+          "drawing to",
+          "be drawn to"
+        ],
+        "cn": "吸引某人关注；使产生兴趣",
+        "tag": "引力吸引",
+        "reg": "高阶阅读",
+        "diff": "形象地用“牵引”表达磁铁般的吸引力，被动 be drawn to sth（被某物深深吸引）极为地道。",
+        "colloc": "visitors are drawn to the coastal town / draw attention to the flaw",
+        "vis": {
+          "step": 4,
+          "role": "after",
+          "arrow": "forward",
+          "glyph": "hand-pull",
+          "accent": "c2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_pv_dry_send_fire_suspend",
+    "title": "听力高频物理变化与动作短语 (dry out / send out / catch fire / suspend from)",
+    "category": "动词短语家族",
+    "archetype": "scene",
+    "relatedGroups": [
+      "vg_ls2_phase_water_chem",
+      "vg_ls2_building_safety_access",
+      "vg_t4_spread_transmit"
+    ],
+    "items": [
+      {
+        "w": "dry out",
+        "aliases": [
+          "dried out",
+          "drying out",
+          "dries out"
+        ],
+        "cn": "(使)彻底变干；干涸",
+        "tag": "水分干透",
+        "reg": "听力高频",
+        "diff": "副词 out 强调“水分完全蒸发耗尽”，听力生态与生活场景常指土壤干裂、河流干涸或木料阴干。",
+        "colloc": "the wetland began to dry out / let the clay dry out naturally",
+        "vis": {
+          "glyph": "water-drop",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "send out",
+        "aliases": [
+          "sent out",
+          "sending out",
+          "sends out"
+        ],
+        "cn": "分发散发；发出信号",
+        "tag": "向外发散",
+        "reg": "听力高频",
+        "diff": "听力双义核心：办公场景指“群发问卷/通知”，科普场景指生物或设备“发射脉冲信号、声波或气味”。",
+        "colloc": "send out questionnaires to residents / send out ultrasonic signals",
+        "vis": {
+          "glyph": "arrow-right",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "catch fire",
+        "aliases": [
+          "caught fire",
+          "catching fire",
+          "catches fire"
+        ],
+        "cn": "着火；烧起来",
+        "tag": "意外起火",
+        "reg": "听力高频",
+        "diff": "强调原本未燃的物品“意外引燃起火”，不加冠词 a；区分 be on fire（正处于燃烧状态）。",
+        "colloc": "dry timber can easily catch fire / the warehouse caught fire overnight",
+        "vis": {
+          "glyph": "flame-lit",
+          "accent": "err"
+        }
+      },
+      {
+        "w": "suspend… from sth",
+        "aliases": [
+          "suspend from",
+          "suspended from",
+          "suspending from",
+          "be suspended from"
+        ],
+        "cn": "把…悬挂在；吊在…上",
+        "tag": "悬空垂吊",
+        "reg": "听力高阶",
+        "diff": "听力建筑与科普场景专指“用绳索/钢缆把物体悬吊在空中”（如吊桥、灯具），区别于“暂停学籍”。",
+        "colloc": "suspend the bridge from steel cables / lanterns suspended from the ceiling",
+        "vis": {
+          "glyph": "arrow-down",
+          "accent": "c1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_pv_belong_dispense_suit_fall",
+    "title": "归属、归类、适配与摒弃短语矩阵 (belong to / fall into / suit to / dispense with)",
+    "category": "动词短语家族",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_t4_pv_fall",
+      "vg_ac2_classify_configure_collate",
+      "vg_ac2_circumvent_abstain_forgo"
+    ],
+    "items": [
+      {
+        "w": "belong to",
+        "aliases": [
+          "belongs to",
+          "belonged to",
+          "belonging to"
+        ],
+        "cn": "属于(某人/某类群体)",
+        "tag": "归属所有",
+        "reg": "阅读高频",
+        "diff": "绝对不及物状态动词，绝不可用被动语态（误：is belonged to）或进行时，常指物种归属科属或产权归属。",
+        "colloc": "belong to the same linguistic family / artifacts belonging to the museum",
+        "vis": {
+          "accent": "primary",
+          "glyph": "house-home",
+          "target": "owner / species / category",
+          "cue": "无被动式"
+        }
+      },
+      {
+        "w": "fall into sth",
+        "aliases": [
+          "fall into",
+          "fell into",
+          "fallen into",
+          "falling into",
+          "falls into"
+        ],
+        "cn": "分为…几类；陷入某种状态",
+        "tag": "归类陷入",
+        "reg": "阅读高频",
+        "diff": "阅读两大高频义：一指研究对象“自然可划分为若干类别”，二指人或机构“不自觉陷入陷阱或困境”。",
+        "colloc": "respondents fall into three categories / fall into disrepair",
+        "vis": {
+          "accent": "c1",
+          "glyph": "arrow-split",
+          "target": "categories / trap / decline",
+          "cue": "归类落入"
+        }
+      },
+      {
+        "w": "suit sth to sth",
+        "aliases": [
+          "suit sth to…",
+          "suit to",
+          "suited to",
+          "suiting to",
+          "be suited to"
+        ],
+        "cn": "使…适合；按需调适",
+        "tag": "量身适配",
+        "reg": "高阶阅读",
+        "diff": "强调主动调整方案或节奏以精准契合特定受众需求；被动 be well suited to 常见于阅读人物匹配题。",
+        "colloc": "suit the teaching pace to learners / be ideally suited to arid climates",
+        "vis": {
+          "accent": "ok",
+          "glyph": "check-ok",
+          "target": "needs / audience / climate",
+          "cue": "精准契合"
+        }
+      },
+      {
+        "w": "dispense with",
+        "aliases": [
+          "dispensed with",
+          "dispensing with",
+          "dispenses with"
+        ],
+        "cn": "省去；摒弃不再需要",
+        "tag": "精简摒弃",
+        "reg": "高阶阅读",
+        "diff": "阅读 8 分短语，指因技术革新或流程精简而“彻底免去、不再依赖”某繁琐环节或旧工具。",
+        "colloc": "dispense with paper tickets / dispense with rigid formalities",
+        "vis": {
+          "accent": "err",
+          "glyph": "cut-scissors",
+          "target": "formalities / intermediaries",
+          "cue": "免去冗节"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_take_expressions",
+    "title": "TAKE 高频搭配防坑矩阵 (take one's place / take the lead / take… seriously / take no notice)",
+    "category": "动词短语家族",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_t4_pv_take",
+      "vg_ac2_occur_take_place_happen",
+      "vg_t4_replace_supersede"
+    ],
+    "items": [
+      {
+        "w": "take one's place",
+        "aliases": [
+          "take someone's place",
+          "take my place",
+          "take their place",
+          "took one's place",
+          "taken one's place",
+          "taking one's place"
+        ],
+        "cn": "代替；取代某人/某物位置",
+        "tag": "顶替取代",
+        "reg": "写作高频",
+        "diff": "必考防坑！加所有格 one's 表示“取而代之”（同 replace）；去掉所有格的 take place 才表示“发生”，切勿混淆！",
+        "colloc": "AI cannot fully take a teacher's place / take one's place at the table",
+        "vis": {
+          "accent": "err",
+          "glyph": "arrow-around",
+          "target": "replace a person / role",
+          "cue": "勿混发生"
+        }
+      },
+      {
+        "w": "take the lead",
+        "aliases": [
+          "took the lead",
+          "taken the lead",
+          "taking the lead",
+          "take the lead in"
+        ],
+        "cn": "带头；率先引领",
+        "tag": "率先领跑",
+        "reg": "写作高频",
+        "diff": "Task 2 政府责任与环保类极常用，强调某一方主动迈出第一步发挥示范引领作用，常接 in doing。",
+        "colloc": "developed nations should take the lead in cutting emissions",
+        "vis": {
+          "accent": "ok",
+          "glyph": "mountain-peak",
+          "target": "reform / climate action",
+          "cue": "领跑示范"
+        }
+      },
+      {
+        "w": "take… seriously",
+        "aliases": [
+          "take seriously",
+          "took seriously",
+          "taken seriously",
+          "taking seriously"
+        ],
+        "cn": "认真对待；高度重视",
+        "tag": "郑重重视",
+        "reg": "写作高频",
+        "diff": "比 pay attention to 更具态度分量，强调把警告、心理健康或环保危机当回事并付诸严肃对待。",
+        "colloc": "take mental health seriously / take climate warnings seriously",
+        "vis": {
+          "accent": "primary",
+          "glyph": "brain-focus",
+          "target": "warnings / mental health",
+          "cue": "严肃当真"
+        }
+      },
+      {
+        "w": "take no notice",
+        "aliases": [
+          "take no notice of",
+          "took no notice",
+          "taken no notice",
+          "taking no notice"
+        ],
+        "cn": "不理会；置若罔闻",
+        "tag": "视若无睹",
+        "reg": "口笔通用",
+        "diff": "与 take… seriously 形成鲜明反义，常接介词 of 表示“对劝告、标牌或抱怨完全置之不理”。",
+        "colloc": "take no notice of safety signs / take no notice of online criticism",
+        "vis": {
+          "accent": "warn",
+          "glyph": "eye-glance",
+          "target": "warnings / rules / advice",
+          "cue": "置之不理"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_involve_introduce_donate_leave",
+    "title": "「引入、卷入、捐赠与遗留」动词介词矩阵 (introduce / involve / donate / leave)",
+    "category": "学术动词辨析",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_participate_engage_enlist",
+      "vg_ls2_club_charity_funding",
+      "vg_t4_transfer_delegate"
+    ],
+    "items": [
+      {
+        "w": "introduce A to B",
+        "aliases": [
+          "introduce… to…",
+          "introduce to",
+          "introduced to",
+          "introducing to",
+          "introduces to"
+        ],
+        "cn": "把…引入/介绍给；推行",
+        "tag": "引入推行",
+        "reg": "阅读高频",
+        "diff": "阅读四重高频义：介绍认识、使初识某领域、政府推行新政，以及生态学中“引进外来物种”。",
+        "colloc": "introduce invasive species to islands / introduce reforms to schools",
+        "vis": {
+          "accent": "primary",
+          "glyph": "door-enter",
+          "target": "species / policy / audience",
+          "cue": "导入新物"
+        }
+      },
+      {
+        "w": "involve sb in sth",
+        "aliases": [
+          "involve in",
+          "involved sb in",
+          "involving sb in",
+          "involves sb in"
+        ],
+        "cn": "使某人参与；将某人牵扯进",
+        "tag": "主动拉入",
+        "reg": "阅读高频",
+        "diff": "主动使动用法：既可褒义指“让公众参与决策”，也可贬义指“把无辜者卷入纠纷或丑闻”。",
+        "colloc": "involve local residents in urban planning / involve staff in decisions",
+        "vis": {
+          "accent": "c1",
+          "glyph": "hand-pull",
+          "target": "citizens / planning / dispute",
+          "cue": "主动牵入"
+        }
+      },
+      {
+        "w": "be involved in sth",
+        "aliases": [
+          "be involved in",
+          "involved in",
+          "get involved in"
+        ],
+        "cn": "参与其中的；与…关系密切",
+        "tag": "身处其中",
+        "reg": "写作高频",
+        "diff": "involve sb in sth 的被动/状态面，写作高频描述“积极投身志愿活动”或“深陷复杂事务”。",
+        "colloc": "be actively involved in community work / be involved in a dispute",
+        "vis": {
+          "accent": "ok",
+          "glyph": "gear-work",
+          "target": "projects / charity / crime",
+          "cue": "参与状态"
+        }
+      },
+      {
+        "w": "donate sth to sb",
+        "aliases": [
+          "donate sth to…",
+          "donate to",
+          "donated to",
+          "donating to",
+          "donates to"
+        ],
+        "cn": "把…捐赠给；献血/捐器官",
+        "tag": "公益捐献",
+        "reg": "阅读高频",
+        "diff": "固定配介词 to（对象为慈善机构、科研基金或血库），强调无偿赠予资金、物资或生物组织。",
+        "colloc": "donate funds to disaster relief / donate blood to local hospitals",
+        "vis": {
+          "accent": "c2",
+          "glyph": "hand-give",
+          "target": "charity / blood / research",
+          "cue": "无偿捐助"
+        }
+      },
+      {
+        "w": "leave sb with sth",
+        "aliases": [
+          "leave with",
+          "left sb with",
+          "leaving sb with",
+          "leaves sb with"
+        ],
+        "cn": "给某人留下(印象/负担/难题)",
+        "tag": "遗留后果",
+        "reg": "阅读高频",
+        "diff": "阅读因果总结常用，指某事件结束后“甩给某人债务、后遗症”或“给读者留下深刻印象”。",
+        "colloc": "leave families with heavy debt / leave readers with a lasting impression",
+        "vis": {
+          "accent": "warn",
+          "glyph": "hand-drop",
+          "target": "debt / impression / burden",
+          "cue": "留存影响"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_entitle_convince_treat_infer",
+    "title": "「授权、说服、对待与推断」阅读核心句型矩阵 (entitle / convince / treat / infer)",
+    "category": "学术动词辨析",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_t4_allow_empower",
+      "vg_t2_spk_persuade_urge",
+      "vg_t2_spk_hint_deduce"
+    ],
+    "items": [
+      {
+        "w": "entitle sb to sth",
+        "aliases": [
+          "entitle to",
+          "entitled to",
+          "be entitled to",
+          "be entitled to sth"
+        ],
+        "cn": "赋予某人享有…的权利",
+        "tag": "授以权利",
+        "reg": "高阶阅读",
+        "diff": "后接名词（如福利、折扣、假期），被动 be entitled to sth 表示“依法或按规有资格享有某权益”。",
+        "colloc": "full-time staff are entitled to paid leave / entitle citizens to legal aid",
+        "vis": {
+          "accent": "primary",
+          "glyph": "key-open",
+          "target": "rights / benefits / refund",
+          "cue": "to+名词"
+        }
+      },
+      {
+        "w": "entitle sb to do",
+        "aliases": [
+          "entitle to do",
+          "entitled to do",
+          "be entitled to do",
+          "entitle sb to do sth"
+        ],
+        "cn": "赋予某人做某事的资格",
+        "tag": "授以资格",
+        "reg": "高阶阅读",
+        "diff": "与 entitle sb to sth 对照：此处 to 为不定式符号，后接动词原形，强调赋予“采取某行动的合法资格”。",
+        "colloc": "this pass entitles holders to enter all galleries / be entitled to vote",
+        "vis": {
+          "accent": "ok",
+          "glyph": "check-ok",
+          "target": "vote / access / apply",
+          "cue": "to+动原"
+        }
+      },
+      {
+        "w": "convince sb of sth",
+        "aliases": [
+          "convince of",
+          "convinced of",
+          "be convinced of",
+          "convincing sb of"
+        ],
+        "cn": "使某人深信某事",
+        "tag": "论据折服",
+        "reg": "写作高频",
+        "diff": "固定介词 of（绝不用 about），侧重凭确凿证据改变对方内心认知；被动 be convinced of 表“坚信”。",
+        "colloc": "convince voters of the plan's merit / be firmly convinced of the need",
+        "vis": {
+          "accent": "c1",
+          "glyph": "mouth-speak",
+          "target": "truth / validity / urgency",
+          "cue": "信服认知"
+        }
+      },
+      {
+        "w": "treat… with sth",
+        "aliases": [
+          "treat with",
+          "treated with",
+          "treating with",
+          "treats with"
+        ],
+        "cn": "以…对待；用…医治/化学处理",
+        "tag": "对待处理",
+        "reg": "阅读高频",
+        "diff": "阅读三重高频义：待人接物的态度（with respect）、临床用药治疗，以及工业上“用化学药剂处理材料”。",
+        "colloc": "treat wastewater with ozone / treat elderly patients with dignity",
+        "vis": {
+          "accent": "c2",
+          "glyph": "heart-care",
+          "target": "respect / drugs / chemicals",
+          "cue": "待人处物"
+        }
+      },
+      {
+        "w": "infer sth from sth",
+        "aliases": [
+          "infer from",
+          "inferred from",
+          "inferring from",
+          "infers from"
+        ],
+        "cn": "从…中推断出(隐含结论)",
+        "tag": "由果推因",
+        "reg": "高阶阅读",
+        "diff": "雅思阅读推理题题干灵魂搭配！方向是由读者/学者“从线索中推出”，严防与 imply（作者暗示）混淆。",
+        "colloc": "infer the climate from tree rings / what can be inferred from paragraph 3",
+        "vis": {
+          "accent": "warn",
+          "glyph": "brain-idea",
+          "target": "clues / data / fossils",
+          "cue": "读者推导"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_describe_known_decide_hope",
+    "title": "「定性、称谓、拍板与期盼」阅读介词矩阵 (describe… as / be known as / decide on / hope for)",
+    "category": "学术动词辨析",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_regard_view_define_treat_as",
+      "vg_ac2_native_unique_known_noted",
+      "vg_t2_cog_decide_waver"
+    ],
+    "items": [
+      {
+        "w": "describe… as sth",
+        "aliases": [
+          "describe as",
+          "described as",
+          "describing as",
+          "be described as"
+        ],
+        "cn": "把…描述为；定性为",
+        "tag": "定性描绘",
+        "reg": "阅读高频",
+        "diff": "阅读观点匹配高频：常以被动 be described as 引出学者或媒体对某现象的定性评价或比喻标签。",
+        "colloc": "be described as a watershed moment / describe the policy as shortsighted",
+        "vis": {
+          "accent": "primary",
+          "glyph": "pen-note",
+          "target": "label / metaphor / trait",
+          "cue": "定性贴签"
+        }
+      },
+      {
+        "w": "be known as sth",
+        "aliases": [
+          "be known as",
+          "known as",
+          "is known as",
+          "are known as"
+        ],
+        "cn": "被称为；以…身份著称",
+        "tag": "称号别称",
+        "reg": "阅读高频",
+        "diff": "as 后接“名称、头衔或术语定义”；严格区别于 be known for（因某种特产/特质闻名）与 known to（为某群体所知）。",
+        "colloc": "the process is known as photosynthesis / be known as the Silicon Valley",
+        "vis": {
+          "accent": "c1",
+          "glyph": "book-read",
+          "target": "term / nickname / role",
+          "cue": "称谓别号"
+        }
+      },
+      {
+        "w": "decide on sth",
+        "aliases": [
+          "decide on",
+          "decided on",
+          "deciding on",
+          "decides on",
+          "decide upon"
+        ],
+        "cn": "选定；最终敲定某方案",
+        "tag": "权衡选定",
+        "reg": "阅读高频",
+        "diff": "介词 on 强调在多个备选方案中反复斟酌后“拍板锁定某一个”，比单纯 decide 更突出筛选过程。",
+        "colloc": "decide on a suitable venue / decide on a long-term career path",
+        "vis": {
+          "accent": "ok",
+          "glyph": "hand-point",
+          "target": "option / venue / strategy",
+          "cue": "择一拍板"
+        }
+      },
+      {
+        "w": "hope for sth",
+        "aliases": [
+          "hope for",
+          "hoped for",
+          "hoping for",
+          "hopes for"
+        ],
+        "cn": "期盼；寄望于某结果",
+        "tag": "满怀期盼",
+        "reg": "阅读高频",
+        "diff": "后接名词表期盼对象（hope 不能直接加名词宾语，必须配介词 for）；接动词时则用 hope to do。",
+        "colloc": "hope for a swift recovery / hope for the best while preparing for the worst",
+        "vis": {
+          "accent": "c2",
+          "glyph": "star-shine",
+          "target": "outcome / breakthrough / peace",
+          "cue": "配for接名"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_exchange_in_return_behalf_benefit",
+    "title": "置换、回报与代理受益链：以物易物 → 作为回报 → 代表行事 → 造福某人",
+    "category": "逻辑与论证衔接",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_ac2_replenish_reinstate_reciprocate",
+      "vg_ac2_alternative_prior_impose_devote",
+      "vg_sp2_empathy_loyalty_respect"
+    ],
+    "items": [
+      {
+        "w": "exchange A for B",
+        "aliases": [
+          "exchange for",
+          "exchanged for",
+          "exchanging for",
+          "in exchange for"
+        ],
+        "cn": "用 A 换取 B",
+        "tag": "等价置换",
+        "reg": "写作高频",
+        "diff": "注意介词方向：for 前是交出去的 A，for 后是换回来的 B；不可与 swap A with B 混用介词。",
+        "colloc": "exchange foreign currency for local notes / exchange privacy for convenience",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "both",
+          "glyph": "coin-money",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "in return",
+        "aliases": [
+          "in return for"
+        ],
+        "cn": "作为回报；作为交换/回应",
+        "tag": "对等回报",
+        "reg": "阅读高频",
+        "diff": "指收受帮助或让步后给予的回馈；严防与 in turn（反过来/依次传导）混淆，前者强调“报答交换”，后者表“连锁顺序”。",
+        "colloc": "offer free training and expect loyalty in return / in return for funding",
+        "vis": {
+          "step": 2,
+          "role": "effect",
+          "arrow": "backward",
+          "glyph": "arrow-bounce",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "on behalf of sb",
+        "aliases": [
+          "on behalf of",
+          "on someone's behalf",
+          "on my behalf",
+          "on behalf of sth"
+        ],
+        "cn": "代表某人；为了某方利益",
+        "tag": "正式代理",
+        "reg": "写作高频",
+        "diff": "正式书信与政策论证高频：核心义是“获授权以某人/机构名义发言或签约”，也可表“替某群体维权”。",
+        "colloc": "speak on behalf of local taxpayers / sign the treaty on behalf of the state",
+        "vis": {
+          "step": 3,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "mouth-speak",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "for one's benefit",
+        "aliases": [
+          "for someone's benefit",
+          "for the benefit of",
+          "for your benefit",
+          "for their benefit",
+          "for benefit"
+        ],
+        "cn": "为了某人好；造福某人",
+        "tag": "谋求福祉",
+        "reg": "写作高频",
+        "diff": "强调举措的出发点是增进某群体福祉；固定拓展结构 for the benefit of the public（为公众利益）极适合 Task 2。",
+        "colloc": "enact policies for the public's benefit / designed purely for one's benefit",
+        "vis": {
+          "step": 4,
+          "role": "after",
+          "arrow": "forward",
+          "glyph": "heart-care",
+          "accent": "c2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_ability_afford_determine_threaten",
+    "title": "「必要性、能力与决意」不定式句型梯：无需做 → 负担得起 → 有能力 → 决意做 → 威胁将至",
+    "category": "逻辑与论证衔接",
+    "archetype": "scale",
+    "layout": "bars",
+    "relatedGroups": [
+      "vg_ac2_seek_attempt_tend_fail",
+      "vg_ac2_ability_capability_proficient",
+      "vg_t2_cog_decide_waver"
+    ],
+    "items": [
+      {
+        "w": "be no need to do",
+        "aliases": [
+          "there is no need to do",
+          "no need to do",
+          "be no need to"
+        ],
+        "cn": "没有必要做某事",
+        "tag": "全无必要",
+        "reg": "阅读高频",
+        "diff": "常用于 there is no need to do 句型，委婉而坚定地否定某项多余步骤或过度担忧。",
+        "colloc": "there is no need to panic / there is no need to ban cars outright",
+        "vis": {
+          "rank": 16,
+          "accent": "c1",
+          "glyph": "face-calm"
+        }
+      },
+      {
+        "w": "afford to do",
+        "aliases": [
+          "can afford to do",
+          "cannot afford to do",
+          "afford to"
+        ],
+        "cn": "负担得起；经得起(代价)",
+        "tag": "承受代价",
+        "reg": "写作高频",
+        "diff": "多与 can/could/cannot 连用，Task 2 尤爱否定式 cannot afford to ignore（绝不能承受忽视的代价）。",
+        "colloc": "humanity cannot afford to delay climate action / afford to buy a home",
+        "vis": {
+          "rank": 34,
+          "accent": "primary",
+          "glyph": "coin-money"
+        }
+      },
+      {
+        "w": "be able to do",
+        "aliases": [
+          "be able to",
+          "unable to do",
+          "be unable to do"
+        ],
+        "cn": "能够做某事",
+        "tag": "具备能力",
+        "reg": "通用高频",
+        "diff": "可自由搭配各种时态与情态动词（will be able to / have been able to），过去式 was able to 强调“最终成功做到”。",
+        "colloc": "be able to adapt swiftly / graduates will be able to compete globally",
+        "vis": {
+          "rank": 54,
+          "accent": "ok",
+          "glyph": "check-ok"
+        }
+      },
+      {
+        "w": "be determined to do",
+        "aliases": [
+          "be determined to",
+          "determined to do",
+          "determined to"
+        ],
+        "cn": "下定决心做某事",
+        "tag": "意志坚决",
+        "reg": "写作高频",
+        "diff": "语气远强于 want/plan to do，凸显克服阻力也要达成的坚定意志，适用于人物传记与政策决心描写。",
+        "colloc": "be determined to curb pollution / remain determined to succeed",
+        "vis": {
+          "rank": 74,
+          "accent": "c2",
+          "glyph": "mountain-peak"
+        }
+      },
+      {
+        "w": "threaten to do",
+        "aliases": [
+          "threatened to do",
+          "threatening to do",
+          "threatens to do",
+          "threaten to"
+        ],
+        "cn": "威胁要…；(危机)可能引发",
+        "tag": "危局逼近",
+        "reg": "写作高频",
+        "diff": "Task 2 高阶拟人用法：主语常为气候变化、通胀等负面趋势，表示“大有摧毁或颠覆某事物之势”。",
+        "colloc": "rising seas threaten to submerge coastal towns / threaten to derail talks",
+        "vis": {
+          "rank": 92,
+          "accent": "err",
+          "glyph": "warning-alert"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_welcome_available_born_worthy",
+    "title": "「邀请、可及、天赋与值得」形容词短语矩阵 (welcome / available / born with / worthy of)",
+    "category": "逻辑与论证衔接",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_native_unique_known_noted",
+      "vg_ac2_worthless_unprofitable_valuable_invaluable",
+      "vg_ls2_property_availability"
+    ],
+    "items": [
+      {
+        "w": "be welcome to do",
+        "aliases": [
+          "be welcome to",
+          "welcome to do",
+          "you are welcome to"
+        ],
+        "cn": "可随意做某事(礼貌邀请)",
+        "tag": "欢迎随意",
+        "reg": "听力高频",
+        "diff": "雅思听力 Part 1/2 馆方或校方公告极高频，礼貌告知听众“可自由使用某设施或随时提问”。",
+        "colloc": "visitors are welcome to take photos / feel welcome to ask questions",
+        "vis": {
+          "accent": "ok",
+          "glyph": "door-enter",
+          "target": "visitors / guests / students",
+          "cue": "礼貌开放"
+        }
+      },
+      {
+        "w": "be available to",
+        "aliases": [
+          "available to",
+          "be available to sb",
+          "be available for"
+        ],
+        "cn": "可供…获取/使用的",
+        "tag": "向群开放",
+        "reg": "写作高频",
+        "diff": "to 后接“受益人群”（available to the public），区分 available for 后接“用途或时间段”。",
+        "colloc": "healthcare should be available to all citizens / grants available to youth",
+        "vis": {
+          "accent": "primary",
+          "glyph": "key-open",
+          "target": "citizens / public / users",
+          "cue": "人群可及"
+        }
+      },
+      {
+        "w": "be born with sth",
+        "aliases": [
+          "be born with",
+          "born with",
+          "born with sth"
+        ],
+        "cn": "生来就具备(天赋/缺陷)",
+        "tag": "先天自带",
+        "reg": "阅读高频",
+        "diff": "阅读先天与后天（nature vs nurture）经典话题词块，指与生俱来的基因特征、天赋或先天疾症。",
+        "colloc": "be born with musical aptitude / infants are born with basic reflexes",
+        "vis": {
+          "accent": "c1",
+          "glyph": "leaf-sprout",
+          "target": "talent / instinct / gene",
+          "cue": "与生俱来"
+        }
+      },
+      {
+        "w": "be worthy of",
+        "aliases": [
+          "worthy of",
+          "be worthy of sth",
+          "worthy of note"
+        ],
+        "cn": "值得…的；配得上…的",
+        "tag": "堪当值得",
+        "reg": "高阶写作",
+        "diff": "比 be worth doing 更书面庄重，必须接介词 of + 名词（如 praise / attention / consideration）。",
+        "colloc": "be worthy of serious consideration / worthy of public praise",
+        "vis": {
+          "accent": "c2",
+          "glyph": "star-shine",
+          "target": "attention / praise / funding",
+          "cue": "配得敬重"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_full_lack_exclusive_separate",
+    "title": "充盈、短缺、排外与独立空间图：满载充盈 → 内部匮乏 → 边界排除 → 彻底分离",
+    "category": "评价与程度尺度",
+    "archetype": "space",
+    "layout": "containment",
+    "relatedGroups": [
+      "vg_t1_shortage_surplus",
+      "vg_t4_lack_deprive",
+      "vg_t4_separate_isolate"
+    ],
+    "items": [
+      {
+        "w": "be full of sth",
+        "aliases": [
+          "be full of",
+          "full of",
+          "full of sth"
+        ],
+        "cn": "满是…的；充满…的",
+        "tag": "内部满载",
+        "reg": "阅读高频",
+        "diff": "最自然通用的“装满/充满”，既可用于具体容器，也常指文本或人生充满细节、机遇与变数。",
+        "colloc": "be full of vivid anecdotes / the region is full of untapped potential",
+        "vis": {
+          "pos": "center",
+          "accent": "ok",
+          "glyph": "box-pack"
+        }
+      },
+      {
+        "w": "lack of sth",
+        "aliases": [
+          "lack of",
+          "a lack of",
+          "a lack of sth",
+          "for lack of"
+        ],
+        "cn": "…的短缺；缺乏…",
+        "tag": "内部匮乏",
+        "reg": "写作高频",
+        "diff": "名词 lack 必须配 of（动词 lack 则直接接宾语不加 of！写作高频纠错点：lack funding vs a lack of funding）。",
+        "colloc": "a chronic lack of funding / fail due to lack of oversight",
+        "vis": {
+          "pos": "inner",
+          "accent": "warn",
+          "glyph": "warning-alert"
+        }
+      },
+      {
+        "w": "be exclusive of",
+        "aliases": [
+          "exclusive of",
+          "be exclusive of sth"
+        ],
+        "cn": "不包括…；除…之外",
+        "tag": "边界排外",
+        "reg": "高阶阅读",
+        "diff": "多见于合同、票价与统计说明，表“不含税/运费等附加项”；注意与 exclusive to（某人/某地独有）区分。",
+        "colloc": "prices are exclusive of tax / a fee exclusive of accommodation",
+        "vis": {
+          "pos": "edge",
+          "accent": "c1",
+          "glyph": "lock-closed"
+        }
+      },
+      {
+        "w": "be separate from",
+        "aliases": [
+          "separate from",
+          "be separate from sth"
+        ],
+        "cn": "独立于…；与…分开的",
+        "tag": "界外独立",
+        "reg": "高阶写作",
+        "diff": "强调两套机构、职能或概念彼此独立、互不隶属，比 different from 更突出物理或制度边界的区隔。",
+        "colloc": "the judiciary must be separate from politics / keep work separate from home",
+        "vis": {
+          "pos": "outer",
+          "accent": "primary",
+          "glyph": "arrow-split"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_preferable_inferior_far_cry_like",
+    "title": "优劣与落差比较句型梯：相去甚远 → 劣于次于 → 压根不像 → 同等相当 → 更为可取",
+    "category": "评价与程度尺度",
+    "archetype": "scale",
+    "layout": "bars",
+    "relatedGroups": [
+      "vg_ac2_similar_analogous_distinct",
+      "vg_t1_comparison_phrases",
+      "vg_t1_equal_distinct"
+    ],
+    "items": [
+      {
+        "w": "a far cry from sth",
+        "aliases": [
+          "a far cry from",
+          "far cry from"
+        ],
+        "cn": "与…相去甚远；大相径庭",
+        "tag": "天壤之别",
+        "reg": "高阶阅读",
+        "diff": "地道形象习语，专指现状与承诺、旧貌或理想预期之间存在巨大落差，阅读态度题常考对比。",
+        "colloc": "the noisy resort is a far cry from the tranquil village of the past",
+        "vis": {
+          "rank": 16,
+          "accent": "err",
+          "glyph": "arrow-away"
+        }
+      },
+      {
+        "w": "be inferior to",
+        "aliases": [
+          "inferior to",
+          "be inferior to sth",
+          "be inferior to sb"
+        ],
+        "cn": "比…差；逊色于；低于",
+        "tag": "品质逊色",
+        "reg": "写作高频",
+        "diff": "拉丁词源比较级，固定配介词 to（绝不可用 than！），常用于对比商品质量、地位或教学成效。",
+        "colloc": "online lectures are not necessarily inferior to classroom learning",
+        "vis": {
+          "rank": 35,
+          "accent": "warn",
+          "glyph": "arrow-down"
+        }
+      },
+      {
+        "w": "anything like",
+        "aliases": [
+          "nothing like",
+          "not anything like"
+        ],
+        "cn": "(否定/疑问)像…一样；远不及",
+        "tag": "绝非相像",
+        "reg": "高阶阅读",
+        "diff": "核心考法是用于否定句（not anything like）和疑问句，强烈表达“压根不像、程度远达不到”。",
+        "colloc": "the film is not anything like the novel / is it anything like what you expected",
+        "vis": {
+          "rank": 54,
+          "accent": "c2",
+          "glyph": "brain-doubt"
+        }
+      },
+      {
+        "w": "as A as B",
+        "aliases": [
+          "as… as…",
+          "as as",
+          "as... as...",
+          "not as as",
+          "as much as"
+        ],
+        "cn": "像…一样；与…同等",
+        "tag": "平级对等",
+        "reg": "阅读高频",
+        "diff": "英语平级比较基础框架，阅读常考倍数前置（twice as large as）与否定转折（not so much A as B）。",
+        "colloc": "consume twice as much energy as before / as crucial as funding itself",
+        "vis": {
+          "rank": 72,
+          "accent": "primary",
+          "glyph": "scale-balance"
+        }
+      },
+      {
+        "w": "be preferable to sth",
+        "aliases": [
+          "be preferable to",
+          "preferable to",
+          "preferable to sth"
+        ],
+        "cn": "较…而言更可取的",
+        "tag": "权衡更优",
+        "reg": "高阶写作",
+        "diff": "Task 2 观点权衡神级表达，同 inferior 一样固定配 to（忌用 more preferable 或 than）。",
+        "colloc": "preventive healthcare is far preferable to costly emergency treatment",
+        "vis": {
+          "rank": 92,
+          "accent": "ok",
+          "glyph": "check-ok"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_too_not_only_whether_vice_versa",
+    "title": "高分写作核心句式框架矩阵 (not only… but also / too… to / whether or not / vice versa)",
+    "category": "逻辑与论证衔接",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_addition_besides_apart",
+      "vg_t4_concession_contrast",
+      "vg_ac2_opposed_contrast_conversely"
+    ],
+    "items": [
+      {
+        "w": "not only A but also B",
+        "aliases": [
+          "not only… but also…",
+          "not only but also",
+          "not only... but also...",
+          "not only but"
+        ],
+        "cn": "不仅…而且…",
+        "tag": "递进并列",
+        "reg": "写作高频",
+        "diff": "Task 2 提分王牌句式：not only 置于句首时主句需部分倒装（Not only does it reduce...），瞬间拉升语法多样性。",
+        "colloc": "not only does public transit cut emissions, but it also eases congestion",
+        "vis": {
+          "accent": "primary",
+          "glyph": "arrow-up",
+          "target": "dual benefits / inversion",
+          "cue": "倒装提分"
+        }
+      },
+      {
+        "w": "too… to do",
+        "aliases": [
+          "too to do",
+          "too... to...",
+          "too to"
+        ],
+        "cn": "太…以至于不能",
+        "tag": "过犹不及",
+        "reg": "阅读高频",
+        "diff": "形式肯定而语义否定；阅读长难句防坑：若 too 前出现 only/all/never，则转为肯定强调“非常愿意/再…也不为过”。",
+        "colloc": "the housing market is too volatile to predict / too costly to maintain",
+        "vis": {
+          "accent": "err",
+          "glyph": "lock-closed",
+          "target": "excessive -> impossible",
+          "cue": "形肯意否"
+        }
+      },
+      {
+        "w": "whether or not",
+        "aliases": [
+          "whether or not to"
+        ],
+        "cn": "是否；不管…与否",
+        "tag": "双面条件",
+        "reg": "写作高频",
+        "diff": "既可引导名词性从句（讨论“是否应该”），更常引导让步状语从句表示“无论结果如何，结论照样成立”。",
+        "colloc": "whether or not subsidies continue / debate whether or not to ban cars",
+        "vis": {
+          "accent": "c1",
+          "glyph": "arrow-split",
+          "target": "yes-or-no / concession",
+          "cue": "无论是否"
+        }
+      },
+      {
+        "w": "vice versa",
+        "aliases": [
+          "and vice versa"
+        ],
+        "cn": "反之亦然；反过来也一样",
+        "tag": "双向互逆",
+        "reg": "高阶写作",
+        "diff": "拉丁借词，精炼替代一整句反向重复，写因果互促或双向关系时令行文高度凝练地道。",
+        "colloc": "poor mental health undermines sleep quality, and vice versa",
+        "vis": {
+          "accent": "ok",
+          "glyph": "arrow-loop",
+          "target": "A -> B and B -> A",
+          "cue": "反向亦然"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_discourse_examples_cases",
+    "title": "举例、聚焦、限定与转折衔接矩阵 (for instance / in particular / in some cases / and so forth / but then)",
+    "category": "逻辑与论证衔接",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_summary_short_sum_overall",
+      "vg_t4_scope_extent_hedging",
+      "vg_sp2_discourse_contrast_rebuttal"
+    ],
+    "items": [
+      {
+        "w": "for instance",
+        "aliases": [
+          "for example"
+        ],
+        "cn": "例如；比如说",
+        "tag": "举例佐证",
+        "reg": "写作高频",
+        "diff": "与 for example 语义对等但更显书面自然，灵活插入主语后作同位插语（Cities, for instance, face...）避免段首千篇一律。",
+        "colloc": "renewable grids, for instance, require battery storage",
+        "vis": {
+          "accent": "primary",
+          "glyph": "hand-point",
+          "target": "concrete case / example",
+          "cue": "举证展开"
+        }
+      },
+      {
+        "w": "in particular",
+        "aliases": [
+          "particularly"
+        ],
+        "cn": "尤其；特别；具体的",
+        "tag": "特指聚焦",
+        "reg": "写作高频",
+        "diff": "从泛指群体收窄到最典型的核心子集，可放句首、名词后或句尾，是精细化论证的高频衔接词。",
+        "colloc": "young workers, in particular, struggle with rent / nothing in particular",
+        "vis": {
+          "accent": "ok",
+          "glyph": "magnifier",
+          "target": "key subgroup / highlight",
+          "cue": "聚光特指"
+        }
+      },
+      {
+        "w": "in some cases",
+        "aliases": [
+          "in certain cases"
+        ],
+        "cn": "在某些情况下",
+        "tag": "严谨限定",
+        "reg": "写作高频",
+        "diff": "Task 2 避免绝对化断言（overgeneralization）的利器，展现客观谨慎的学术论证语气。",
+        "colloc": "in some cases, remote work can even elevate productivity",
+        "vis": {
+          "accent": "c1",
+          "glyph": "scale-balance",
+          "target": "partial scope / hedging",
+          "cue": "分情限定"
+        }
+      },
+      {
+        "w": "and so forth",
+        "aliases": [
+          "and so on"
+        ],
+        "cn": "等等；诸如此类",
+        "tag": "同类延展",
+        "reg": "正式书面",
+        "diff": "比 etc. 和 and so on 更正式书面；注意雅思写作列举时宁用 such as A and B，切忌频繁用 etc. 敷衍结尾。",
+        "colloc": "taxes, utility bills, insurance premiums, and so forth",
+        "vis": {
+          "accent": "c2",
+          "glyph": "arrow-right",
+          "target": "open-ended list items",
+          "cue": "诸如此类"
+        }
+      },
+      {
+        "w": "but then",
+        "aliases": [
+          "but then again"
+        ],
+        "cn": "然而；话又说回来",
+        "tag": "反面补思",
+        "reg": "高阶阅读",
+        "diff": "阅读观点转折隐蔽信号！看似轻描淡写，实则引出另一面反驳或自我修正，常对应判断题考点。",
+        "colloc": "the scheme is expensive; but then, doing nothing costs far more",
+        "vis": {
+          "accent": "warn",
+          "glyph": "arrow-bounce",
+          "target": "counter-angle / caveat",
+          "cue": "转念反折"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_discourse_basis_judging_help",
+    "title": "依据、推断、助力与形式介词矩阵 (according to / judging by / with the help of / in the form of / in the field of)",
+    "category": "逻辑与论证衔接",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_basis_given_light_view",
+      "vg_ac2_purpose_order_means",
+      "vg_ac2_regarding_terms_respect"
+    ],
+    "items": [
+      {
+        "w": "according to",
+        "aliases": [
+          "according to sth",
+          "according to sb"
+        ],
+        "cn": "据…所说；依照…标准",
+        "tag": "援引依照",
+        "reg": "写作高频",
+        "diff": "只能引述第三方报告、数据或规章，绝不可说 according to me（自己观点应用 in my view）。",
+        "colloc": "according to recent WHO figures / classify applicants according to need",
+        "vis": {
+          "accent": "primary",
+          "glyph": "book-read",
+          "target": "data / report / rules",
+          "cue": "第三方源"
+        }
+      },
+      {
+        "w": "judging by/from sth",
+        "aliases": [
+          "judging by",
+          "judging from",
+          "judging by sth",
+          "judging from sth"
+        ],
+        "cn": "依据…来判断",
+        "tag": "凭迹推判",
+        "reg": "高阶写作",
+        "diff": "固定垂悬分词短语（无需与主句主语一致），表基于眼前的现象、语气或统计迹象作出合理推断。",
+        "colloc": "judging by current birth rates, the workforce will shrink sharply",
+        "vis": {
+          "accent": "c1",
+          "glyph": "eye-peer",
+          "target": "signs / trends / tone",
+          "cue": "见微知著"
+        }
+      },
+      {
+        "w": "with the help of",
+        "aliases": [
+          "with the aid of"
+        ],
+        "cn": "在…的帮助下；借助",
+        "tag": "借助外力",
+        "reg": "阅读高频",
+        "diff": "通用清晰的“借助某工具或人力达成目标”，书面高分可交替使用 with the aid of 或 by means of。",
+        "colloc": "map ocean floors with the help of sonar / with the help of volunteers",
+        "vis": {
+          "accent": "ok",
+          "glyph": "bridge-link",
+          "target": "tools / mentors / tech",
+          "cue": "外力襄助"
+        }
+      },
+      {
+        "w": "in the form of",
+        "aliases": [
+          "in the form of sth"
+        ],
+        "cn": "以…的形式/载体呈现",
+        "tag": "具体形态",
+        "reg": "写作高频",
+        "diff": "把抽象概念具体化的极佳桥梁（如资助以奖学金形式发放、能源以热能形式散失），读写均极高频。",
+        "colloc": "provide aid in the form of tax credits / energy lost in the form of heat",
+        "vis": {
+          "accent": "c2",
+          "glyph": "box-pack",
+          "target": "subsidies / energy / data",
+          "cue": "载体形态"
+        }
+      },
+      {
+        "w": "in the field of",
+        "aliases": [
+          "in the field of sth"
+        ],
+        "cn": "在…学科/行业领域内",
+        "tag": "专业领域",
+        "reg": "写作高频",
+        "diff": "限定论述的专业范畴（如医学、工程、AI），比 in the area of 更学术精准，Task 2 科技与教育话题百搭。",
+        "colloc": "breakthroughs in the field of genetics / careers in the field of finance",
+        "vis": {
+          "accent": "warn",
+          "glyph": "building-city",
+          "target": "medicine / AI / robotics",
+          "cue": "学科疆域"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_epistemic_doubt_case_signs",
+    "title": "论断确凿度与迹象表达梯：初露端倪 → 极有可能 → 事实如此 → 毫无疑问",
+    "category": "逻辑与论证衔接",
+    "archetype": "scale",
+    "layout": "bars",
+    "relatedGroups": [
+      "vg_t1_certainty_scale",
+      "vg_sp2_certainty_prediction_scale",
+      "vg_ac2_clue_indicator_signal_proof"
+    ],
+    "items": [
+      {
+        "w": "show signs of",
+        "aliases": [
+          "showed signs of",
+          "showing signs of",
+          "shows signs of",
+          "show signs of sth"
+        ],
+        "cn": "显示出…迹象；流露出",
+        "tag": "初露端倪",
+        "reg": "写作高频",
+        "diff": "描述趋势、复苏或衰老“刚开始显现可观测苗头”，客观克制，小作文与大作文皆极自然。",
+        "colloc": "the housing market shows signs of recovery / show signs of fatigue",
+        "vis": {
+          "rank": 22,
+          "accent": "c1",
+          "glyph": "leaf-sprout"
+        }
+      },
+      {
+        "w": "may well",
+        "aliases": [
+          "might well"
+        ],
+        "cn": "很可能；极有理由",
+        "tag": "大概率会",
+        "reg": "高阶写作",
+        "diff": "远比单纯 may 把握度更高（意近 very likely），是 7.5+ 学术写作做审慎预测的标志性情态短语。",
+        "colloc": "automation may well reshape entry-level jobs within a decade",
+        "vis": {
+          "rank": 48,
+          "accent": "primary",
+          "glyph": "brain-idea"
+        }
+      },
+      {
+        "w": "be the case",
+        "aliases": [
+          "is the case",
+          "this is the case",
+          "such is the case"
+        ],
+        "cn": "事实如此；情况确实这样",
+        "tag": "实情确然",
+        "reg": "写作高频",
+        "diff": "极佳的段内指代衔接手段（如 While this may be the case...），无需重复前句整段事实即可顺畅转折。",
+        "colloc": "this is particularly the case in rural areas / if that is the case",
+        "vis": {
+          "rank": 74,
+          "accent": "ok",
+          "glyph": "check-ok"
+        }
+      },
+      {
+        "w": "no doubt",
+        "aliases": [
+          "beyond doubt",
+          "without a doubt",
+          "there is no doubt"
+        ],
+        "cn": "毫无疑问；肯定地",
+        "tag": "确凿无疑",
+        "reg": "写作高频",
+        "diff": "作插入语表高度肯定，写作更推荐完整主从句 There is no doubt that... 来引出公认共识或让步前提。",
+        "colloc": "there is no doubt that education lifts wages / no doubt a major factor",
+        "vis": {
+          "rank": 94,
+          "accent": "c2",
+          "glyph": "star-shine"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_academic_nouns_prep",
+    "title": "学术「名词 + 固定介词」高分矩阵 (attitude towards / debate about / research into / data on / insight into)",
+    "category": "学术名词与概念",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_perspective_standpoint_stance",
+      "vg_t2_spk_argue_debate",
+      "vg_ac2_discern_decipher_illuminate"
+    ],
+    "items": [
+      {
+        "w": "an attitude towards",
+        "aliases": [
+          "attitude towards",
+          "attitude toward",
+          "attitudes towards",
+          "an attitude to"
+        ],
+        "cn": "对…的态度与看法",
+        "tag": "立场态度",
+        "reg": "写作高频",
+        "diff": "介词固定配 towards/to（切忌误用 for/about），常搭配 positive/cautious/shifting 等形容词修饰。",
+        "colloc": "shift public attitudes towards recycling / a pragmatic attitude towards risk",
+        "vis": {
+          "accent": "primary",
+          "glyph": "face-calm",
+          "target": "reform / risk / ageing",
+          "cue": "配towards"
+        }
+      },
+      {
+        "w": "debate about sth",
+        "aliases": [
+          "debate about",
+          "debate over",
+          "a debate about"
+        ],
+        "cn": "关于…的公开辩论",
+        "tag": "争议热议",
+        "reg": "写作高频",
+        "diff": "名词 debate 可接 about/over/on 引出争议焦点，动词 debate 则直接及物（debate the issue），莫混介词。",
+        "colloc": "spark heated debate about AI ethics / ongoing debate about carbon taxes",
+        "vis": {
+          "accent": "warn",
+          "glyph": "mouth-argue",
+          "target": "AI ethics / privacy / tax",
+          "cue": "名词配about"
+        }
+      },
+      {
+        "w": "research into/on",
+        "aliases": [
+          "research into",
+          "research on",
+          "do research into",
+          "conduct research on"
+        ],
+        "cn": "关于…的学术研究",
+        "tag": "专题研究",
+        "reg": "写作高频",
+        "diff": "research 严格不可数（绝不可写 a research 或 researches！），搭配 conduct/carry out research into/on。",
+        "colloc": "fund extensive research into clean energy / research on sleep deprivation",
+        "vis": {
+          "accent": "c1",
+          "glyph": "magnifier",
+          "target": "clean energy / genetics",
+          "cue": "不可数名"
+        }
+      },
+      {
+        "w": "data on sth",
+        "aliases": [
+          "data on",
+          "data about"
+        ],
+        "cn": "关于…的统计数据资料",
+        "tag": "实证数据",
+        "reg": "写作高频",
+        "diff": "小作文与社科阅读高频，介词固定用 on 引出观测指标；搭配 gather/analyse/compile reliable data on。",
+        "colloc": "collect longitudinal data on air quality / reliable data on youth wages",
+        "vis": {
+          "accent": "ok",
+          "glyph": "pen-note",
+          "target": "emissions / wages / crime",
+          "cue": "配on指标"
+        }
+      },
+      {
+        "w": "an insight into sth",
+        "aliases": [
+          "an insight into",
+          "insight into",
+          "insights into"
+        ],
+        "cn": "对…的深刻洞悉与理解",
+        "tag": "深度洞察",
+        "reg": "高阶写作",
+        "diff": "8 分级学术搭配，介词必须用 into（切忌 of/about），常与 gain/offer/provide invaluable insights into 连用。",
+        "colloc": "offer deep insight into ancient trade / gain insights into consumer habits",
+        "vis": {
+          "accent": "c2",
+          "glyph": "brain-idea",
+          "target": "human nature / history",
+          "cue": "配into深悟"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_comment_support_range_set",
+    "title": "评述、支持、区间跨度与成套组合矩阵 (comment on / support for / range from A to B / a set of)",
+    "category": "学术名词与概念",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_t4_support_advocate",
+      "vg_ac2_range_variety_array_wealth",
+      "vg_ph3_academic_nouns_prep"
+    ],
+    "items": [
+      {
+        "w": "a comment on sth",
+        "aliases": [
+          "a comment on",
+          "comment on",
+          "comments on"
+        ],
+        "cn": "对…的评论与意见",
+        "tag": "针对评述",
+        "reg": "阅读高频",
+        "diff": "无论名词还是动词，comment 均固定搭配介词 on（区分 remarks on / feedback on），表就具体事件发表看法。",
+        "colloc": "make a candid comment on the proposal / decline to comment on rumours",
+        "vis": {
+          "accent": "primary",
+          "glyph": "mouth-speak",
+          "target": "proposal / policy / work",
+          "cue": "固定配on"
+        }
+      },
+      {
+        "w": "support for sth",
+        "aliases": [
+          "support for",
+          "public support for",
+          "financial support for"
+        ],
+        "cn": "对…的民意或财政支持",
+        "tag": "声援资助",
+        "reg": "写作高频",
+        "diff": "名词 support 配介词 for（不可误用 to）；动词 support 直接接宾语，写作常表“民意拥护”或“政府拨款扶持”。",
+        "colloc": "garner broad public support for green transit / financial support for SMEs",
+        "vis": {
+          "accent": "ok",
+          "glyph": "shield-guard",
+          "target": "reform / arts / families",
+          "cue": "名词配for"
+        }
+      },
+      {
+        "w": "range from A to B",
+        "aliases": [
+          "range from",
+          "ranging from",
+          "ranges from",
+          "ranged from",
+          "range from to"
+        ],
+        "cn": "在 A 到 B 间变化；涵盖各类",
+        "tag": "跨度涵盖",
+        "reg": "写作高频",
+        "diff": "大小作文万能神句！小作文报区间（from 10% to 45%），大作文展列多元类别（ranging from A to B 作定语）。",
+        "colloc": "issues ranging from housing shortages to air pollution / ages range from 18 to 65",
+        "vis": {
+          "accent": "c1",
+          "glyph": "arrow-right",
+          "target": "10% to 60% / A to B",
+          "cue": "两极覆盖"
+        }
+      },
+      {
+        "w": "a set of sth",
+        "aliases": [
+          "a set of",
+          "set of",
+          "sets of"
+        ],
+        "cn": "一套、一副、一组配套事物",
+        "tag": "成套体系",
+        "reg": "听力高频",
+        "diff": "强调彼此配套、共同构成完整功能单元的一组物件或准则（如一套工具、一套标准），区别于零散的一堆。",
+        "colloc": "a comprehensive set of guidelines / a set of lab instruments",
+        "vis": {
+          "accent": "c2",
+          "glyph": "box-pack",
+          "target": "rules / tools / criteria",
+          "cue": "配套成组"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_time_periods_span",
+    "title": "历史跨度与时间演进链：过去曾经 → 历经多年 → 一段时期 → 近几年来",
+    "category": "时间与顺序",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_ls2_timeline_signposts",
+      "vg_t1_duration_permanence",
+      "vg_sp2_time_phrases_spoken"
+    ],
+    "items": [
+      {
+        "w": "at one time",
+        "aliases": [
+          "at one point"
+        ],
+        "cn": "过去某个时期；曾经一度",
+        "tag": "往昔曾经",
+        "reg": "阅读高频",
+        "diff": "专指“过去一度如此但如今已改变”，配一般过去时；严防与 at a time（每次）混淆！",
+        "colloc": "at one time, canals carried most freight / at one time the town thrived",
+        "vis": {
+          "step": 1,
+          "role": "before",
+          "arrow": "forward",
+          "glyph": "clock-slow",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "over the years",
+        "aliases": [
+          "over the past years",
+          "down the years"
+        ],
+        "cn": "多年来；历经这些年",
+        "tag": "多年渐进",
+        "reg": "听力高频",
+        "diff": "强调跨越数年持续累积的演变过程，常与现在完成时搭配，听力学术讲座与写作背景句均极自然。",
+        "colloc": "attitudes have shifted steadily over the years / over the years, costs rose",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "clock-repeat",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "a period of",
+        "aliases": [
+          "a period of time",
+          "for a period of",
+          "over a period of"
+        ],
+        "cn": "一段(特定长度的)时期",
+        "tag": "时间区间",
+        "reg": "阅读高频",
+        "diff": "最严谨的时段名词框架，小作文常用 over a ten-year period 或 over a period of two decades 替换时间状语。",
+        "colloc": "over a period of five decades / undergo a prolonged period of drought",
+        "vis": {
+          "step": 3,
+          "role": "continue",
+          "arrow": "forward",
+          "glyph": "cal-deadline",
+          "accent": "c2"
+        }
+      },
+      {
+        "w": "in recent years",
+        "aliases": [
+          "in recent decades"
+        ],
+        "cn": "近年来；最近几年里",
+        "tag": "近年趋势",
+        "reg": "写作高频",
+        "diff": "Task 2 开头段引出时代背景的高频王牌，标准搭配现在完成时（has witnessed / has sparked），忌盲目配过去时。",
+        "colloc": "in recent years, remote work has reshaped urban commuting patterns",
+        "vis": {
+          "step": 4,
+          "role": "after",
+          "arrow": "forward",
+          "glyph": "clock-fast",
+          "accent": "ok"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_time_points_moments",
+    "title": "时间节点与变革临界流：迄今尚未 → 随时随刻 → 临界关头 → 重大降临",
+    "category": "时间与顺序",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_ac2_outset_course_horizon",
+      "vg_ph3_time_periods_span",
+      "vg_sp2_progress_future_idioms"
+    ],
+    "items": [
+      {
+        "w": "as yet",
+        "aliases": [
+          "as of yet"
+        ],
+        "cn": "迄今为止(多表尚未)",
+        "tag": "迄今未见",
+        "reg": "高阶阅读",
+        "diff": "正式书面语，绝大多数情况下用于否定句或含否定词语境（no clear evidence as yet），强调“截至目前仍无进展”。",
+        "colloc": "no definitive cure has been found as yet / remain untested as yet",
+        "vis": {
+          "step": 1,
+          "role": "before",
+          "arrow": "dashed",
+          "glyph": "clock-slow",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "at any time",
+        "aliases": [
+          "at any given time"
+        ],
+        "cn": "随时；在任何时刻",
+        "tag": "全时无阻",
+        "reg": "阅读高频",
+        "diff": "强调时间上不受约束、随时都可能发生或随时可以操作；对比 at all times（每时每刻始终如此）。",
+        "colloc": "withdraw savings at any time / volcanic tremors may strike at any time",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "clock-repeat",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "on the point of doing",
+        "aliases": [
+          "on the point of…",
+          "on the point of",
+          "on the point of sth"
+        ],
+        "cn": "正处于…关头；即将",
+        "tag": "一触即发",
+        "reg": "高阶阅读",
+        "diff": "同 on the verge/brink of，后接动名词或名词，描绘事物正站在崩塌、突破或改变的最后临界点。",
+        "colloc": "be on the point of collapse / on the point of signing the accord",
+        "vis": {
+          "step": 3,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "cal-deadline",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "the advent of sth",
+        "aliases": [
+          "the advent of…",
+          "the advent of",
+          "advent of"
+        ],
+        "cn": "(重要事物/时代的)到来",
+        "tag": "时代降临",
+        "reg": "高阶读写",
+        "diff": "雅思读写 8 分高频神词块！专指互联网、蒸汽机、人工智能等具有划时代意义的新事物横空出世。",
+        "colloc": "with the advent of generative AI / since the advent of commercial aviation",
+        "vis": {
+          "step": 4,
+          "role": "effect",
+          "arrow": "forward",
+          "glyph": "sun-bright",
+          "accent": "ok"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_quantity_scale_phrases",
+    "title": "稀缺到海量短语规模梯：稀有品种 → 微小比例 → 高达上限 → 数以十万计",
+    "category": "数量与规模",
+    "archetype": "scale",
+    "layout": "bars",
+    "relatedGroups": [
+      "vg_t1_abundance_nouns",
+      "vg_t1_rarity_scale",
+      "vg_t1_cap_limit_max"
+    ],
+    "items": [
+      {
+        "w": "a rare breed",
+        "aliases": [
+          "rare breed",
+          "rare breeds"
+        ],
+        "cn": "稀有品种；罕见人物",
+        "tag": "凤毛麟角",
+        "reg": "高阶阅读",
+        "diff": "既可本义指濒危珍稀家畜品种，阅读传记更常比喻“坚守旧匠心或极具罕见品质的独特人物”。",
+        "colloc": "conserve a rare breed of sheep / artisans of his calibre are a rare breed",
+        "vis": {
+          "rank": 16,
+          "accent": "c2",
+          "glyph": "star-shine"
+        }
+      },
+      {
+        "w": "a small fraction of",
+        "aliases": [
+          "a tiny fraction of",
+          "small fraction of"
+        ],
+        "cn": "极小一部分；微末占比",
+        "tag": "微乎其微",
+        "reg": "小作文高频",
+        "diff": "Task 1 与阅读数据对比利器，凸显某花费或占比只是总额的零头，比 a very small part 更具学术质感。",
+        "colloc": "at a small fraction of the original cost / only a small fraction of waste",
+        "vis": {
+          "rank": 40,
+          "accent": "c1",
+          "glyph": "cut-scissors"
+        }
+      },
+      {
+        "w": "up to sth",
+        "aliases": [
+          "up to"
+        ],
+        "cn": "多达(上限)；胜任；正在干",
+        "tag": "多达上限",
+        "reg": "阅读高频",
+        "diff": "阅读三大必考义：数字前表“最高可达上限”；be up to the job 表“足以胜任”；口语 what are they up to 表“在搞什么名堂”。",
+        "colloc": "save up to 40% on heating bills / prove up to the demanding task",
+        "vis": {
+          "rank": 66,
+          "accent": "primary",
+          "glyph": "arrow-up"
+        }
+      },
+      {
+        "w": "hundreds of thousands of",
+        "aliases": [
+          "hundreds of thousands"
+        ],
+        "cn": "几十万；数以十万计",
+        "tag": "海量级数",
+        "reg": "听力高频",
+        "diff": "泛指庞大数量级时 hundred 与 thousand 均须用复数并加 of；听力数字听辨切勿与具体基数 two hundred thousand 混淆。",
+        "colloc": "displace hundreds of thousands of residents / attract hundreds of thousands of visitors",
+        "vis": {
+          "rank": 94,
+          "accent": "warn",
+          "glyph": "building-city"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_spatial_positions_phrases",
+    "title": "相对位置与往复方位短语空间图：正前方 / 居中其间 / 并行延伸 / 时常出入",
+    "category": "城市・交通与地图",
+    "archetype": "space",
+    "layout": "distance",
+    "relatedGroups": [
+      "vg_t3_spatial_relations",
+      "vg_ls2_spatial_phrases_extra",
+      "vg_t3_map_routes"
+    ],
+    "items": [
+      {
+        "w": "in front of",
+        "aliases": [
+          "right in front of"
+        ],
+        "cn": "在…前面；当着…的面",
+        "tag": "外部正前",
+        "reg": "阅读高频",
+        "diff": "指物体外部正前方（区分 in the front of 在内部前排）；引申义“当着公众或证人的面”。",
+        "colloc": "park in front of the main entrance / testify in front of a panel",
+        "vis": {
+          "pos": "left",
+          "accent": "primary",
+          "glyph": "arrow-left"
+        }
+      },
+      {
+        "w": "in between",
+        "aliases": [
+          "somewhere in between"
+        ],
+        "cn": "在两者之间；居于当中",
+        "tag": "居中过渡",
+        "reg": "阅读高频",
+        "diff": "作副词或介词短语均可，常用于空间夹层、时间空档，以及写作折中立场“介于两个极端之间”。",
+        "colloc": "sit somewhere in between the two extremes / grab lunch in between lectures",
+        "vis": {
+          "pos": "center",
+          "accent": "ok",
+          "glyph": "bridge-link"
+        }
+      },
+      {
+        "w": "be parallel to sth",
+        "aliases": [
+          "be parallel to",
+          "parallel to",
+          "in parallel with"
+        ],
+        "cn": "与…平行的；与…相似同步",
+        "tag": "平行延伸",
+        "reg": "高阶阅读",
+        "diff": "地图题指道路或河道“平行并列”，阅读学术语境则常引申为两段历史演变“极为相似、同步推进”。",
+        "colloc": "the cycle track runs parallel to the canal / developments parallel to Europe's",
+        "vis": {
+          "pos": "direct",
+          "accent": "c1",
+          "glyph": "road-path"
+        }
+      },
+      {
+        "w": "in and out",
+        "aliases": [
+          "in and out of"
+        ],
+        "cn": "时常出入；频繁进进出出",
+        "tag": "频繁往返",
+        "reg": "阅读高频",
+        "diff": "生动刻画高频往复进出某场所或状态（如反复住院、频繁换岗），固定搭配 in and out of。",
+        "colloc": "be in and out of hospital all winter / weave in and out of traffic",
+        "vis": {
+          "pos": "across",
+          "accent": "warn",
+          "glyph": "arrow-through"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_operational_state_phrases",
+    "title": "就位与运行状态短语图解 (in place / in use / at work / in business)",
+    "category": "听力地名与计量",
+    "archetype": "scene",
+    "relatedGroups": [
+      "vg_ls2_on_status_phrases",
+      "vg_ls2_on_location_phrases",
+      "vg_ac2_in_itself_in_question_by_nature"
+    ],
+    "items": [
+      {
+        "w": "in place",
+        "aliases": [
+          "put in place",
+          "fall into place"
+        ],
+        "cn": "就位；已建立并生效",
+        "tag": "部署到位",
+        "reg": "读写高频",
+        "diff": "Task 2 治理政策高频：put strict rules in place 表示“把规章防线部署到位并投入运行”。",
+        "colloc": "strict safety checks are already in place / keep the beam firmly in place",
+        "vis": {
+          "glyph": "check-ok",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "in use",
+        "aliases": [
+          "still in use",
+          "come into use"
+        ],
+        "cn": "正在使用；处于启用状态",
+        "tag": "现正启用",
+        "reg": "阅读高频",
+        "diff": "指设备、文字、古桥或技术目前仍在使用尚未废弃；反义为 out of use（已停用）。",
+        "colloc": "the Roman aqueduct remained in use for centuries / the lab is in use",
+        "vis": {
+          "glyph": "gear-work",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "at work",
+        "aliases": [
+          "hard at work",
+          "forces at work"
+        ],
+        "cn": "在上班；正在发挥作用",
+        "tag": "机制运转",
+        "reg": "阅读高频",
+        "diff": "阅读极易漏掉的引申义！除“在工作岗位”外，高频指“心理、经济或自然力量正在背后暗中起作用”。",
+        "colloc": "complex psychological forces are at work / spend long hours at work",
+        "vis": {
+          "glyph": "brain-focus",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "in business",
+        "aliases": [
+          "stay in business",
+          "go out of business"
+        ],
+        "cn": "在经营中；步入正轨",
+        "tag": "开门营运",
+        "reg": "阅读高频",
+        "diff": "商业阅读核心搭配：stay in business（维持存续不倒闭），反义为 go out of business（歇业倒闭）。",
+        "colloc": "struggle to stay in business during inflation / be in business for 30 years",
+        "vis": {
+          "glyph": "building-city",
+          "accent": "warn"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_education_empower_flow",
+    "title": "教育赋能成长链：普及教育 → 激发学习动力 → 配备核心技能 → 树立积极世界观",
+    "category": "校园与学术生活",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_ac2_education_vocational_theoretical_literacy",
+      "vg_ph3_education_courses_skills",
+      "vg_ac2_edify_impart_instruct"
+    ],
+    "items": [
+      {
+        "w": "popularise education",
+        "aliases": [
+          "popularize education",
+          "popularising education",
+          "popularizing education"
+        ],
+        "cn": "普及教育；扩大教育覆盖",
+        "tag": "普惠普及",
+        "reg": "写作T2",
+        "diff": "Task 2 教育公平高频动宾搭配，指借助公立资助或在线课程让偏远与低收入群体享有受教育权。",
+        "colloc": "subsidies help popularise education in remote regions / popularise higher education",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "book-read",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "stimulate learning motivation",
+        "aliases": [
+          "stimulate students' learning motivation",
+          "boost learning motivation"
+        ],
+        "cn": "激发学习动力",
+        "tag": "唤醒内驱",
+        "reg": "写作T2",
+        "diff": "比 make students want to learn 高阶得多，常用于探讨互动教学、兴趣引导或游戏化课堂的价值。",
+        "colloc": "interactive tasks stimulate learning motivation / fail to stimulate learning motivation",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "flame-lit",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "equip students with",
+        "aliases": [
+          "equip learners with",
+          "equipped students with",
+          "equips students with"
+        ],
+        "cn": "使学生具备(技能/素养)",
+        "tag": "赋能技能",
+        "reg": "写作T2",
+        "diff": "教育类 Task 2 万能黄金骨架，后接 practical skills / critical thinking / digital literacy 即可成高分长句。",
+        "colloc": "equip students with transferable skills / equip students with problem-solving abilities",
+        "vis": {
+          "step": 3,
+          "role": "continue",
+          "arrow": "forward",
+          "glyph": "shield-guard",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "shape a positive worldview",
+        "aliases": [
+          "shape a healthy worldview",
+          "shaping a positive worldview"
+        ],
+        "cn": "树立积极的世界观",
+        "tag": "塑形三观",
+        "reg": "写作T2",
+        "diff": "用于人文艺术、通识教育或家庭陪伴类议题，强调教育不止教技能，更塑造开放包容的价值观。",
+        "colloc": "humanities help shape a positive worldview / travel shapes a positive worldview",
+        "vis": {
+          "step": 4,
+          "role": "effect",
+          "arrow": "forward",
+          "glyph": "sun-bright",
+          "accent": "c2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_education_courses_skills",
+    "title": "修课、品德教育与综合素养矩阵 (take/do a course / moral education / comprehensive skills / make progress)",
+    "category": "校园与学术生活",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ls2_course_types",
+      "vg_ph3_education_empower_flow",
+      "vg_sp2_progress_exam_scale"
+    ],
+    "items": [
+      {
+        "w": "take/do a course",
+        "aliases": [
+          "take a course",
+          "do a course",
+          "took a course",
+          "taking a course",
+          "doing a course"
+        ],
+        "cn": "参加课程；修读一门课",
+        "tag": "选课修读",
+        "reg": "听力高频",
+        "diff": "英式日常与听力常说 do a course，书面与美式更常用 take a course，切忌中式直译 learn/study a course。",
+        "colloc": "take a course in data analytics / do a short refresher course",
+        "vis": {
+          "accent": "primary",
+          "glyph": "pen-note",
+          "target": "enrol / attend a class",
+          "cue": "忌译learn"
+        }
+      },
+      {
+        "w": "moral education",
+        "aliases": [
+          "ethics education"
+        ],
+        "cn": "道德教育；品德修养教育",
+        "tag": "品德育人",
+        "reg": "写作T2",
+        "diff": "Task 2 家庭与学校职责必考词块，与 academic/vocational education 构成“德育 vs 智育/职教”经典对照。",
+        "colloc": "schools and parents share responsibility for moral education",
+        "vis": {
+          "accent": "c2",
+          "glyph": "scale-balance",
+          "target": "ethics / character / youth",
+          "cue": "德育立身"
+        }
+      },
+      {
+        "w": "comprehensive skills",
+        "aliases": [
+          "comprehensive skill",
+          "well-rounded skills"
+        ],
+        "cn": "综合技能；全面素养",
+        "tag": "复合能力",
+        "reg": "写作T2",
+        "diff": "强调兼具专业硬技能与沟通协作等软实力的全面能力结构，常用于论证通识教育或职场竞争力。",
+        "colloc": "employers value comprehensive skills over exam scores alone",
+        "vis": {
+          "accent": "c1",
+          "glyph": "gear-work",
+          "target": "hard + soft competencies",
+          "cue": "全面复合"
+        }
+      },
+      {
+        "w": "make progress",
+        "aliases": [
+          "made progress",
+          "making progress",
+          "make steady progress"
+        ],
+        "cn": "取得进步；获得进展",
+        "tag": "稳步推进",
+        "reg": "写作高频",
+        "diff": "progress 绝对不可数，绝不可加冠词 a 或变复数（误：make a progress）；常配 substantial/steady 修饰。",
+        "colloc": "make steady progress in literacy / make remarkable progress towards net zero",
+        "vis": {
+          "accent": "ok",
+          "glyph": "arrow-up",
+          "target": "study / reform / recovery",
+          "cue": "不可数名"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_career_talent_recognition",
+    "title": "职场进阶与认可链：体面工作 → 展现才华 → 追求职业发展 → 赢得社会认可",
+    "category": "职场与金融财务",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_sp2_career_path_flow",
+      "vg_t3_career_work_types",
+      "vg_ph3_workplace_status_migrant"
+    ],
+    "items": [
+      {
+        "w": "decent job",
+        "aliases": [
+          "a decent job",
+          "decent jobs"
+        ],
+        "cn": "体面的工作",
+        "tag": "体面岗位",
+        "reg": "高阶写作",
+        "diff": "地道自然的 7.5+ 词块，指薪资合理、工作环境有尊严且稳定可持续的岗位，比 good job 精准得多。",
+        "colloc": "secure a decent job after graduation / create decent jobs for youth",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "door-enter",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "demonstrate one's talent",
+        "aliases": [
+          "demonstrate talent",
+          "demonstrate one's talents",
+          "demonstrate someone's talent",
+          "demonstrate their talent"
+        ],
+        "cn": "展现某人的才华",
+        "tag": "施展才干",
+        "reg": "高阶写作",
+        "diff": "比 show one's talent 更书面典雅，适合职场平台、艺术资助或公平竞争类 Task 2 论证。",
+        "colloc": "give young artists a platform to demonstrate their talent",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "sun-bright",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "pursue career development",
+        "aliases": [
+          "pursuing career development",
+          "career development"
+        ],
+        "cn": "追求职业发展",
+        "tag": "谋求晋升",
+        "reg": "写作T2",
+        "diff": "常用于探讨大城市迁徙、晚婚育或性别平权话题，说明个体优先追求长期专业进阶与自我实现。",
+        "colloc": "delay marriage to pursue career development / opportunities to pursue career development",
+        "vis": {
+          "step": 3,
+          "role": "continue",
+          "arrow": "forward",
+          "glyph": "mountain-peak",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "win social recognition",
+        "aliases": [
+          "won social recognition",
+          "gain social recognition",
+          "social recognition"
+        ],
+        "cn": "赢得社会认可",
+        "tag": "收获尊荣",
+        "reg": "写作T2",
+        "diff": "超越单纯赚钱层面的高阶动宾搭配，精准表达职业成就带来的社会声望与尊重感。",
+        "colloc": "skilled tradespeople deserve to win social recognition / win broad social recognition",
+        "vis": {
+          "step": 4,
+          "role": "effect",
+          "arrow": "forward",
+          "glyph": "star-shine",
+          "accent": "ok"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_workplace_pressure_time",
+    "title": "都市快节奏与时间透支流：加快生活节奏 → 加班加点 → 牺牲业余时间 → 硬挤碎片时间",
+    "category": "职场与金融财务",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_ls2_workplace_pressures",
+      "vg_sp2_hectic_schedule_scale",
+      "vg_ph3_needs_wellbeing_tradeoff"
+    ],
+    "items": [
+      {
+        "w": "accelerated pace of life",
+        "aliases": [
+          "the accelerated pace of life",
+          "fast pace of life"
+        ],
+        "cn": "加快的生活节奏",
+        "tag": "节奏提速",
+        "reg": "写作T2",
+        "diff": "Task 2 都市化、饮食习惯与家庭疏离的万能背景因，比 fast modern life 更显学术精准。",
+        "colloc": "under the accelerated pace of life, families dine together less often",
+        "vis": {
+          "step": 1,
+          "role": "cause",
+          "arrow": "forward",
+          "glyph": "clock-fast",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "work overtime",
+        "aliases": [
+          "worked overtime",
+          "working overtime",
+          "works overtime"
+        ],
+        "cn": "加班工作",
+        "tag": "超长加班",
+        "reg": "写作T2",
+        "diff": "overtime 在此作副词（绝不加介词 in/for），简洁精准地描绘职场内卷与超额工时现象。",
+        "colloc": "employees are frequently pressured to work overtime without extra pay",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "face-sweat-load",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "sacrifice spare time",
+        "aliases": [
+          "sacrificing spare time",
+          "sacrifice their spare time"
+        ],
+        "cn": "牺牲业余时间",
+        "tag": "透支闲暇",
+        "reg": "高阶写作",
+        "diff": "常用于工作与生活失衡、青少年课外补习等议题，强调休闲与社交被功利目标挤压。",
+        "colloc": "many commuters sacrifice spare time to answer work emails",
+        "vis": {
+          "step": 3,
+          "role": "effect",
+          "arrow": "block",
+          "glyph": "cal-cancel",
+          "accent": "err"
+        }
+      },
+      {
+        "w": "squeeze time out for",
+        "aliases": [
+          "squeeze out time for",
+          "squeezing time out for",
+          "squeeze time for"
+        ],
+        "cn": "硬挤出时间做…",
+        "tag": "见缝插针",
+        "reg": "高阶写作",
+        "diff": "极具画面感的 8 分动宾搭配，形象表现日程塞满后仍努力腾出片刻给锻炼、阅读或陪伴家人。",
+        "colloc": "busy parents struggle to squeeze time out for exercise and family talks",
+        "vis": {
+          "step": 4,
+          "role": "after",
+          "arrow": "dashed",
+          "glyph": "hand-grab",
+          "accent": "ok"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_workplace_status_migrant",
+    "title": "社会阶层与职场跃升阶梯：弱势地位 → 流动务工 → 激发热情 → 提升社会地位",
+    "category": "法治・治理与社会",
+    "archetype": "scale",
+    "layout": "steps",
+    "relatedGroups": [
+      "vg_ac2_population_demographic_populace_exodus",
+      "vg_ac2_gender_equality_discrimination_equity",
+      "vg_ph3_career_talent_recognition"
+    ],
+    "items": [
+      {
+        "w": "inferior status",
+        "aliases": [
+          "an inferior status",
+          "inferior social status"
+        ],
+        "cn": "弱势/低微地位",
+        "tag": "弱势处境",
+        "reg": "高阶写作",
+        "diff": "常用于性别平等、少数群体或职业偏见议题，指出历史上或制度中某群体被置于从属低微境地。",
+        "colloc": "challenge policies that relegate women to an inferior status",
+        "vis": {
+          "rank": 20,
+          "accent": "err",
+          "glyph": "arrow-down"
+        }
+      },
+      {
+        "w": "migrant worker",
+        "aliases": [
+          "migrant workers"
+        ],
+        "cn": "进城务工人员；流动工人",
+        "tag": "流动劳工",
+        "reg": "写作T2",
+        "diff": "城乡迁移与全球劳动力流动核心名词，既指国内农村进城务工者，也指跨国季节性或建筑劳工。",
+        "colloc": "protect the legal rights of migrant workers / migrant worker housing",
+        "vis": {
+          "rank": 44,
+          "accent": "warn",
+          "glyph": "walk-stride"
+        }
+      },
+      {
+        "w": "boost work enthusiasm",
+        "aliases": [
+          "boosting work enthusiasm",
+          "boost employees' work enthusiasm"
+        ],
+        "cn": "激发工作热情",
+        "tag": "提振干劲",
+        "reg": "写作T2",
+        "diff": "企业管理与薪酬激励类写作高频搭配，强调通过公平晋升或弹性办公点燃员工投入感。",
+        "colloc": "fair bonuses and autonomy boost work enthusiasm / boost staff morale",
+        "vis": {
+          "rank": 68,
+          "accent": "primary",
+          "glyph": "flame-lit"
+        }
+      },
+      {
+        "w": "elevate social status",
+        "aliases": [
+          "elevating social status",
+          "elevate one's social status"
+        ],
+        "cn": "提高社会地位",
+        "tag": "阶层跃升",
+        "reg": "写作T2",
+        "diff": "比 raise/improve status 更书面有力，常用于教育改变命运、女性就业赋能与消费炫耀心理分析。",
+        "colloc": "higher education remains a key avenue to elevate social status",
+        "vis": {
+          "rank": 92,
+          "accent": "ok",
+          "glyph": "mountain-peak"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_equality_bias_liberation",
+    "title": "破除偏见与归属赋权流：消除刻板思维 → 化解隔阂误解 → 从束缚解放 → 获得归属感",
+    "category": "法治・治理与社会",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_t2_cog_bias_objective",
+      "vg_ac2_harmony_cohesion_solidarity",
+      "vg_ac2_gender_equality_discrimination_equity"
+    ],
+    "items": [
+      {
+        "w": "eliminate stereotypical thinking",
+        "aliases": [
+          "eliminate stereotypes",
+          "eliminating stereotypical thinking"
+        ],
+        "cn": "消除刻板印象思维",
+        "tag": "破除偏见",
+        "reg": "写作T2",
+        "diff": "Task 2 性别分工、年龄歧视与跨文化交流高分搭配，强调根除贴标签式的固化成见。",
+        "colloc": "diverse role models help eliminate stereotypical thinking in STEM",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "brain-doubt",
+          "accent": "err"
+        }
+      },
+      {
+        "w": "eliminate misunderstandings",
+        "aliases": [
+          "eliminate misunderstanding",
+          "eliminating misunderstandings"
+        ],
+        "cn": "消除误解与隔阂",
+        "tag": "化解隔阂",
+        "reg": "写作T2",
+        "diff": "用于国际旅游、跨代沟通与移民融入话题，指出面对面交流能化解源于无知的信息偏差。",
+        "colloc": "cultural exchange programmes eliminate misunderstandings between nations",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "bridge-link",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "liberate someone from",
+        "aliases": [
+          "liberate sb from",
+          "liberate from",
+          "liberating someone from",
+          "be liberated from"
+        ],
+        "cn": "将某人从…中解放出来",
+        "tag": "挣脱解放",
+        "reg": "写作T2",
+        "diff": "极具表现力的动宾搭配：科技家电把人从繁琐家务中解放，平权政策把女性从传统角色束缚中解放。",
+        "colloc": "modern appliances liberate people from repetitive household chores",
+        "vis": {
+          "step": 3,
+          "role": "continue",
+          "arrow": "forward",
+          "glyph": "key-open",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "a sense of belonging",
+        "aliases": [
+          "sense of belonging"
+        ],
+        "cn": "心理归属感",
+        "tag": "融入归属",
+        "reg": "写作T2",
+        "diff": "社区凝聚力、老龄陪伴、移民融入与校园集体活动的灵魂核心词块，常配 foster/cultivate/lack。",
+        "colloc": "community hubs foster a strong sense of belonging among newcomers",
+        "vis": {
+          "step": 4,
+          "role": "effect",
+          "arrow": "forward",
+          "glyph": "heart-care",
+          "accent": "c2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_governance_regional_public",
+    "title": "政府治理、公共事务与国家形象矩阵 (public affairs / safeguard taxpayers' rights / balanced development / national image)",
+    "category": "法治・治理与社会",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_task2_governance_collocs",
+      "vg_ac2_government_legislature_ministry",
+      "vg_t4_policy_legislation"
+    ],
+    "items": [
+      {
+        "w": "public affairs",
+        "aliases": [
+          "civic affairs"
+        ],
+        "cn": "公共事务；民生时政",
+        "tag": "公共议政",
+        "reg": "写作T2",
+        "diff": "常作复数，指关乎全体公民福祉的政策制定、市政管理与社会治理议题，配 participate in / engage with。",
+        "colloc": "encourage young citizens to engage in public affairs / transparency in public affairs",
+        "vis": {
+          "accent": "primary",
+          "glyph": "mouth-speak",
+          "target": "policy / civic participation",
+          "cue": "公众时政"
+        }
+      },
+      {
+        "w": "safeguard taxpayers' rights",
+        "aliases": [
+          "safeguard taxpayer rights",
+          "protect taxpayers' rights"
+        ],
+        "cn": "维护纳税人权益",
+        "tag": "守护公帑",
+        "reg": "写作T2",
+        "diff": "政府财政支出类 Task 2（艺术资助、航天预算、医疗拨款）王牌论点词块，强调公款花得透明问责。",
+        "colloc": "independent audits safeguard taxpayers' rights and curb wasteful spending",
+        "vis": {
+          "accent": "ok",
+          "glyph": "shield-guard",
+          "target": "public funds / accountability",
+          "cue": "护航税款"
+        }
+      },
+      {
+        "w": "ensure balanced regional development",
+        "aliases": [
+          "balanced regional development",
+          "promote balanced regional development"
+        ],
+        "cn": "确保地区均衡发展",
+        "tag": "区域统筹",
+        "reg": "写作T2",
+        "diff": "城乡差距与交通基建类高分表达，主张政府向欠发达地区倾斜基建投资以缓解大城市过度拥挤。",
+        "colloc": "high-speed rail helps ensure balanced regional development",
+        "vis": {
+          "accent": "c1",
+          "glyph": "scale-balance",
+          "target": "urban-rural equity / infra",
+          "cue": "均衡协调"
+        }
+      },
+      {
+        "w": "shape national image",
+        "aliases": [
+          "shaping national image",
+          "enhance national image"
+        ],
+        "cn": "树立国家形象",
+        "tag": "国际软实力",
+        "reg": "写作T2",
+        "diff": "国际体育赛事、对外援助与文化输出类 Task 2 高频表达，强调提升一国在国际舞台的声誉与软实力。",
+        "colloc": "hosting global events can shape national image and attract investment",
+        "vis": {
+          "accent": "c2",
+          "glyph": "star-shine",
+          "target": "diplomacy / global prestige",
+          "cue": "塑国名片"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_crime_law_permissive",
+    "title": "管教失范与犯罪成因链：过度纵容 → 模仿恶行 → 实施犯罪 → 违法犯罪行为",
+    "category": "法治・治理与社会",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_ac2_delinquency_imprisonment_recidivism",
+      "vg_ac2_fraud_embezzlement_smuggling_burglary",
+      "vg_t4_punish_prosecute"
+    ],
+    "items": [
+      {
+        "w": "excessively permissive",
+        "aliases": [
+          "overly permissive",
+          "permissive parenting"
+        ],
+        "cn": "过度纵容的；放任不管的",
+        "tag": "放任失管",
+        "reg": "写作T2",
+        "diff": "家庭教养与青少年犯罪 Task 2 高阶形容词搭配，指父母或司法因缺乏底线约束而纵容越轨。",
+        "colloc": "an excessively permissive upbringing may weaken self-discipline",
+        "vis": {
+          "step": 1,
+          "role": "cause",
+          "arrow": "forward",
+          "glyph": "key-open",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "imitate misconduct",
+        "aliases": [
+          "imitating misconduct",
+          "copy misconduct"
+        ],
+        "cn": "模仿不良行为",
+        "tag": "效仿恶行",
+        "reg": "写作T2",
+        "diff": "媒体暴力与名人失德类写作利器，指出心智未熟的青少年容易效仿屏幕或同伴的不端举止。",
+        "colloc": "impressionable youths may imitate misconduct glorified in violent games",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "eye-stare",
+          "accent": "c2"
+        }
+      },
+      {
+        "w": "commit a crime",
+        "aliases": [
+          "committed a crime",
+          "committing a crime",
+          "commit crimes"
+        ],
+        "cn": "犯罪；实施犯罪行为",
+        "tag": "触犯刑律",
+        "reg": "写作高频",
+        "diff": "犯罪动作唯一地道动宾搭配（绝不可说 do/make a crime！），同样适用于 commit fraud / commit an offence。",
+        "colloc": "harsh penalties alone rarely stop desperate people from committing a crime",
+        "vis": {
+          "step": 3,
+          "role": "effect",
+          "arrow": "forward",
+          "glyph": "warning-alert",
+          "accent": "err"
+        }
+      },
+      {
+        "w": "criminal conduct",
+        "aliases": [
+          "criminal behaviour",
+          "criminal behavior"
+        ],
+        "cn": "犯罪行为(正式统称)",
+        "tag": "违法行径",
+        "reg": "写作T2",
+        "diff": "比 bad actions 或 crime 更具司法书面权威感，conduct 为不可数名词，常配 deter / curb / penalise。",
+        "colloc": "community policing helps deter criminal conduct before it escalates",
+        "vis": {
+          "step": 4,
+          "role": "stop",
+          "arrow": "block",
+          "glyph": "lock-closed",
+          "accent": "c1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_defence_armed_forces",
+    "title": "国防防御与武装力量图解 (military defence / marine corps / peacekeeping force / national security)",
+    "category": "法治・治理与社会",
+    "archetype": "scene",
+    "relatedGroups": [
+      "vg_ac2_combat_retaliate_surrender",
+      "vg_ph3_threat_criticism_pressure",
+      "vg_ph3_governance_regional_public"
+    ],
+    "items": [
+      {
+        "w": "military defence",
+        "aliases": [
+          "military defense",
+          "national defence",
+          "national defense"
+        ],
+        "cn": "军事防御；国防建设",
+        "tag": "国防防务",
+        "reg": "写作T2",
+        "diff": "英式拼写 defence / 美式 defense 均可；政府预算分配类 Task 2 常对比军事防务支出与民生福利投入。",
+        "colloc": "allocate excessive funds to military defence / modernise military defence",
+        "vis": {
+          "glyph": "shield-guard",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "marine corps",
+        "aliases": [
+          "the marine corps",
+          "marines"
+        ],
+        "cn": "海军陆战队",
+        "tag": "两栖兵种",
+        "reg": "阅读高频",
+        "diff": "阅读历史与军事科普词，指擅长海陆两栖快速部署的特种部队；注意 corps 尾字母 ps 不发音（读 /kɔː/）。",
+        "colloc": "serve in the marine corps / amphibious training for the marine corps",
+        "vis": {
+          "glyph": "water-wave",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "peacekeeping force",
+        "aliases": [
+          "peacekeeping forces",
+          "UN peacekeeping force"
+        ],
+        "cn": "国际维和部队",
+        "tag": "国际维和",
+        "reg": "读写高频",
+        "diff": "多由联合国派遣至冲突后地区维持停火秩序、护送人道救援，与进攻性军事打击形成鲜明对比。",
+        "colloc": "deploy a peacekeeping force to stabilise the border region",
+        "vis": {
+          "glyph": "bridge-link",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "national security",
+        "aliases": [
+          "homeland security"
+        ],
+        "cn": "国家安全",
+        "tag": "国安底线",
+        "reg": "写作T2",
+        "diff": "涵盖领土防卫、网络安全、能源与粮食命脉的宏观概念，监控隐私与科技监管类议题高频核心词。",
+        "colloc": "balance individual privacy against national security concerns",
+        "vis": {
+          "glyph": "lock-closed",
+          "accent": "warn"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_threat_criticism_pressure",
+    "title": "风险到舆论问责流：构成威胁 → 引发争议 → 惨遭炮轰 → 承压整改",
+    "category": "法治・治理与社会",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_t2_spk_criticize_condemn",
+      "vg_t4_controversial_consensus",
+      "vg_ph3_defence_armed_forces"
+    ],
+    "items": [
+      {
+        "w": "pose a threat",
+        "aliases": [
+          "poses a threat",
+          "posed a threat",
+          "posing a threat",
+          "pose a threat to"
+        ],
+        "cn": "构成威胁",
+        "tag": "带来隐患",
+        "reg": "写作高频",
+        "diff": "Task 2 最高频高分动宾搭配之一，固定配介词 to（pose a grave threat to biodiversity），远胜 be dangerous to。",
+        "colloc": "plastic waste poses a severe threat to marine ecosystems",
+        "vis": {
+          "step": 1,
+          "role": "cause",
+          "arrow": "forward",
+          "glyph": "warning-alert",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "spark controversy",
+        "aliases": [
+          "sparked controversy",
+          "sparking controversy",
+          "spark public controversy"
+        ],
+        "cn": "引发公众争议",
+        "tag": "点燃争论",
+        "reg": "写作T2",
+        "diff": "比 cause argument 形象精炼得多，生动刻画某项政策或技术一出台便点燃舆论激烈交锋。",
+        "colloc": "facial recognition cameras have sparked controversy over civil liberties",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "mouth-argue",
+          "accent": "c2"
+        }
+      },
+      {
+        "w": "under fire",
+        "aliases": [
+          "come under fire",
+          "came under fire",
+          "coming under fire"
+        ],
+        "cn": "受到严厉批评；遭到抨击",
+        "tag": "陷入炮轰",
+        "reg": "高阶阅读",
+        "diff": "新闻与阅读极高频战争隐喻习语：come under fire from critics/voters 表“遭到各方猛烈指责问责”。",
+        "colloc": "the agency came under fire for overlooking safety flaws",
+        "vis": {
+          "step": 3,
+          "role": "effect",
+          "arrow": "forward",
+          "glyph": "flame-lit",
+          "accent": "err"
+        }
+      },
+      {
+        "w": "under pressure",
+        "aliases": [
+          "be under pressure",
+          "under pressure to do"
+        ],
+        "cn": "承受压力；被迫采取行动",
+        "tag": "承压倒逼",
+        "reg": "读写高频",
+        "diff": "常接 to do 表示在舆论、竞争或财政挤压下被迫改革，语气比 under fire 更中性宽泛。",
+        "colloc": "manufacturers are under pressure to cut packaging waste",
+        "vis": {
+          "step": 4,
+          "role": "after",
+          "arrow": "forward",
+          "glyph": "face-sweat-load",
+          "accent": "primary"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_aging_health_care",
+    "title": "老龄化照护与健康生存链：步入晚年 → 入住养老院 → 及时医疗救治 → 降低死亡率",
+    "category": "健康・医疗与饮食",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_t3_medical_care",
+      "vg_ac2_clinic_checkup_acupuncture_transplant",
+      "vg_ac2_family_bonds_filial_breakdown"
+    ],
+    "items": [
+      {
+        "w": "late in life",
+        "aliases": [
+          "later in life"
+        ],
+        "cn": "在晚年；人生后期",
+        "tag": "步入暮年",
+        "reg": "阅读高频",
+        "diff": "优雅自然的时间表达，既用于老龄健康与养老议题，也常用于人物传记描写“大器晚成、晚年转向”。",
+        "colloc": "learn a second language late in life / remain socially active late in life",
+        "vis": {
+          "step": 1,
+          "role": "before",
+          "arrow": "forward",
+          "glyph": "clock-slow",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "nursing home",
+        "aliases": [
+          "nursing homes",
+          "care home",
+          "retirement home"
+        ],
+        "cn": "养老院；专业护理院",
+        "tag": "机构养老",
+        "reg": "写作T2",
+        "diff": "老龄化 Task 2 必考词：特指配备专职护理与医疗支持的养老机构，区别于仅提供日常起居的普通老年公寓。",
+        "colloc": "debate whether elderly relatives belong in a nursing home or with family",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "house-home",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "prompt medical treatment",
+        "aliases": [
+          "timely medical treatment"
+        ],
+        "cn": "及时的医疗救治",
+        "tag": "火速救治",
+        "reg": "写作T2",
+        "diff": "prompt 强调“毫不拖延、迅速响应”，精准表达急救体系或养老院医护对挽救生命的关键作用。",
+        "colloc": "access to prompt medical treatment drastically improves survival odds",
+        "vis": {
+          "step": 3,
+          "role": "continue",
+          "arrow": "forward",
+          "glyph": "heart-care",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "mortality rate",
+        "aliases": [
+          "mortality rates",
+          "infant mortality rate"
+        ],
+        "cn": "死亡率",
+        "tag": "死亡指标",
+        "reg": "读写高频",
+        "diff": "人口学、医学与小作文图表核心统计词（比 death rate 更学术），常配 infant / maternal / decline sharply。",
+        "colloc": "clean drinking water slashed the infant mortality rate by half",
+        "vis": {
+          "step": 4,
+          "role": "effect",
+          "arrow": "forward",
+          "glyph": "arrow-down",
+          "accent": "err"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_family_social_norms",
+    "title": "社会礼仪、公民职责与家庭底线矩阵 (social etiquette / civic duty / domestic violence / child neglect)",
+    "category": "法治・治理与社会",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_assist_guidance_cooperation_etiquette",
+      "vg_ac2_family_bonds_filial_breakdown",
+      "vg_ac2_mistreat_abuse_torment"
+    ],
+    "items": [
+      {
+        "w": "social etiquette",
+        "aliases": [
+          "proper social etiquette"
+        ],
+        "cn": "社交礼仪规范",
+        "tag": "礼仪教养",
+        "reg": "写作T2",
+        "diff": "不可数名词，指公共场合、餐桌与跨文化交往中体现教养与尊重的礼节准则（注意 etiquette 拼写双 t）。",
+        "colloc": "observe local social etiquette while travelling / teach children social etiquette",
+        "vis": {
+          "accent": "ok",
+          "glyph": "face-happy",
+          "target": "manners / public courtesy",
+          "cue": "公域礼节"
+        }
+      },
+      {
+        "w": "civic duty",
+        "aliases": [
+          "civic duties",
+          "civic responsibility"
+        ],
+        "cn": "公民义务；社会责任",
+        "tag": "公民担当",
+        "reg": "写作T2",
+        "diff": "指投票、志愿服务、遵守环保法等维系社区运转的公民自觉担当，常用于强制社区服务类 Task 2。",
+        "colloc": "view voting and volunteering as a shared civic duty",
+        "vis": {
+          "accent": "primary",
+          "glyph": "scale-balance",
+          "target": "voting / community service",
+          "cue": "公德担当"
+        }
+      },
+      {
+        "w": "domestic violence",
+        "aliases": [
+          "family violence",
+          "domestic abuse"
+        ],
+        "cn": "家庭暴力",
+        "tag": "私域侵害",
+        "reg": "写作T2",
+        "diff": "法律与社会议题严正术语，涵盖家庭或伴侣内部的肢体暴力与精神控制，需法律干预而非仅视为家务私事。",
+        "colloc": "strengthen legal shelters for survivors of domestic violence",
+        "vis": {
+          "accent": "err",
+          "glyph": "warning-alert",
+          "target": "household abuse / law",
+          "cue": "法治底线"
+        }
+      },
+      {
+        "w": "child neglect",
+        "aliases": [
+          "parental neglect"
+        ],
+        "cn": "疏于照料儿童；家庭失责",
+        "tag": "监护缺位",
+        "reg": "写作T2",
+        "diff": "区别于主动施暴，指父母因过度加班、沉迷屏幕或失职未能给予孩子基本照料与情感陪伴。",
+        "colloc": "chronic overwork can inadvertently contribute to emotional child neglect",
+        "vis": {
+          "accent": "warn",
+          "glyph": "face-sad",
+          "target": "absent care / upbringing",
+          "cue": "陪伴缺席"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_needs_wellbeing_tradeoff",
+    "title": "民生需求与身心福祉尺度：牺牲健康 → 未达预期 → 满足需求 → 提升品质",
+    "category": "法治・治理与社会",
+    "archetype": "scale",
+    "layout": "bars",
+    "relatedGroups": [
+      "vg_ac2_welfare_subsistence_starvation_famine",
+      "vg_ph3_workplace_pressure_time",
+      "vg_ac2_need_demand_supply_deprive"
+    ],
+    "items": [
+      {
+        "w": "sacrifice health and well-being",
+        "aliases": [
+          "sacrificing health and well-being",
+          "sacrifice health and wellbeing"
+        ],
+        "cn": "牺牲健康与幸福感",
+        "tag": "透支身心",
+        "reg": "写作T2",
+        "diff": "Task 2 都市高压与消费主义批判核心短语，精准点出盲目追逐收入或效率付出的隐性代价。",
+        "colloc": "workers should not sacrifice health and well-being for short-term profit",
+        "vis": {
+          "rank": 18,
+          "accent": "err",
+          "glyph": "face-sweat-load"
+        }
+      },
+      {
+        "w": "fall short of",
+        "aliases": [
+          "fell short of",
+          "falling short of",
+          "falls short of"
+        ],
+        "cn": "达不到(标准/预期)；欠缺",
+        "tag": "未达标线",
+        "reg": "读写高频",
+        "diff": "委婉而犀利的学术批评表达，指出某政策投入或服务水准距离公众需求或承诺目标仍有差距。",
+        "colloc": "public housing supply still falls short of soaring urban demand",
+        "vis": {
+          "rank": 42,
+          "accent": "warn",
+          "glyph": "arrow-down"
+        }
+      },
+      {
+        "w": "meet one's need",
+        "aliases": [
+          "meet one's needs",
+          "meet needs",
+          "meet need",
+          "meet the need",
+          "meet someone's needs",
+          "met one's needs"
+        ],
+        "cn": "满足某人的需求",
+        "tag": "切实满足",
+        "reg": "写作高频",
+        "diff": "地道动宾搭配（绝不可中式写成 satisfy/fill 用错，meet/cater to/satisfy one's needs 均为高分核心）。",
+        "colloc": "tailor public services to meet the needs of ageing residents",
+        "vis": {
+          "rank": 70,
+          "accent": "primary",
+          "glyph": "check-ok"
+        }
+      },
+      {
+        "w": "enhance quality of life",
+        "aliases": [
+          "improve quality of life",
+          "enhancing quality of life"
+        ],
+        "cn": "提升生活品质",
+        "tag": "跃升福祉",
+        "reg": "写作T2",
+        "diff": "衡量城市规划、绿色公园、医疗与科技进步终极价值的黄金收尾词块，注意 quality of life 前不加 the。",
+        "colloc": "green urban corridors markedly enhance quality of life for all residents",
+        "vis": {
+          "rank": 94,
+          "accent": "ok",
+          "glyph": "sun-bright"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_food_diet_health",
+    "title": "现代饮食隐患与食品安全矩阵 (greasy food / canned food / food preservative / food safety / digestive disorder)",
+    "category": "健康・医疗与饮食",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_organic_additive_preservative_fibre",
+      "vg_ls2_chronic_systemic",
+      "vg_ac2_obesity_hypertension_chronic_dementia"
+    ],
+    "items": [
+      {
+        "w": "greasy food",
+        "aliases": [
+          "greasy foods"
+        ],
+        "cn": "油腻食品",
+        "tag": "高油重脂",
+        "reg": "高阶写作",
+        "diff": "精准刻画油炸快餐与外卖中油脂过盛的饮食特征，比 unhealthy oily food 更地道贴切。",
+        "colloc": "regular intake of greasy food elevates cardiovascular risks",
+        "vis": {
+          "accent": "warn",
+          "glyph": "flame-lit",
+          "target": "fast food / excess fat",
+          "cue": "高脂负担"
+        }
+      },
+      {
+        "w": "canned food",
+        "aliases": [
+          "canned foods",
+          "tinned food"
+        ],
+        "cn": "罐头食品",
+        "tag": "罐装加工",
+        "reg": "高阶写作",
+        "diff": "美式称 canned food、英式常称 tinned food；饮食话题常对比其便利耐储与高钠营养流失的弊端。",
+        "colloc": "rely heavily on canned food and ready meals / tinned food supplies",
+        "vis": {
+          "accent": "c1",
+          "glyph": "box-pack",
+          "target": "long shelf life / sodium",
+          "cue": "耐储加工"
+        }
+      },
+      {
+        "w": "food preservative",
+        "aliases": [
+          "food preservatives",
+          "artificial preservatives"
+        ],
+        "cn": "食品防腐剂",
+        "tag": "化学防腐",
+        "reg": "写作T2",
+        "diff": "可数名词常用复数，特指抑制腐败延长货架期的化学添加物，区分广义的 food additive（含色素香精）。",
+        "colloc": "curb excessive use of chemical food preservatives in snacks",
+        "vis": {
+          "accent": "c2",
+          "glyph": "clock-slow",
+          "target": "shelf life / additives",
+          "cue": "延缓变质"
+        }
+      },
+      {
+        "w": "food safety",
+        "aliases": [
+          "food safety standards",
+          "food hygiene"
+        ],
+        "cn": "食品安全",
+        "tag": "监管底线",
+        "reg": "写作T2",
+        "diff": "指食品从农场到餐桌无毒无污染的卫生监管底线；注意与 food security（粮食供应保障）严格区分！",
+        "colloc": "enforce rigorous food safety inspections / restore public trust in food safety",
+        "vis": {
+          "accent": "ok",
+          "glyph": "shield-guard",
+          "target": "hygiene / strict inspection",
+          "cue": "勿混粮安"
+        }
+      },
+      {
+        "w": "digestive disorder",
+        "aliases": [
+          "digestive disorders"
+        ],
+        "cn": "消化系统紊乱",
+        "tag": "肠胃失调",
+        "reg": "高阶写作",
+        "diff": "比 stomachache 正式专业得多，常用于快餐文化、作息紊乱或高压加班引发健康后果的因果论证。",
+        "colloc": "irregular meals and stress frequently trigger digestive disorders",
+        "vis": {
+          "accent": "err",
+          "glyph": "warning-alert",
+          "target": "gut health / poor diet",
+          "cue": "健康恶果"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_env_pollution_waste",
+    "title": "消费污染与化肥排放链：一次性产品 → 化肥农产品 → 排放废弃物 → 环境化学污染",
+    "category": "生态・资源与农业",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_t3_pollution_emissions",
+      "vg_t3_waste_management",
+      "vg_ph3_env_conservation_resources"
+    ],
+    "items": [
+      {
+        "w": "disposable products",
+        "aliases": [
+          "disposable product",
+          "single-use products"
+        ],
+        "cn": "一次性产品",
+        "tag": "用完即弃",
+        "reg": "阅读高频",
+        "diff": "现代“抛弃型消费社会”的核心源头词（如一次性餐具、塑料袋），常与 reusable / biodegradable 对照。",
+        "colloc": "impose levies on disposable products / phase out single-use plastics",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "box-pack",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "chemically fertilised produce",
+        "aliases": [
+          "chemically fertilized produce",
+          "chemical fertiliser"
+        ],
+        "cn": "施用化肥的农产品",
+        "tag": "化肥农产",
+        "reg": "写作T2",
+        "diff": "注意 produce 作名词表“农产品”时不可数（重音在第一音节）；常与 organic produce 形成饮食与生态对照。",
+        "colloc": "runoff from chemically fertilised produce pollutes nearby rivers",
+        "vis": {
+          "step": 2,
+          "role": "cause",
+          "arrow": "forward",
+          "glyph": "leaf-sprout",
+          "accent": "c2"
+        }
+      },
+      {
+        "w": "discharge waste",
+        "aliases": [
+          "discharging waste",
+          "discharged waste",
+          "discharge industrial waste"
+        ],
+        "cn": "排放废弃物/污水",
+        "tag": "直排污废",
+        "reg": "写作T2",
+        "diff": "工业环保高分动词搭配：discharge 侧重工厂向河流或大气直接倾排液态污水与有毒废渣，比 pour 更正式。",
+        "colloc": "heavily fine factories that illegally discharge waste into waterways",
+        "vis": {
+          "step": 3,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "water-drop",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "environmental contamination",
+        "aliases": [
+          "soil contamination",
+          "water contamination"
+        ],
+        "cn": "环境污染(尤指化学/有毒)",
+        "tag": "有毒沾染",
+        "reg": "写作T2",
+        "diff": "比泛指的 environmental pollution 更精准，特指重金属、农药、核辐射或化学渗漏对水土的毒性侵入。",
+        "colloc": "remediate decades of industrial environmental contamination",
+        "vis": {
+          "step": 4,
+          "role": "effect",
+          "arrow": "block",
+          "glyph": "cloud-fog",
+          "accent": "err"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_env_conservation_resources",
+    "title": "资源保护与可持续发展图解 (natural resource / water and soil / renewable / sustainable)",
+    "category": "生态・资源与农业",
+    "archetype": "scene",
+    "relatedGroups": [
+      "vg_t3_energy_sources",
+      "vg_ac2_ecological_balance_extinction_conservation",
+      "vg_ph3_env_pollution_waste"
+    ],
+    "items": [
+      {
+        "w": "natural resource conservation",
+        "aliases": [
+          "resource conservation",
+          "conserve natural resources"
+        ],
+        "cn": "自然资源保护",
+        "tag": "资源节流",
+        "reg": "写作T2",
+        "diff": "conservation 强调“科学合理地节制利用以利永续”，区别于绝对禁止触碰的 preservation。",
+        "colloc": "balance industrial growth with natural resource conservation",
+        "vis": {
+          "glyph": "tree-forest",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "water and soil conservation",
+        "aliases": [
+          "soil and water conservation"
+        ],
+        "cn": "水土保持",
+        "tag": "固土涵水",
+        "reg": "写作T2",
+        "diff": "防沙治沙、退耕还林与应对洪涝泥石流的专业环保词块，与 deforestation / soil erosion 构成因果对举。",
+        "colloc": "reforestation plays a vital role in water and soil conservation",
+        "vis": {
+          "glyph": "water-wave",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "renewable resources",
+        "aliases": [
+          "renewable resource",
+          "renewable energy"
+        ],
+        "cn": "可再生资源",
+        "tag": "循环清洁",
+        "reg": "写作T2",
+        "diff": "涵盖风能、太阳能、水电及可持续林木等可自然再生补给的资源，常与 finite fossil fuels 对比。",
+        "colloc": "transition rapidly from fossil fuels to renewable resources",
+        "vis": {
+          "glyph": "sun-bright",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "ensure sustainable development",
+        "aliases": [
+          "sustainable development",
+          "promote sustainable development"
+        ],
+        "cn": "确保可持续发展",
+        "tag": "永续共赢",
+        "reg": "写作T2",
+        "diff": "环保与经济议题的终极立场词块，强调满足当代发展需求的同时不透支子孙后代的生态承载力。",
+        "colloc": "green innovation is indispensable to ensure sustainable development",
+        "vis": {
+          "glyph": "leaf-sprout",
+          "accent": "c1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_animal_rights_marine",
+    "title": "动物权益、海洋生态与逐利批判矩阵 (marine wildlife / exploitation / right to survive / mercenary ends)",
+    "category": "生态・资源与农业",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_poaching_captivity_overexploit_arable",
+      "vg_ls2_wildlife_conservation",
+      "vg_ac2_mercenary_egocentric_scrupulous_altruistic"
+    ],
+    "items": [
+      {
+        "w": "marine wildlife",
+        "aliases": [
+          "marine life",
+          "ocean wildlife"
+        ],
+        "cn": "海洋野生生物",
+        "tag": "海洋生灵",
+        "reg": "写作T2",
+        "diff": "wildlife 为不可数集合名词（绝不加 s！），海洋保护、塑料污染与过度捕捞议题核心词块。",
+        "colloc": "microplastics and oil spills endanger fragile marine wildlife",
+        "vis": {
+          "accent": "primary",
+          "glyph": "water-wave",
+          "target": "oceans / reefs / whales",
+          "cue": "不可数名"
+        }
+      },
+      {
+        "w": "exploitation of animals",
+        "aliases": [
+          "animal exploitation"
+        ],
+        "cn": "对动物的剥削与滥用",
+        "tag": "利益压榨",
+        "reg": "写作T2",
+        "diff": "动物园争议、皮草贸易与动物实验类 Task 2 高频批判词块，揭露将生命彻底工具化的商业行径。",
+        "colloc": "critics condemn commercial zoos as the exploitation of animals",
+        "vis": {
+          "accent": "err",
+          "glyph": "lock-closed",
+          "target": "testing / captivity / fur",
+          "cue": "伦理批判"
+        }
+      },
+      {
+        "w": "have the right to survive",
+        "aliases": [
+          "the right to survive",
+          "right to survive"
+        ],
+        "cn": "享有生存权",
+        "tag": "生命尊严",
+        "reg": "写作T2",
+        "diff": "动物保护与生态伦理的核心道德立足点，主张非人类物种与人类同样拥有不被剥夺的生存权利。",
+        "colloc": "every endangered species has the right to survive in its habitat",
+        "vis": {
+          "accent": "ok",
+          "glyph": "heart-care",
+          "target": "species / moral ethics",
+          "cue": "生存底线"
+        }
+      },
+      {
+        "w": "pursue purely mercenary ends",
+        "aliases": [
+          "mercenary ends",
+          "pursue mercenary ends"
+        ],
+        "cn": "追逐唯利是图的目的",
+        "tag": "唯利是图",
+        "reg": "高阶写作",
+        "diff": "8 分级犀利批判搭配：mercenary 直指见钱眼开，ends 作复数表“目的/企图”，直击无良商家短视逐利。",
+        "colloc": "corporations must not pursue purely mercenary ends at nature's expense",
+        "vis": {
+          "accent": "warn",
+          "glyph": "coin-money",
+          "target": "short-term profit / greed",
+          "cue": "逐利短视"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_media_ads_manipulation",
+    "title": "虚假广告与非理性消费链：夸大宣传 → 误导信息 → 深受诱惑 → 做出非理性决定",
+    "category": "法治・治理与社会",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_ac2_task2_media_lifestyle_collocs",
+      "vg_sp2_consumerism_buzz_flow",
+      "vg_t2_spk_boast_exaggerate"
+    ],
+    "items": [
+      {
+        "w": "exaggerated claims",
+        "aliases": [
+          "exaggerated claim",
+          "make exaggerated claims"
+        ],
+        "cn": "夸大其词的宣传声称",
+        "tag": "吹嘘夸大",
+        "reg": "写作T2",
+        "diff": "广告监管类 Task 2 高频名词块，精准指代保健品、美妆或商业广告中脱离事实的浮夸承诺。",
+        "colloc": "regulators should penalise adverts making exaggerated claims",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "mouth-shout",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "misleading information",
+        "aliases": [
+          "misleading info",
+          "false information"
+        ],
+        "cn": "误导性信息",
+        "tag": "歪曲误导",
+        "reg": "写作T2",
+        "diff": "information 不可数（绝不加 s）；涵盖半真半假、断章取义的营销话术与社交媒体假新闻。",
+        "colloc": "social feeds can spread misleading information far faster than corrections",
+        "vis": {
+          "step": 2,
+          "role": "cause",
+          "arrow": "forward",
+          "glyph": "cloud-fog",
+          "accent": "c2"
+        }
+      },
+      {
+        "w": "be lured by",
+        "aliases": [
+          "lured by",
+          "be lured into"
+        ],
+        "cn": "受到…的诱惑",
+        "tag": "受诱上钩",
+        "reg": "写作T2",
+        "diff": "比 be attracted by 带有明显负面警示色彩，形容消费者像鱼咬饵般被低价噱头或网红营销诱惑。",
+        "colloc": "shoppers are easily lured by flash discounts and celebrity endorsements",
+        "vis": {
+          "step": 3,
+          "role": "during",
+          "arrow": "forward",
+          "glyph": "hand-pull",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "make irrational decisions",
+        "aliases": [
+          "made irrational decisions",
+          "making irrational decisions",
+          "irrational decisions"
+        ],
+        "cn": "做出不理智的决定",
+        "tag": "盲目冲动",
+        "reg": "写作T2",
+        "diff": "消费心理与舆论盲从类高分结果词块，常指冲动超前消费或轻信谣言引发的失策选择。",
+        "colloc": "emotional ads push vulnerable buyers to make irrational decisions",
+        "vis": {
+          "step": 4,
+          "role": "effect",
+          "arrow": "block",
+          "glyph": "brain-doubt",
+          "accent": "err"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_digital_marketing_social",
+    "title": "数字社交与品牌流量矩阵 (social networking site / instant contact / click-through rate / brand image / consumer base)",
+    "category": "经济・科技与科研",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_media_coverage_ratings_newsworthy",
+      "vg_ls2_marketing_branding",
+      "vg_sp2_spoken_idioms_tech_modern"
+    ],
+    "items": [
+      {
+        "w": "social networking site",
+        "aliases": [
+          "social networking sites",
+          "social media platform"
+        ],
+        "cn": "社交网站平台",
+        "tag": "社交平台",
+        "reg": "写作T2",
+        "diff": "可数名词常用复数，比泛泛的 social media 更具体，常用于探讨线上人际互动与青少年隐私监管。",
+        "colloc": "young adults spend hours daily on social networking sites",
+        "vis": {
+          "accent": "primary",
+          "glyph": "bridge-link",
+          "target": "online community / feeds",
+          "cue": "互动载体"
+        }
+      },
+      {
+        "w": "maintain instant contact",
+        "aliases": [
+          "maintaining instant contact",
+          "keep instant contact"
+        ],
+        "cn": "保持即时联系",
+        "tag": "瞬时互联",
+        "reg": "写作T2",
+        "diff": "论述智能手机与远程通信正面价值的高分动宾搭配，凸显跨越地理时区零延迟沟通的便利。",
+        "colloc": "messaging apps allow families abroad to maintain instant contact",
+        "vis": {
+          "accent": "ok",
+          "glyph": "clock-fast",
+          "target": "relatives / global teams",
+          "cue": "跨越时空"
+        }
+      },
+      {
+        "w": "click-through rate",
+        "aliases": [
+          "click-through rates",
+          "CTR"
+        ],
+        "cn": "点击率(数字广告转化)",
+        "tag": "流量点击",
+        "reg": "写作T2",
+        "diff": "数字媒体与算法推送专业指标，用以分析新闻网站为何追求标题党（clickbait）来追逐广告收益。",
+        "colloc": "news outlets chase a higher click-through rate with sensational headlines",
+        "vis": {
+          "accent": "warn",
+          "glyph": "hand-point",
+          "target": "digital ads / engagement",
+          "cue": "流量指标"
+        }
+      },
+      {
+        "w": "build brand image",
+        "aliases": [
+          "building brand image",
+          "build a brand image"
+        ],
+        "cn": "树立品牌形象",
+        "tag": "品牌塑形",
+        "reg": "写作T2",
+        "diff": "商业广告与企业社会责任（CSR）高频搭配，指出公益赞助或优质售后有助于长期沉淀品牌口碑。",
+        "colloc": "eco-friendly packaging helps companies build a strong brand image",
+        "vis": {
+          "accent": "c2",
+          "glyph": "star-shine",
+          "target": "reputation / loyalty",
+          "cue": "口碑沉淀"
+        }
+      },
+      {
+        "w": "expand potential consumer base",
+        "aliases": [
+          "potential consumer base",
+          "expand the consumer base"
+        ],
+        "cn": "扩大潜在消费群体",
+        "tag": "拓客扩容",
+        "reg": "写作T2",
+        "diff": "广告与全球化商业拓展高阶搭配，精准解释企业重金投放营销以触达新兴市场客户的商业逻辑。",
+        "colloc": "targeted online campaigns help startups expand their potential consumer base",
+        "vis": {
+          "accent": "c1",
+          "glyph": "arrow-up",
+          "target": "new markets / buyers",
+          "cue": "客群扩容"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_frontier_tech_ip",
+    "title": "前沿科技、人工智能与知识产权图解 (cutting-edge tech / AI / space exploration / intellectual property)",
+    "category": "经济・科技与科研",
+    "archetype": "scene",
+    "relatedGroups": [
+      "vg_ac2_task2_tech_econ_collocs",
+      "vg_t1_era_modernity",
+      "vg_ls2_aviation_space_fields"
+    ],
+    "items": [
+      {
+        "w": "cutting-edge technology",
+        "aliases": [
+          "cutting-edge technologies",
+          "state-of-the-art technology"
+        ],
+        "cn": "尖端科技；前沿技术",
+        "tag": "技术最前沿",
+        "reg": "写作T2",
+        "diff": "比 advanced/modern technology 更地道精准，突出处于研发最尖端、尚未完全普及的领先技术。",
+        "colloc": "invest heavily in cutting-edge technology / adopt cutting-edge medical tools",
+        "vis": {
+          "glyph": "gear-work",
+          "accent": "primary"
+        }
+      },
+      {
+        "w": "artificial intelligence",
+        "aliases": [
+          "AI"
+        ],
+        "cn": "人工智能",
+        "tag": "智能算法",
+        "reg": "写作高频",
+        "diff": "当代雅思最高频科技母题，常用于讨论自动化替代岗位、医疗辅助诊断与算法伦理监管。",
+        "colloc": "artificial intelligence streamlines diagnostics / regulate artificial intelligence",
+        "vis": {
+          "glyph": "brain-idea",
+          "accent": "c2"
+        }
+      },
+      {
+        "w": "space exploration",
+        "aliases": [
+          "outer space exploration"
+        ],
+        "cn": "太空探索",
+        "tag": "深空探测",
+        "reg": "写作T2",
+        "diff": "经典 Task 2 辩题（太空探索 vs 解决地球贫困）：既能催生卫星通信等民用衍生科技，也面临巨额预算争议。",
+        "colloc": "funding space exploration yields spin-off technologies for daily life",
+        "vis": {
+          "glyph": "star-shine",
+          "accent": "c1"
+        }
+      },
+      {
+        "w": "intellectual property",
+        "aliases": [
+          "intellectual property rights",
+          "IPR"
+        ],
+        "cn": "知识产权",
+        "tag": "创新护城河",
+        "reg": "写作T2",
+        "diff": "涵盖专利、版权与商标的法律核心术语，科技研发、盗版打击与国际贸易谈判均绕不开此词块。",
+        "colloc": "enforce laws protecting intellectual property / intellectual property theft",
+        "vis": {
+          "glyph": "lock-closed",
+          "accent": "ok"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_global_trade_economy",
+    "title": "全球化贸易与经济一体化矩阵 (cross-border trade / capital flows / integrated economy / do business with)",
+    "category": "经济・科技与科研",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ac2_workforce_outsourcing_logistics",
+      "vg_t3_trade_goods",
+      "vg_ph3_industry_costs_competition"
+    ],
+    "items": [
+      {
+        "w": "cross-border trade",
+        "aliases": [
+          "cross-border commerce"
+        ],
+        "cn": "跨境贸易",
+        "tag": "跨国商贸",
+        "reg": "写作T2",
+        "diff": "全球化经济核心词，指商品与服务跨越国境关税壁垒的双向流通，比 international buying 更专业。",
+        "colloc": "digital payment platforms accelerate cross-border trade for small firms",
+        "vis": {
+          "accent": "primary",
+          "glyph": "arrow-through",
+          "target": "tariffs / exports / logistics",
+          "cue": "跨国流通"
+        }
+      },
+      {
+        "w": "capital flows",
+        "aliases": [
+          "capital flow",
+          "global capital flows"
+        ],
+        "cn": "资本流动",
+        "tag": "资金迁流",
+        "reg": "写作T2",
+        "diff": "宏观金融书面表达，指跨国直接投资、股市资金与信贷在全球市场间逐利流动，常用复数。",
+        "colloc": "volatile capital flows can destabilise emerging economies",
+        "vis": {
+          "accent": "warn",
+          "glyph": "coin-money",
+          "target": "FDI / financial markets",
+          "cue": "金融逐利"
+        }
+      },
+      {
+        "w": "integrated economy",
+        "aliases": [
+          "an integrated economy",
+          "globally integrated economy"
+        ],
+        "cn": "一体化经济",
+        "tag": "深度互联",
+        "reg": "高阶写作",
+        "diff": "8 分全球化词块，形容各国供应链、金融与贸易深度绑定形成牵一发而动全身的共同体。",
+        "colloc": "in an increasingly integrated economy, supply shocks spread rapidly",
+        "vis": {
+          "accent": "ok",
+          "glyph": "bridge-link",
+          "target": "global supply chains",
+          "cue": "全球绑定"
+        }
+      },
+      {
+        "w": "do business with",
+        "aliases": [
+          "did business with",
+          "doing business with",
+          "does business with"
+        ],
+        "cn": "与…做生意；开展商贸往来",
+        "tag": "商业合作",
+        "reg": "阅读高频",
+        "diff": "地道高频动宾搭配（绝不写 make business with！），既可用于企业间合作，也可指国家间商贸往来。",
+        "colloc": "local artisans now do business with overseas buyers online",
+        "vis": {
+          "accent": "c1",
+          "glyph": "hand-give",
+          "target": "partners / overseas clients",
+          "cue": "忌译make"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_industry_costs_competition",
+    "title": "产业联动、隐性成本与激烈竞争矩阵 (automobile industry / related industries / production costs / implicit costs / cut-throat)",
+    "category": "职场与金融财务",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_ls2_macro_economics_costs",
+      "vg_ac2_venture_enterprise_corporation_consortium",
+      "vg_ph3_global_trade_economy"
+    ],
+    "items": [
+      {
+        "w": "automobile industry",
+        "aliases": [
+          "the automobile industry",
+          "automotive industry"
+        ],
+        "cn": "汽车制造业",
+        "tag": "重工支柱",
+        "reg": "阅读高频",
+        "diff": "阅读工业史、流水线与新能源转型高频支柱行业词，常与 manufacturing / electric vehicles 同框。",
+        "colloc": "automation transformed the automobile industry in the late 20th century",
+        "vis": {
+          "accent": "primary",
+          "glyph": "car-move",
+          "target": "EVs / assembly / exports",
+          "cue": "制造龙头"
+        }
+      },
+      {
+        "w": "promote related industries",
+        "aliases": [
+          "boost related industries",
+          "promoting related industries"
+        ],
+        "cn": "促进相关产业发展",
+        "tag": "产业带动",
+        "reg": "读写高频",
+        "diff": "论述旅游业、基建或大型赛事经济红利的经典表达，强调上下游餐饮、物流、制造的连锁乘数效应。",
+        "colloc": "cultural tourism can promote related industries such as hospitality and crafts",
+        "vis": {
+          "accent": "ok",
+          "glyph": "arrow-merge",
+          "target": "supply chain / multiplier",
+          "cue": "连锁拉动"
+        }
+      },
+      {
+        "w": "reduce production costs",
+        "aliases": [
+          "cut production costs",
+          "reducing production costs",
+          "lower production costs"
+        ],
+        "cn": "降低生产成本",
+        "tag": "降本增效",
+        "reg": "写作T2",
+        "diff": "解释跨国外包、自动化与规模经济商业动机的核心搭配，注意 production costs 通常用复数。",
+        "colloc": "firms relocate factories abroad to reduce production costs",
+        "vis": {
+          "accent": "c1",
+          "glyph": "arrow-down",
+          "target": "outsourcing / scale / tech",
+          "cue": "压缩开支"
+        }
+      },
+      {
+        "w": "implicit costs",
+        "aliases": [
+          "implicit cost",
+          "opportunity cost"
+        ],
+        "cn": "隐性成本；机会成本",
+        "tag": "账外隐耗",
+        "reg": "阅读高频",
+        "diff": "经济学核心对比：无须直接付现但实际牺牲的潜在收益（如店主自有房产租金），与账面 explicit costs 相对。",
+        "colloc": "accountants track explicit expenses, while economists weigh implicit costs",
+        "vis": {
+          "accent": "c2",
+          "glyph": "eye-peer",
+          "target": "forgone value / hidden",
+          "cue": "机会成本"
+        }
+      },
+      {
+        "w": "cut-throat competition",
+        "aliases": [
+          "cutthroat competition",
+          "fierce competition"
+        ],
+        "cn": "残酷激烈的恶性竞争",
+        "tag": "白热搏杀",
+        "reg": "写作T2",
+        "diff": "极具表现力的 8 分修饰搭配，形容职场或商界你死我活、不惜压价透支的极限内卷竞争。",
+        "colloc": "cut-throat competition forces small retailers out of the market",
+        "vis": {
+          "accent": "err",
+          "glyph": "cut-scissors",
+          "target": "price wars / job market",
+          "cue": "惨烈内卷"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_culture_identity_values",
+    "title": "全球化文化碰撞与价值观流：开阔眼界 → 文化失调 → 认同丧失 ⇢ 物质追逐",
+    "category": "学术名词与概念",
+    "archetype": "flow",
+    "relatedGroups": [
+      "vg_ac2_cultural_diversity_assimilation",
+      "vg_ac2_heritage_legacy_tradition_posterity",
+      "vg_sp2_mind_enrichment"
+    ],
+    "items": [
+      {
+        "w": "expand one's horizons",
+        "aliases": [
+          "expand horizons",
+          "expand their horizons",
+          "expand your horizons",
+          "expanding one's horizons",
+          "broaden one's horizons"
+        ],
+        "cn": "开阔眼界；拓宽视野",
+        "tag": "拓展视野",
+        "reg": "写作T2",
+        "diff": "留学、跨国旅行与阅读类议题黄金搭配，注意 horizons 必须用复数，比 open one's eyes 正式得多。",
+        "colloc": "studying abroad helps young people expand their horizons",
+        "vis": {
+          "step": 1,
+          "role": "start",
+          "arrow": "forward",
+          "glyph": "eye-gaze",
+          "accent": "ok"
+        }
+      },
+      {
+        "w": "cultural dissonance",
+        "aliases": [
+          "culture dissonance"
+        ],
+        "cn": "文化失调；文化冲突感",
+        "tag": "文化不适",
+        "reg": "高阶写作",
+        "diff": "8 分社科术语，指个体同时面对两套冲突文化规范时产生的内心失衡与格格不入感，比 culture shock 更深层。",
+        "colloc": "second-generation immigrants may experience acute cultural dissonance",
+        "vis": {
+          "step": 2,
+          "role": "during",
+          "arrow": "dashed",
+          "glyph": "face-worry",
+          "accent": "warn"
+        }
+      },
+      {
+        "w": "loss of cultural identity",
+        "aliases": [
+          "the loss of cultural identity",
+          "cultural identity loss"
+        ],
+        "cn": "文化认同感的丧失",
+        "tag": "根脉稀释",
+        "reg": "写作T2",
+        "diff": "全球化与小语种消亡 Task 2 核心反方论点，指出盲目趋同外来消费文化导致本土历史根脉断裂。",
+        "colloc": "unchecked globalisation threatens a gradual loss of cultural identity",
+        "vis": {
+          "step": 3,
+          "role": "effect",
+          "arrow": "block",
+          "glyph": "flame-out",
+          "accent": "err"
+        }
+      },
+      {
+        "w": "materialistic pursuit",
+        "aliases": [
+          "materialistic pursuits",
+          "material pursuit"
+        ],
+        "cn": "功利的物质追求",
+        "tag": "重物轻文",
+        "reg": "写作T2",
+        "diff": "现代价值观与幸福感议题高阶词块，批判将奢侈品与财富占有置于精神充实和亲情之上的倾向。",
+        "colloc": "relentless materialistic pursuit rarely brings lasting fulfilment",
+        "vis": {
+          "step": 4,
+          "role": "after",
+          "arrow": "forward",
+          "glyph": "coin-money",
+          "accent": "c2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_architecture_heritage_sites",
+    "title": "建筑门类、园林设计与名胜遗迹矩阵 (civil / landscape architecture / old-fashioned house / place of interest / relic)",
+    "category": "建筑与室内空间",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_t3_architectural_heritage",
+      "vg_t3_heritage_objects",
+      "vg_ls2_tourist_spots"
+    ],
+    "items": [
+      {
+        "w": "civil architecture",
+        "aliases": [
+          "civic architecture"
+        ],
+        "cn": "民用建筑(非军事/工业)",
+        "tag": "民用营造",
+        "reg": "阅读高频",
+        "diff": "建筑史阅读专词，指供居民居住与日常公共生活使用的住宅、剧院、学校等建筑，区别于要塞或厂房。",
+        "colloc": "Renaissance civil architecture emphasised proportion and natural light",
+        "vis": {
+          "accent": "primary",
+          "glyph": "building-city",
+          "target": "housing / civic halls",
+          "cue": "民用建筑"
+        }
+      },
+      {
+        "w": "landscape architecture",
+        "aliases": [
+          "landscape design"
+        ],
+        "cn": "景观建筑学；园林设计",
+        "tag": "园林景观",
+        "reg": "阅读高频",
+        "diff": "统筹绿地、水系、步道与城市微气候的户外空间设计学科，生态城市与公园规划阅读高频。",
+        "colloc": "modern landscape architecture integrates flood-absorbing wetlands into parks",
+        "vis": {
+          "accent": "ok",
+          "glyph": "tree-forest",
+          "target": "parks / gardens / terrain",
+          "cue": "造园理水"
+        }
+      },
+      {
+        "w": "old-fashioned house",
+        "aliases": [
+          "old-fashioned houses"
+        ],
+        "cn": "老式房屋；旧式住宅",
+        "tag": "传统旧宅",
+        "reg": "阅读高频",
+        "diff": "指保留昔日格局、保温隔音较弱但往往富有人情味与历史韵味的旧式民居，城市更新话题常与高层公寓对照。",
+        "colloc": "renovate an old-fashioned house to improve thermal insulation",
+        "vis": {
+          "accent": "warn",
+          "glyph": "house-home",
+          "target": "traditional / dated layout",
+          "cue": "旧式居所"
+        }
+      },
+      {
+        "w": "place of interest",
+        "aliases": [
+          "places of interest"
+        ],
+        "cn": "名胜古迹；景点",
+        "tag": "游览名胜",
+        "reg": "写作T2",
+        "diff": "复数形式务必在 place 上加 s（places of interest，切忌写成 place of interests！），旅游类高频。",
+        "colloc": "limit daily visitor numbers at fragile places of interest",
+        "vis": {
+          "accent": "c1",
+          "glyph": "road-path",
+          "target": "tourism / landmark sites",
+          "cue": "复数加前"
+        }
+      },
+      {
+        "w": "historical relic",
+        "aliases": [
+          "historical relics",
+          "historic relic",
+          "historic relics"
+        ],
+        "cn": "历史遗迹；珍贵文物",
+        "tag": "文明遗存",
+        "reg": "写作T2",
+        "diff": "常用复数，涵盖出土器物、古迹残垣等承载历史记忆的实体遗存，保护与博物馆归还议题核心词。",
+        "colloc": "preserve priceless historical relics for future generations",
+        "vis": {
+          "accent": "c2",
+          "glyph": "book-read",
+          "target": "artifacts / heritage sites",
+          "cue": "文物古迹"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_lab_agri_instruments",
+    "title": "实验载具与农耕工程器具矩阵 (microscope slide / petri dish / agricultural implement / irrigation system)",
+    "category": "经济・科技与科研",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_t3_tools_devices",
+      "vg_t3_agriculture_farming",
+      "vg_ls2_radiation_lab_basics"
+    ],
+    "items": [
+      {
+        "w": "microscope slide",
+        "aliases": [
+          "microscope slides",
+          "glass slide"
+        ],
+        "cn": "显微镜载玻片",
+        "tag": "显微切片",
+        "reg": "高阶阅读",
+        "diff": "生物医学阅读高频实验器物，指承放细胞切片或微生物样本置于物镜下观察的薄矩形玻璃片。",
+        "colloc": "mount a stained tissue sample on a microscope slide",
+        "vis": {
+          "accent": "primary",
+          "glyph": "magnifier",
+          "target": "cell tissue / microscopy",
+          "cue": "镜下玻片"
+        }
+      },
+      {
+        "w": "petri dish",
+        "aliases": [
+          "petri dishes"
+        ],
+        "cn": "实验室培养皿",
+        "tag": "菌落培养",
+        "reg": "阅读高频",
+        "diff": "微生物与医学突破阅读常见浅圆柱形玻璃/塑料皿，用于盛放琼脂培养基观察细菌或细胞生长。",
+        "colloc": "notice bacterial inhibition inside a forgotten petri dish",
+        "vis": {
+          "accent": "c2",
+          "glyph": "water-drop",
+          "target": "microbes / agar culture",
+          "cue": "培养器皿"
+        }
+      },
+      {
+        "w": "agricultural implement",
+        "aliases": [
+          "agricultural implements",
+          "farm implement",
+          "farm implements"
+        ],
+        "cn": "农具；农业作业器具",
+        "tag": "耕作农具",
+        "reg": "高阶阅读",
+        "diff": "考古学与农学阅读高频词：implement 作名词特指从事耕作、收割等专门劳作的实用器具（如犁、镰）。",
+        "colloc": "excavate bronze agricultural implements from Neolithic settlements",
+        "vis": {
+          "accent": "warn",
+          "glyph": "gear-work",
+          "target": "ploughs / tillage / harvest",
+          "cue": "专门农器"
+        }
+      },
+      {
+        "w": "irrigation system",
+        "aliases": [
+          "irrigation systems",
+          "drip irrigation"
+        ],
+        "cn": "农田灌溉系统",
+        "tag": "引水浇灌",
+        "reg": "阅读高频",
+        "diff": "干旱农业与古代水利文明阅读高频词块，涵括沟渠引水、喷灌到现代节水滴灌（drip irrigation）。",
+        "colloc": "ancient empires engineered canal-based irrigation systems",
+        "vis": {
+          "accent": "ok",
+          "glyph": "water-wave",
+          "target": "crops / arid farmland",
+          "cue": "水利输灌"
+        }
+      }
+    ]
+  },
+  {
+    "id": "vg_ph3_allocation_fairness_idioms",
+    "title": "分配规则与次序习语矩阵 (first come, first served / on merit / in sequence / at random)",
+    "category": "逻辑与论证衔接",
+    "archetype": "matrix",
+    "relatedGroups": [
+      "vg_t1_sequence_order",
+      "vg_ac2_haphazard_systematic_coherent_holistic",
+      "vg_sp2_ethics_fairness_p3"
+    ],
+    "items": [
+      {
+        "w": "first come, first served",
+        "aliases": [
+          "on a first-come, first-served basis",
+          "first come first served"
+        ],
+        "cn": "先到先得；先来后到",
+        "tag": "按序先得",
+        "reg": "阅读高频",
+        "diff": "常见于票务、名额分配与资源排队规则，强调纯粹按抵达或报名先后而非身份特权分配。",
+        "colloc": "subsidised passes are allocated on a first come, first served basis",
+        "vis": {
+          "accent": "primary",
+          "glyph": "clock-fast",
+          "target": "tickets / slots / queue",
+          "cue": "先来后到"
+        }
+      },
+      {
+        "w": "on merit",
+        "aliases": [
+          "based on merit",
+          "on one's own merits"
+        ],
+        "cn": "择优；凭实力与功绩",
+        "tag": "按才择优",
+        "reg": "写作T2",
+        "diff": "与先到先得或关系裙带相对，强调录取、晋升或资助严格依据能力、实绩与公平标准评定。",
+        "colloc": "judge every scholarship application strictly on merit",
+        "vis": {
+          "accent": "ok",
+          "glyph": "scale-balance",
+          "target": "hiring / awards / fairness",
+          "cue": "凭绩评定"
+        }
+      },
+      {
+        "w": "in sequence",
+        "aliases": [
+          "in chronological sequence",
+          "out of sequence"
+        ],
+        "cn": "按既定顺序；依次相继",
+        "tag": "有序衔接",
+        "reg": "读写高频",
+        "diff": "强调严格遵循时间、逻辑或工序的先后链条依次执行，反义为 out of sequence（乱序）。",
+        "colloc": "arrange the archaeological layers in sequence / execute steps in sequence",
+        "vis": {
+          "accent": "c1",
+          "glyph": "arrow-right",
+          "target": "steps / timeline / order",
+          "cue": "依次循序"
+        }
+      },
+      {
+        "w": "at random",
+        "aliases": [
+          "selected at random",
+          "randomly"
+        ],
+        "cn": "随机地；无规律抽取",
+        "tag": "无序随机",
+        "reg": "读写高频",
+        "diff": "科研抽样中表“消除人为偏差的随机抽选”，日常语境则表“毫无规律、碰巧随意”。",
+        "colloc": "select 500 households at random for the dietary survey",
+        "vis": {
+          "accent": "warn",
+          "glyph": "arrow-split",
+          "target": "sampling / chance draw",
+          "cue": "随机抽选"
+        }
+      }
+    ]
+  }
+]

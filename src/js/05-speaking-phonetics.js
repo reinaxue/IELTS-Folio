@@ -101,6 +101,11 @@
     recipe: 'ˈresəpi',
     hobby: 'ˈhɒbi',
     leisure: 'ˈleʒə',
+    privacy: 'ˈprɪvəsi',
+    process: 'ˈprəʊses',
+    hopeful: 'ˈhəʊpfʊl',
+    cope: 'kəʊp',
+    'good-natured': 'ˌɡʊdˈneɪtʃəd',
     exercise: 'ˈeksəsaɪz',
     fitness: 'ˈfɪtnəs',
     outdoor: 'ˈaʊtdɔː',
@@ -592,11 +597,21 @@
     return /^en-us/i.test(String(accent || ''));
   }
 
-  function _lookupFallbackIpa(rawWord, accent) {
+  function _lookupFallbackIpa(rawWord, accent, opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
     const w = String(rawWord || '').trim().toLowerCase().replace(/^[^a-z']+|[^a-z']+$/g, '');
     if (!w) return '';
-    if (w === 'schedule' && isUsAccent(accent)) return '/ˈskedʒuːl/';
+    if (isUsAccent(accent)) {
+      if (w === 'schedule') return '/ˈskedʒuːl/';
+      if (w === 'leisure') return '/ˈliːʒər/';
+      if (w === 'privacy') return '/ˈpraɪvəsi/';
+      if (w === 'process') return '/ˈprɑːses/';
+    }
     if (SP_FALLBACK_IPA_MAP[w]) return `/${SP_FALLBACK_IPA_MAP[w]}/`;
+    if (typeof UK_US_EQUIV !== 'undefined' && UK_US_EQUIV && UK_US_EQUIV[w] && SP_FALLBACK_IPA_MAP[UK_US_EQUIV[w]]) {
+      return `/${SP_FALLBACK_IPA_MAP[UK_US_EQUIV[w]]}/`;
+    }
+    if (o.exactOnly) return '';
     const isDouble = s => s.length >= 3 && s[s.length - 1] === s[s.length - 2] && /[bcdfghjklmnpqrstvwxz]/.test(s[s.length - 1]);
     const cands = [];
     const add = c => { if (c && c !== w && !cands.includes(c)) cands.push(c); };
@@ -974,6 +989,10 @@
     if (cleanW && Object.prototype.hasOwnProperty.call(SP_CURATED_SHORT_IPA_MAP, cleanW)) {
       return { ipa: `/${SP_CURATED_SHORT_IPA_MAP[cleanW]}/`, source: 'curated' };
     }
+    // Check curated British Oxford SP_FALLBACK_IPA_MAP exact hits BEFORE legacy ECDICT shards
+    // (prevents US/OCR-corrupted ECDICT entries like schedule/consider/unfortunately/convenience/privacy from overriding Oxford IPA)
+    const fbExact = _lookupFallbackIpa(word, accent, { exactOnly: true });
+    if (fbExact) return { ipa: fbExact, source: 'fallback' };
     if (typeof lookupDictIpaSync === 'function') {
       const fromDict = lookupDictIpaSync(word);
       if (fromDict) return { ipa: _normalizeSpeakingIpaStr(fromDict), source: 'dict' };
@@ -1695,6 +1714,7 @@
           updatedAt
         });
         if (!parsed) continue;
+        if (typeof isClinicItemMastered === 'function' && isClinicItemMastered(parsed.id, d)) continue;
         parsed._isSlot = Boolean(isSlotSpecific);
         parsed._isSrsWeak = false;
         parsed._weakCount = 0;
@@ -2457,29 +2477,6 @@
     }
     if (typeof ls[k] === 'boolean') return ls[k];
     return false;
-  }
-
-  function setSpeakingPhoneticsEnabled(st, key, val) {
-    const k = key === 'shadowPhonetics' ? 'shadowPhonetics' : 'showPhonetics';
-    const b = Boolean(val);
-    const nextMode = b ? 'full' : 'clean';
-    if (st) {
-      st[k] = b;
-      st.phoneticsMode = nextMode;
-    }
-    const memKey = k === 'shadowPhonetics' ? 'spShadowPhonetics' : 'spShowPhonetics';
-    try {
-      if (typeof saveUiMemory === 'function') saveUiMemory({ [memKey]: b, speakingPhoneticsMode: nextMode });
-    } catch (e) {}
-    try {
-      if (typeof localStorage !== 'undefined' && localStorage) {
-        const cur = _readSpPhoneticsLs();
-        cur[k] = b;
-        cur.mode = nextMode;
-        localStorage.setItem(SP_PHONETICS_LS_KEY, JSON.stringify(cur));
-      }
-    } catch (e) {}
-    return b;
   }
 
   // ---- Pronunciation Study Section Composer (for 05-exam-shell.js) ----

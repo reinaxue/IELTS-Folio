@@ -79,6 +79,17 @@
     return sb.length >= sa.length ? sb : sa;
   }
 
+  function nextMonotonicIso() {
+    let prevMaxSec = 0;
+    for (let i = 0; i < arguments.length; i++) {
+      const sec = isoToEpochSec(arguments[i]);
+      if (sec > prevMaxSec) prevMaxSec = sec;
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const nextSec = prevMaxSec > 0 ? Math.max(nowSec, prevMaxSec + 1) : nowSec;
+    return epochSecToIso(nextSec) || getNowIso();
+  }
+
   function addDaysIso(isoStr, days) {
     return dayEpochToIso(isoToDayEpoch(isoStr) + (Number(days) || 0));
   }
@@ -319,12 +330,14 @@
   const _dirtyKbMemoryKeys = new Set();
   const _dirtyDraftKeys = new Set();
   const _dirtyUiSyncKeys = new Set();
+  const _dirtyMockIds = new Set();
   let _mutationSeq = 0;
   const _dirtySrsSeq = new Map();
   const _dirtyNmSeq = new Map();
   const _dirtyKbSeq = new Map();
   const _dirtyDraftSeq = new Map();
   const _dirtyUiSeq = new Map();
+  const _dirtyMockIdSeq = new Map();
   let _dirtyMasteredSeq = 0;
   let _dirtyPlanSeq = 0;
   let _dirtyMockSeq = 0;
@@ -337,6 +350,24 @@
   let _lastStudyPlanFp = '';
   let _lastMockHistoryLen = 0;
   let _lastMockHistoryFp = '0';
+  let _lastMockIdFpMap = new Map();
+
+  function canonicalJsonStringify(val) {
+    const _canon = (v) => {
+      if (v === null || v === undefined || typeof v !== 'object') return v;
+      if (Array.isArray(v)) return v.map(_canon);
+      const out = {};
+      const keys = Object.keys(v).sort();
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const child = v[k];
+        if (child === undefined) continue;
+        out[k] = _canon(child);
+      }
+      return out;
+    };
+    return JSON.stringify(_canon(val));
+  }
 
   function computeStudyPlanFingerprint(plan) {
     if (!plan || typeof plan !== 'object') return '';
@@ -351,30 +382,46 @@
         if (v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0) return;
         sorted[k] = v;
       });
-      return JSON.stringify(sorted);
+      return canonicalJsonStringify(sorted);
     } catch (e) {
       return String(plan.examDate || '') + '|' + String(plan.targetBand || '');
     }
+  }
+
+  function computeMockRecordFingerprint(r) {
+    if (!r || typeof r !== 'object') return '';
+    let sub = '';
+    try {
+      sub = JSON.stringify(r);
+    } catch (e) {
+      sub = `${r.id || ''}|${r.ts || ''}|${r.updatedAt || ''}|${r.band || ''}`;
+    }
+    let h = 0x811c9dc5;
+    for (let j = 0; j < sub.length; j++) {
+      h ^= sub.charCodeAt(j);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(36);
+  }
+
+  function buildMockIdFpMap(arr) {
+    const map = new Map();
+    if (!Array.isArray(arr)) return map;
+    for (let i = 0; i < arr.length; i++) {
+      const r = arr[i];
+      if (!r || typeof r !== 'object') continue;
+      const id = String(r.id || '').trim();
+      if (!id) continue;
+      map.set(id, computeMockRecordFingerprint(r));
+    }
+    return map;
   }
 
   function computeMockHistoryFingerprint(arr) {
     if (!Array.isArray(arr) || arr.length === 0) return '0';
     const parts = [String(arr.length)];
     for (let i = 0; i < arr.length; i++) {
-      const r = arr[i];
-      if (!r || typeof r !== 'object') { parts.push(''); continue; }
-      let sub = '';
-      try {
-        sub = JSON.stringify(r);
-      } catch (e) {
-        sub = `${r.id || ''}|${r.ts || ''}|${r.band || ''}`;
-      }
-      let h = 0x811c9dc5;
-      for (let j = 0; j < sub.length; j++) {
-        h ^= sub.charCodeAt(j);
-        h = Math.imul(h, 0x01000193);
-      }
-      parts.push((h >>> 0).toString(36));
+      parts.push(computeMockRecordFingerprint(arr[i]));
     }
     return parts.join(',');
   }
@@ -442,6 +489,17 @@
     return _dirtyMockSeq;
   }
 
+  function markDirtyMockId(id) {
+    const key = String(id || '').trim();
+    if (!key) return markDirtyMockHistory();
+    const seq = ++_mutationSeq;
+    _dirtyMockIdSeq.set(key, seq);
+    _dirtyMockIds.add(key);
+    _dirtyMockSeq = seq;
+    _dirtyMockHistory = true;
+    return seq;
+  }
+
   function markDirtyContent() {
     _dirtyContentSeq = ++_mutationSeq;
     return _dirtyContentSeq;
@@ -454,6 +512,7 @@
       _dirtyKbSeq.size > 0 ||
       _dirtyDraftSeq.size > 0 ||
       _dirtyUiSeq.size > 0 ||
+      _dirtyMockIdSeq.size > 0 ||
       _dirtyMasteredSeq > 0 ||
       _dirtyPlanSeq > 0 ||
       _dirtyMockSeq > 0 ||
@@ -462,6 +521,7 @@
       _dirtyKbMemoryKeys.size > 0 ||
       _dirtyDraftKeys.size > 0 ||
       _dirtyUiSyncKeys.size > 0 ||
+      _dirtyMockIds.size > 0 ||
       _dirtyMastered ||
       _dirtyStudyPlan ||
       _dirtyMockHistory
@@ -489,9 +549,10 @@
       pruneMapAndSet(_dirtyKbSeq, _dirtyKbMemoryKeys, null);
       pruneMapAndSet(_dirtyDraftSeq, _dirtyDraftKeys, null);
       pruneMapAndSet(_dirtyUiSeq, _dirtyUiSyncKeys, null);
+      pruneMapAndSet(_dirtyMockIdSeq, _dirtyMockIds, null);
       if (_dirtyMasteredSeq <= maxSeq) { _dirtyMasteredSeq = 0; _dirtyMastered = false; }
       if (_dirtyPlanSeq <= maxSeq) { _dirtyPlanSeq = 0; _dirtyStudyPlan = false; }
-      if (_dirtyMockSeq <= maxSeq) { _dirtyMockSeq = 0; _dirtyMockHistory = false; }
+      if (_dirtyMockSeq <= maxSeq && _dirtyMockIds.size === 0) { _dirtyMockSeq = 0; _dirtyMockHistory = false; }
       return;
     }
     if (sentScope.srsKeys) pruneMapAndSet(_dirtySrsSeq, _dirtySrsKeys, sentScope.srsKeys);
@@ -499,9 +560,10 @@
     if (sentScope.kbKeys) pruneMapAndSet(_dirtyKbSeq, _dirtyKbMemoryKeys, sentScope.kbKeys);
     if (sentScope.draftKeys) pruneMapAndSet(_dirtyDraftSeq, _dirtyDraftKeys, sentScope.draftKeys);
     if (sentScope.uiKeys) pruneMapAndSet(_dirtyUiSeq, _dirtyUiSyncKeys, sentScope.uiKeys);
+    if (sentScope.mockIds) pruneMapAndSet(_dirtyMockIdSeq, _dirtyMockIds, sentScope.mockIds);
     if (sentScope.mastered && _dirtyMasteredSeq <= maxSeq) { _dirtyMasteredSeq = 0; _dirtyMastered = false; }
     if (sentScope.plan && _dirtyPlanSeq <= maxSeq) { _dirtyPlanSeq = 0; _dirtyStudyPlan = false; }
-    if (sentScope.mock && _dirtyMockSeq <= maxSeq) { _dirtyMockSeq = 0; _dirtyMockHistory = false; }
+    if (sentScope.mock && _dirtyMockSeq <= maxSeq && _dirtyMockIds.size === 0) { _dirtyMockSeq = 0; _dirtyMockHistory = false; }
   }
 
   let _draftSaveTimer = null;
@@ -921,6 +983,49 @@
       notes: typeof raw.notes === 'string' ? raw.notes.trim().slice(0, 500) : ''
     };
     if (typeof raw.syncedToPlan === 'boolean') rec.syncedToPlan = raw.syncedToPlan;
+    if (typeof raw.testTitle === 'string' && raw.testTitle.trim()) {
+      rec.testTitle = raw.testTitle.trim().slice(0, 200);
+    }
+    if (typeof raw.srsAdded === 'boolean') rec.srsAdded = raw.srsAdded;
+    if (typeof raw.noteSavedId === 'string' && raw.noteSavedId.trim()) {
+      rec.noteSavedId = raw.noteSavedId.trim().slice(0, 120);
+    }
+    if (raw.answers && typeof raw.answers === 'object' && !Array.isArray(raw.answers)) {
+      const ansOut = {};
+      const aKeys = Object.keys(raw.answers).slice(0, 120);
+      for (let i = 0; i < aKeys.length; i++) {
+        const ak = String(aKeys[i] || '').trim().slice(0, 40);
+        if (!ak) continue;
+        const av = raw.answers[aKeys[i]];
+        if (typeof av === 'string') {
+          const trimmed = av.trim();
+          if (trimmed) ansOut[ak] = trimmed.slice(0, 300);
+        } else if (Array.isArray(av)) {
+          const arr = av
+            .map(x => String(x == null ? '' : x).trim().slice(0, 120))
+            .filter(Boolean)
+            .slice(0, 20);
+          if (arr.length > 0) ansOut[ak] = arr;
+        } else if (typeof av === 'number' && isFinite(av)) {
+          ansOut[ak] = String(av);
+        }
+      }
+      if (Object.keys(ansOut).length > 0) rec.answers = ansOut;
+    }
+    if (raw.subScores && typeof raw.subScores === 'object' && !Array.isArray(raw.subScores)) {
+      const subOut = {};
+      Object.keys(raw.subScores).slice(0, 20).forEach(sk => {
+        const key = String(sk || '').trim().slice(0, 32);
+        if (!key) return;
+        const rawVal = raw.subScores[sk];
+        if (rawVal === '' || rawVal === null || rawVal === undefined) return;
+        const num = Number(rawVal);
+        if (isFinite(num) && num >= 0) {
+          subOut[key] = Math.round(num * 100) / 100;
+        }
+      });
+      if (Object.keys(subOut).length > 0) rec.subScores = subOut;
+    }
     if (raw.writingDrafts && typeof raw.writingDrafts === 'object' && !Array.isArray(raw.writingDrafts)) {
       const wd = {};
       Object.keys(raw.writingDrafts).forEach(k => {
@@ -942,8 +1047,8 @@
     if (typeof raw.speakingPrepNote === 'string' && raw.speakingPrepNote.trim()) {
       rec.speakingPrepNote = raw.speakingPrepNote.slice(0, 4000);
     }
-    if (Array.isArray(raw.missedItems) && raw.missedItems.length > 0) {
-      rec.missedItems = raw.missedItems
+    if (Array.isArray(raw.missedItems)) {
+      const normMissed = raw.missedItems
         .filter(it => it && typeof it === 'object')
         .slice(0, 80)
         .map(it => ({
@@ -953,6 +1058,9 @@
           expected: typeof it.expected === 'string' ? it.expected.slice(0, 200) : String(it.expected == null ? '' : it.expected).slice(0, 200),
           type: typeof it.type === 'string' ? it.type.slice(0, 60) : ''
         }));
+      if (normMissed.length > 0 || mod === 'listening' || mod === 'reading') {
+        rec.missedItems = normMissed;
+      }
     }
     if (raw.aiFeedback && typeof raw.aiFeedback === 'object' && !Array.isArray(raw.aiFeedback)) {
       try {
@@ -968,18 +1076,47 @@
   function mergeMockHistoryArrays(bakedArr, localArr) {
     const map = new Map();
     let seq = 0;
+    const hasNonEmptyObj = v => Boolean(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length > 0);
+    const hasNonEmptyStr = v => Boolean(typeof v === 'string' && v.trim());
     const mergeMockPair = (olderRec, newerRec) => {
       const merged = { ...olderRec, ...newerRec };
       if (olderRec.syncedToPlan === true || newerRec.syncedToPlan === true) {
         merged.syncedToPlan = true;
       }
-      if (!merged.writingDrafts && olderRec.writingDrafts) merged.writingDrafts = olderRec.writingDrafts;
-      if (!merged.speakingTranscripts && olderRec.speakingTranscripts) merged.speakingTranscripts = olderRec.speakingTranscripts;
-      if (!merged.speakingPrepNote && olderRec.speakingPrepNote) merged.speakingPrepNote = olderRec.speakingPrepNote;
-      if ((!merged.missedItems || !merged.missedItems.length) && olderRec.missedItems && olderRec.missedItems.length) {
+      if (olderRec.srsAdded === true || newerRec.srsAdded === true) {
+        merged.srsAdded = true;
+      } else if (typeof olderRec.srsAdded === 'boolean' || typeof newerRec.srsAdded === 'boolean') {
+        merged.srsAdded = Boolean(olderRec.srsAdded || newerRec.srsAdded);
+      }
+      if (!hasNonEmptyObj(merged.answers) && hasNonEmptyObj(olderRec.answers)) {
+        merged.answers = { ...olderRec.answers };
+      }
+      if (!hasNonEmptyObj(merged.subScores) && hasNonEmptyObj(olderRec.subScores)) {
+        merged.subScores = { ...olderRec.subScores };
+      }
+      if (!hasNonEmptyStr(merged.testTitle) && hasNonEmptyStr(olderRec.testTitle)) {
+        merged.testTitle = olderRec.testTitle.trim();
+      }
+      if (!hasNonEmptyStr(merged.noteSavedId) && hasNonEmptyStr(olderRec.noteSavedId)) {
+        merged.noteSavedId = olderRec.noteSavedId.trim();
+      }
+      if (!hasNonEmptyObj(merged.writingDrafts) && hasNonEmptyObj(olderRec.writingDrafts)) {
+        merged.writingDrafts = olderRec.writingDrafts;
+      }
+      if (!hasNonEmptyObj(merged.speakingTranscripts) && hasNonEmptyObj(olderRec.speakingTranscripts)) {
+        merged.speakingTranscripts = olderRec.speakingTranscripts;
+      }
+      if (!hasNonEmptyStr(merged.speakingPrepNote) && hasNonEmptyStr(olderRec.speakingPrepNote)) {
+        merged.speakingPrepNote = olderRec.speakingPrepNote;
+      }
+      if ((!Array.isArray(merged.missedItems) || !merged.missedItems.length) && Array.isArray(olderRec.missedItems) && olderRec.missedItems.length) {
+        merged.missedItems = olderRec.missedItems;
+      } else if (!Array.isArray(merged.missedItems) && Array.isArray(olderRec.missedItems)) {
         merged.missedItems = olderRec.missedItems;
       }
-      if (!merged.aiFeedback && olderRec.aiFeedback) merged.aiFeedback = olderRec.aiFeedback;
+      if (!hasNonEmptyObj(merged.aiFeedback) && hasNonEmptyObj(olderRec.aiFeedback)) {
+        merged.aiFeedback = olderRec.aiFeedback;
+      }
       return merged;
     };
     const absorb = (arr, isLocal) => {
@@ -1133,6 +1270,7 @@
   const VALID_SPEAKING_PHONETICS_MODES = ['clean', 'focus', 'full'];
   const SYNCED_UI_MEMORY_KEYS = new Set([
     'dictHistory',
+    'dictHistoryUpdatedAt',
     'partLastStudied',
     'srsTodayTrack',
     'activeDrafts',
@@ -1140,8 +1278,151 @@
     'speakingOralLog',
     'speakingEchoAutoStop',
     'speakingEchoAutoAb',
-    'speakingEchoAutoPlay'
+    'speakingEchoAutoPlay',
+    'clearedClinicKeys',
+    'dismissedRecoverySig',
+    'dismissedAdviceSig',
+    'sprintT1DismissedExamDate'
   ]);
+  const ACTIVE_DRAFTS_MAX = 30;
+  const ACTIVE_DRAFTS_TTL_DAYS = 30;
+  const ACTIVE_DRAFTS_TOMBSTONE_MAX = 60;
+  const SPEAKING_ORAL_LOG_TTL_DAYS = 90;
+  const CLEARED_CLINIC_KEYS_MAX = 200;
+
+  function pruneActiveDraftsMap(rawMap, refDateOpt) {
+    if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return {};
+    const refToday = (typeof refDateOpt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(refDateOpt))
+      ? refDateOpt
+      : getTodayIso();
+    const cutoffIso = addDaysIso(refToday, -ACTIVE_DRAFTS_TTL_DAYS);
+    const activeEntries = [];
+    const tombstones = [];
+    Object.keys(rawMap).forEach(k => {
+      const key = String(k || '').trim();
+      if (!key) return;
+      const v = rawMap[k];
+      let text = '';
+      let updatedAt = '';
+      let cleared = false;
+      if (typeof v === 'string') {
+        text = v;
+      } else if (v && typeof v === 'object') {
+        text = String(v.text || '');
+        updatedAt = String(v.updatedAt || '').trim();
+        cleared = Boolean(v.cleared === true);
+      } else {
+        return;
+      }
+      if (updatedAt) {
+        const dIso = isoTimestampToLocalDate(updatedAt);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dIso) && dIso < cutoffIso) return;
+      }
+      if (cleared || !text.trim()) {
+        if (cleared && updatedAt) {
+          tombstones.push([key, { text: '', cleared: true, updatedAt }]);
+        }
+        return;
+      }
+      activeEntries.push([key, { text, updatedAt }]);
+    });
+    if (activeEntries.length > ACTIVE_DRAFTS_MAX) {
+      activeEntries.sort((a, b) => compareIsoTimestamps(b[1].updatedAt, a[1].updatedAt));
+      activeEntries.length = ACTIVE_DRAFTS_MAX;
+    }
+    if (tombstones.length > ACTIVE_DRAFTS_TOMBSTONE_MAX) {
+      tombstones.sort((a, b) => compareIsoTimestamps(b[1].updatedAt, a[1].updatedAt));
+      tombstones.length = ACTIVE_DRAFTS_TOMBSTONE_MAX;
+    }
+    const out = {};
+    for (let i = 0; i < activeEntries.length; i++) {
+      out[activeEntries[i][0]] = activeEntries[i][1];
+    }
+    for (let i = 0; i < tombstones.length; i++) {
+      out[tombstones[i][0]] = tombstones[i][1];
+    }
+    return out;
+  }
+
+  function pruneSpeakingOralLogMap(rawMap, refDateOpt) {
+    if (!rawMap || typeof rawMap !== 'object' || Array.isArray(rawMap)) return undefined;
+    const refToday = (typeof refDateOpt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(refDateOpt))
+      ? refDateOpt
+      : getTodayIso();
+    const cutoffIso = addDaysIso(refToday, -SPEAKING_ORAL_LOG_TTL_DAYS);
+    const out = {};
+    Object.keys(rawMap).forEach(k => {
+      const key = String(k || '').trim();
+      if (!key) return;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(key) && key < cutoffIso) return;
+      out[key] = rawMap[k];
+    });
+    return Object.keys(out).length ? out : undefined;
+  }
+
+  function _normalizeClearedClinicEntry(raw) {
+    if (!raw) return null;
+    if (raw === true) return { cleared: true, updatedAt: '' };
+    if (typeof raw === 'string') {
+      const ts = raw.trim();
+      return ts ? { cleared: true, updatedAt: ts } : null;
+    }
+    if (typeof raw === 'object' && !Array.isArray(raw)) {
+      const cleared = Boolean(raw.cleared);
+      const updatedAt = String(raw.updatedAt || '').trim();
+      return { cleared, updatedAt };
+    }
+    return null;
+  }
+
+  function mergeClearedClinicKeysMaps(a, b) {
+    const hasA = Boolean(a && typeof a === 'object' && !Array.isArray(a));
+    const hasB = Boolean(b && typeof b === 'object' && !Array.isArray(b));
+    if (!hasA && !hasB) return undefined;
+    const acc = {};
+    const absorb = src => {
+      if (!src || typeof src !== 'object' || Array.isArray(src)) return;
+      Object.keys(src).forEach(rawK => {
+        const key = String(rawK || '').trim();
+        if (!key) return;
+        const norm = _normalizeClearedClinicEntry(src[rawK]);
+        if (!norm) return;
+        const prev = acc[key];
+        if (!prev) {
+          acc[key] = norm;
+          return;
+        }
+        const cmp = compareIsoTimestamps(norm.updatedAt, prev.updatedAt);
+        if (cmp > 0) {
+          acc[key] = norm;
+        } else if (cmp === 0 && norm.cleared && !prev.cleared) {
+          acc[key] = norm;
+        }
+      });
+    };
+    absorb(a);
+    absorb(b);
+    const entries = Object.keys(acc).map(k => [k, acc[k]]);
+    if (entries.length > CLEARED_CLINIC_KEYS_MAX) {
+      entries.sort((x, y) => {
+        const cmp = compareIsoTimestamps(y[1].updatedAt, x[1].updatedAt);
+        if (cmp !== 0) return cmp;
+        return x[0].localeCompare(y[0]);
+      });
+      entries.length = CLEARED_CLINIC_KEYS_MAX;
+    }
+    const out = {};
+    for (let i = 0; i < entries.length; i++) {
+      const [k, ent] = entries[i];
+      if (ent.cleared) {
+        out[k] = ent.updatedAt || getNowIso();
+      } else {
+        out[k] = { cleared: false, updatedAt: ent.updatedAt || getNowIso() };
+      }
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+
   function sanitizeUiMemoryPrefs(uiObj) {
     if (!uiObj || typeof uiObj !== 'object') return {};
     let next = uiObj;
@@ -1175,6 +1456,45 @@
         if (uiObj[echoPrefKey] !== bVal) ensureCopy()[echoPrefKey] = bVal;
       }
     }
+    for (const dismissKey of ['dismissedRecoverySig', 'dismissedAdviceSig', 'sprintT1DismissedExamDate']) {
+      if (Object.prototype.hasOwnProperty.call(uiObj, dismissKey)) {
+        const sVal = typeof uiObj[dismissKey] === 'string' ? uiObj[dismissKey].trim().slice(0, 200) : '';
+        if (uiObj[dismissKey] !== sVal) ensureCopy()[dismissKey] = sVal;
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(uiObj, 'dictHistoryUpdatedAt')) {
+      const tsVal = normalizeIsoTimestamp(uiObj.dictHistoryUpdatedAt);
+      if (tsVal) {
+        if (uiObj.dictHistoryUpdatedAt !== tsVal) ensureCopy().dictHistoryUpdatedAt = tsVal;
+      } else {
+        delete ensureCopy().dictHistoryUpdatedAt;
+      }
+    }
+    if (uiObj.activeDrafts && typeof uiObj.activeDrafts === 'object' && !Array.isArray(uiObj.activeDrafts)) {
+      const origKeys = Object.keys(uiObj.activeDrafts);
+      const prunedDrafts = pruneActiveDraftsMap(uiObj.activeDrafts);
+      if (Object.keys(prunedDrafts).length !== origKeys.length) {
+        ensureCopy().activeDrafts = prunedDrafts;
+      }
+    }
+    if (uiObj.speakingOralLog && typeof uiObj.speakingOralLog === 'object' && !Array.isArray(uiObj.speakingOralLog)) {
+      const origKeys = Object.keys(uiObj.speakingOralLog);
+      const prunedOral = pruneSpeakingOralLogMap(uiObj.speakingOralLog);
+      const nextCount = prunedOral ? Object.keys(prunedOral).length : 0;
+      if (nextCount !== origKeys.length) {
+        if (prunedOral) ensureCopy().speakingOralLog = prunedOral;
+        else delete ensureCopy().speakingOralLog;
+      }
+    }
+    if (uiObj.clearedClinicKeys && typeof uiObj.clearedClinicKeys === 'object' && !Array.isArray(uiObj.clearedClinicKeys)) {
+      const origKeys = Object.keys(uiObj.clearedClinicKeys);
+      const normClinic = mergeClearedClinicKeysMaps(uiObj.clearedClinicKeys, null);
+      const nextCount = normClinic ? Object.keys(normClinic).length : 0;
+      if (nextCount !== origKeys.length) {
+        if (normClinic) ensureCopy().clearedClinicKeys = normClinic;
+        else delete ensureCopy().clearedClinicKeys;
+      }
+    }
     return next;
   }
 
@@ -1201,7 +1521,7 @@
     };
     apply(a);
     apply(b);
-    return Object.keys(out).length ? out : undefined;
+    return pruneSpeakingOralLogMap(out);
   }
 
   function mergeTipsItemsSimple(baseItems, newerItems) {
@@ -1233,34 +1553,28 @@
   function mergeSrsTodayTrackObjects(a, b) {
     const ta = (a && typeof a === 'object' && a.date) ? a : null;
     const tb = (b && typeof b === 'object' && b.date) ? b : null;
-    if (!ta) return tb ? {
-      date: String(tb.date),
-      creditedNew: Array.isArray(tb.creditedNew) ? tb.creditedNew.slice() : [],
-      creditedReview: Array.isArray(tb.creditedReview) ? tb.creditedReview.slice() : [],
-      untracked: Array.isArray(tb.untracked) ? tb.untracked.slice() : []
-    } : undefined;
-    if (!tb) return {
-      date: String(ta.date),
-      creditedNew: Array.isArray(ta.creditedNew) ? ta.creditedNew.slice() : [],
-      creditedReview: Array.isArray(ta.creditedReview) ? ta.creditedReview.slice() : [],
-      untracked: Array.isArray(ta.untracked) ? ta.untracked.slice() : []
-    };
+    const copySingle = (src) => ({
+      date: String(src.date),
+      creditedNew: Array.isArray(src.creditedNew) ? src.creditedNew.slice() : [],
+      creditedReview: Array.isArray(src.creditedReview) ? src.creditedReview.slice() : [],
+      creditedAheadReview: Array.isArray(src.creditedAheadReview) ? src.creditedAheadReview.slice() : [],
+      untracked: Array.isArray(src.untracked) ? src.untracked.slice() : []
+    });
+    if (!ta) return tb ? copySingle(tb) : undefined;
+    if (!tb) return copySingle(ta);
     if (String(ta.date) !== String(tb.date)) {
       const pick = String(tb.date) >= String(ta.date) ? tb : ta;
-      return {
-        date: String(pick.date),
-        creditedNew: Array.isArray(pick.creditedNew) ? pick.creditedNew.slice() : [],
-        creditedReview: Array.isArray(pick.creditedReview) ? pick.creditedReview.slice() : [],
-        untracked: Array.isArray(pick.untracked) ? pick.untracked.slice() : []
-      };
+      return copySingle(pick);
     }
     const uniq = (x, y) => Array.from(new Set([...(Array.isArray(x) ? x : []), ...(Array.isArray(y) ? y : [])].filter(Boolean)));
     const creditedNew = uniq(ta.creditedNew, tb.creditedNew);
     const creditedNewSet = new Set(creditedNew);
     const creditedReview = uniq(ta.creditedReview, tb.creditedReview).filter(k => !creditedNewSet.has(k));
-    const creditedAll = new Set([...creditedNew, ...creditedReview]);
+    const creditedNewOrRevSet = new Set([...creditedNew, ...creditedReview]);
+    const creditedAheadReview = uniq(ta.creditedAheadReview, tb.creditedAheadReview).filter(k => !creditedNewOrRevSet.has(k));
+    const creditedAll = new Set([...creditedNew, ...creditedReview, ...creditedAheadReview]);
     const untracked = uniq(ta.untracked, tb.untracked).filter(k => !creditedAll.has(k));
-    return { date: String(ta.date), creditedNew, creditedReview, untracked };
+    return { date: String(ta.date), creditedNew, creditedReview, creditedAheadReview, untracked };
   }
 
   function mergeDictHistoryArrays(olderArr, newerArr, maxLen) {
@@ -1282,6 +1596,35 @@
       if (out.length >= cap) break;
     }
     return out.length ? out : undefined;
+  }
+
+  function mergeDictHistoryState(uiA, uiB, maxLen, preferB) {
+    const a = (uiA && typeof uiA === 'object') ? uiA : {};
+    const b = (uiB && typeof uiB === 'object') ? uiB : {};
+    const tsA = normalizeIsoTimestamp(a.dictHistoryUpdatedAt);
+    const tsB = normalizeIsoTimestamp(b.dictHistoryUpdatedAt);
+    const hasArrA = Array.isArray(a.dictHistory);
+    const hasArrB = Array.isArray(b.dictHistory);
+    const arrA = hasArrA ? a.dictHistory : [];
+    const arrB = hasArrB ? b.dictHistory : [];
+    const tsCmp = compareIsoTimestamps(tsB, tsA);
+
+    if (tsB && tsCmp > 0 && hasArrB && arrB.length === 0) {
+      return { dictHistory: [], dictHistoryUpdatedAt: tsB };
+    }
+    if (tsA && tsCmp < 0 && hasArrA && arrA.length === 0) {
+      return { dictHistory: [], dictHistoryUpdatedAt: tsA };
+    }
+
+    const newerIsB = tsCmp !== 0 ? (tsCmp > 0) : Boolean(preferB);
+    const mergedArr = newerIsB
+      ? mergeDictHistoryArrays(arrA, arrB, maxLen)
+      : mergeDictHistoryArrays(arrB, arrA, maxLen);
+    const mergedTs = maxIsoTimestamp(tsA, tsB);
+    return {
+      dictHistory: mergedArr || ((hasArrA || hasArrB) ? [] : undefined),
+      dictHistoryUpdatedAt: mergedTs || undefined
+    };
   }
 
   function mergeImportedPacksArrays(basePacks, newerPacks) {
@@ -1501,8 +1844,9 @@
     const mergedTimerMode = (baseUi.trainerTimerMode || newerUi.trainerTimerMode)
       ? { ...(baseUi.trainerTimerMode || {}), ...(newerUi.trainerTimerMode || {}) }
       : undefined;
-    const mergedDictHistory = mergeDictHistoryArrays(baseUi.dictHistory, newerUi.dictHistory, 30);
+    const mergedDictState = mergeDictHistoryState(baseUi, newerUi, 30, true);
     const mergedOralLog = mergeSpeakingOralLogMaps(baseUi.speakingOralLog, newerUi.speakingOralLog);
+    const mergedClearedClinic = mergeClearedClinicKeysMaps(baseUi.clearedClinicKeys, newerUi.clearedClinicKeys);
     const mergedUi = sanitizeUiMemoryPrefs({
       ...baseUi,
       ...newerUi,
@@ -1511,8 +1855,11 @@
     });
     if (mergedSrsTrack) mergedUi.srsTodayTrack = mergedSrsTrack;
     if (mergedTimerMode) mergedUi.trainerTimerMode = mergedTimerMode;
-    if (mergedDictHistory) mergedUi.dictHistory = mergedDictHistory;
+    if (mergedDictState.dictHistory !== undefined) mergedUi.dictHistory = mergedDictState.dictHistory;
+    else delete mergedUi.dictHistory;
+    if (mergedDictState.dictHistoryUpdatedAt) mergedUi.dictHistoryUpdatedAt = mergedDictState.dictHistoryUpdatedAt;
     if (mergedOralLog) mergedUi.speakingOralLog = mergedOralLog;
+    if (mergedClearedClinic) mergedUi.clearedClinicKeys = mergedClearedClinic;
 
     return {
       ...createEmptyLocalState(),
@@ -1566,25 +1913,29 @@
       }
       const bTs = entryTs(bv, bakedTs);
       const lTs = entryTs(lv, localTs);
-      if (bTs < lTs) continue;
+      const tsCmp = compareIsoTimestamps(bTs, lTs);
       const bShift = Math.max(0, Math.round(Number(bv.dueShiftSec) || 0));
       const lShift = Math.max(0, Math.round(Number(lv.dueShiftSec) || 0));
-      const bStudySec = (bShift > 0 || lShift > 0) && bv._fallbackTs ? 0 : isoToEpochSec(bTs);
-      const lStudySec = (bShift > 0 || lShift > 0) && lv._fallbackTs ? 0 : isoToEpochSec(lTs);
-      const bDueEff = Math.max(bStudySec, bShift);
-      const lDueEff = Math.max(lStudySec, lShift);
-      if (bDueEff < lDueEff) continue;
+      const bStudySec = bv._fallbackTs ? 0 : isoToEpochSec(bTs);
+      const lStudySec = lv._fallbackTs ? 0 : isoToEpochSec(lTs);
+      if (bStudySec < lStudySec) continue;
+      if (bStudySec === lStudySec) {
+        if (tsCmp < 0) continue;
+        const bDueEff = Math.max(bStudySec, bShift);
+        const lDueEff = Math.max(lStudySec, lShift);
+        if (bDueEff < lDueEff) continue;
+      }
       const bWrong = Number(bv.wrong) || 0;
       const lWrong = Number(lv.wrong) || 0;
       if (bWrong < lWrong) continue;
       const bPronWeak = Number(bv.pronWeakCount) || 0;
       const lPronWeak = Number(lv.pronWeakCount) || 0;
-      if (bPronWeak < lPronWeak) continue;
+      if (bStudySec === lStudySec && tsCmp === 0 && bPronWeak < lPronWeak) continue;
       if (Array.isArray(lv.recentTypos) && lv.recentTypos.length) {
         const bTypos = Array.isArray(bv.recentTypos) ? bv.recentTypos : [];
         if (lv.recentTypos.some(t => t && !bTypos.includes(t))) continue;
       }
-      const isStrictlyNewerBaked = bTs > lTs && bDueEff >= lDueEff;
+      const isStrictlyNewerBaked = (bStudySec > lStudySec) || (bStudySec === lStudySec && tsCmp > 0 && Math.max(bStudySec, bShift) >= Math.max(lStudySec, lShift));
       const coreSame = (
         (Number(bv.level) || 1) === (Number(lv.level) || 1) &&
         String(bv.due || '') === String(lv.due || '') &&
@@ -1702,6 +2053,7 @@
   _lastStudyPlanFp = computeStudyPlanFingerprint(localState ? localState.studyPlan : null);
   _lastMockHistoryLen = (localState && Array.isArray(localState.mockHistory)) ? localState.mockHistory.length : 0;
   _lastMockHistoryFp = computeMockHistoryFingerprint(localState ? localState.mockHistory : null);
+  _lastMockIdFpMap = buildMockIdFpMap(localState ? localState.mockHistory : null);
 
   function showQuotaBanner(errMsg, mirroredToIdb) {
     storageQuotaExceeded = true;
@@ -1814,7 +2166,16 @@
       const curPlanFp = computeStudyPlanFingerprint(localState.studyPlan);
       if (localState.studyPlan !== _lastStudyPlanRef || curPlanFp !== _lastStudyPlanFp) {
         if (localState.studyPlan && typeof localState.studyPlan === 'object') {
-          localState.studyPlan = { ...localState.studyPlan, updatedAt: getNowIso() };
+          const prevLocalPlanTs = (_lastStudyPlanRef && typeof _lastStudyPlanRef === 'object') ? _lastStudyPlanRef.updatedAt : '';
+          const curLocalPlanTs = localState.studyPlan.updatedAt || '';
+          const basePlanTs = (baseData && baseData.meta && baseData.meta.studyPlan && baseData.meta.studyPlan.updatedAt) || '';
+          const prevMaxSec = Math.max(isoToEpochSec(prevLocalPlanTs), isoToEpochSec(basePlanTs));
+          const curPlanSec = isoToEpochSec(curLocalPlanTs);
+          const nowSec = Math.floor(Date.now() / 1000);
+          const stampedPlanTs = (curPlanSec > prevMaxSec && curPlanSec >= nowSec)
+            ? curLocalPlanTs
+            : nextMonotonicIso(prevLocalPlanTs, curLocalPlanTs, basePlanTs);
+          localState.studyPlan = { ...localState.studyPlan, updatedAt: stampedPlanTs };
         }
         markDirtyStudyPlan();
         _lastStudyPlanRef = localState.studyPlan;
@@ -1823,9 +2184,20 @@
       const curMockLen = Array.isArray(localState.mockHistory) ? localState.mockHistory.length : 0;
       const curMockFp = computeMockHistoryFingerprint(localState.mockHistory);
       if (curMockLen !== _lastMockHistoryLen || curMockFp !== _lastMockHistoryFp) {
-        markDirtyMockHistory();
+        const curMockMap = buildMockIdFpMap(localState.mockHistory);
+        let foundDirtyId = false;
+        curMockMap.forEach((fp, id) => {
+          if (_lastMockIdFpMap.get(id) !== fp) {
+            markDirtyMockId(id);
+            foundDirtyId = true;
+          }
+        });
+        if (!foundDirtyId) {
+          markDirtyMockHistory();
+        }
         _lastMockHistoryLen = curMockLen;
         _lastMockHistoryFp = curMockFp;
+        _lastMockIdFpMap = curMockMap;
       }
     } else if (_applyingRemoteStorage) {
       _lastMasteredRef = localState.masteredIds;
@@ -1833,6 +2205,7 @@
       _lastStudyPlanFp = computeStudyPlanFingerprint(localState.studyPlan);
       _lastMockHistoryLen = Array.isArray(localState.mockHistory) ? localState.mockHistory.length : 0;
       _lastMockHistoryFp = computeMockHistoryFingerprint(localState.mockHistory);
+      _lastMockIdFpMap = buildMockIdFpMap(localState.mockHistory);
     }
     const toStore = {
       ...localState,
@@ -1915,12 +2288,30 @@
     }
   }
 
+  function _quickExpandedSrsSig(srsMap) {
+    if (!srsMap || typeof srsMap !== 'object') return '';
+    const keys = Object.keys(srsMap).sort();
+    const parts = new Array(keys.length);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      const v = srsMap[k];
+      parts[i] = (v && typeof v === 'object')
+        ? `${k}:${v.level || 0}|${v.due || ''}|${v.streak || 0}|${v.wrong || 0}|${v.updatedAt || v.updated || ''}|${v.dueShiftSec || ''}`
+        : k;
+    }
+    return parts.join(';');
+  }
+
   function applyCrossTabStorageEvent(ev) {
     if (!ev || ev.key !== STORAGE_KEY || !ev.newValue || _applyingRemoteStorage) return;
     const remoteLoc = parseLocalStateRaw(ev.newValue);
     if (!remoteLoc) return;
     const localTs = String((localState && localState.stateUpdatedAt) || '');
     const remoteTs = String(remoteLoc.stateUpdatedAt || '');
+    const preMerged = getMergedData();
+    const prePlanFp = computeStudyPlanFingerprint(preMerged && preMerged.studyPlan);
+    const prePlanTs = String((preMerged && preMerged.studyPlan && preMerged.studyPlan.updatedAt) || '');
+    const preSrsSig = _quickExpandedSrsSig(preMerged && preMerged.srs);
     _applyingRemoteStorage = true;
     try {
       localState = remoteTs >= localTs
@@ -1929,7 +2320,19 @@
       resetCompactedSrsCache();
       checkAndBumpPacksRevFromLocalState(localState);
       invalidateMergedCache();
+      const postMerged = getMergedData();
+      const postPlanFp = computeStudyPlanFingerprint(postMerged && postMerged.studyPlan);
+      const postPlanTs = String((postMerged && postMerged.studyPlan && postMerged.studyPlan.updatedAt) || '');
+      const postSrsSig = _quickExpandedSrsSig(postMerged && postMerged.srs);
+      const touchedPlanOrSrs = Boolean(
+        prePlanFp !== postPlanFp ||
+        prePlanTs !== postPlanTs ||
+        preSrsSig !== postSrsSig
+      );
       updateDirtyBadge();
+      if (touchedPlanOrSrs && typeof window !== 'undefined' && typeof window.__reinitActiveDueTrainers === 'function') {
+        try { window.__reinitActiveDueTrainers(); } catch (_reinitErr) {}
+      }
       safeRenderAfterRemoteMerge();
     } catch (e) {
     } finally {
@@ -2039,6 +2442,14 @@
     return sa > sb ? 1 : -1;
   }
 
+  function cloneSrsRec(rec) {
+    const copy = { ...rec };
+    if (rec && rec._fallbackTs) {
+      Object.defineProperty(copy, '_fallbackTs', { value: true, enumerable: false, configurable: true });
+    }
+    return copy;
+  }
+
   function mergeSrsMaps(bakedRaw, localRaw, bakedTs, localTs) {
     const out = {};
     const b = getExpandedBakedSrs(bakedRaw, bakedTs);
@@ -2050,43 +2461,59 @@
       const bv = b[k];
       const lv = l[k];
       if (!lv) {
-        out[k] = { ...bv };
+        out[k] = cloneSrsRec(bv);
         continue;
       }
       const lEntryTs = entryTs(lv, localTs);
       const bEntryTs = entryTs(bv, bakedTs);
       const entryCmp = compareIsoTimestamps(lEntryTs, bEntryTs);
-      const useLocal = entryCmp !== 0
-        ? (entryCmp > 0)
-        : (!bakedTs || !localTs ? true : compareIsoTimestamps(localTs, bakedTs) >= 0);
-      const winner = useLocal ? { ...lv } : { ...bv };
+      const lStudySec = lv._fallbackTs ? 0 : isoToEpochSec(lEntryTs);
+      const bStudySec = bv._fallbackTs ? 0 : isoToEpochSec(bEntryTs);
+      let useLocal;
+      if (lStudySec !== bStudySec) {
+        useLocal = lStudySec > bStudySec;
+      } else if (entryCmp !== 0) {
+        useLocal = entryCmp > 0;
+      } else {
+        useLocal = !bakedTs || !localTs ? true : compareIsoTimestamps(localTs, bakedTs) >= 0;
+      }
+      const winner = useLocal ? cloneSrsRec(lv) : cloneSrsRec(bv);
       const loser = useLocal ? bv : lv;
 
-      // Decouple due-date shift freshness (dueShiftSec) from real study updatedAt so smoothing/undo
-      // never reverts on offline-wake pullServerState (even for 4-tuple untimestamped SRS!) while
-      // keeping sameDayL3ReRate 100% safe.
+      // Decouple due-date shift freshness (dueShiftSec) from real study updatedAt ONLY within the SAME
+      // study generation (lStudySec === bStudySec). Across study generations (lStudySec !== bStudySec),
+      // NEVER let an older-generation loser's dueShiftSec clobber the newer study-state winner's due!
       const lShiftSec = Math.max(0, Math.round(Number(lv.dueShiftSec) || 0));
       const bShiftSec = Math.max(0, Math.round(Number(bv.dueShiftSec) || 0));
       if (lShiftSec > 0 || bShiftSec > 0) {
-        const lStudySec = lv._fallbackTs ? 0 : isoToEpochSec(lEntryTs);
-        const bStudySec = bv._fallbackTs ? 0 : isoToEpochSec(bEntryTs);
-        const lDueEff = Math.max(lStudySec, lShiftSec);
-        const bDueEff = Math.max(bStudySec, bShiftSec);
-        if (lDueEff !== bDueEff) {
-          const dueUseLocal = lDueEff > bDueEff;
-          const dueWinner = dueUseLocal ? lv : bv;
-          const dueWinStudySec = dueUseLocal ? lStudySec : bStudySec;
-          const dueWinShiftSec = dueUseLocal ? lShiftSec : bShiftSec;
-          winner.due = dueWinner.due;
-          if (dueWinShiftSec > 0 && dueWinShiftSec >= dueWinStudySec) {
-            winner.dueShiftSec = dueWinShiftSec;
+        if (lStudySec !== bStudySec) {
+          const winStudySec = useLocal ? lStudySec : bStudySec;
+          const winShiftSec = useLocal ? lShiftSec : bShiftSec;
+          if (winShiftSec > 0 && winShiftSec >= winStudySec) {
+            winner.dueShiftSec = winShiftSec;
           } else {
             delete winner.dueShiftSec;
           }
         } else {
-          const wShift = Math.max(0, Math.round(Number(winner.dueShiftSec) || 0));
-          if (wShift > 0) winner.dueShiftSec = wShift;
-          else delete winner.dueShiftSec;
+          const lDueEff = Math.max(lStudySec, lShiftSec);
+          const bDueEff = Math.max(bStudySec, bShiftSec);
+          if (lDueEff !== bDueEff) {
+            const dueUseLocal = lDueEff > bDueEff;
+            const dueWinner = dueUseLocal ? lv : bv;
+            const dueWinStudySec = dueUseLocal ? lStudySec : bStudySec;
+            const dueWinShiftSec = dueUseLocal ? lShiftSec : bShiftSec;
+            winner.due = dueWinner.due;
+            if (dueWinShiftSec > 0 && dueWinShiftSec >= dueWinStudySec) {
+              winner.dueShiftSec = dueWinShiftSec;
+            } else {
+              delete winner.dueShiftSec;
+            }
+          } else {
+            const wShift = Math.max(0, Math.round(Number(winner.dueShiftSec) || 0));
+            const winStudySec = useLocal ? lStudySec : bStudySec;
+            if (wShift > 0 && wShift >= winStudySec) winner.dueShiftSec = wShift;
+            else delete winner.dueShiftSec;
+          }
         }
       } else {
         delete winner.dueShiftSec;
@@ -2098,7 +2525,12 @@
       });
       if (typos.length) winner.recentTypos = typos.slice(0, 3);
       winner.wrong = Math.max(Number(bv.wrong) || 0, Number(lv.wrong) || 0);
-      const mergedPronWeak = Math.max(Number(bv.pronWeakCount) || 0, Number(lv.pronWeakCount) || 0);
+      // V26.6 Clinic Graduation Sync: strictly newer study updatedAt wins for pronWeakCount (so clearing to 0 propagates!);
+      // keep monotonic max() ONLY when study timestamps tie.
+      const studyDiffers = (lStudySec !== bStudySec) || (entryCmp !== 0);
+      const mergedPronWeak = studyDiffers
+        ? Math.max(0, Math.round(Number(winner.pronWeakCount) || 0))
+        : Math.max(Number(bv.pronWeakCount) || 0, Number(lv.pronWeakCount) || 0);
       if (mergedPronWeak > 0) winner.pronWeakCount = mergedPronWeak;
       else delete winner.pronWeakCount;
       out[k] = winner;
@@ -2106,7 +2538,7 @@
     for (let i = 0; i < lKeys.length; i++) {
       const k = lKeys[i];
       if (!Object.prototype.hasOwnProperty.call(b, k)) {
-        out[k] = { ...l[k] };
+        out[k] = cloneSrsRec(l[k]);
       }
     }
     return out;
@@ -2115,14 +2547,16 @@
   function mergeStudyPlanObjects(olderPlan, newerPlan) {
     if (!newerPlan || typeof newerPlan !== 'object') return olderPlan && typeof olderPlan === 'object' ? { ...olderPlan } : null;
     if (!olderPlan || typeof olderPlan !== 'object') return { ...newerPlan };
-    let oldP = olderPlan;
-    let newP = newerPlan;
     const oldTs = String(olderPlan.updatedAt || '').trim();
     const newTs = String(newerPlan.updatedAt || '').trim();
-    if (oldTs && (!newTs || compareIsoTimestamps(oldTs, newTs) > 0)) {
+    const tsCmp = (oldTs || newTs) ? compareIsoTimestamps(newTs, oldTs) : 0;
+    let oldP = olderPlan;
+    let newP = newerPlan;
+    if (tsCmp < 0) {
       oldP = newerPlan;
       newP = olderPlan;
     }
+    const hasStrictWinner = tsCmp !== 0;
     const out = { ...oldP, ...newP };
     const sameExam = String(newP.examDate || '').trim() === String(oldP.examDate || '').trim();
     if (!String(out.planStartDate || '').trim() && oldP.planStartDate && sameExam) {
@@ -2132,7 +2566,13 @@
     if ((!out.baselineTouched || !Object.keys(out.baselineTouched).length) && oldP.baselineTouched && sameWindow) {
       out.baselineTouched = JSON.parse(JSON.stringify(oldP.baselineTouched));
     }
-    if (oldP.stageOverrides || newP.stageOverrides) {
+    if (hasStrictWinner) {
+      if (newP.stageOverrides && typeof newP.stageOverrides === 'object') {
+        out.stageOverrides = { ...newP.stageOverrides };
+      } else if (oldP.stageOverrides || Object.prototype.hasOwnProperty.call(newP, 'stageOverrides')) {
+        out.stageOverrides = {};
+      }
+    } else if (oldP.stageOverrides || newP.stageOverrides) {
       out.stageOverrides = { ...(oldP.stageOverrides || {}), ...(newP.stageOverrides || {}) };
     }
     if (oldP.moduleStages || newP.moduleStages) {
@@ -2148,8 +2588,16 @@
       out.moduleStages = mergedMs;
     }
     const sameScope = String(newP.vocabScope || '') === String(oldP.vocabScope || '');
-    if (newP.scopeOverrides && typeof newP.scopeOverrides === 'object') {
-      out.scopeOverrides = { ...newP.scopeOverrides };
+    if (hasStrictWinner) {
+      if (newP.scopeOverrides && typeof newP.scopeOverrides === 'object') {
+        out.scopeOverrides = { ...newP.scopeOverrides };
+      } else {
+        out.scopeOverrides = {};
+      }
+    } else if (newP.scopeOverrides && typeof newP.scopeOverrides === 'object') {
+      out.scopeOverrides = (sameScope && oldP.scopeOverrides && typeof oldP.scopeOverrides === 'object')
+        ? { ...oldP.scopeOverrides, ...newP.scopeOverrides }
+        : { ...newP.scopeOverrides };
     } else if (newP.scopeOverrides === undefined && sameScope && oldP.scopeOverrides && typeof oldP.scopeOverrides === 'object') {
       out.scopeOverrides = { ...oldP.scopeOverrides };
     } else {
@@ -2219,12 +2667,15 @@
       vocabDone: Math.max(0, Math.round(Number(src.vocabDone) || 0)),
       notesReviewed: Math.max(0, Math.round(Number(src.notesReviewed) || 0))
     };
-    const hasGranular = Boolean(src.byModNew || src.byModReview || src.byModExam || src.byModNote);
+    const hasGranular = Boolean(src.byModNew || src.byModReview || src.byModAheadReview || src.byModExam || src.byModNote);
     if (hasGranular) {
       entry.byModNew = normalizeModCountMap(src.byModNew);
       entry.byModReview = normalizeModCountMap(src.byModReview);
       entry.byModExam = normalizeModCountMap(src.byModExam);
       entry.byModNote = normalizeModCountMap(src.byModNote);
+    }
+    if (src.byModAheadReview && typeof src.byModAheadReview === 'object') {
+      entry.byModAheadReview = normalizeModCountMap(src.byModAheadReview);
     }
     if (src.byModOral && typeof src.byModOral === 'object') {
       entry.byModOral = normalizeModCountMap(src.byModOral);
@@ -2237,6 +2688,10 @@
     }
     const st = normalizeStartTargetsMap(src.startTargets);
     if (st) entry.startTargets = st;
+    const stUpdAt = normalizeIsoTimestamp(src.startTargetsUpdatedAt);
+    if (stUpdAt) entry.startTargetsUpdatedAt = stUpdAt;
+    const updAt = normalizeIsoTimestamp(src.updatedAt);
+    if (updAt) entry.updatedAt = updAt;
     return entry;
   }
 
@@ -2269,14 +2724,23 @@
         notesReviewed: Math.max(bv.notesReviewed || 0, lv.notesReviewed || 0)
       };
       const anyGranular = Boolean(
-        bv.byModNew || bv.byModReview || bv.byModExam || bv.byModNote ||
-        lv.byModNew || lv.byModReview || lv.byModExam || lv.byModNote
+        bv.byModNew || bv.byModReview || bv.byModAheadReview || bv.byModExam || bv.byModNote ||
+        lv.byModNew || lv.byModReview || lv.byModAheadReview || lv.byModExam || lv.byModNote
       );
       if (anyGranular) {
         merged.byModNew = mergeMapMax(bv.byModNew, lv.byModNew);
         merged.byModReview = mergeMapMax(bv.byModReview, lv.byModReview);
         merged.byModExam = mergeMapMax(bv.byModExam, lv.byModExam);
         merged.byModNote = mergeMapMax(bv.byModNote, lv.byModNote);
+        if (bv.byModAheadReview || lv.byModAheadReview) {
+          merged.byModAheadReview = mergeMapMax(bv.byModAheadReview, lv.byModAheadReview);
+        }
+        MODULE_ORDER.forEach(m => {
+          const granMin = (merged.byModNew[m] || 0) +
+            (merged.byModReview[m] || 0) +
+            ((merged.byModAheadReview && merged.byModAheadReview[m]) || 0);
+          if (merged.byMod[m] < granMin) merged.byMod[m] = granMin;
+        });
       }
       if (bv.byModOral || lv.byModOral) {
         merged.byModOral = mergeMapMax(bv.byModOral, lv.byModOral);
@@ -2287,7 +2751,37 @@
       if (bv.byModOralSent || lv.byModOralSent) {
         merged.byModOralSent = mergeMapMax(bv.byModOralSent, lv.byModOralSent);
       }
-      if (preferLocalTargets && lv.startTargets) {
+      const mergedUpdAt = maxIsoTimestamp(bv.updatedAt, lv.updatedAt);
+      if (mergedUpdAt) merged.updatedAt = mergedUpdAt;
+
+      const bStTs = normalizeIsoTimestamp(bv.startTargetsUpdatedAt);
+      const lStTs = normalizeIsoTimestamp(lv.startTargetsUpdatedAt);
+      if (bStTs || lStTs) {
+        const stCmp = compareIsoTimestamps(lStTs, bStTs);
+        if (stCmp > 0) {
+          if (lv.startTargets) merged.startTargets = { ...lv.startTargets };
+          merged.startTargetsUpdatedAt = lStTs;
+        } else if (stCmp < 0) {
+          if (bv.startTargets) merged.startTargets = { ...bv.startTargets };
+          merged.startTargetsUpdatedAt = bStTs;
+        } else {
+          merged.startTargetsUpdatedAt = lStTs || bStTs;
+          if (preferLocalTargets) {
+            if (lv.startTargets) merged.startTargets = { ...lv.startTargets };
+          } else if (bv.startTargets || lv.startTargets) {
+            const st = {};
+            let hasSt = false;
+            MODULE_ORDER.forEach(m => {
+              const bHas = bv.startTargets && typeof bv.startTargets[m] === 'number';
+              const lHas = lv.startTargets && typeof lv.startTargets[m] === 'number';
+              if (bHas && lHas) { st[m] = Math.max(bv.startTargets[m], lv.startTargets[m]); hasSt = true; }
+              else if (bHas) { st[m] = bv.startTargets[m]; hasSt = true; }
+              else if (lHas) { st[m] = lv.startTargets[m]; hasSt = true; }
+            });
+            if (hasSt) merged.startTargets = st;
+          }
+        }
+      } else if (preferLocalTargets && lv.startTargets) {
         merged.startTargets = { ...lv.startTargets };
       } else if (bv.startTargets || lv.startTargets) {
         const st = {};
@@ -2554,8 +3048,16 @@
     const b = (bmDrafts && typeof bmDrafts === 'object') ? bmDrafts : {};
     const l = (locDrafts && typeof locDrafts === 'object') ? locDrafts : {};
     const norm = (v, fbTs) => {
-      if (typeof v === 'string') return { text: v, updatedAt: fbTs || '' };
-      if (v && typeof v === 'object') return { text: String(v.text || ''), updatedAt: String(v.updatedAt || fbTs || '') };
+      if (typeof v === 'string') return v.trim() ? { text: v, updatedAt: fbTs || '' } : null;
+      if (v && typeof v === 'object') {
+        const text = String(v.text || '');
+        const updatedAt = String(v.updatedAt || fbTs || '').trim();
+        if (v.cleared === true) {
+          return { text: '', cleared: true, updatedAt };
+        }
+        if (!text.trim()) return null;
+        return { text, updatedAt };
+      }
       return null;
     };
     const keys = new Set([...Object.keys(b), ...Object.keys(l)]);
@@ -2564,9 +3066,12 @@
       const lv = norm(l[k], localTs);
       if (!bv) { if (lv) out[k] = lv; return; }
       if (!lv) { out[k] = bv; return; }
-      out[k] = lv.updatedAt >= bv.updatedAt ? lv : bv;
+      const cmp = compareIsoTimestamps(lv.updatedAt, bv.updatedAt);
+      if (cmp > 0) out[k] = lv;
+      else if (cmp < 0) out[k] = bv;
+      else out[k] = lv.cleared ? lv : (bv.cleared ? bv : lv);
     });
-    return out;
+    return pruneActiveDraftsMap(out);
   }
 
   function mergeBakedAndLocalState(bakedMeta, loc) {
@@ -2598,10 +3103,9 @@
         ? { ...(bmUi.trainerTimerMode || {}), ...(locUi.trainerTimerMode || {}) }
         : { ...(locUi.trainerTimerMode || {}), ...(bmUi.trainerTimerMode || {}) })
       : undefined;
-    const mergedDictHistory = localWinsScalar
-      ? mergeDictHistoryArrays(bmUi.dictHistory, locUi.dictHistory, 30)
-      : mergeDictHistoryArrays(locUi.dictHistory, bmUi.dictHistory, 30);
+    const mergedDictState = mergeDictHistoryState(bmUi, locUi, 30, localWinsScalar);
     const mergedOralLog = mergeSpeakingOralLogMaps(bmUi.speakingOralLog, locUi.speakingOralLog);
+    const mergedClearedClinic = mergeClearedClinicKeysMaps(bmUi.clearedClinicKeys, locUi.clearedClinicKeys);
     const rawUiMerged = localWinsScalar
       ? {
           ...bmUi,
@@ -2625,8 +3129,11 @@
     const uiMemory = sanitizeUiMemoryPrefs(rawUiMerged);
     if (mergedSrsTrack) uiMemory.srsTodayTrack = mergedSrsTrack;
     if (mergedTimerMode) uiMemory.trainerTimerMode = mergedTimerMode;
-    if (mergedDictHistory) uiMemory.dictHistory = mergedDictHistory;
+    if (mergedDictState.dictHistory !== undefined) uiMemory.dictHistory = mergedDictState.dictHistory;
+    else delete uiMemory.dictHistory;
+    if (mergedDictState.dictHistoryUpdatedAt) uiMemory.dictHistoryUpdatedAt = mergedDictState.dictHistoryUpdatedAt;
     if (mergedOralLog) uiMemory.speakingOralLog = mergedOralLog;
+    if (mergedClearedClinic) uiMemory.clearedClinicKeys = mergedClearedClinic;
 
     // Deleted Notes tombstones (merge baked + local; active local add/edit overrides baked tombstone)
     const deletedNoteSet = new Set();
@@ -2754,39 +3261,172 @@
 
   function _getDayOverrideFromData(dataOpt, isoDate) {
     const iso = isoDate || getTodayIso();
-    const d = dataOpt || null;
-    const rawPlan = (d && d.studyPlan) ||
-      (d && d.meta && d.meta.studyPlan) ||
-      (typeof localState !== 'undefined' && localState && localState.studyPlan) ||
-      (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.studyPlan) ||
-      null;
+    const d = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    let rawPlan = (d && d.studyPlan) || (d && d.meta && d.meta.studyPlan) || null;
+    if (
+      !rawPlan &&
+      (!dataOpt || (!Object.prototype.hasOwnProperty.call(dataOpt, 'studyPlan') && !(dataOpt.meta && Object.prototype.hasOwnProperty.call(dataOpt.meta, 'studyPlan'))))
+    ) {
+      const mergedFallback = (dataOpt && typeof getMergedData === 'function') ? getMergedData() : null;
+      rawPlan = (mergedFallback && mergedFallback.studyPlan) ||
+        (mergedFallback && mergedFallback.meta && mergedFallback.meta.studyPlan) ||
+        (typeof getMergedData !== 'function' && typeof localState !== 'undefined' && localState && localState.studyPlan) ||
+        (typeof getMergedData !== 'function' && typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.studyPlan) ||
+        null;
+    }
     const map = rawPlan && rawPlan.dayOverrides;
     if (!map || typeof map !== 'object') return '';
     const v = map[iso];
     return (v === 'off' || v === 'light') ? v : '';
   }
 
-  function applyOffDayDueShift(computedDue, studyPlan, todayOpt) {
+  function applyOffDayDueShift(computedDue, studyPlan, todayOpt, opts) {
     const due = String(computedDue || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(due)) return due;
-    const plan = studyPlan || (typeof getStudyPlan === 'function' ? getStudyPlan(null) : null);
-    const overrides = plan && plan.dayOverrides;
-    if (!overrides || typeof overrides !== 'object' || overrides[due] !== 'off') return due;
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const plan = studyPlan ||
+      (typeof getStudyPlan === 'function'
+        ? getStudyPlan(null)
+        : (typeof getMergedData === 'function' ? ((getMergedData() || {}).studyPlan || null) : null));
+    const overrides = (o.dayOverrides && typeof o.dayOverrides === 'object')
+      ? o.dayOverrides
+      : (plan && plan.dayOverrides);
+    if (!overrides || typeof overrides !== 'object') return due;
     const today = (typeof todayOpt === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(todayOpt)) ? todayOpt : getTodayIso();
     if (due <= today) return due;
+
+    const lv = (o.level !== undefined && o.level !== null && !isNaN(Number(o.level))) ? Number(o.level) : null;
+    const effInt = (o.effectiveInterval !== undefined && o.effectiveInterval !== null && !isNaN(Number(o.effectiveInterval)))
+      ? Number(o.effectiveInterval)
+      : daysBetweenIso(today, due);
+    // Keep L1/L2 (or effectiveInterval <= 1 when level omitted) allowed on 'light' days; still shift off 'off' days.
+    // For L3+ (level >= 3, or effectiveInterval >= 2 when level omitted), skip BOTH 'off' and saturated 'light' days.
+    const isL3Plus = lv !== null
+      ? (lv >= 3)
+      : Boolean(effInt !== null && effInt >= 2);
+
+    const dueOv = overrides[due];
+    if (dueOv !== 'off' && !(isL3Plus && dueOv === 'light')) return due;
+
+    const cap = (o.cap !== undefined && o.cap !== null && !isNaN(Number(o.cap)))
+      ? normalizeDailyReviewCap(o.cap)
+      : normalizeDailyReviewCap(plan && plan.dailyReviewCap);
+    const lightCap = Math.min(8, cap);
+    const targetMod = (typeof o.mod === 'string' && MODULE_ORDER.includes(o.mod)) ? o.mod : '';
+    const wordStr = typeof o.word === 'string' ? o.word.trim().toLowerCase() : '';
+
+    // Build per-date count for this module (only runs when landing on an 'off' or L3+ 'light' day)
+    const modDateCounts = new Map();
+    const srsSource = (o.data && o.data.srs && typeof o.data.srs === 'object')
+      ? o.data.srs
+      : ((typeof getMergedData === 'function' ? (getMergedData() || {}).srs : null) || {});
+    Object.keys(srsSource).forEach(k => {
+      const rec = srsSource[k];
+      if (!rec || !rec.w) return;
+      if (targetMod && rec.mod !== targetMod) return;
+      const rDue = (typeof rec.due === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rec.due)) ? rec.due : '';
+      if (!rDue || rDue <= today) return;
+      modDateCounts.set(rDue, (modDateCounts.get(rDue) || 0) + 1);
+    });
+    const getModCnt = iso => {
+      const rawCnt = modDateCounts.get(iso) || 0;
+      return targetMod ? rawCnt : Math.floor(rawCnt / MODULE_ORDER.length);
+    };
+    const getDayCap = iso => {
+      const ov = overrides[iso];
+      if (ov === 'off') return 0;
+      if (ov === 'light') return lightCap;
+      return cap;
+    };
+    const isDayBlocked = iso => {
+      const ov = overrides[iso];
+      if (ov === 'off') return true;
+      if (isL3Plus && ov === 'light') {
+        return getModCnt(iso) >= lightCap;
+      }
+      return false;
+    };
+
+    // If landing on a 'light' day with remaining light headroom (< Math.min(8, cap)), stay there
+    if (!isDayBlocked(due)) return due;
+
     const rawExam = plan && typeof plan.examDate === 'string' ? plan.examDate.trim() : '';
     const hasExamCeiling = Boolean(/^\d{4}-\d{2}-\d{2}$/.test(rawExam) && rawExam > today);
     const examCeiling = hasExamCeiling ? addDaysIso(rawExam, -1) : '';
     const maxStep = 60;
-    let cand = due;
-    for (let step = 1; step <= maxStep; step++) {
-      cand = addDaysIso(due, step);
+
+    // Urgent L1/L2 (!isL3Plus) must land on the very first non-off return day (maxSpread = 1);
+    // L3+ spreads across the next 1..3 eligible non-off/non-saturated days (within examDate - 1)
+    // to prevent 100% of shifted words from colliding onto the single return day after a leave block!
+    const maxSpread = isL3Plus ? 3 : 1;
+    const eligibleCands = [];
+    for (let step = 1; step <= maxStep && eligibleCands.length < maxSpread; step++) {
+      const cand = addDaysIso(due, step);
       if (hasExamCeiling && cand > examCeiling) break;
-      if (overrides[cand] !== 'off') return cand;
+      if (!isDayBlocked(cand)) {
+        eligibleCands.push(cand);
+      }
     }
-    // If every date between due and examDate - 1 is marked 'off', step backward to a non-'off' day > today
+
+    if (eligibleCands.length > 0) {
+      if (eligibleCands.length === 1) return eligibleCands[0];
+      const seedStr = `${targetMod}::${wordStr || due}::${due}`;
+      let h = 2166136261;
+      for (let i = 0; i < seedStr.length; i++) {
+        h ^= seedStr.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      h ^= h >>> 16;
+      h = Math.imul(h, 2246822507);
+      h ^= h >>> 13;
+      const k = eligibleCands.length;
+      const hIdx = (h >>> 0) % k;
+
+      const underCap = [];
+      let minUnderCnt = Infinity;
+      for (let i = 0; i < k; i++) {
+        const cand = eligibleCands[i];
+        const cnt = getModCnt(cand);
+        const dCap = getDayCap(cand);
+        if (cnt < dCap) {
+          underCap.push({ i, cand, cnt });
+          if (cnt < minUnderCnt) minUnderCnt = cnt;
+        }
+      }
+      if (underCap.length > 0) {
+        const prefItem = underCap.find(x => x.i === hIdx);
+        if (prefItem && prefItem.cnt <= minUnderCnt + 2) {
+          return prefItem.cand;
+        }
+        underCap.sort((a, b) => {
+          if (a.cnt !== b.cnt) return a.cnt - b.cnt;
+          return ((a.i - hIdx + k) % k) - ((b.i - hIdx + k) % k);
+        });
+        return underCap[0].cand;
+      }
+      // All 1..3 candidates are at/above cap: pick lowest load, breaking ties deterministically by hash
+      let best = eligibleCands[hIdx];
+      let bestCnt = getModCnt(best);
+      for (let offset = 1; offset < k; offset++) {
+        const idx = (hIdx + offset) % k;
+        const cand = eligibleCands[idx];
+        const cnt = getModCnt(cand);
+        if (cnt < bestCnt) {
+          bestCnt = cnt;
+          best = cand;
+        }
+      }
+      return best;
+    }
+
+    // If every date between due and examDate - 1 is blocked, step backward to an eligible day > today
     const backStart = (hasExamCeiling && examCeiling < due) ? examCeiling : addDaysIso(due, -1);
     let back = backStart;
+    for (let step = 0; step < maxStep && back > today; step++) {
+      if (!isDayBlocked(back)) return back;
+      back = addDaysIso(back, -1);
+    }
+    back = backStart;
     for (let step = 0; step < maxStep && back > today; step++) {
       if (overrides[back] !== 'off') return back;
       back = addDaysIso(back, -1);
@@ -2851,11 +3491,12 @@
         const leg = Number(curLog.byMod[mm]) || 0;
         const curNew = Number(curLog.byModNew[mm]) || 0;
         const curRev = Number(curLog.byModReview[mm]) || 0;
+        const curAhead = Number((curLog.byModAheadReview && curLog.byModAheadReview[mm]) || 0);
         const curExam = Number(curLog.byModExam[mm]) || 0;
         const curNote = Number(curLog.byModNote[mm]) || 0;
-        const granSum = curNew + curRev + curExam + curNote;
+        const granSum = curNew + curRev + curAhead + curExam + curNote;
         const unaccountedLegacy = Math.max(0, leg - granSum);
-        const unaccountedSrs = Math.max(0, srsTodayCounts[mm] - (curNew + curRev));
+        const unaccountedSrs = Math.max(0, srsTodayCounts[mm] - (curNew + curRev + curAhead));
         if (unaccountedLegacy > 0 && unaccountedSrs > 0) {
           curLog.byModNew[mm] = curNew + Math.min(unaccountedLegacy, unaccountedSrs);
         }
@@ -2863,6 +3504,7 @@
     }
     if (!curLog.startTargets && frozenTargets) {
       curLog.startTargets = frozenTargets;
+      curLog.startTargetsUpdatedAt = nextMonotonicIso(curLog.startTargetsUpdatedAt);
     }
     curLog.done = Math.max(curLog.done + 1, st.done);
     if (isCorrect) curLog.correct = Math.max(curLog.correct + 1, st.correct);
@@ -2882,6 +3524,10 @@
     if (flags.vocabNew) {
       curLog.vocabDone = (Number(curLog.vocabDone) || 0) + 1;
       if (validMod) curLog.byModNew[modOpt] = (Number(curLog.byModNew[modOpt]) || 0) + 1;
+    } else if (flags.vocabAheadReview) {
+      curLog.vocabDone = (Number(curLog.vocabDone) || 0) + 1;
+      if (!curLog.byModAheadReview) curLog.byModAheadReview = normalizeModCountMap(curLog.byModAheadReview);
+      if (validMod) curLog.byModAheadReview[modOpt] = (Number(curLog.byModAheadReview[modOpt]) || 0) + 1;
     } else if (flags.vocabReview) {
       curLog.vocabDone = (Number(curLog.vocabDone) || 0) + 1;
       if (validMod) curLog.byModReview[modOpt] = (Number(curLog.byModReview[modOpt]) || 0) + 1;
@@ -2905,6 +3551,15 @@
     if (!patch || typeof patch !== 'object') return;
     if (!localState.uiMemory || typeof localState.uiMemory !== 'object') localState.uiMemory = {};
     const sanitizedPatch = sanitizeUiMemoryPrefs(patch);
+    if (Object.prototype.hasOwnProperty.call(patch, 'dictHistory')) {
+      const cleanDh = Array.isArray(patch.dictHistory)
+        ? patch.dictHistory.map(s => String(s || '').trim()).filter(Boolean).slice(0, 30)
+        : [];
+      const prevLocalDhTs = (localState.uiMemory && localState.uiMemory.dictHistoryUpdatedAt) || '';
+      const prevBaseDhTs = (baseData && baseData.meta && baseData.meta.uiMemory && baseData.meta.uiMemory.dictHistoryUpdatedAt) || '';
+      sanitizedPatch.dictHistory = cleanDh;
+      sanitizedPatch.dictHistoryUpdatedAt = nextMonotonicIso(prevLocalDhTs, prevBaseDhTs, sanitizedPatch.dictHistoryUpdatedAt);
+    }
     Object.assign(localState.uiMemory, sanitizedPatch);
     const syncedKeys = Object.keys(sanitizedPatch).filter(k => SYNCED_UI_MEMORY_KEYS.has(k));
     if (syncedKeys.length === 0) {
@@ -2920,7 +3575,11 @@
         Object.keys(sanitizedPatch.activeDrafts).forEach(dk => markDirtyDraftKey(dk));
       }
     });
-    localState.stateUpdatedAt = getNowIso();
+    localState.stateUpdatedAt = nextMonotonicIso(
+      localState.stateUpdatedAt,
+      baseData && baseData.meta && baseData.meta.stateUpdatedAt,
+      baseData && baseData.meta && baseData.meta.lastUpdated
+    );
     invalidateMergedCache();
     saveLocalState({ uiOnly: true, uiSyncDelta: true, immediate: true });
   }
@@ -2944,11 +3603,24 @@
     if (!localState.uiMemory.activeDrafts || typeof localState.uiMemory.activeDrafts !== 'object') {
       localState.uiMemory.activeDrafts = {};
     }
-    const nowIso = getNowIso();
-    localState.uiMemory.activeDrafts[noteId] = { text: String(text || ''), updatedAt: nowIso };
+    const prevLocalDraft = localState.uiMemory.activeDrafts[noteId];
+    const prevBaseDraft = (baseData && baseData.meta && baseData.meta.uiMemory && baseData.meta.uiMemory.activeDrafts)
+      ? baseData.meta.uiMemory.activeDrafts[noteId]
+      : null;
+    const prevLocalTs = (prevLocalDraft && typeof prevLocalDraft === 'object') ? prevLocalDraft.updatedAt : '';
+    const prevBaseTs = (prevBaseDraft && typeof prevBaseDraft === 'object') ? prevBaseDraft.updatedAt : '';
+    const monoIso = nextMonotonicIso(prevLocalTs, prevBaseTs);
+    const rawText = String(text || '');
+    if (!rawText.trim()) {
+      localState.uiMemory.activeDrafts[noteId] = { text: '', cleared: true, updatedAt: monoIso };
+      localState.uiMemory.activeDrafts = pruneActiveDraftsMap(localState.uiMemory.activeDrafts);
+    } else {
+      localState.uiMemory.activeDrafts[noteId] = { text: rawText, updatedAt: monoIso };
+      localState.uiMemory.activeDrafts = pruneActiveDraftsMap(localState.uiMemory.activeDrafts);
+    }
     markDirtyDraftKey(String(noteId));
     markDirtyUiSyncKey('activeDrafts');
-    localState.stateUpdatedAt = nowIso;
+    localState.stateUpdatedAt = monoIso;
     invalidateMergedCache();
     _draftSavePending = true;
     if (_draftSaveTimer !== null) clearTimeout(_draftSaveTimer);
@@ -2982,16 +3654,27 @@
     const rawB = (bm.uiMemory && bm.uiMemory.activeDrafts) ? bm.uiMemory.activeDrafts[noteId] : null;
     const rawL = (localState && localState.uiMemory && localState.uiMemory.activeDrafts) ? localState.uiMemory.activeDrafts[noteId] : null;
     const norm = (v, fbTs) => {
-      if (typeof v === 'string') return { text: v, updatedAt: fbTs || '' };
-      if (v && typeof v === 'object') return { text: String(v.text || ''), updatedAt: String(v.updatedAt || fbTs || '') };
+      if (typeof v === 'string') return { text: v, cleared: !v.trim(), updatedAt: fbTs || '' };
+      if (v && typeof v === 'object') {
+        const text = String(v.text || '');
+        const cleared = Boolean(v.cleared === true) || !text.trim();
+        return { text: cleared ? '' : text, cleared, updatedAt: String(v.updatedAt || fbTs || '').trim() };
+      }
       return null;
     };
     const bv = norm(rawB, bakedTs);
     const lv = norm(rawL, localTs);
+    let win = null;
     if (!bv && !lv) return '';
-    if (!bv) return lv.text;
-    if (!lv) return bv.text;
-    return lv.updatedAt >= bv.updatedAt ? lv.text : bv.text;
+    if (!bv) win = lv;
+    else if (!lv) win = bv;
+    else {
+      const cmp = compareIsoTimestamps(lv.updatedAt, bv.updatedAt);
+      if (cmp > 0) win = lv;
+      else if (cmp < 0) win = bv;
+      else win = lv.cleared ? lv : (bv.cleared ? bv : lv);
+    }
+    return (!win || win.cleared || !String(win.text || '').trim()) ? '' : win.text;
   }
 
   function getMergedData() {
@@ -3311,6 +3994,7 @@
       date: today,
       creditedNew: Array.isArray(raw && raw.creditedNew) ? raw.creditedNew.slice() : [],
       creditedReview: Array.isArray(raw && raw.creditedReview) ? raw.creditedReview.slice() : [],
+      creditedAheadReview: Array.isArray(raw && raw.creditedAheadReview) ? raw.creditedAheadReview.slice() : [],
       untracked: Array.isArray(raw && raw.untracked) ? raw.untracked.slice() : []
     };
   }
@@ -3359,6 +4043,7 @@
     const key = srsKey(mod, word);
     const prev = (merged.srs && merged.srs[key]) || {};
     const prevLv = Number(prev.level) || 0;
+    const prevDue = (typeof prev.due === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(prev.due)) ? prev.due : '';
     const today = getTodayIso();
     const prevUpdated = String(prev.updated || (prev.updatedAt ? isoTimestampToLocalDate(String(prev.updatedAt)) : ''));
 
@@ -3377,10 +4062,12 @@
     const srsTrack = getTodaySrsTrackObj(merged.uiMemory, today);
     const creditedNewSet = new Set(srsTrack.creditedNew);
     const creditedRevSet = new Set(srsTrack.creditedReview);
+    const creditedAheadRevSet = new Set(srsTrack.creditedAheadReview);
     const untrackedSet = new Set(srsTrack.untracked);
     const alreadyCreditedToday = Boolean(
       creditedNewSet.has(key) ||
       creditedRevSet.has(key) ||
+      creditedAheadRevSet.has(key) ||
       (prevLv > 0 && prevUpdated === today && !untrackedSet.has(key))
     );
 
@@ -3430,7 +4117,13 @@
     let dueDate = addDaysIso(today, effectiveInterval);
 
     if (effectiveInterval > 0) {
-      dueDate = applyOffDayDueShift(dueDate, merged.studyPlan, today);
+      dueDate = applyOffDayDueShift(dueDate, merged.studyPlan, today, {
+        level: nextLevel,
+        effectiveInterval,
+        mod,
+        word,
+        data: merged
+      });
     }
     if (typeof applySelectivePreExamClamp === 'function') {
       const clampedDue = applySelectivePreExamClamp(dueDate, nextLevel, nextWrong, nextStreak, merged.studyPlan);
@@ -3495,29 +4188,38 @@
       } else {
         const isOk = explicitCorrect !== undefined && explicitCorrect !== null ? Boolean(explicitCorrect) : (!softDemoted && nextLevel >= 2);
         const isNewCredit = prevLv === 0 || Boolean(prev._pronWeakUnrated);
+        const isAheadReviewCredit = !isNewCredit && Boolean(
+          (ratingOpts && ratingOpts.isAheadOnly) ||
+          (prevDue && prevDue > today)
+        );
         untrackedSet.delete(key);
         if (isNewCredit) creditedNewSet.add(key);
+        else if (isAheadReviewCredit) creditedAheadRevSet.add(key);
         else creditedRevSet.add(key);
         localState.uiMemory.srsTodayTrack = {
           date: today,
           creditedNew: Array.from(creditedNewSet),
           creditedReview: Array.from(creditedRevSet),
+          creditedAheadReview: Array.from(creditedAheadRevSet),
           untracked: Array.from(untrackedSet)
         };
         markDirtyUiSyncKey('srsTodayTrack');
         invalidateMergedCache();
         const flags = isNewCredit
           ? { vocabDone: true, vocabNew: true, startTargets: preStartTargets, srsKey: key, _mergedSnapshot: merged }
-          : { vocabDone: true, vocabReview: true, startTargets: preStartTargets, srsKey: key, _mergedSnapshot: merged };
+          : (isAheadReviewCredit
+            ? { vocabDone: true, vocabAheadReview: true, startTargets: preStartTargets, srsKey: key, _mergedSnapshot: merged }
+            : { vocabDone: true, vocabReview: true, startTargets: preStartTargets, srsKey: key, _mergedSnapshot: merged });
         recordTodayActivity(isOk, mod, 0.5, flags);
       }
     } else {
-      if (!creditedNewSet.has(key) && !creditedRevSet.has(key)) {
+      if (!creditedNewSet.has(key) && !creditedRevSet.has(key) && !creditedAheadRevSet.has(key)) {
         untrackedSet.add(key);
         localState.uiMemory.srsTodayTrack = {
           date: today,
           creditedNew: Array.from(creditedNewSet),
           creditedReview: Array.from(creditedRevSet),
+          creditedAheadReview: Array.from(creditedAheadRevSet),
           untracked: Array.from(untrackedSet)
         };
         markDirtyUiSyncKey('srsTodayTrack');
@@ -3538,7 +4240,9 @@
     const key = srsKey(normMod, cleanWord);
     const prev = (localState.srs && localState.srs[key]) || (merged.srs && merged.srs[key]) || null;
     const today = getTodayIso();
-    const nowIso = getNowIso();
+    const prevUpdSec = prev ? isoToEpochSec(prev.updatedAt || prev.updated || '') : 0;
+    const nowSec = isoToEpochSec(getNowIso());
+    const nowIso = epochSecToIso(Math.max(nowSec, prevUpdSec + 1));
     const prevPronWeak = Math.max(0, Math.round(Number(prev && prev.pronWeakCount) || 0));
     const nextPronWeak = prevPronWeak + delta;
     let rec;
@@ -3576,6 +4280,7 @@
         date: today,
         creditedNew: srsTrack.creditedNew,
         creditedReview: srsTrack.creditedReview,
+        creditedAheadReview: srsTrack.creditedAheadReview,
         untracked: Array.from(untrackedSet)
       };
       markDirtyUiSyncKey('srsTodayTrack');
@@ -3586,7 +4291,77 @@
     markDirty({ srsOnly: true });
     return rec;
   }
-  if (typeof window !== 'undefined') window.incrementSrsPronWeakCount = incrementSrsPronWeakCount;
+
+  function clearSrsPronWeakCount(mod, word, opts) {
+    const cleanWord = String(word || '').trim();
+    if (!cleanWord) return null;
+    const normMod = String(mod || 'speaking').trim().toLowerCase() || 'speaking';
+    const merged = getMergedData();
+    if (localState.srs === null) localState.srs = {};
+    const key = srsKey(normMod, cleanWord);
+    const prev = (localState.srs && localState.srs[key]) || (merged.srs && merged.srs[key]) || null;
+    if (!prev || typeof prev !== 'object') return null;
+    const prevPronWeak = Math.max(0, Math.round(Number(prev.pronWeakCount) || 0));
+    const force = Boolean(opts && opts.force);
+    if (prevPronWeak <= 0 && !force) return prev;
+    const prevUpdSec = isoToEpochSec(prev.updatedAt || prev.updated || '');
+    const nowSec = isoToEpochSec(getNowIso());
+    const nextIso = epochSecToIso(Math.max(nowSec, prevUpdSec + 1));
+    const rec = {
+      ...prev,
+      mod: prev.mod || normMod,
+      w: prev.w || cleanWord,
+      updatedAt: nextIso
+    };
+    delete rec.pronWeakCount;
+    localState.srs[key] = rec;
+    markDirtySrsKey(key);
+    invalidateMergedCache();
+    markDirty({ srsOnly: true });
+    return rec;
+  }
+
+  function markClinicItemMastered(clinicKey, masteredOpt) {
+    const key = String(clinicKey || '').trim();
+    if (!key) return false;
+    const mastered = masteredOpt === undefined ? true : Boolean(masteredOpt);
+    const merged = getMergedData();
+    const curMap = (merged && merged.uiMemory && merged.uiMemory.clearedClinicKeys && typeof merged.uiMemory.clearedClinicKeys === 'object')
+      ? { ...merged.uiMemory.clearedClinicKeys }
+      : {};
+    const prevRaw = curMap[key];
+    const prevTs = typeof prevRaw === 'string'
+      ? prevRaw
+      : (prevRaw && typeof prevRaw === 'object' ? String(prevRaw.updatedAt || '') : '');
+    const prevSec = isoToEpochSec(prevTs);
+    const nowSec = isoToEpochSec(getNowIso());
+    const nextIso = epochSecToIso(Math.max(nowSec, prevSec + 1));
+    curMap[key] = mastered ? nextIso : { cleared: false, updatedAt: nextIso };
+    const bounded = mergeClearedClinicKeysMaps(curMap, null) || {};
+    saveUiMemory({ clearedClinicKeys: bounded });
+    return mastered;
+  }
+
+  function isClinicItemMastered(clinicKey, dataOpt) {
+    const key = String(clinicKey || '').trim();
+    if (!key) return false;
+    const d = dataOpt || getMergedData();
+    const map = d && d.uiMemory && d.uiMemory.clearedClinicKeys;
+    if (!map || typeof map !== 'object') return false;
+    const raw = map[key];
+    if (!raw) return false;
+    if (raw === true) return true;
+    if (typeof raw === 'string') return Boolean(raw.trim());
+    if (typeof raw === 'object') return Boolean(raw.cleared);
+    return false;
+  }
+
+  if (typeof window !== 'undefined') {
+    window.incrementSrsPronWeakCount = incrementSrsPronWeakCount;
+    window.clearSrsPronWeakCount = clearSrsPronWeakCount;
+    window.markClinicItemMastered = markClinicItemMastered;
+    window.isClinicItemMastered = isClinicItemMastered;
+  }
 
   // =========================================================================
   // Token-Aligned Typo Pattern Diagnostic Engine & Leech Marker (Pure, Zero Storage)
@@ -3834,6 +4609,10 @@
       const entry = d.srs[key];
       if (!entry || !entry.w) return;
       if (modFilter && entry.mod !== modFilter) return;
+      if (aheadDays > 0 && (Number(entry.level) || 1) >= 2) {
+        const entryUpdated = String(entry.updated || (entry.updatedAt ? isoTimestampToLocalDate(String(entry.updatedAt)) : ''));
+        if (entryUpdated === today) return;
+      }
       if (entry.level === 1 || !entry.due || entry.due <= cutoffIso) {
         list.push({
           ...entry,
@@ -3880,11 +4659,16 @@
 
   function getDailyReviewCap(data) {
     const d = data || (typeof getMergedData === 'function' ? getMergedData() : null);
-    const rawPlan = (d && d.studyPlan) ||
-      (d && d.meta && d.meta.studyPlan) ||
-      (typeof localState !== 'undefined' && localState && localState.studyPlan) ||
-      (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.studyPlan) ||
-      null;
+    let rawPlan = (d && d.studyPlan) || (d && d.meta && d.meta.studyPlan) || null;
+    if (!rawPlan && data && typeof getMergedData === 'function') {
+      const merged = getMergedData();
+      rawPlan = (merged && merged.studyPlan) || (merged && merged.meta && merged.meta.studyPlan) || null;
+    }
+    if (!rawPlan && typeof getMergedData !== 'function') {
+      rawPlan = (typeof localState !== 'undefined' && localState && localState.studyPlan) ||
+        (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.studyPlan) ||
+        null;
+    }
     return normalizeDailyReviewCap(rawPlan && rawPlan.dailyReviewCap);
   }
 
@@ -3906,40 +4690,246 @@
     return Math.max(0, Math.round(Math.max(fromLog, fromTrack)));
   }
 
+  function getAheadReviewedTodayForMod(data, mod, todayIso) {
+    const d = data || {};
+    const today = todayIso || getTodayIso();
+    const dailyLog = d.dailyLog || (d.meta && d.meta.dailyLog) || {};
+    const todayRec = dailyLog[today];
+    const fromLog = (todayRec && todayRec.byModAheadReview && Number(todayRec.byModAheadReview[mod])) || 0;
+    const uiMem = d.uiMemory || (d.meta && d.meta.uiMemory) || {};
+    const track = (uiMem.srsTodayTrack && uiMem.srsTodayTrack.date === today) ? uiMem.srsTodayTrack : null;
+    let fromTrack = 0;
+    if (track && Array.isArray(track.creditedAheadReview)) {
+      const prefix = `w:${mod}:`;
+      for (let i = 0; i < track.creditedAheadReview.length; i++) {
+        if (String(track.creditedAheadReview[i] || '').startsWith(prefix)) fromTrack++;
+      }
+    }
+    return Math.max(0, Math.round(Math.max(fromLog, fromTrack)));
+  }
+
+  function _computeCompletedAheadReviewsTodayForMod(data, mod, todayIso, dueListOpt) {
+    if (!mod || !MODULE_ORDER.includes(mod)) {
+      return { aheadReviewedToday: 0, aheadReviewedStillUrgent: 0, completedAheadReviewsToday: 0 };
+    }
+    const d = (data && typeof data === 'object') ? data : {};
+    const today = (typeof todayIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(todayIso)) ? todayIso : getTodayIso();
+    const aheadReviewedToday = getAheadReviewedTodayForMod(d, mod, today);
+    if (aheadReviewedToday <= 0) {
+      return { aheadReviewedToday: 0, aheadReviewedStillUrgent: 0, completedAheadReviewsToday: 0 };
+    }
+    const uiMemForTrack = d.uiMemory || (d.meta && d.meta.uiMemory) || {};
+    const srsTrackToday = (uiMemForTrack.srsTodayTrack && uiMemForTrack.srsTodayTrack.date === today)
+      ? uiMemForTrack.srsTodayTrack
+      : null;
+    const creditedAheadSet = new Set(Array.isArray(srsTrackToday && srsTrackToday.creditedAheadReview) ? srsTrackToday.creditedAheadReview : []);
+    let rawAheadStillUrgent = 0;
+    if (creditedAheadSet.size > 0) {
+      const checkItem = item => {
+        if (!item || !item.w) return;
+        if (item.mod && item.mod !== mod) return;
+        if ((Number(item.level) || 1) !== 1) return;
+        const itemUpd = String(item.updated || (item.updatedAt ? isoTimestampToLocalDate(String(item.updatedAt)) : ''));
+        if (itemUpd === today) {
+          const k = srsKey(item.mod || mod, item.w);
+          if (creditedAheadSet.has(k)) rawAheadStillUrgent++;
+        }
+      };
+      if (Array.isArray(dueListOpt)) {
+        for (let i = 0; i < dueListOpt.length; i++) checkItem(dueListOpt[i]);
+      } else {
+        const srsMap = d.srs || (d.meta && d.meta.srs) || {};
+        const keys = Object.keys(srsMap);
+        for (let i = 0; i < keys.length; i++) checkItem(srsMap[keys[i]]);
+      }
+    }
+    const aheadReviewedStillUrgent = Math.min(aheadReviewedToday, rawAheadStillUrgent);
+    const completedAheadReviewsToday = Math.max(0, aheadReviewedToday - aheadReviewedStillUrgent);
+    return { aheadReviewedToday, aheadReviewedStillUrgent, completedAheadReviewsToday };
+  }
+
+  function _computeCompletedReviewsTodayForMod(data, mod, todayIso, dueListOpt) {
+    if (!mod || !MODULE_ORDER.includes(mod)) {
+      return { reviewedToday: 0, reviewedStillUrgent: 0, completedReviewsToday: 0 };
+    }
+    const d = (data && typeof data === 'object') ? data : {};
+    const today = (typeof todayIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(todayIso)) ? todayIso : getTodayIso();
+    const reviewedToday = getReviewedTodayForMod(d, mod, today);
+    if (reviewedToday <= 0) {
+      return { reviewedToday: 0, reviewedStillUrgent: 0, completedReviewsToday: 0 };
+    }
+    const uiMemForTrack = d.uiMemory || (d.meta && d.meta.uiMemory) || {};
+    const srsTrackToday = (uiMemForTrack.srsTodayTrack && uiMemForTrack.srsTodayTrack.date === today)
+      ? uiMemForTrack.srsTodayTrack
+      : null;
+    const creditedRevSet = new Set(Array.isArray(srsTrackToday && srsTrackToday.creditedReview) ? srsTrackToday.creditedReview : []);
+    const creditedNewSet = new Set(Array.isArray(srsTrackToday && srsTrackToday.creditedNew) ? srsTrackToday.creditedNew : []);
+
+    let rawReviewedStillUrgent = 0;
+    const checkItem = item => {
+      if (!item || !item.w) return;
+      if (item.mod && item.mod !== mod) return;
+      if ((Number(item.level) || 1) !== 1) return;
+      const itemUpd = String(item.updated || (item.updatedAt ? isoTimestampToLocalDate(String(item.updatedAt)) : ''));
+      if (itemUpd === today) {
+        const k = srsKey(item.mod || mod, item.w);
+        if (srsTrackToday ? creditedRevSet.has(k) : !creditedNewSet.has(k)) {
+          rawReviewedStillUrgent++;
+        }
+      }
+    };
+
+    if (Array.isArray(dueListOpt)) {
+      for (let i = 0; i < dueListOpt.length; i++) checkItem(dueListOpt[i]);
+    } else {
+      const srsMap = d.srs || (d.meta && d.meta.srs) || {};
+      const keys = Object.keys(srsMap);
+      for (let i = 0; i < keys.length; i++) checkItem(srsMap[keys[i]]);
+    }
+
+    const reviewedStillUrgent = Math.min(reviewedToday, rawReviewedStillUrgent);
+    const completedReviewsToday = Math.max(0, reviewedToday - reviewedStillUrgent);
+    return { reviewedToday, reviewedStillUrgent, completedReviewsToday };
+  }
+
+  function getEffectiveDayModCap(planOrData, iso, mod, opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const hasInput = Boolean(planOrData && typeof planOrData === 'object');
+    const isDataObj = Boolean(
+      hasInput && (
+        Object.prototype.hasOwnProperty.call(planOrData, 'srs') ||
+        Object.prototype.hasOwnProperty.call(planOrData, 'dailyLog') ||
+        Object.prototype.hasOwnProperty.call(planOrData, 'studyPlan') ||
+        Object.prototype.hasOwnProperty.call(planOrData, 'meta') ||
+        Object.prototype.hasOwnProperty.call(planOrData, 'uiMemory')
+      )
+    );
+    const dataObj = (o.data && typeof o.data === 'object')
+      ? o.data
+      : (isDataObj ? planOrData : (!hasInput ? (typeof getMergedData === 'function' ? getMergedData() : {}) : null));
+    const planObj = isDataObj
+      ? (planOrData.studyPlan || (planOrData.meta && planOrData.meta.studyPlan) || null)
+      : (hasInput ? planOrData : (dataObj && (dataObj.studyPlan || (dataObj.meta && dataObj.meta.studyPlan)) || null));
+
+    const cap = (o.cap !== undefined && o.cap !== null && !isNaN(Number(o.cap)))
+      ? normalizeDailyReviewCap(o.cap)
+      : (planObj && planObj.dailyReviewCap !== undefined
+        ? normalizeDailyReviewCap(planObj.dailyReviewCap)
+        : getDailyReviewCap(dataObj));
+    const today = (typeof o.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.today))
+      ? o.today
+      : getTodayIso();
+    const targetIso = (typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(iso))
+      ? iso
+      : today;
+    const overrides = (o.dayOverrides && typeof o.dayOverrides === 'object')
+      ? o.dayOverrides
+      : ((planObj && planObj.dayOverrides && typeof planObj.dayOverrides === 'object')
+        ? planObj.dayOverrides
+        : {});
+    const rawOv = overrides[targetIso];
+    const override = (rawOv === 'off' || rawOv === 'light') ? rawOv : '';
+    const isOffDay = override === 'off';
+    const isLightDay = override === 'light';
+    const effectiveCap = isOffDay ? 0 : (isLightDay ? Math.min(8, cap) : cap);
+
+    let reviewedToday = 0;
+    let reviewedStillUrgent = 0;
+    let completedReviewsToday = 0;
+    if (
+      targetIso === today &&
+      o.subtractReviewedToday !== false &&
+      mod &&
+      MODULE_ORDER.includes(mod) &&
+      dataObj
+    ) {
+      const doneStats = _computeCompletedReviewsTodayForMod(dataObj, mod, today);
+      reviewedToday = doneStats.reviewedToday;
+      reviewedStillUrgent = doneStats.reviewedStillUrgent;
+      completedReviewsToday = doneStats.completedReviewsToday;
+    }
+
+    const remainingCap = isOffDay
+      ? 0
+      : Math.max(0, effectiveCap - (targetIso === today && o.subtractReviewedToday !== false ? completedReviewsToday : 0));
+
+    return {
+      cap,
+      effectiveCap,
+      remainingCap,
+      completedReviewsToday,
+      reviewedToday,
+      reviewedStillUrgent,
+      override,
+      isOffDay,
+      isLightDay,
+      iso: targetIso,
+      mod: mod || ''
+    };
+  }
+
   function getDailyReviewPartition(data, mod, opts) {
     const d = data || (typeof getMergedData === 'function' ? getMergedData() : { srs: {}, dailyLog: {}, uiMemory: {} });
     const o = (opts && typeof opts === 'object') ? opts : {};
     const cap = getDailyReviewCap(d);
     const today = (typeof o.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.today)) ? o.today : getTodayIso();
     const aheadDays = Math.max(0, Math.min(7, Math.round(Number(o.aheadDays) || 0)));
+    const aheadMode = (aheadDays > 0 && o.aheadMode === 'tomorrow_only') ? 'tomorrow_only' : 'combined';
+    const cutoffIso = aheadDays > 0 ? addDaysIso(today, aheadDays) : today;
     const todayOverride = o.ignoreDayOverride ? '' : _getDayOverrideFromData(d, today);
-    const isLightDay = aheadDays === 0 && todayOverride === 'light';
-    const isOffDay = aheadDays === 0 && todayOverride === 'off';
+    const isTodayLight = todayOverride === 'light';
+    const isTodayOff = todayOverride === 'off';
+    const isLightDay = aheadDays === 0 && isTodayLight;
+    const isOffDay = aheadDays === 0 && isTodayOff;
+
+    const computeEffectiveCap = () => {
+      if (aheadDays === 0) {
+        return isTodayLight ? Math.min(8, cap) : cap;
+      }
+      if (aheadMode === 'tomorrow_only') {
+        return cap * aheadDays;
+      }
+      const todayCap = isTodayOff ? 0 : (isTodayLight ? Math.min(8, cap) : cap);
+      return todayCap + cap * aheadDays;
+    };
 
     if (!mod) {
       const requiredList = [];
       const bufferedList = [];
       let reviewedToday = 0;
+      let reviewedStillUrgent = 0;
+      let aheadReviewedToday = 0;
       let urgentL1L2Count = 0;
       let aheadOnlyCount = 0;
+      let aheadOnlyCountUncapped = 0;
       MODULE_ORDER.forEach(m => {
         const part = getDailyReviewPartition(d, m, o);
         reviewedToday += part.reviewedToday;
+        reviewedStillUrgent += part.reviewedStillUrgent || 0;
+        aheadReviewedToday += part.aheadReviewedToday || 0;
         urgentL1L2Count += part.urgentL1L2Count;
         aheadOnlyCount += part.aheadOnlyCount || 0;
+        aheadOnlyCountUncapped += part.aheadOnlyCountUncapped || 0;
         requiredList.push(...part.requiredList);
         bufferedList.push(...part.bufferedList);
       });
       const fullOrderedList = [...requiredList, ...bufferedList];
+      const starvedAheadCount = Math.max(0, aheadOnlyCountUncapped - aheadOnlyCount);
       return {
         cap,
-        effectiveCap: isLightDay ? Math.min(8, cap) : (aheadDays > 0 ? Math.max(cap, cap * (1 + aheadDays)) : cap),
+        effectiveCap: computeEffectiveCap(),
         aheadDays,
+        aheadMode,
         aheadOnlyCount,
+        aheadOnlyCountUncapped,
+        starvedAheadCount,
         isLightDay,
         isOffDay,
         reviewsOptional: isOffDay,
         reviewedToday,
+        reviewedStillUrgent,
+        completedReviewsToday: Math.max(0, reviewedToday - reviewedStillUrgent),
+        aheadReviewedToday,
         totalDue: fullOrderedList.length,
         urgentL1L2Count,
         requiredCount: requiredList.length,
@@ -3951,33 +4941,63 @@
       };
     }
 
-    const fullOrderedList = getDueSrsList(d, mod, { aheadDays, today });
-    const reviewedToday = getReviewedTodayForMod(d, mod, today);
+    const rawDueOrdered = getDueSrsList(d, mod, { aheadDays, today });
+    const fullOrderedList = (aheadDays > 0 && aheadMode === 'tomorrow_only')
+      ? rawDueOrdered.filter(item => Boolean(item && item.due && item.due > today && item.due <= cutoffIso))
+      : rawDueOrdered;
+
+    const doneStats = _computeCompletedReviewsTodayForMod(d, mod, today, rawDueOrdered);
+    const reviewedToday = doneStats.reviewedToday;
+    const reviewedStillUrgent = doneStats.reviewedStillUrgent;
+    const completedReviewsToday = doneStats.completedReviewsToday;
+    const aheadDoneStats = _computeCompletedAheadReviewsTodayForMod(d, mod, today, rawDueOrdered);
+    const aheadReviewedToday = aheadDoneStats.aheadReviewedToday;
+    const completedAheadReviewsToday = aheadDoneStats.completedAheadReviewsToday;
+
     const urgentL1L2 = [];
     const matureDue = [];
-    let aheadOnlyCount = 0;
+    let aheadOnlyCountUncapped = 0;
     for (let i = 0; i < fullOrderedList.length; i++) {
       const item = fullOrderedList[i];
-      if (aheadDays > 0 && item.due && item.due > today) aheadOnlyCount++;
-      if ((Number(item.level) || 1) <= 2) urgentL1L2.push(item);
-      else matureDue.push(item);
+      if (aheadDays > 0 && item.due && item.due > today) aheadOnlyCountUncapped++;
+      const lv = Number(item.level) || 1;
+      if (lv <= 2) {
+        urgentL1L2.push(item);
+      } else {
+        matureDue.push(item);
+      }
     }
-    const effectiveCap = aheadDays > 0
-      ? Math.max(cap, cap * (1 + aheadDays))
-      : (isLightDay ? Math.min(8, cap) : cap);
-    const l3Slots = Math.max(0, effectiveCap - reviewedToday - urgentL1L2.length);
+
+    const effectiveCap = computeEffectiveCap();
+    const usedTodayForSlots = (aheadDays > 0 && aheadMode === 'tomorrow_only')
+      ? aheadReviewedToday
+      : (aheadDays > 0 ? (completedReviewsToday + completedAheadReviewsToday) : completedReviewsToday);
+    const l3Slots = Math.max(0, effectiveCap - usedTodayForSlots - urgentL1L2.length);
     const requiredMature = matureDue.slice(0, l3Slots);
     const bufferedList = matureDue.slice(l3Slots);
     const requiredList = [...urgentL1L2, ...requiredMature];
+    let aheadOnlyCount = 0;
+    if (aheadDays > 0) {
+      for (let i = 0; i < requiredList.length; i++) {
+        if (requiredList[i].due && requiredList[i].due > today) aheadOnlyCount++;
+      }
+    }
+    const starvedAheadCount = Math.max(0, aheadOnlyCountUncapped - aheadOnlyCount);
     return {
       cap,
       effectiveCap,
       aheadDays,
+      aheadMode,
       aheadOnlyCount,
+      aheadOnlyCountUncapped,
+      starvedAheadCount,
       isLightDay,
       isOffDay,
       reviewsOptional: isOffDay,
       reviewedToday,
+      reviewedStillUrgent,
+      completedReviewsToday,
+      aheadReviewedToday,
       totalDue: fullOrderedList.length,
       urgentL1L2Count: urgentL1L2.length,
       requiredCount: requiredList.length,
@@ -3996,28 +5016,62 @@
     const cutoffIso = addDaysIso(today, aheadDays);
     const byMod = {};
     const aheadOnlyByMod = {};
+    const aheadOnlyUncappedByMod = {};
+    const starvedAheadByMod = {};
+    const tomorrowOnlyByMod = {};
     let total = 0;
     let aheadOnlyTotal = 0;
+    let aheadOnlyTotalUncapped = 0;
+    let starvedAheadTotal = 0;
+    let tomorrowOnlyTotal = 0;
     let topMod = 'listening';
     let topCnt = -1;
+    let topTomorrowMod = 'listening';
+    let topTomorrowCnt = -1;
     MODULE_ORDER.forEach(m => {
-      const part = getDailyReviewPartition(d, m, { aheadDays, today });
+      const part = getDailyReviewPartition(d, m, { aheadDays, today, aheadMode: 'combined' });
+      const tomPart = getDailyReviewPartition(d, m, { aheadDays, today, aheadMode: 'tomorrow_only' });
       byMod[m] = part.requiredCount;
       aheadOnlyByMod[m] = part.aheadOnlyCount || 0;
+      aheadOnlyUncappedByMod[m] = part.aheadOnlyCountUncapped || 0;
+      starvedAheadByMod[m] = part.starvedAheadCount || 0;
+      tomorrowOnlyByMod[m] = tomPart.requiredCount || 0;
       total += part.requiredCount;
       aheadOnlyTotal += part.aheadOnlyCount || 0;
+      aheadOnlyTotalUncapped += part.aheadOnlyCountUncapped || 0;
+      starvedAheadTotal += part.starvedAheadCount || 0;
+      tomorrowOnlyTotal += tomPart.requiredCount || 0;
       if (part.requiredCount > topCnt) {
         topCnt = part.requiredCount;
         topMod = m;
       }
+      if ((tomPart.requiredCount || 0) > topTomorrowCnt) {
+        topTomorrowCnt = tomPart.requiredCount || 0;
+        topTomorrowMod = m;
+      }
     });
-    return { aheadDays, cutoffIso, total, aheadOnlyTotal, byMod, aheadOnlyByMod, topMod };
+    return {
+      aheadDays,
+      cutoffIso,
+      total,
+      aheadOnlyTotal,
+      aheadOnlyTotalUncapped,
+      starvedAheadTotal,
+      starvedAheadByMod,
+      tomorrowOnlyTotal,
+      tomorrowOnlyByMod,
+      byMod,
+      aheadOnlyByMod,
+      aheadOnlyUncappedByMod,
+      topMod,
+      topTomorrowMod: topTomorrowCnt > 0 ? topTomorrowMod : topMod
+    };
   }
 
   function inspectUpcomingReviewPeaks(data, daysAhead, opts) {
     const d = data || (typeof getMergedData === 'function' ? getMergedData() : { srs: {} });
     const o = (opts && typeof opts === 'object') ? opts : {};
-    const horizon = Math.max(1, Math.round(Number(daysAhead) || 7));
+    const horizon = Math.max(1, Math.round(Number(daysAhead) || 14));
     const cap = (o.cap !== undefined && o.cap !== null && !isNaN(Number(o.cap)))
       ? normalizeDailyReviewCap(o.cap)
       : getDailyReviewCap(d);
@@ -4055,33 +5109,94 @@
       if (lv >= 3) l3ByDateMod[effDue][entry.mod]++;
     });
 
+    const rawOverrides = (o.dayOverrides && typeof o.dayOverrides === 'object')
+      ? o.dayOverrides
+      : ((d && d.studyPlan && d.studyPlan.dayOverrides && typeof d.studyPlan.dayOverrides === 'object')
+        ? d.studyPlan.dayOverrides
+        : {});
+    const rawExamDate = typeof o.examDate === 'string'
+      ? o.examDate.trim()
+      : String((d && d.studyPlan && d.studyPlan.examDate) || '').trim();
+    const validExamDate = /^\d{4}-\d{2}-\d{2}$/.test(rawExamDate) ? rawExamDate : '';
+
     let peakDate = '';
     let peakTotal = 0;
     let maxModPeak = 0;
     let maxModPeakDate = '';
     let maxModPeakMod = '';
+    let maxModOverCapRatio = 0;
+    let dayOverTotalCap = false;
+    let totalBufferedToday = 0;
     let movableExcessCount = 0;
+    let offDayMovableCount = 0;
+    let lightDayMovableCount = 0;
+    let offPeakDate = '';
+    let lightPeakDate = '';
 
     for (let i = 0; i <= horizon; i++) {
       const iso = addDaysIso(today, i);
       const b = byDate[iso];
+      const dayOv = (rawOverrides && (rawOverrides[iso] === 'off' || rawOverrides[iso] === 'light'))
+        ? rawOverrides[iso]
+        : '';
+      const isOff = dayOv === 'off';
+      const isLight = dayOv === 'light';
       let dayMax = 0;
       let dayMaxMod = '';
       let dayMovableExcess = 0;
+      let dayOffMovable = 0;
+      let dayLightMovable = 0;
+      let dayRemTotalCap = 0;
+
       MODULE_ORDER.forEach(m => {
         const cnt = b.byMod[m] || 0;
+        const l3Cnt = l3ByDateMod[iso][m] || 0;
+        const capInfo = getEffectiveDayModCap(d, iso, m, {
+          cap,
+          dayOverrides: rawOverrides,
+          today,
+          subtractReviewedToday: true
+        });
+        const effRemCap = capInfo.remainingCap;
+        dayRemTotalCap += effRemCap;
+
         if (cnt > dayMax) {
           dayMax = cnt;
           dayMaxMod = m;
         }
-        if (cnt > cap) {
-          dayMovableExcess += Math.min(l3ByDateMod[iso][m] || 0, cnt - cap);
+        const excess = Math.max(0, cnt - effRemCap);
+        const movable = Math.min(l3Cnt, excess);
+        dayMovableExcess += movable;
+        if (isOff) dayOffMovable += movable;
+        else if (isLight) dayLightMovable += movable;
+
+        if (!isOff && !isLight && capInfo.effectiveCap > 0) {
+          const loadForRatio = cnt + (i === 0 ? capInfo.completedReviewsToday : 0);
+          const ratio = loadForRatio / capInfo.effectiveCap;
+          if (ratio > maxModOverCapRatio) maxModOverCapRatio = ratio;
+        }
+
+        if (i === 0) {
+          const urgentCnt = Math.max(0, cnt - l3Cnt);
+          const l3Slots = Math.max(0, effRemCap - urgentCnt);
+          totalBufferedToday += Math.max(0, l3Cnt - l3Slots);
         }
       });
+
+      if (!isOff && !isLight && b.total > dayRemTotalCap) {
+        dayOverTotalCap = true;
+      }
+
       b.maxMod = dayMax;
       b.maxModName = dayMaxMod;
       b.movableExcess = dayMovableExcess;
+      b.isOffDay = isOff;
+      b.isLightDay = isLight;
       movableExcessCount += dayMovableExcess;
+      offDayMovableCount += dayOffMovable;
+      lightDayMovableCount += dayLightMovable;
+      if (dayOffMovable > 0 && !offPeakDate) offPeakDate = iso;
+      if (dayLightMovable > 0 && !lightPeakDate) lightPeakDate = iso;
       if (b.total > peakTotal) {
         peakTotal = b.total;
         peakDate = iso;
@@ -4093,10 +5208,71 @@
       }
     }
 
-    const rawPeakDetected = Boolean(peakTotal > cap * 2 || maxModPeak > cap * 1.5);
-    const hasPeak = Boolean(rawPeakDetected && movableExcessCount > 0);
+    const offOrLightExcessCount = offDayMovableCount + lightDayMovableCount;
+
+    // Honor examDate ceiling: within D-3 of exam, smoothing cannot shift beyond examDate - 3
+    if (validExamDate && addDaysIso(validExamDate, -3) <= today) {
+      return {
+        hasPeak: false,
+        canSmooth: false,
+        rawPeakDetected: false,
+        cap,
+        daysAhead: horizon,
+        peakDate,
+        peakTotal,
+        maxModPeak,
+        maxModPeakDate,
+        maxModPeakMod,
+        maxModOverCapRatio: Math.round(maxModOverCapRatio * 100) / 100,
+        dayOverTotalCap,
+        totalBufferedToday,
+        movableExcessCount,
+        offDayMovableCount,
+        lightDayMovableCount,
+        offOrLightExcessCount,
+        offPeakDate,
+        lightPeakDate,
+        dryRunMovedCount: 0,
+        dryRunAfterPeak: peakTotal,
+        dryRunOverCeilingL3Count: 0,
+        maxL3ShiftDays: 0,
+        unsmoothedRemainder: movableExcessCount,
+        byDate
+      };
+    }
+
+    const dryRes = smoothUpcomingSrsBacklog({
+      data: d,
+      cap,
+      daysAhead: horizon,
+      dayOverrides: rawOverrides,
+      examDate: rawExamDate,
+      today,
+      dryRun: true
+    });
+    const dryRunMovedCount = Number(dryRes && dryRes.movedCount) || 0;
+    const dryRunAfterPeak = Number(dryRes && dryRes.afterPeak) || 0;
+    const dryRunOverCeilingL3Count = Number(dryRes && dryRes.overCeilingL3Count) || 0;
+    const maxL3ShiftDays = Number(dryRes && dryRes.maxL3ShiftDays) || 0;
+    const unsmoothedRemainder = Number(dryRes && dryRes.unsmoothedRemainder) || 0;
+    const canSmooth = dryRunMovedCount > 0;
+    const minMovesThreshold = Math.max(6, Math.round(cap * 0.25));
+    const rawPeakDetected = Boolean(
+      offOrLightExcessCount >= 1 ||
+      (
+        dryRunMovedCount >= minMovesThreshold &&
+        (
+          maxModOverCapRatio >= 1.4 ||
+          dayOverTotalCap ||
+          totalBufferedToday >= Math.ceil(cap * 1.5)
+        )
+      )
+    );
+    const hasPeak = Boolean(canSmooth && rawPeakDetected);
+
     return {
       hasPeak,
+      canSmooth,
       rawPeakDetected,
       cap,
       daysAhead: horizon,
@@ -4105,59 +5281,128 @@
       maxModPeak,
       maxModPeakDate,
       maxModPeakMod,
+      maxModOverCapRatio: Math.round(maxModOverCapRatio * 100) / 100,
+      dayOverTotalCap,
+      totalBufferedToday,
       movableExcessCount,
+      offDayMovableCount,
+      lightDayMovableCount,
+      offOrLightExcessCount,
+      offPeakDate,
+      lightPeakDate,
+      dryRunMovedCount,
+      dryRunAfterPeak,
+      dryRunOverCeilingL3Count,
+      maxL3ShiftDays,
+      unsmoothedRemainder,
       byDate
     };
   }
 
   const SMOOTH_UNDO_SESSION_KEY = `${STORAGE_KEY}__smooth_undo_v1`;
-  let _lastSmoothUndoSnapshot = null;
+  const MAX_SMOOTH_UNDO_STACK = 4;
+  let _smoothUndoStack = [];
+
+  function _isValidSmoothUndoSnap(snap) {
+    return Boolean(snap && typeof snap === 'object' && Array.isArray(snap.entries) && snap.entries.length > 0);
+  }
+
+  function _normalizeSmoothUndoStack(rawParsed) {
+    if (Array.isArray(rawParsed)) {
+      return rawParsed.filter(_isValidSmoothUndoSnap).slice(-MAX_SMOOTH_UNDO_STACK);
+    }
+    if (rawParsed && typeof rawParsed === 'object' && Array.isArray(rawParsed.stack)) {
+      return rawParsed.stack.filter(_isValidSmoothUndoSnap).slice(-MAX_SMOOTH_UNDO_STACK);
+    }
+    if (_isValidSmoothUndoSnap(rawParsed)) {
+      return [rawParsed];
+    }
+    return [];
+  }
+
+  function _readSmoothUndoStackFromStorage() {
+    const storages = [];
+    try { if (typeof sessionStorage !== 'undefined' && sessionStorage) storages.push(sessionStorage); } catch (_e) {}
+    try { if (typeof localStorage !== 'undefined' && localStorage) storages.push(localStorage); } catch (_e) {}
+    for (let i = 0; i < storages.length; i++) {
+      try {
+        if (typeof storages[i].getItem !== 'function') continue;
+        const raw = storages[i].getItem(SMOOTH_UNDO_SESSION_KEY);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        const stack = _normalizeSmoothUndoStack(parsed);
+        if (stack.length > 0) return stack;
+      } catch (_e) {}
+    }
+    return [];
+  }
+
   (function hydrateSmoothUndoFromSession() {
-    try {
-      if (typeof sessionStorage !== 'undefined' && sessionStorage && typeof sessionStorage.getItem === 'function') {
-        const raw = sessionStorage.getItem(SMOOTH_UNDO_SESSION_KEY);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && Array.isArray(parsed.entries) && parsed.entries.length > 0) {
-            _lastSmoothUndoSnapshot = parsed;
-          }
-        }
-      }
-    } catch (_e) {}
+    _smoothUndoStack = _readSmoothUndoStackFromStorage();
   })();
 
-  function _persistSmoothUndoSnapshot(snapObj) {
-    _lastSmoothUndoSnapshot = (snapObj && Array.isArray(snapObj.entries) && snapObj.entries.length > 0) ? snapObj : null;
+  function _persistSmoothUndoStack(stackArr) {
+    const clean = (Array.isArray(stackArr) ? stackArr : []).filter(_isValidSmoothUndoSnap).slice(-MAX_SMOOTH_UNDO_STACK);
+    _smoothUndoStack = clean;
+    const serialized = clean.length > 0 ? JSON.stringify(clean) : '';
     try {
       if (typeof sessionStorage !== 'undefined' && sessionStorage) {
-        if (_lastSmoothUndoSnapshot && typeof sessionStorage.setItem === 'function') {
-          sessionStorage.setItem(SMOOTH_UNDO_SESSION_KEY, JSON.stringify(_lastSmoothUndoSnapshot));
+        if (clean.length > 0 && typeof sessionStorage.setItem === 'function') {
+          sessionStorage.setItem(SMOOTH_UNDO_SESSION_KEY, serialized);
         } else if (typeof sessionStorage.removeItem === 'function') {
           sessionStorage.removeItem(SMOOTH_UNDO_SESSION_KEY);
         }
       }
     } catch (_e) {}
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        if (clean.length > 0 && typeof localStorage.setItem === 'function') {
+          localStorage.setItem(SMOOTH_UNDO_SESSION_KEY, serialized);
+        } else if (typeof localStorage.removeItem === 'function') {
+          localStorage.removeItem(SMOOTH_UNDO_SESSION_KEY);
+        }
+      }
+    } catch (_e) {}
+  }
+
+  function _pushSmoothUndoSnapshot(snapObj) {
+    if (!_isValidSmoothUndoSnap(snapObj)) return;
+    if (!_smoothUndoStack.length) {
+      _smoothUndoStack = _readSmoothUndoStackFromStorage();
+    }
+    const nextStack = [..._smoothUndoStack, snapObj].slice(-MAX_SMOOTH_UNDO_STACK);
+    _persistSmoothUndoStack(nextStack);
   }
 
   function hasSmoothUndoSnapshot() {
-    return Boolean(_lastSmoothUndoSnapshot && Array.isArray(_lastSmoothUndoSnapshot.entries) && _lastSmoothUndoSnapshot.entries.length > 0);
+    if (!_smoothUndoStack.length) {
+      const hydrated = _readSmoothUndoStackFromStorage();
+      if (hydrated.length) _smoothUndoStack = hydrated;
+    }
+    return _smoothUndoStack.length > 0;
   }
 
   function getSmoothUndoMeta() {
     if (!hasSmoothUndoSnapshot()) return null;
+    const top = _smoothUndoStack[_smoothUndoStack.length - 1];
+    const kind = top.kind || top.reason || 'smooth';
     return {
-      createdAt: _lastSmoothUndoSnapshot.createdAt || '',
-      movedCount: Number(_lastSmoothUndoSnapshot.movedCount) || _lastSmoothUndoSnapshot.entries.length,
-      beforePeak: Number(_lastSmoothUndoSnapshot.beforePeak) || 0,
-      afterPeak: Number(_lastSmoothUndoSnapshot.afterPeak) || 0
+      createdAt: top.createdAt || '',
+      kind,
+      reason: kind,
+      movedCount: Number(top.movedCount) || top.entries.length,
+      beforePeak: Number(top.beforePeak) || 0,
+      afterPeak: Number(top.afterPeak) || 0,
+      stackDepth: _smoothUndoStack.length
     };
   }
 
   function undoSmoothUpcomingSrsBacklog() {
     if (!hasSmoothUndoSnapshot()) {
-      return { restoredCount: 0, skippedStudiedCount: 0 };
+      return { restoredCount: 0, skippedStudiedCount: 0, remainingStackDepth: 0 };
     }
-    const snap = _lastSmoothUndoSnapshot;
+    const snap = _smoothUndoStack[_smoothUndoStack.length - 1];
+    const remainingStack = _smoothUndoStack.slice(0, -1);
     const merged = getMergedData();
     const srsMap = (merged && merged.srs && typeof merged.srs === 'object') ? merged.srs : {};
     if (localState.srs === null) localState.srs = {};
@@ -4170,19 +5415,22 @@
       if (!it || !it.key || !it.prevDue) continue;
       const cur = srsMap[it.key];
       if (!cur) continue;
-      // Protect any word that the user already studied after smoothing
+      // Protect any word that the user already studied after smoothing (compare epoch seconds so ms/date-only tuple reload normalization never false-skips!)
       const curUpdAt = String(cur.updatedAt || '');
       const curUpd = String(cur.updated || '');
-      const studiedSince = Boolean(
-        (it.prevUpdatedAt && curUpdAt && curUpdAt !== it.prevUpdatedAt) ||
-        (it.prevUpdated && curUpd && curUpd !== it.prevUpdated) ||
-        cur.due !== it.nextDue
-      );
+      const prevUpdSec = isoToEpochSec(it.prevUpdatedAt || it.prevUpdated || '');
+      const curUpdSec = isoToEpochSec(curUpdAt || curUpd || '');
+      const updChanged = (prevUpdSec > 0 && curUpdSec > 0)
+        ? (curUpdSec !== prevUpdSec)
+        : Boolean(
+            (it.prevUpdatedAt && curUpdAt && curUpdAt !== it.prevUpdatedAt) ||
+            (it.prevUpdated && curUpd && curUpd !== it.prevUpdated)
+          );
+      const studiedSince = Boolean(updChanged || cur.due !== it.nextDue);
       if (studiedSince) {
         skippedStudiedCount++;
         continue;
       }
-      const curUpdSec = isoToEpochSec(cur.updatedAt || cur.updated || '');
       const curShiftSec = Math.max(0, Math.round(Number(cur.dueShiftSec) || 0));
       const nextShiftSec = Math.max(nowSec, curUpdSec + 1, curShiftSec + 1);
       localState.srs[it.key] = {
@@ -4194,12 +5442,17 @@
       restoredCount++;
     }
 
-    _persistSmoothUndoSnapshot(null);
+    _persistSmoothUndoStack(remainingStack);
     if (restoredCount > 0) {
       invalidateMergedCache();
       markDirty();
     }
-    return { restoredCount, skippedStudiedCount };
+    return {
+      restoredCount,
+      skippedStudiedCount,
+      kind: snap.kind || snap.reason || 'smooth',
+      remainingStackDepth: remainingStack.length
+    };
   }
 
   function smoothUpcomingSrsBacklog(opts) {
@@ -4213,23 +5466,61 @@
       : getDailyReviewCap(merged);
     const scanDays = Math.max(1, Math.round(Number(o.daysAhead) || 14));
     const dryRun = Boolean(o.dryRun);
+    const onlyOffOrLight = Boolean(o.onlyOffOrLight);
     const rawOverrides = (o.dayOverrides && typeof o.dayOverrides === 'object')
       ? o.dayOverrides
       : ((merged && merged.studyPlan && merged.studyPlan.dayOverrides && typeof merged.studyPlan.dayOverrides === 'object')
         ? merged.studyPlan.dayOverrides
         : {});
-    const isOffDate = iso => Boolean(rawOverrides && rawOverrides[iso] === 'off');
 
     const rawExamDate = typeof o.examDate === 'string'
       ? o.examDate.trim()
       : String((merged && merged.studyPlan && merged.studyPlan.examDate) || '').trim();
     const validExamDate = /^\d{4}-\d{2}-\d{2}$/.test(rawExamDate) ? rawExamDate : '';
+    const rawSprintBuf = (o.sprintBufferDays !== undefined && o.sprintBufferDays !== null && !isNaN(Number(o.sprintBufferDays)))
+      ? Number(o.sprintBufferDays)
+      : Number(merged && merged.studyPlan && merged.studyPlan.sprintBufferDays);
+    const sprintBufferDays = (isFinite(rawSprintBuf) && rawSprintBuf >= 0) ? Math.min(30, Math.round(rawSprintBuf)) : 7;
+
     const defaultCeiling = addDaysIso(today, Math.max(scanDays + 21, 35));
     let maxDueDate = defaultCeiling;
     if (validExamDate && validExamDate >= today) {
-      const examCeiling = addDaysIso(validExamDate, -3);
-      maxDueDate = examCeiling;
+      maxDueDate = addDaysIso(validExamDate, -3);
     }
+    let preSprintLimit = addDaysIso(maxDueDate, 1);
+    if (validExamDate && validExamDate >= today) {
+      const sprintStart = addDaysIso(validExamDate, -sprintBufferDays);
+      preSprintLimit = sprintStart <= maxDueDate ? sprintStart : maxDueDate;
+    }
+
+    const dayCapCache = new Map();
+    const getDayModCapInfo = (iso, mod) => {
+      const ck = `${iso}|${mod}`;
+      if (!dayCapCache.has(ck)) {
+        dayCapCache.set(ck, getEffectiveDayModCap(merged, iso, mod, {
+          cap,
+          dayOverrides: rawOverrides,
+          today,
+          subtractReviewedToday: true
+        }));
+      }
+      return dayCapCache.get(ck);
+    };
+    const getDayModCap = (iso, mod) => getDayModCapInfo(iso, mod).remainingCap;
+    const getDayTotalCap = iso => {
+      let sum = 0;
+      for (let i = 0; i < MODULE_ORDER.length; i++) {
+        sum += getDayModCap(iso, MODULE_ORDER[i]);
+      }
+      return sum;
+    };
+    const getLevelMaxShiftDays = lv => {
+      const n = Number(lv) || 3;
+      if (n <= 3) return 4;
+      if (n === 4) return 7;
+      if (n === 5) return 11;
+      return 15;
+    };
 
     const dayModItems = {};
     const dayModCount = {};
@@ -4243,9 +5534,6 @@
     };
 
     const srsMap = (merged && merged.srs && typeof merged.srs === 'object') ? merged.srs : {};
-    let maxObservedIso = addDaysIso(today, scanDays);
-    if (maxDueDate > maxObservedIso) maxObservedIso = maxDueDate;
-
     Object.keys(srsMap).forEach(key => {
       const entry = srsMap[key];
       if (!entry || !entry.w || !MODULE_ORDER.includes(entry.mod)) return;
@@ -4256,7 +5544,6 @@
       dayModItems[effDue][entry.mod].push({ key, entry, lv, origDue, effDue });
       dayModCount[effDue][entry.mod]++;
       dayTotalCount[effDue]++;
-      if (effDue > maxObservedIso) maxObservedIso = effDue;
     });
 
     const getModCnt = (iso, mod) => (dayModCount[iso] && dayModCount[iso][mod]) || 0;
@@ -4280,21 +5567,25 @@
       });
     });
 
-    const moves = [];
-    // V26.5 Fix: global 4-module capacity is cap * 4 (NOT cap * 2!), so an empty module (e.g. Speaking=0)
-    // is NEVER flung 12-14 days out just because L+R+W occupy > 2*cap slots on Jan 02-06!
-    const totalTargetSoft = Math.max(cap * MODULE_ORDER.length, 32);
+    const movesByKey = new Map();
+    let unsmoothedRemainder = 0;
 
     if (maxDueDate > today) {
       for (let off = 0; off <= scanDays; off++) {
         const srcDate = addDaysIso(today, off);
         if (srcDate >= maxDueDate) break;
         if (!dayModItems[srcDate]) continue;
-        const isFutureOffSrc = off >= 1 && isOffDate(srcDate);
 
         MODULE_ORDER.forEach(mod => {
           const list = dayModItems[srcDate][mod];
-          if (!list || (!isFutureOffSrc && list.length <= cap)) return;
+          if (!list || !list.length) return;
+          const srcCapInfo = getDayModCapInfo(srcDate, mod);
+          const isOffSrc = srcCapInfo.isOffDay;
+          const isLightSrc = srcCapInfo.isLightDay;
+          if (onlyOffOrLight && !isOffSrc && !isLightSrc) return;
+          const srcCap = srcCapInfo.remainingCap;
+          if (!isOffSrc && list.length <= srcCap) return;
+
           const locked = [];
           const movable = [];
           for (let i = 0; i < list.length; i++) {
@@ -4303,9 +5594,9 @@
           }
           if (!movable.length) return;
 
-          // Keep older-due / lower-level / higher-wrong items earlier; move newer-due / higher-level items forward
+          // Keep L3/more-urgent items on srcDate; move higher level (L6->L5->L4->L3),
+          // lower wrong, higher streak, newer origDue first.
           movable.sort((a, b) => {
-            if (a.origDue !== b.origDue) return a.origDue.localeCompare(b.origDue);
             if (a.lv !== b.lv) return a.lv - b.lv;
             const wa = Number(a.entry.wrong) || 0;
             const wb = Number(b.entry.wrong) || 0;
@@ -4313,76 +5604,181 @@
             const sa = Number(a.entry.streak) || 0;
             const sb = Number(b.entry.streak) || 0;
             if (sa !== sb) return sa - sb;
+            if (a.origDue !== b.origDue) return a.origDue.localeCompare(b.origDue);
             const ua = String(a.entry.updated || '');
             const ub = String(b.entry.updated || '');
             if (ua !== ub) return ua.localeCompare(ub);
             return String(a.entry.w || '').localeCompare(String(b.entry.w || ''));
           });
 
-          const keepMovable = isFutureOffSrc ? 0 : Math.max(0, cap - locked.length);
+          const keepMovable = isOffSrc ? 0 : Math.max(0, srcCap - locked.length);
           const toMove = movable.slice(keepMovable);
           if (!toMove.length) return;
 
-          const maxSpanFromSrc = Math.max(0, daysBetweenIso(srcDate, maxDueDate) || 0);
-          if (maxSpanFromSrc <= 0) return;
-          const prefSpan = Math.min(maxSpanFromSrc, 21);
+          const maxSpanToExam = Math.max(0, daysBetweenIso(srcDate, maxDueDate) || 0);
+          if (maxSpanToExam <= 0) {
+            unsmoothedRemainder += toMove.length;
+            return;
+          }
 
           for (let mi = 0; mi < toMove.length; mi++) {
             const item = toMove[mi];
-            let targetDate = '';
-
-            // Pass 1: earliest non-'off' future date with per-module headroom (modCount < cap) AND totalCount < cap * 4
-            for (let dOff = 1; dOff <= prefSpan; dOff++) {
-              const cand = addDaysIso(srcDate, dOff);
-              if (isOffDate(cand)) continue;
-              if (getModCnt(cand, mod) < cap && getTotCnt(cand) < totalTargetSoft) {
-                targetDate = cand;
-                break;
+            const levelCeilingDays = getLevelMaxShiftDays(item.lv);
+            let rawItemCeiling = addDaysIso(item.origDue, levelCeilingDays);
+            if (item.lv === 3 && !item.entry._fallbackTs) {
+              const rawUpd = String(item.entry.updated || (item.entry.updatedAt ? isoTimestampToLocalDate(String(item.entry.updatedAt)) : '')).slice(0, 10);
+              if (/^\d{4}-\d{2}-\d{2}$/.test(rawUpd) && rawUpd <= item.origDue) {
+                const studiedCeiling = addDaysIso(rawUpd, 7);
+                const clampedStudiedCeiling = studiedCeiling < item.origDue ? item.origDue : studiedCeiling;
+                if (clampedStudiedCeiling < rawItemCeiling) {
+                  rawItemCeiling = clampedStudiedCeiling;
+                }
               }
             }
-            // Pass 2: earliest non-'off' future date up to maxDueDate with modCount < cap
-            if (!targetDate) {
-              for (let dOff = 1; dOff <= maxSpanFromSrc; dOff++) {
+            const itemMaxDue = rawItemCeiling < maxDueDate ? rawItemCeiling : maxDueDate;
+            const maxSpanWithinCeiling = itemMaxDue > srcDate
+              ? Math.max(0, daysBetweenIso(srcDate, itemMaxDue) || 0)
+              : 0;
+
+            let targetDate = '';
+            let overCeilingL3 = false;
+
+            // Pass 1: pre-sprint days within per-level safe deferral ceiling where per-mod AND total day cap have headroom
+            if (maxSpanWithinCeiling > 0) {
+              for (let dOff = 1; dOff <= maxSpanWithinCeiling; dOff++) {
                 const cand = addDaysIso(srcDate, dOff);
-                if (isOffDate(cand)) continue;
-                if (getModCnt(cand, mod) < cap) {
+                if (cand >= preSprintLimit) break;
+                const tCap = getDayModCap(cand, mod);
+                if (tCap <= 0) continue;
+                if (getModCnt(cand, mod) < tCap && getTotCnt(cand) < getDayTotalCap(cand)) {
                   targetDate = cand;
                   break;
                 }
               }
             }
-            // Pass 3: tight pre-exam fallback — pick lowest-load non-'off' future day <= maxDueDate if strictly lighter
-            if (!targetDate) {
-              const curSrcCnt = getModCnt(srcDate, mod);
-              let bestCand = '';
-              let bestMc = Infinity;
-              let bestTc = Infinity;
-              for (let dOff = 1; dOff <= maxSpanFromSrc; dOff++) {
+
+            // Pass 2: allow [sprintStart, maxDueDate] (and single-module headroom) within level ceiling where modCount < targetDayCap
+            if (!targetDate && maxSpanWithinCeiling > 0) {
+              for (let dOff = 1; dOff <= maxSpanWithinCeiling; dOff++) {
                 const cand = addDaysIso(srcDate, dOff);
-                if (isOffDate(cand)) continue;
-                const mc = getModCnt(cand, mod);
-                const tc = getTotCnt(cand);
-                if (mc < bestMc || (mc === bestMc && tc < bestTc)) {
-                  bestMc = mc;
-                  bestTc = tc;
-                  bestCand = cand;
+                const tCap = getDayModCap(cand, mod);
+                if (tCap <= 0) continue;
+                if (getModCnt(cand, mod) < tCap) {
+                  targetDate = cand;
+                  break;
                 }
-              }
-              if (bestCand && (isFutureOffSrc || bestMc + 1 < curSrcCnt)) {
-                targetDate = bestCand;
               }
             }
 
-            if (!targetDate) continue;
+            // Pass 3: ONLY for isOffSrc (e.g. multi-day off block exceeding L3 <= +4d) — place on earliest
+            // non-off/non-saturated recovery day + 0..2d spread; never silently fling non-off L3 +21d!
+            if (!targetDate && isOffSrc && maxSpanToExam > 0) {
+              let firstRecOff = 0;
+              for (let dOff = 1; dOff <= maxSpanToExam; dOff++) {
+                const cand = addDaysIso(srcDate, dOff);
+                const tCap = getDayModCap(cand, mod);
+                if (tCap > 0 && getModCnt(cand, mod) < tCap) {
+                  firstRecOff = dOff;
+                  break;
+                }
+              }
+              if (firstRecOff > 0) {
+                let bestCand = '';
+                let bestMc = Infinity;
+                let bestTc = Infinity;
+                const spreadEnd = Math.min(maxSpanToExam, firstRecOff + 2);
+                for (let dOff = firstRecOff; dOff <= spreadEnd; dOff++) {
+                  const cand = addDaysIso(srcDate, dOff);
+                  const tCap = getDayModCap(cand, mod);
+                  if (tCap <= 0) continue;
+                  const mc = getModCnt(cand, mod);
+                  if (mc >= tCap) continue;
+                  const tc = getTotCnt(cand);
+                  if (mc < bestMc || (mc === bestMc && tc < bestTc)) {
+                    bestMc = mc;
+                    bestTc = tc;
+                    bestCand = cand;
+                  }
+                }
+                targetDate = bestCand || addDaysIso(srcDate, firstRecOff);
+              } else {
+                // All recovery days up to maxDueDate are saturated: rescue off-day word onto lowest-load normal recovery day + 0..2d
+                let firstNormalOff = 0;
+                for (let dOff = 1; dOff <= maxSpanToExam; dOff++) {
+                  const cand = addDaysIso(srcDate, dOff);
+                  const cInfo = getDayModCapInfo(cand, mod);
+                  if (!cInfo.isOffDay && !cInfo.isLightDay) {
+                    firstNormalOff = dOff;
+                    break;
+                  }
+                }
+                if (firstNormalOff > 0) {
+                  let bestCand = '';
+                  let bestMc = Infinity;
+                  let bestTc = Infinity;
+                  const spreadEnd = Math.min(maxSpanToExam, firstNormalOff + 2);
+                  for (let dOff = firstNormalOff; dOff <= spreadEnd; dOff++) {
+                    const cand = addDaysIso(srcDate, dOff);
+                    const cInfo = getDayModCapInfo(cand, mod);
+                    if (cInfo.isOffDay || cInfo.isLightDay) continue;
+                    const mc = getModCnt(cand, mod);
+                    const tc = getTotCnt(cand);
+                    if (mc < bestMc || (mc === bestMc && tc < bestTc)) {
+                      bestMc = mc;
+                      bestTc = tc;
+                      bestCand = cand;
+                    }
+                  }
+                  targetDate = bestCand;
+                }
+              }
+              if (targetDate && item.lv <= 3) {
+                const shiftFromOrig = daysBetweenIso(item.origDue, targetDate) || 0;
+                if (shiftFromOrig > levelCeilingDays || targetDate > rawItemCeiling) overCeilingL3 = true;
+              }
+            }
+
+            if (!targetDate) {
+              unsmoothedRemainder++;
+              continue;
+            }
             ensureDay(targetDate);
             dayModCount[srcDate][mod] = Math.max(0, dayModCount[srcDate][mod] - 1);
             dayTotalCount[srcDate] = Math.max(0, dayTotalCount[srcDate] - 1);
             dayModCount[targetDate][mod]++;
             dayTotalCount[targetDate]++;
-            moves.push({ key: item.key, entry: item.entry, mod, from: item.origDue, to: targetDate });
-            perMod[mod].moved++;
+            dayModItems[targetDate][mod].push({ ...item, effDue: targetDate });
+
+            const prevMv = movesByKey.get(item.key);
+            if (prevMv) {
+              prevMv.to = targetDate;
+              prevMv.overCeilingL3 = prevMv.overCeilingL3 || overCeilingL3;
+            } else {
+              movesByKey.set(item.key, {
+                key: item.key,
+                entry: item.entry,
+                mod,
+                lv: item.lv,
+                from: item.origDue,
+                to: targetDate,
+                overCeilingL3
+              });
+            }
           }
         });
+      }
+    }
+
+    const moves = Array.from(movesByKey.values()).filter(mv => mv.to && mv.to !== mv.from);
+    let overCeilingL3Count = 0;
+    let maxL3ShiftDays = 0;
+    for (let i = 0; i < moves.length; i++) {
+      const mv = moves[i];
+      if (perMod[mv.mod]) perMod[mv.mod].moved++;
+      if (mv.lv <= 3) {
+        const shiftDays = Math.max(0, daysBetweenIso(mv.from, mv.to) || 0);
+        if (shiftDays > maxL3ShiftDays) maxL3ShiftDays = shiftDays;
+        if (mv.overCeilingL3 || shiftDays > 4) overCeilingL3Count++;
       }
     }
 
@@ -4401,13 +5797,6 @@
 
     if (moves.length > 0 && !dryRun) {
       if (localState.srs === null) localState.srs = {};
-      if (!localState.uiMemory || typeof localState.uiMemory !== 'object') {
-        localState.uiMemory = merged.uiMemory ? { ...merged.uiMemory } : {};
-      }
-      const srsTrack = getTodaySrsTrackObj(merged.uiMemory, today);
-      const creditedAll = new Set([...srsTrack.creditedNew, ...srsTrack.creditedReview]);
-      const untrackedSet = new Set(srsTrack.untracked);
-
       const fallbackPriorDate = addDaysIso(today, -1);
       const fallbackPriorIso = `${fallbackPriorDate}T12:00:00Z`;
       const nowSec = Math.floor(Date.now() / 1000);
@@ -4438,30 +5827,27 @@
           ? { ...mv.entry, due: mv.to, dueShiftSec: nextShiftSec }
           : { ...mv.entry, due: mv.to, updated: fallbackPriorDate, updatedAt: fallbackPriorIso, dueShiftSec: nextShiftSec };
         markDirtySrsKey(mv.key);
-        if (!creditedAll.has(mv.key)) untrackedSet.add(mv.key);
       }
 
-      _persistSmoothUndoSnapshot({
+      _pushSmoothUndoSnapshot({
         createdAt: getNowIso(),
+        kind: 'smooth',
+        reason: 'smooth',
         movedCount: moves.length,
         beforePeak,
         afterPeak,
         entries: undoEntries
       });
 
-      localState.uiMemory.srsTodayTrack = {
-        date: today,
-        creditedNew: srsTrack.creditedNew,
-        creditedReview: srsTrack.creditedReview,
-        untracked: Array.from(untrackedSet)
-      };
-      markDirtyUiSyncKey('srsTodayTrack');
       invalidateMergedCache();
       markDirty();
     }
 
     return {
       movedCount: moves.length,
+      overCeilingL3Count,
+      unsmoothedRemainder,
+      maxL3ShiftDays,
       cap,
       beforePeak,
       afterPeak,
@@ -4470,6 +5856,295 @@
       maxDueDate,
       canUndo: !dryRun && moves.length > 0 && hasSmoothUndoSnapshot(),
       perMod
+    };
+  }
+
+  function _scanOverDeferredL3Srs(d, o) {
+    const today = (typeof o.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.today))
+      ? o.today
+      : getTodayIso();
+    const thresholdDays = Math.max(4, Math.round(Number(o.thresholdDays) || 7));
+    const cutoffIso = addDaysIso(today, thresholdDays);
+    const byMod = { listening: 0, reading: 0, writing: 0, speaking: 0 };
+    const items = [];
+    let maxIntervalDays = 0;
+    let earliestDue = '';
+    let latestDue = '';
+
+    const srsMap = (d && d.srs && typeof d.srs === 'object') ? d.srs : {};
+    Object.keys(srsMap).forEach(key => {
+      const entry = srsMap[key];
+      if (!entry || !entry.w || !MODULE_ORDER.includes(entry.mod)) return;
+      if ((Number(entry.level) || 1) !== 3) return;
+      const due = (typeof entry.due === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.due)) ? entry.due : '';
+      if (!due || due <= cutoffIso) return;
+      const rawUpd = String(entry.updated || (entry.updatedAt ? isoTimestampToLocalDate(String(entry.updatedAt)) : '')).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(rawUpd)) return;
+      const intervalDays = daysBetweenIso(rawUpd, due);
+      if (intervalDays === null || intervalDays <= thresholdDays) return;
+
+      items.push({
+        key,
+        mod: entry.mod,
+        w: entry.w,
+        due,
+        updated: rawUpd,
+        intervalDays,
+        entry
+      });
+      byMod[entry.mod]++;
+      if (intervalDays > maxIntervalDays) maxIntervalDays = intervalDays;
+      if (!earliestDue || due < earliestDue) earliestDue = due;
+      if (!latestDue || due > latestDue) latestDue = due;
+    });
+
+    items.sort((a, b) => {
+      if (b.intervalDays !== a.intervalDays) return b.intervalDays - a.intervalDays;
+      if (b.due !== a.due) return b.due.localeCompare(a.due);
+      const wa = Number(a.entry.wrong) || 0;
+      const wb = Number(b.entry.wrong) || 0;
+      if (wb !== wa) return wb - wa;
+      return String(a.w || '').localeCompare(String(b.w || ''));
+    });
+
+    return {
+      count: items.length,
+      byMod,
+      maxIntervalDays,
+      earliestDue,
+      latestDue,
+      items
+    };
+  }
+
+  function inspectOverDeferredL3Srs(data, opts) {
+    const d = data || (typeof getMergedData === 'function' ? getMergedData() : { srs: {} });
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const scan = _scanOverDeferredL3Srs(d, o);
+    let dryRunMovedCount = 0;
+    let afterMaxInterval = scan.maxIntervalDays;
+    if (scan.count > 0 && !o._skipDryRun) {
+      const dryRes = pullBackOverDeferredL3Srs({
+        data: d,
+        dryRun: true,
+        today: o.today,
+        cap: o.cap,
+        dayOverrides: o.dayOverrides,
+        examDate: o.examDate,
+        thresholdDays: o.thresholdDays
+      });
+      dryRunMovedCount = Number(dryRes && dryRes.movedCount) || 0;
+      afterMaxInterval = Number(dryRes && dryRes.afterMaxInterval) || scan.maxIntervalDays;
+    }
+    return {
+      count: scan.count,
+      byMod: scan.byMod,
+      maxIntervalDays: scan.maxIntervalDays,
+      earliestDue: scan.earliestDue,
+      latestDue: scan.latestDue,
+      items: scan.items,
+      dryRunMovedCount,
+      afterMaxInterval,
+      canPullBack: dryRunMovedCount > 0
+    };
+  }
+
+  function pullBackOverDeferredL3Srs(opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const merged = o.data || getMergedData();
+    const today = (typeof o.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.today))
+      ? o.today
+      : getTodayIso();
+    const cap = (o.cap !== undefined && o.cap !== null && !isNaN(Number(o.cap)))
+      ? normalizeDailyReviewCap(o.cap)
+      : getDailyReviewCap(merged);
+    const dryRun = Boolean(o.dryRun);
+    const rawOverrides = (o.dayOverrides && typeof o.dayOverrides === 'object')
+      ? o.dayOverrides
+      : ((merged && merged.studyPlan && merged.studyPlan.dayOverrides && typeof merged.studyPlan.dayOverrides === 'object')
+        ? merged.studyPlan.dayOverrides
+        : {});
+    const rawExamDate = typeof o.examDate === 'string'
+      ? o.examDate.trim()
+      : String((merged && merged.studyPlan && merged.studyPlan.examDate) || '').trim();
+    const validExamDate = /^\d{4}-\d{2}-\d{2}$/.test(rawExamDate) ? rawExamDate : '';
+    const sevenDayCap = addDaysIso(today, 7);
+    const examMaxDue = (validExamDate && validExamDate >= today) ? addDaysIso(validExamDate, -3) : sevenDayCap;
+    const windowEnd = sevenDayCap < examMaxDue ? sevenDayCap : examMaxDue;
+
+    const info = _scanOverDeferredL3Srs(merged, { today, thresholdDays: o.thresholdDays });
+    const beforeMaxInterval = info.maxIntervalDays;
+    const movedByMod = { listening: 0, reading: 0, writing: 0, speaking: 0 };
+
+    if (info.count === 0 || windowEnd <= today) {
+      return {
+        movedCount: 0,
+        beforeMaxInterval,
+        afterMaxInterval: beforeMaxInterval,
+        byMod: movedByMod,
+        remainingCount: info.count,
+        beforePeak: 0,
+        afterPeak: 0,
+        canUndo: false
+      };
+    }
+
+    const dayModCount = {};
+    const dayTotalCount = {};
+    const ensureDay = iso => {
+      if (!dayModCount[iso]) {
+        dayModCount[iso] = { listening: 0, reading: 0, writing: 0, speaking: 0 };
+        dayTotalCount[iso] = 0;
+      }
+    };
+    const srsMap = (merged && merged.srs && typeof merged.srs === 'object') ? merged.srs : {};
+    Object.keys(srsMap).forEach(k => {
+      const entry = srsMap[k];
+      if (!entry || !entry.w || !MODULE_ORDER.includes(entry.mod)) return;
+      const lv = Number(entry.level) || 1;
+      const rawDue = (typeof entry.due === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.due)) ? entry.due : today;
+      const effDue = (lv === 1 || rawDue < today) ? today : rawDue;
+      ensureDay(effDue);
+      dayModCount[effDue][entry.mod]++;
+      dayTotalCount[effDue]++;
+    });
+
+    const getModCnt = (iso, mod) => (dayModCount[iso] && dayModCount[iso][mod]) || 0;
+    const getTotCnt = iso => dayTotalCount[iso] || 0;
+
+    let beforePeak = 0;
+    Object.keys(dayTotalCount).forEach(iso => {
+      if (iso >= today && (dayTotalCount[iso] || 0) > beforePeak) {
+        beforePeak = dayTotalCount[iso] || 0;
+      }
+    });
+
+    const windowSpan = Math.max(0, daysBetweenIso(today, windowEnd) || 0);
+    const candDates = [];
+    for (let dOff = 1; dOff <= windowSpan; dOff++) {
+      const cand = addDaysIso(today, dOff);
+      const ov = rawOverrides && rawOverrides[cand];
+      if (ov === 'off' || ov === 'light') continue;
+      candDates.push(cand);
+    }
+
+    const dayCapCache = new Map();
+    const getTargetCap = (iso, mod) => {
+      const ck = `${iso}|${mod}`;
+      if (!dayCapCache.has(ck)) {
+        dayCapCache.set(ck, getEffectiveDayModCap(merged, iso, mod, {
+          cap,
+          dayOverrides: rawOverrides,
+          today,
+          subtractReviewedToday: false
+        }).effectiveCap);
+      }
+      return dayCapCache.get(ck);
+    };
+
+    const moves = [];
+    const movedMap = new Map();
+    for (let i = 0; i < info.items.length; i++) {
+      const item = info.items[i];
+      let bestCand = '';
+      let bestMc = Infinity;
+      let bestTc = Infinity;
+      for (let ci = 0; ci < candDates.length; ci++) {
+        const cand = candDates[ci];
+        if (cand >= item.due) continue;
+        const tCap = getTargetCap(cand, item.mod);
+        if (tCap <= 0) continue;
+        const mc = getModCnt(cand, item.mod);
+        if (mc >= tCap) continue;
+        const tc = getTotCnt(cand);
+        if (mc < bestMc || (mc === bestMc && tc < bestTc)) {
+          bestMc = mc;
+          bestTc = tc;
+          bestCand = cand;
+        }
+      }
+      if (!bestCand) continue;
+      ensureDay(bestCand);
+      if (dayModCount[item.due]) {
+        dayModCount[item.due][item.mod] = Math.max(0, (dayModCount[item.due][item.mod] || 0) - 1);
+        dayTotalCount[item.due] = Math.max(0, (dayTotalCount[item.due] || 0) - 1);
+      }
+      dayModCount[bestCand][item.mod]++;
+      dayTotalCount[bestCand]++;
+      moves.push({ key: item.key, entry: item.entry, mod: item.mod, from: item.due, to: bestCand, updated: item.updated });
+      movedMap.set(item.key, bestCand);
+      movedByMod[item.mod]++;
+    }
+
+    let afterMaxInterval = 0;
+    for (let i = 0; i < info.items.length; i++) {
+      const item = info.items[i];
+      const finalDue = movedMap.get(item.key) || item.due;
+      const iv = daysBetweenIso(item.updated, finalDue) || 0;
+      if (iv > afterMaxInterval) afterMaxInterval = iv;
+    }
+
+    let afterPeak = 0;
+    Object.keys(dayTotalCount).forEach(iso => {
+      if (iso >= today && (dayTotalCount[iso] || 0) > afterPeak) {
+        afterPeak = dayTotalCount[iso] || 0;
+      }
+    });
+
+    if (moves.length > 0 && !dryRun) {
+      if (localState.srs === null) localState.srs = {};
+      const fallbackPriorDate = addDaysIso(today, -1);
+      const fallbackPriorIso = `${fallbackPriorDate}T12:00:00Z`;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const undoEntries = [];
+
+      for (let i = 0; i < moves.length; i++) {
+        const mv = moves[i];
+        const hasPrevTs = Boolean(!mv.entry._fallbackTs && (String(mv.entry.updatedAt || '').trim() || String(mv.entry.updated || '').trim()));
+        const effUpdAt = hasPrevTs ? String(mv.entry.updatedAt || '') : fallbackPriorIso;
+        const effUpd = hasPrevTs ? String(mv.entry.updated || '') : fallbackPriorDate;
+        const prevUpdSec = isoToEpochSec(effUpdAt || effUpd);
+        const prevShiftSec = Math.max(0, Math.round(Number(mv.entry.dueShiftSec) || 0));
+        const nextShiftSec = Math.max(nowSec, prevUpdSec + 1, prevShiftSec + 1);
+
+        undoEntries.push({
+          key: mv.key,
+          prevDue: mv.from,
+          nextDue: mv.to,
+          prevUpdated: effUpd,
+          prevUpdatedAt: effUpdAt,
+          prevDueShiftSec: prevShiftSec
+        });
+
+        localState.srs[mv.key] = hasPrevTs
+          ? { ...mv.entry, due: mv.to, dueShiftSec: nextShiftSec }
+          : { ...mv.entry, due: mv.to, updated: fallbackPriorDate, updatedAt: fallbackPriorIso, dueShiftSec: nextShiftSec };
+        markDirtySrsKey(mv.key);
+      }
+
+      _pushSmoothUndoSnapshot({
+        createdAt: getNowIso(),
+        kind: 'pullback_l3',
+        reason: 'pullback_l3',
+        movedCount: moves.length,
+        beforePeak,
+        afterPeak,
+        entries: undoEntries
+      });
+
+      invalidateMergedCache();
+      markDirty();
+    }
+
+    return {
+      movedCount: moves.length,
+      beforeMaxInterval,
+      afterMaxInterval,
+      byMod: movedByMod,
+      remainingCount: Math.max(0, info.count - moves.length),
+      beforePeak,
+      afterPeak,
+      canUndo: !dryRun && moves.length > 0 && hasSmoothUndoSnapshot()
     };
   }
 
@@ -5894,7 +7569,7 @@
     const contentArea = clone.querySelector('#content-area');
     if (contentArea) contentArea.style.display = 'block';
 
-    ['add-modal', 'paste-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal', 'cmdp-modal', 'lan-sync-modal', 'import-mode-modal', 'folio-confirm-modal'].forEach(mid => {
+    ['add-modal', 'paste-modal', 'quick-word-modal', 'quick-note-modal', 'settings-modal', 'study-plan-modal', 'speaking-feedback-modal', 'prompt-studio-modal', 'audio-diag-modal', 'cmdp-modal', 'lan-sync-modal', 'import-mode-modal', 'folio-confirm-modal', 'visual-lex-modal', 'leave-override-modal'].forEach(mid => {
       const m = clone.querySelector('#' + mid);
       if (m) m.classList.remove('open');
     });
@@ -6529,8 +8204,12 @@
         const restoredDrafts = {};
         Object.keys(im.uiMemory.activeDrafts).forEach(dk => {
           const dv = im.uiMemory.activeDrafts[dk];
-          const txt = typeof dv === 'string' ? dv : (dv && typeof dv === 'object' ? String(dv.text || '') : '');
-          restoredDrafts[dk] = { text: txt, updatedAt: effTs };
+          if (dv && typeof dv === 'object' && dv.cleared === true) {
+            restoredDrafts[dk] = { text: '', cleared: true, updatedAt: effTs };
+          } else {
+            const txt = typeof dv === 'string' ? dv : (dv && typeof dv === 'object' ? String(dv.text || '') : '');
+            restoredDrafts[dk] = { text: txt, updatedAt: effTs };
+          }
         });
         nextUi.activeDrafts = restoredDrafts;
       }
@@ -6666,6 +8345,7 @@
   // =========================================================================
   const LAN_TOKEN_KEY = 'ielts_folio_lan_token_v1';
   const LAN_LAST_SYNC_KEY = 'ielts_folio_lan_last_sync_v1';
+  const PWA_FP_KEY = 'ielts_folio_pwa_fp_v1';
   const RECONNECT_PROBE_INTERVAL_MS = 4000;
   const LIVE_POLL_INTERVAL_MS = 5000;
   const WAKE_UP_RETRY_DELAYS_MS = [400, 1500, 3500];
@@ -6745,31 +8425,165 @@
     supported: false,
     secureContext: false,
     swRegistered: false,
+    swRegistration: null,
     swActive: false,
     swError: '',
+    storagePersisted: false,
     appCached: false,
     dictCachedCount: 0,
-    dictTotal: 29,
+    dictTotal: 30,
     dictCaching: false,
     dictProgressDone: 0,
-    dictProgressTotal: 29,
+    dictProgressTotal: 30,
     dictLastFailed: 0,
+    dictFingerprint: '',
     papersCachedCount: 0,
     papersTotal: 0,
     papersCaching: false,
     papersProgressDone: 0,
     papersProgressTotal: 0,
     papersLastFailed: 0,
+    papersFingerprint: '',
     audioCachedCount: 0,
+    audioStageCachedCount: 0,
     audioStageTotal: 0,
     audioCaching: false,
     audioProgressDone: 0,
     audioProgressTotal: 0,
     audioLastFailed: 0,
     audioStageLabel: 'T1',
+    appFingerprint: '',
+    swAppCodeHash: '',
+    swSchemaVersion: '',
     lastAppCacheRefreshAt: '',
     updateReady: false
   };
+
+  const _autoSyncDictAttemptedFps = new Set();
+  const _autoSyncPapersAttemptedFps = new Set();
+
+  function readPwaFingerprints() {
+    try {
+      if (typeof localStorage === 'undefined') return {};
+      const raw = localStorage.getItem(PWA_FP_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_e) {
+      return {};
+    }
+  }
+
+  function writePwaFingerprints(patch) {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const prev = readPwaFingerprints();
+      const next = { ...prev, ...(patch || {}), savedAt: getNowIso() };
+      localStorage.setItem(PWA_FP_KEY, JSON.stringify(next));
+    } catch (_e) {}
+  }
+
+  function clearPwaFingerprints() {
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem(PWA_FP_KEY);
+    } catch (_e) {}
+    _autoSyncDictAttemptedFps.clear();
+    _autoSyncPapersAttemptedFps.clear();
+  }
+
+  function getPwaOriginModeInfo() {
+    const origin = (typeof location !== 'undefined' && location)
+      ? (
+        (location.origin && location.origin !== 'null')
+          ? String(location.origin)
+          : (location.protocol && location.host ? `${location.protocol}//${location.host}` : '')
+      )
+      : '';
+    let isStandalone = false;
+    try {
+      if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        if (window.matchMedia('(display-mode: standalone)').matches) isStandalone = true;
+      }
+    } catch (_e) {}
+    try {
+      if (typeof navigator !== 'undefined' && navigator && navigator.standalone === true) {
+        isStandalone = true;
+      }
+    } catch (_e) {}
+    let isMobileOrIos = false;
+    try {
+      const ua = (typeof navigator !== 'undefined' && navigator && navigator.userAgent) ? String(navigator.userAgent) : '';
+      const maxTouch = (typeof navigator !== 'undefined' && navigator && Number(navigator.maxTouchPoints)) || 0;
+      isMobileOrIos = /iPhone|iPad|iPod|Android|Mobile|CriOS|FxiOS/i.test(ua) || (/Macintosh/i.test(ua) && maxTouch > 1);
+    } catch (_e) {}
+
+    let mode = 'desktop';
+    let text = '';
+    if (isStandalone) {
+      mode = 'standalone';
+      text = `📱 当前入口：主屏幕独立 App (${origin || '未知地址'})`;
+    } else if (isMobileOrIos) {
+      mode = 'mobile-tab';
+      text = `🧭 当前在浏览器标签页 (${origin || '未知地址'}) — 与主屏幕 App 缓存独立，建议从主屏幕图标打开避免重复缓存`;
+    } else {
+      mode = 'desktop';
+      text = `💻 当前入口：${origin || '未知地址'}`;
+    }
+    return { origin, mode, isStandalone, isMobileOrIos, text };
+  }
+
+  function refreshPwaOriginBadgeUi() {
+    if (typeof document === 'undefined') return;
+    const isNet = isNetworkOriginAvailable() && !lanSyncState.staticWeb;
+    let badge = document.getElementById('lan-pwa-origin-badge');
+    if (!isNet) {
+      if (badge && badge.style) badge.style.display = 'none';
+      return;
+    }
+    const info = getPwaOriginModeInfo();
+    if (!info.origin) {
+      if (badge && badge.style) badge.style.display = 'none';
+      return;
+    }
+    if (!badge && typeof document.createElement === 'function') {
+      const statusEl = document.getElementById('lan-pwa-status-text');
+      const pwaSec = document.getElementById('lan-pwa-section');
+      const descEl = document.getElementById('lan-sync-status-desc');
+      const hostParent = (statusEl && statusEl.parentNode) || pwaSec || (descEl && descEl.parentNode) || null;
+      if (hostParent && typeof hostParent.appendChild === 'function') {
+        badge = document.createElement('div');
+        badge.id = 'lan-pwa-origin-badge';
+        badge.className = 'lan-pwa-origin-badge';
+        if (badge.style) {
+          badge.style.fontSize = '11.5px';
+          badge.style.lineHeight = '1.5';
+          badge.style.marginTop = '5px';
+          badge.style.padding = '4px 8px';
+          badge.style.borderRadius = '6px';
+          badge.style.background = 'var(--subtle, rgba(128,128,128,0.08))';
+          badge.style.color = 'var(--ink-muted, #666)';
+          badge.style.wordBreak = 'break-all';
+        }
+        try {
+          if (statusEl && statusEl.parentNode === hostParent && typeof hostParent.insertBefore === 'function') {
+            hostParent.insertBefore(badge, statusEl.nextSibling || null);
+          } else {
+            hostParent.appendChild(badge);
+          }
+        } catch (_e) {
+          try { hostParent.appendChild(badge); } catch (_e2) {}
+        }
+      }
+    }
+    if (badge) {
+      if (badge.style) {
+        badge.style.display = 'block';
+        badge.style.color = info.mode === 'mobile-tab' ? 'var(--ochre, #b45309)' : 'var(--ink-muted, #666)';
+      }
+      if (badge.dataset) badge.dataset.originMode = info.mode;
+      badge.textContent = info.text;
+    }
+  }
 
   function isNetworkOriginAvailable() {
     try {
@@ -7199,9 +9013,11 @@
     if (!pwaSec) return;
     if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) {
       pwaSec.style.display = 'none';
+      refreshPwaOriginBadgeUi();
       return;
     }
     pwaSec.style.display = 'block';
+    refreshPwaOriginBadgeUi();
 
     const isSecure = Boolean(pwaState.secureContext || isSecurePwaContext() || lanSyncState.https);
     if (!isSecure) {
@@ -7234,7 +9050,7 @@
     }
     if (dictBox) dictBox.style.display = 'block';
 
-    const total = Math.max(1, Number(pwaState.dictTotal) || 29);
+    const total = Math.max(1, Number(pwaState.dictTotal) || 30);
     const cached = Math.min(total, Math.max(0, Number(pwaState.dictCachedCount) || 0));
     const allReady = !pwaState.dictCaching && cached >= total;
 
@@ -7260,9 +9076,11 @@
         const pTotal = Math.max(1, Number(pwaState.dictProgressTotal) || total);
         cacheBtn.textContent = `⏳ 正在预缓存牛津词典 (${done}/${pTotal})…`;
       } else if (allReady) {
-        cacheBtn.textContent = '✅ 4.9 万牛津词条已全量离线就绪（点此校验更新）';
+        cacheBtn.textContent = '✅ 全套已离线（点此校验增量更新）';
+      } else if (cached > 0 && cached < total) {
+        cacheBtn.textContent = `📥 补齐剩余 ${total - cached} 个词典分片`;
       } else {
-        cacheBtn.textContent = '📥 一键预缓存全套牛津词典（~3 MiB）';
+        cacheBtn.textContent = '📥 一键预缓存全套牛津词典（~4.6 MiB）';
       }
     }
 
@@ -7296,26 +9114,34 @@
         const tot = Math.max(1, Number(pwaState.papersProgressTotal) || pTotalCount || 1);
         papersBtn.textContent = `⏳ 正在预缓存剑雅真卷 (${done}/${tot})…`;
       } else if (papersAllReady) {
-        papersBtn.textContent = '✅ 剑雅真卷文本已离线就绪（点此校验更新）';
+        papersBtn.textContent = '✅ 剑雅真卷文本已离线就绪（点此校验增量更新）';
+      } else if (pCached > 0 && pTotalCount > pCached) {
+        papersBtn.textContent = `📥 补齐剩余 ${pTotalCount - pCached} 个真卷文本分片`;
       } else {
         papersBtn.textContent = '📥 预缓存剑雅真卷文本 (~1.5 MiB，不含音频)';
       }
     }
 
     const aCached = Math.max(0, Number(pwaState.audioCachedCount) || 0);
+    const aStageCached = Math.max(0, Number(pwaState.audioStageCachedCount) || 0);
     const aStageTot = Math.max(0, Number(pwaState.audioStageTotal) || 0);
     const hasAutoPack = typeof autoAudioStore !== 'undefined' && autoAudioStore && autoAudioStore.totalFiles > 0;
+    const audioManifestLoading = !hasAutoPack && typeof autoAudioStore !== 'undefined' && autoAudioStore && !autoAudioStore.loaded && !autoAudioStore.failed;
     const accCode = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
     const audioCounts = (hasAutoPack && autoAudioStore.counts) ? autoAudioStore.counts : null;
     const effAcc = (audioCounts && audioCounts[accCode] > 0)
       ? accCode
       : (['en-GB', 'en-US', 'en-AU'].find(a => audioCounts && audioCounts[a] > 0) || accCode);
     const accLabel = effAcc === 'en-US' ? '美音' : (effAcc === 'en-AU' ? '澳音' : '英音');
-    const audioStageReady = !pwaState.audioCaching && aStageTot > 0 && aCached >= aStageTot;
+    const audioStageReady = !pwaState.audioCaching && aStageTot > 0 && aStageCached >= aStageTot;
 
     if (audioCntEl) {
-      if (!hasAutoPack) {
+      if (audioManifestLoading) {
+        audioCntEl.textContent = '离线神经语音本机缓存：正在检查离线语音索引…';
+      } else if (!hasAutoPack) {
         audioCntEl.textContent = '离线神经语音本机缓存：未检测到电脑端 audio/ 离线语音包';
+      } else if (aStageTot > 0) {
+        audioCntEl.textContent = `离线神经语音本机缓存：本阶段 ${Math.min(aStageTot, aStageCached)}/${aStageTot} · 共存 ${aCached} 条（${accLabel}）`;
       } else {
         audioCntEl.textContent = `离线神经语音本机缓存：已存 ${aCached} 条（支持 iPhone/iPad 断网播 ${accLabel}）`;
       }
@@ -7338,10 +9164,14 @@
         const done = Math.max(0, Number(pwaState.audioProgressDone) || 0);
         const tot = Math.max(1, Number(pwaState.audioProgressTotal) || aStageTot || 1);
         audioBtn.textContent = `⏳ 正在预缓存本阶段${accLabel} (${done}/${tot})…`;
+      } else if (audioManifestLoading) {
+        audioBtn.textContent = '⏳ 正在检查离线语音索引…';
       } else if (!hasAutoPack) {
         audioBtn.textContent = '🔊 预缓存本阶段离线语音（需先生成 audio/ 包）';
       } else if (audioStageReady) {
         audioBtn.textContent = `✅ 本阶段${accLabel}已缓存到本机（点此校验补齐）`;
+      } else if (aStageCached > 0 && aStageTot > aStageCached) {
+        audioBtn.textContent = `🔊 补齐本阶段剩余 ${aStageTot - aStageCached} 条${accLabel}离线语音`;
       } else {
         audioBtn.textContent = `🔊 预缓存本阶段${accLabel}离线语音 (~20 MiB)`;
       }
@@ -7587,7 +9417,7 @@
     if (modal) modal.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
     if (pwaState.swActive) {
-      postSwMessage({ type: 'GET_CACHE_STATUS' });
+      requestPwaCacheStatus();
     }
     const isNeedAuth = Boolean(
       lanSyncState.status === 'auth_required' ||
@@ -7777,8 +9607,17 @@
       });
       if (Object.keys(kmSub).length > 0) deltaMeta.kbMemory = kmSub;
     }
-    if (_dirtyMockHistory && Array.isArray(merged.mockHistory) && merged.mockHistory.length > 0) {
-      deltaMeta.mockHistory = merged.mockHistory.slice(-3);
+    if ((_dirtyMockHistory || _dirtyMockIds.size > 0) && Array.isArray(merged.mockHistory) && merged.mockHistory.length > 0) {
+      if (_dirtyMockIds.size > 0) {
+        const dirtyMocks = merged.mockHistory.filter(r => r && r.id && _dirtyMockIds.has(String(r.id)));
+        if (dirtyMocks.length > 0) {
+          deltaMeta.mockHistory = dirtyMocks;
+        } else {
+          deltaMeta.mockHistory = merged.mockHistory.slice(-3);
+        }
+      } else {
+        deltaMeta.mockHistory = merged.mockHistory.slice(-3);
+      }
     }
     if (merged.uiMemory && typeof merged.uiMemory === 'object') {
       const compactUi = {};
@@ -7788,20 +9627,44 @@
       if (_dirtyUiSyncKeys.has('partLastStudied') && merged.uiMemory.partLastStudied) {
         compactUi.partLastStudied = merged.uiMemory.partLastStudied;
       }
-      if (_dirtyUiSyncKeys.has('dictHistory') && Array.isArray(merged.uiMemory.dictHistory) && merged.uiMemory.dictHistory.length) {
-        compactUi.dictHistory = merged.uiMemory.dictHistory.slice(0, 30);
+      if (_dirtyUiSyncKeys.has('dictHistory') || _dirtyUiSyncKeys.has('dictHistoryUpdatedAt')) {
+        compactUi.dictHistory = Array.isArray(merged.uiMemory.dictHistory)
+          ? merged.uiMemory.dictHistory.slice(0, 30)
+          : [];
+        if (merged.uiMemory.dictHistoryUpdatedAt) {
+          compactUi.dictHistoryUpdatedAt = String(merged.uiMemory.dictHistoryUpdatedAt);
+        }
       }
       if (_dirtyUiSyncKeys.has('skipReadyLobby') && Object.prototype.hasOwnProperty.call(merged.uiMemory, 'skipReadyLobby')) {
         compactUi.skipReadyLobby = Boolean(merged.uiMemory.skipReadyLobby);
       }
+      for (const echoKey of ['speakingEchoAutoStop', 'speakingEchoAutoAb', 'speakingEchoAutoPlay']) {
+        if (_dirtyUiSyncKeys.has(echoKey) && Object.prototype.hasOwnProperty.call(merged.uiMemory, echoKey)) {
+          compactUi[echoKey] = Boolean(merged.uiMemory[echoKey]);
+        }
+      }
+      for (const dismissKey of ['dismissedRecoverySig', 'dismissedAdviceSig', 'sprintT1DismissedExamDate']) {
+        if (_dirtyUiSyncKeys.has(dismissKey)) {
+          compactUi[dismissKey] = typeof merged.uiMemory[dismissKey] === 'string' ? merged.uiMemory[dismissKey] : '';
+        }
+      }
       if (_dirtyUiSyncKeys.has('speakingOralLog') && merged.uiMemory.speakingOralLog && typeof merged.uiMemory.speakingOralLog === 'object') {
         compactUi.speakingOralLog = merged.uiMemory.speakingOralLog;
       }
-      if (_dirtyDraftKeys.size > 0 && merged.uiMemory.activeDrafts && typeof merged.uiMemory.activeDrafts === 'object') {
+      if (_dirtyUiSyncKeys.has('clearedClinicKeys') && merged.uiMemory.clearedClinicKeys && typeof merged.uiMemory.clearedClinicKeys === 'object') {
+        compactUi.clearedClinicKeys = merged.uiMemory.clearedClinicKeys;
+      }
+      if ((_dirtyDraftKeys.size > 0 || _dirtyUiSyncKeys.has('activeDrafts')) && merged.uiMemory.activeDrafts && typeof merged.uiMemory.activeDrafts === 'object') {
         const draftsSub = {};
-        _dirtyDraftKeys.forEach(dk => {
-          if (merged.uiMemory.activeDrafts[dk]) draftsSub[dk] = merged.uiMemory.activeDrafts[dk];
-        });
+        if (_dirtyDraftKeys.size > 0) {
+          _dirtyDraftKeys.forEach(dk => {
+            if (Object.prototype.hasOwnProperty.call(merged.uiMemory.activeDrafts, dk) && merged.uiMemory.activeDrafts[dk]) {
+              draftsSub[dk] = merged.uiMemory.activeDrafts[dk];
+            }
+          });
+        } else {
+          Object.assign(draftsSub, merged.uiMemory.activeDrafts);
+        }
         if (Object.keys(draftsSub).length > 0) compactUi.activeDrafts = draftsSub;
       }
       if (Object.keys(compactUi).length > 0) deltaMeta.uiMemory = compactUi;
@@ -7810,19 +9673,23 @@
     const payload = { delta: true, baseEtag: String(lanSyncState.etag || ''), meta: deltaMeta };
     if (o.returnMeta) payload.returnMeta = true;
 
+    let incomplete = false;
     // Enforce exact UTF-8 byte budget so pagehide keepalive / sendBeacon never hits the 64 KiB cap (incl. CJK 3-byte chars)
     let serialized = JSON.stringify(payload);
     if (utf8ByteLength(serialized) > maxBytes && deltaMeta.mockHistory) {
       delete deltaMeta.mockHistory;
+      incomplete = true;
       serialized = JSON.stringify(payload);
     }
     if (utf8ByteLength(serialized) > maxBytes && deltaMeta.uiMemory && deltaMeta.uiMemory.activeDrafts) {
       delete deltaMeta.uiMemory.activeDrafts;
       if (Object.keys(deltaMeta.uiMemory).length === 0) delete deltaMeta.uiMemory;
+      incomplete = true;
       serialized = JSON.stringify(payload);
     }
     if (utf8ByteLength(serialized) > maxBytes && deltaMeta.noteMemory) {
       delete deltaMeta.noteMemory;
+      incomplete = true;
       serialized = JSON.stringify(payload);
     }
     if (utf8ByteLength(serialized) > maxBytes && deltaMeta.srs) {
@@ -7832,10 +9699,53 @@
         const trimmed = {};
         srsKeys.slice(-cap).forEach(k => { trimmed[k] = deltaMeta.srs[k]; });
         deltaMeta.srs = trimmed;
+        incomplete = true;
         serialized = JSON.stringify(payload);
         cap = Math.floor(cap / 2);
       }
     }
+    if (utf8ByteLength(serialized) > maxBytes) {
+      incomplete = true;
+    }
+
+    // Verify every tracked dirty item is actually represented in deltaMeta so regular fetch
+    // falls back to full sync instead of leaving dirty keys stranded in a 1.5s retry loop!
+    if (!incomplete) {
+      const dmSrs = deltaMeta.srs || {};
+      const dmNm = deltaMeta.noteMemory || {};
+      const dmKb = deltaMeta.kbMemory || {};
+      const dmUi = deltaMeta.uiMemory || {};
+      const dmDrafts = dmUi.activeDrafts || {};
+      const dmMockIds = new Set(Array.isArray(deltaMeta.mockHistory) ? deltaMeta.mockHistory.map(r => r && r.id ? String(r.id) : '').filter(Boolean) : []);
+      if (!incomplete && _dirtySrsKeys.size > 0) {
+        for (const k of _dirtySrsKeys) { if (!Object.prototype.hasOwnProperty.call(dmSrs, k)) { incomplete = true; break; } }
+      }
+      if (!incomplete && _dirtyNoteMemoryKeys.size > 0) {
+        for (const k of _dirtyNoteMemoryKeys) { if (!Object.prototype.hasOwnProperty.call(dmNm, k)) { incomplete = true; break; } }
+      }
+      if (!incomplete && _dirtyKbMemoryKeys.size > 0) {
+        for (const k of _dirtyKbMemoryKeys) { if (!Object.prototype.hasOwnProperty.call(dmKb, k)) { incomplete = true; break; } }
+      }
+      if (!incomplete && _dirtyDraftKeys.size > 0) {
+        for (const k of _dirtyDraftKeys) { if (!Object.prototype.hasOwnProperty.call(dmDrafts, k)) { incomplete = true; break; } }
+      }
+      if (!incomplete && _dirtyUiSyncKeys.size > 0) {
+        for (const k of _dirtyUiSyncKeys) { if (!Object.prototype.hasOwnProperty.call(dmUi, k)) { incomplete = true; break; } }
+      }
+      if (!incomplete && _dirtyMastered && !Array.isArray(deltaMeta.masteredIds)) incomplete = true;
+      if (!incomplete && _dirtyStudyPlan && !(deltaMeta.studyPlan && typeof deltaMeta.studyPlan === 'object')) incomplete = true;
+      if (!incomplete && _dirtyMockIds.size > 0) {
+        for (const id of _dirtyMockIds) { if (!dmMockIds.has(id)) { incomplete = true; break; } }
+      } else if (!incomplete && _dirtyMockHistory && !Array.isArray(deltaMeta.mockHistory)) {
+        incomplete = true;
+      }
+    }
+
+    Object.defineProperty(payload, 'incomplete', {
+      value: incomplete,
+      enumerable: false,
+      configurable: true
+    });
     return payload;
   }
 
@@ -7949,7 +9859,7 @@
     const dailyModHash = {};
     MODULE_ORDER.forEach(m => {
       dailyModHash[m] = dailyRec
-        ? `${(dailyRec.byMod && dailyRec.byMod[m]) || 0}|${(dailyRec.byModExam && dailyRec.byModExam[m]) || 0}|${(dailyRec.byModOral && dailyRec.byModOral[m]) || 0}|${(dailyRec.byModOralWord && dailyRec.byModOralWord[m]) || 0}|${(dailyRec.byModOralSent && dailyRec.byModOralSent[m]) || 0}|${(dailyRec.byModNote && dailyRec.byModNote[m]) || 0}`
+        ? `${(dailyRec.byMod && dailyRec.byMod[m]) || 0}|${(dailyRec.byModReview && dailyRec.byModReview[m]) || 0}|${(dailyRec.byModAheadReview && dailyRec.byModAheadReview[m]) || 0}|${(dailyRec.byModExam && dailyRec.byModExam[m]) || 0}|${(dailyRec.byModOral && dailyRec.byModOral[m]) || 0}|${(dailyRec.byModOralWord && dailyRec.byModOralWord[m]) || 0}|${(dailyRec.byModOralSent && dailyRec.byModOralSent[m]) || 0}|${(dailyRec.byModNote && dailyRec.byModNote[m]) || 0}`
         : '';
     });
 
@@ -8643,6 +10553,10 @@
       lanSyncState.rerunPushAfterFlight = true;
       return { ok: false, busy: true };
     }
+    if (lanSyncState.syncTimer !== null) {
+      clearTimeout(lanSyncState.syncTimer);
+      lanSyncState.syncTimer = null;
+    }
     const o = opts || {};
     const includeContent = Boolean(o.includeContent || lanSyncState.pendingContentSync || hasUnsyncedLocalContent());
     lanSyncState.inFlight = true;
@@ -8665,26 +10579,31 @@
         utf8ByteLength(bodyStr) > 48 * 1024 &&
         hasNonContentDirty
       ) {
-        const deltaPayload = buildDeltaServerSyncPayload({ returnMeta: false });
-        deltaPayload.baseEtag = baseEtag;
-        const deltaStr = JSON.stringify(deltaPayload);
-        if (utf8ByteLength(deltaStr) < utf8ByteLength(bodyStr)) {
-          payload = deltaPayload;
-          bodyStr = deltaStr;
-          usedDelta = true;
-          const dm = deltaPayload.meta || {};
-          const dmUi = (dm.uiMemory && typeof dm.uiMemory === 'object') ? dm.uiMemory : {};
-          sentScope = {
-            all: false,
-            srsKeys: new Set(dm.srs ? Object.keys(dm.srs) : []),
-            nmKeys: new Set(dm.noteMemory ? Object.keys(dm.noteMemory) : []),
-            kbKeys: new Set(dm.kbMemory ? Object.keys(dm.kbMemory) : []),
-            draftKeys: new Set(dmUi.activeDrafts ? Object.keys(dmUi.activeDrafts) : []),
-            uiKeys: new Set(Object.keys(dmUi)),
-            mastered: Array.isArray(dm.masteredIds),
-            plan: Boolean(dm.studyPlan && typeof dm.studyPlan === 'object'),
-            mock: Array.isArray(dm.mockHistory)
-          };
+        const deltaPayload = buildDeltaServerSyncPayload({ returnMeta: false, maxBytes: 4 * 1024 * 1024 });
+        if (deltaPayload && !deltaPayload.incomplete) {
+          deltaPayload.baseEtag = baseEtag;
+          const deltaStr = JSON.stringify(deltaPayload);
+          if (utf8ByteLength(deltaStr) < utf8ByteLength(bodyStr)) {
+            payload = deltaPayload;
+            bodyStr = deltaStr;
+            usedDelta = true;
+            const dm = deltaPayload.meta || {};
+            const dmUi = (dm.uiMemory && typeof dm.uiMemory === 'object') ? dm.uiMemory : {};
+            sentScope = {
+              all: false,
+              srsKeys: new Set(dm.srs ? Object.keys(dm.srs) : []),
+              nmKeys: new Set(dm.noteMemory ? Object.keys(dm.noteMemory) : []),
+              kbKeys: new Set(dm.kbMemory ? Object.keys(dm.kbMemory) : []),
+              draftKeys: new Set(dmUi.activeDrafts ? Object.keys(dmUi.activeDrafts) : []),
+              uiKeys: new Set(Object.keys(dmUi)),
+              mockIds: Array.isArray(dm.mockHistory)
+                ? new Set(dm.mockHistory.map(r => r && r.id ? String(r.id) : '').filter(Boolean))
+                : null,
+              mastered: Array.isArray(dm.masteredIds),
+              plan: Boolean(dm.studyPlan && typeof dm.studyPlan === 'object'),
+              mock: Array.isArray(dm.mockHistory)
+            };
+          }
         }
       }
 
@@ -8908,6 +10827,7 @@
 
   async function probeLanServer(opts) {
     const o = opts || {};
+    const wasOffline = !lanSyncState.online || lanSyncState.status === 'offline' || lanSyncState.status === 'local';
     if (!isNetworkOriginAvailable() || typeof fetch !== 'function') {
       stopLanReconnectProbe();
       lanSyncState.online = false;
@@ -9015,6 +10935,9 @@
         refreshLanSyncPillUi();
         refreshLanSyncModalUi();
         startLanLivePoll();
+        if (wasOffline && !o._skipReconnectPwaCatchUp) {
+          onLanReconnectPwaCatchUp({ wasOffline: true, source: 'probeLanServer' });
+        }
         if (!o.skipAutoPull) {
           await pullServerState({ mergeAndPush: true, force: Boolean(o.forcePull), silentAuthPrompt: Boolean(o.silentAuthPrompt) });
         }
@@ -9077,7 +11000,8 @@
       const probeRes = await probeLanServer({
         silentAuthPrompt: Boolean(o.silent),
         skipAutoPull: true,
-        allowRetryFromStatic: Boolean(o.allowRetryFromStatic)
+        allowRetryFromStatic: Boolean(o.allowRetryFromStatic),
+        _skipReconnectPwaCatchUp: true
       });
       if (probeRes && probeRes.unauthorized) {
         return { ok: false, unauthorized: true, authRequired: true };
@@ -9128,6 +11052,7 @@
         });
         if (!pushRes || !pushRes.ok) return pushRes || { ok: false };
       }
+      onLanReconnectPwaCatchUp({ wasOffline, source: 'probeAndReconnectLanServer' });
       if (wasOffline && (hadPending || !o.silent) && typeof showToast === 'function') {
         const st = getLocalSyncStats();
         const tLabel = formatMeaningfulTimeLabel(st.lastMeaningfulEditAt);
@@ -9340,10 +11265,11 @@
       }
 
       if (lanSyncState.online && lanSyncState.authenticated) {
-        await probeLanServer({ silentAuthPrompt: true, skipAutoPull: true });
+        await probeLanServer({ silentAuthPrompt: true, skipAutoPull: true, _skipReconnectPwaCatchUp: true });
         if (lanSyncState.online && lanSyncState.authenticated) {
           lanSyncState.status = 'synced';
         }
+        onLanReconnectPwaCatchUp({ wasOffline: true, source: 'pair' });
         if (pwaState.swActive) {
           requestSwAppCacheRefresh();
         }
@@ -9501,6 +11427,154 @@
     return false;
   }
 
+  let _pwaPersistInitTried = false;
+  let _pwaPersistAfterCacheTried = false;
+  async function requestPwaStoragePersist(opts) {
+    const o = opts || {};
+    if (pwaState.storagePersisted === true) return true;
+    if (o.afterCache) {
+      if (_pwaPersistAfterCacheTried) return Boolean(pwaState.storagePersisted);
+      _pwaPersistAfterCacheTried = true;
+    } else {
+      if (_pwaPersistInitTried) return Boolean(pwaState.storagePersisted);
+      _pwaPersistInitTried = true;
+    }
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.storage ||
+      typeof navigator.storage.persist !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      if (typeof navigator.storage.persisted === 'function') {
+        const already = await navigator.storage.persisted();
+        if (already) {
+          pwaState.storagePersisted = true;
+          return true;
+        }
+      }
+      const granted = await navigator.storage.persist();
+      pwaState.storagePersisted = Boolean(granted);
+      return pwaState.storagePersisted;
+    } catch (_e) {
+      return Boolean(pwaState.storagePersisted);
+    }
+  }
+
+  let _lastAudioStatusKey = '';
+  function requestPwaCacheStatus() {
+    const msg = { type: 'GET_CACHE_STATUS' };
+    const audioReady = Boolean(
+      typeof autoAudioStore !== 'undefined' &&
+      autoAudioStore &&
+      (autoAudioStore.loaded || autoAudioStore.totalFiles > 0)
+    );
+    if (audioReady && typeof collectCurrentStageAudioUrls === 'function') {
+      try {
+        const acc = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
+        const picked = collectCurrentStageAudioUrls(acc);
+        if (picked && Array.isArray(picked.urls)) {
+          msg.stageAudioUrls = picked.urls;
+          const nextKey = `${acc}|${picked.stageLabel || 'T1'}|${picked.urls.length}`;
+          if (_lastAudioStatusKey && _lastAudioStatusKey !== nextKey) {
+            pwaState.audioStageCachedCount = 0;
+          }
+          _lastAudioStatusKey = nextKey;
+          if (picked.stageLabel) pwaState.audioStageLabel = picked.stageLabel;
+          pwaState.audioStageTotal = picked.urls.length;
+        }
+      } catch (_e) {}
+    }
+    return postSwMessage(msg);
+  }
+
+  function maybeTriggerSilentIncrementalSync() {
+    if (!lanSyncState.online || lanSyncState.staticWeb || !pwaState.swActive) return;
+    const savedFp = readPwaFingerprints();
+    const lastDictFp = String(savedFp.dictFingerprint || '');
+    const lastPapersFp = String(savedFp.papersFingerprint || '');
+    const curDictFp = String(pwaState.dictFingerprint || '');
+    const curPapersFp = String(pwaState.papersFingerprint || '');
+    const dictKey = curDictFp || '__no_fp__';
+    const papersKey = curPapersFp || '__no_fp__';
+
+    const dCached = Math.max(0, Number(pwaState.dictCachedCount) || 0);
+    const dTotal = Math.max(0, Number(pwaState.dictTotal) || 0);
+    const needDictCatchUp = dCached > 0 && dTotal > 0 && (
+      dCached < dTotal ||
+      Boolean(curDictFp && curDictFp !== lastDictFp)
+    );
+    if (needDictCatchUp && !pwaState.dictCaching && !_autoSyncDictAttemptedFps.has(dictKey)) {
+      _autoSyncDictAttemptedFps.add(dictKey);
+      postSwMessage({ type: 'CACHE_ALL_DICT', silent: true, mode: 'incremental' });
+    }
+
+    const pCached = Math.max(0, Number(pwaState.papersCachedCount) || 0);
+    const pTotal = Math.max(0, Number(pwaState.papersTotal) || 0);
+    const needPapersCatchUp = pCached > 0 && pTotal > 0 && (
+      pCached < pTotal ||
+      Boolean(curPapersFp && curPapersFp !== lastPapersFp)
+    );
+    if (needPapersCatchUp && !pwaState.papersCaching && !_autoSyncPapersAttemptedFps.has(papersKey)) {
+      _autoSyncPapersAttemptedFps.add(papersKey);
+      postSwMessage({ type: 'CACHE_ALL_PAPERS', silent: true, mode: 'incremental' });
+    }
+  }
+
+  function onLanReconnectPwaCatchUp() {
+    if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) return;
+    // 1. Reset all permanently-locked offline loaders so session self-heals immediately
+    const hadAudioManifestFail = Boolean(
+      typeof autoAudioStore !== 'undefined' && autoAudioStore && autoAudioStore.failed
+    );
+    const resetAudioFn = typeof resetAutoAudioManifestLoad === 'function'
+      ? resetAutoAudioManifestLoad
+      : (typeof window !== 'undefined' && typeof window.resetAutoAudioManifestLoad === 'function' ? window.resetAutoAudioManifestLoad : null);
+    if (resetAudioFn) {
+      try { resetAudioFn(); } catch (_e) {}
+    }
+    if (hadAudioManifestFail) {
+      const loadAudioFn = typeof ensureAutoAudioManifestLoaded === 'function'
+        ? ensureAutoAudioManifestLoaded
+        : (typeof window !== 'undefined' && typeof window.ensureAutoAudioManifestLoaded === 'function' ? window.ensureAutoAudioManifestLoaded : null);
+      if (loadAudioFn) {
+        try { loadAudioFn(); } catch (_e) {}
+      }
+    }
+    const resetDictFn = typeof resetDictFailedShards === 'function'
+      ? resetDictFailedShards
+      : (typeof window !== 'undefined' && typeof window.resetDictFailedShards === 'function'
+          ? window.resetDictFailedShards
+          : (typeof window !== 'undefined' && window.__IELTS_DICT_API__ && typeof window.__IELTS_DICT_API__.resetFailedShards === 'function'
+              ? window.__IELTS_DICT_API__.resetFailedShards
+              : null));
+    if (resetDictFn) {
+      try { resetDictFn({ refreshOpen: true }); } catch (_e) {}
+    }
+    const resetVlFn = typeof resetVisualLexiconFailed === 'function'
+      ? resetVisualLexiconFailed
+      : (typeof window !== 'undefined' && typeof window.resetVisualLexiconFailed === 'function' ? window.resetVisualLexiconFailed : null);
+    if (resetVlFn) {
+      try { resetVlFn(); } catch (_e) {}
+    }
+
+    // 2. Ensure SW is registered (retrying failed offline registration) or check for SW updates
+    if (!pwaState.swRegistration) {
+      initPwaClient();
+    } else if (typeof pwaState.swRegistration.update === 'function') {
+      try {
+        const upd = pwaState.swRegistration.update();
+        if (upd && typeof upd.catch === 'function') upd.catch(() => {});
+      } catch (_e) {}
+    }
+
+    // 3. Query exact cache status + fingerprints (triggers silent incremental sync if needed)
+    if (pwaState.swActive || (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller)) {
+      requestPwaCacheStatus();
+    }
+  }
+
   function requestSwAppCacheRefresh() {
     if (!pwaState.swActive) return Promise.resolve(false);
     return postSwMessage({ type: 'REFRESH_APP_CACHE' });
@@ -9514,65 +11588,212 @@
       pwaState.swActive = true;
       pwaState.appCached = Boolean(d.appCached);
       if (typeof d.dictTotal === 'number' && d.dictTotal > 0) pwaState.dictTotal = d.dictTotal;
-      if (typeof d.dictCachedCount === 'number') pwaState.dictCachedCount = Math.max(0, d.dictCachedCount);
+      const rawDictCached = typeof d.dictCachedCount === 'number'
+        ? d.dictCachedCount
+        : (typeof d.dictCached === 'number' ? d.dictCached : null);
+      if (rawDictCached !== null) pwaState.dictCachedCount = Math.max(0, rawDictCached);
+
       if (typeof d.papersTotal === 'number' && d.papersTotal >= 0) pwaState.papersTotal = d.papersTotal;
-      if (typeof d.papersCachedCount === 'number') pwaState.papersCachedCount = Math.max(0, d.papersCachedCount);
-      if (typeof d.audioCachedCount === 'number') pwaState.audioCachedCount = Math.max(0, d.audioCachedCount);
+      const rawPapersCached = typeof d.papersCachedCount === 'number'
+        ? d.papersCachedCount
+        : (typeof d.papersCached === 'number' ? d.papersCached : null);
+      if (rawPapersCached !== null) pwaState.papersCachedCount = Math.max(0, rawPapersCached);
+
+      const rawAudioCached = typeof d.audioCachedCount === 'number'
+        ? d.audioCachedCount
+        : (typeof d.audioCached === 'number' ? d.audioCached : null);
+      if (rawAudioCached !== null) pwaState.audioCachedCount = Math.max(0, rawAudioCached);
+
+      if (typeof d.stageAudioTotal === 'number' && d.stageAudioTotal >= 0) {
+        if (d.stageAudioTotal > 0 || pwaState.audioStageTotal === 0) {
+          pwaState.audioStageTotal = d.stageAudioTotal;
+        }
+      }
+      if (typeof d.stageAudioCachedCount === 'number' && d.stageAudioCachedCount >= 0) {
+        if ((typeof d.stageAudioTotal === 'number' && d.stageAudioTotal > 0) || pwaState.audioStageTotal === 0) {
+          pwaState.audioStageCachedCount = d.stageAudioCachedCount;
+        }
+      }
+      if (typeof d.dictFingerprint === 'string') pwaState.dictFingerprint = d.dictFingerprint;
+      if (typeof d.papersFingerprint === 'string') pwaState.papersFingerprint = d.papersFingerprint;
+      if (typeof d.appFingerprint === 'string') pwaState.appFingerprint = d.appFingerprint;
+      if (typeof d.swSchemaVersion === 'string') pwaState.swSchemaVersion = d.swSchemaVersion;
+      pwaState.swAppCodeHash = _normalizePwaCodeHash(d.appCodeHash);
+
+      const pageHash = getCurrentPageCodeHash();
+      const swHash = pwaState.swAppCodeHash;
+      const hadPendingCheck = _pwaPendingUpdateCheck;
+      _pwaPendingUpdateCheck = false;
+
+      if (pageHash && swHash && pageHash === swHash) {
+        _pwaDeferredMismatchCheck = false;
+        _clearDeferredMismatchTimer();
+        if (_pwaUpdateBannerAutoShown) {
+          _hideAutoShownPwaUpdateBanner();
+        }
+      } else if (hadPendingCheck) {
+        _pwaDeferredMismatchCheck = false;
+        _clearDeferredMismatchTimer();
+        if (shouldShowPwaUpdateBanner({ appCodeHash: swHash }) && !_isPwaUpdateDismissed(swHash)) {
+          _autoShowPwaUpdateBanner(swHash);
+        }
+      } else if (swHash && pageHash !== swHash && pwaState.swActive && !_isPwaUpdateDismissed(swHash)) {
+        const reg = pwaState.swRegistration;
+        const hasPendingWorker = Boolean(
+          _pwaRegisterInFlight ||
+          (reg && (reg.installing || reg.waiting))
+        );
+        if (pageHash && hasPendingWorker) {
+          _pwaDeferredMismatchCheck = true;
+          if (_pwaRegisterInFlight && _pwaDeferredMismatchTimer === null && typeof setTimeout === 'function') {
+            _pwaDeferredMismatchTimer = setTimeout(() => {
+              _pwaDeferredMismatchTimer = null;
+              if (!_pwaDeferredMismatchCheck) return;
+              const curReg = pwaState.swRegistration;
+              if (curReg && (curReg.installing || curReg.waiting)) return;
+              _pwaDeferredMismatchCheck = false;
+              const curSwHash = _normalizePwaCodeHash(pwaState.swAppCodeHash);
+              const curPageHash = getCurrentPageCodeHash();
+              if (curSwHash && curPageHash !== curSwHash && pwaState.swActive && !_isPwaUpdateDismissed(curSwHash)) {
+                _autoShowPwaUpdateBanner(curSwHash);
+              }
+            }, 2500);
+          }
+        } else {
+          _pwaDeferredMismatchCheck = false;
+          _clearDeferredMismatchTimer();
+          _autoShowPwaUpdateBanner(swHash);
+        }
+      }
+
       refreshPwaModalSectionUi();
+      maybeTriggerSilentIncrementalSync();
     } else if (msgType === 'DICT_CACHE_PROGRESS') {
-      pwaState.dictCaching = true;
+      const isSilent = Boolean(d.silent);
       const done = Math.max(0, Number(d.done) || 0);
-      const total = Math.max(1, Number(d.total) || pwaState.dictTotal || 29);
-      pwaState.dictProgressDone = done;
-      pwaState.dictProgressTotal = total;
+      const total = Math.max(1, Number(d.total) || pwaState.dictTotal || 30);
+      const failed = Math.max(0, Number(d.failed) || 0);
+      const succeeded = typeof d.cached === 'number'
+        ? Math.max(0, d.cached)
+        : ((typeof d.updated === 'number' || typeof d.unchanged === 'number')
+            ? Math.max(0, (Number(d.updated) || 0) + (Number(d.unchanged) || 0))
+            : Math.max(0, done - failed));
+      if (!isSilent) {
+        pwaState.dictCaching = true;
+        pwaState.dictProgressDone = done;
+        pwaState.dictProgressTotal = total;
+      }
       pwaState.dictTotal = total;
-      pwaState.dictCachedCount = Math.max(pwaState.dictCachedCount, done);
+      pwaState.dictCachedCount = Math.min(total, Math.max(pwaState.dictCachedCount, succeeded));
       refreshPwaModalSectionUi();
     } else if (msgType === 'DICT_CACHE_DONE') {
-      pwaState.dictCaching = false;
-      const total = Math.max(1, Number(d.total) || pwaState.dictTotal || 29);
-      const cached = Math.max(0, Number(d.cached) || 0);
+      const isSilent = Boolean(d.silent);
+      if (!isSilent) pwaState.dictCaching = false;
+      const prevCached = Math.max(0, Number(pwaState.dictCachedCount) || 0);
+      const total = Math.max(1, Number(d.total) || pwaState.dictTotal || 30);
+      const rawCached = Math.max(0, Number(d.cached) || 0);
       const failed = Math.max(0, Number(d.failed) || 0);
+      const hasActual = typeof d.actualCachedCount === 'number' && !isNaN(d.actualCachedCount);
+      const nextCached = hasActual
+        ? Math.max(0, d.actualCachedCount)
+        : (failed > 0 ? Math.max(prevCached, rawCached) : rawCached);
+      const hasIncStats = typeof d.updated === 'number' || typeof d.unchanged === 'number';
+      const updated = Math.max(0, Number(d.updated) || 0);
+      const unchanged = Math.max(0, Number(d.unchanged) || 0);
       pwaState.dictTotal = total;
-      pwaState.dictCachedCount = cached;
-      pwaState.dictProgressDone = cached;
+      pwaState.dictCachedCount = Math.min(total, nextCached);
+      pwaState.dictProgressDone = pwaState.dictCachedCount;
       pwaState.dictProgressTotal = total;
       pwaState.dictLastFailed = failed;
+      if (typeof d.dictFingerprint === 'string' && d.dictFingerprint) {
+        pwaState.dictFingerprint = d.dictFingerprint;
+      }
+      const fp = String(d.dictFingerprint || pwaState.dictFingerprint || '');
+      if (failed === 0 && pwaState.dictCachedCount >= total && fp) {
+        writePwaFingerprints({ dictFingerprint: fp });
+      }
+      if (pwaState.dictCachedCount > 0) {
+        requestPwaStoragePersist({ afterCache: true });
+      }
       refreshPwaModalSectionUi();
       if (typeof showToast === 'function') {
-        if (failed > 0) {
-          showToast(`牛津词典预缓存完成：已就绪 ${cached}/${total} 分片（${failed} 项未命中，联网后可重试）`);
+        if (isSilent) {
+          if (updated > 0) {
+            showToast(`✨ 牛津词典后台增量更新完成：更新 ${updated} 项，${unchanged} 项未变（${pwaState.dictCachedCount}/${total}）`);
+          }
+        } else if (failed > 0) {
+          showToast(`牛津词典校验完成：已就绪 ${pwaState.dictCachedCount}/${total} 分片（${failed} 项未命中，联网后可重试）`);
+        } else if (hasIncStats && updated === 0 && unchanged > 0) {
+          showToast(`✅ 词典已是最新（${pwaState.dictCachedCount}/${total}，0 个需更新）`);
+        } else if (hasIncStats && updated > 0 && unchanged > 0) {
+          showToast(`✅ 增量更新完成：更新 ${updated} 项，${unchanged} 项未变（${pwaState.dictCachedCount}/${total}）`);
         } else {
-          showToast(`✅ 4.9 万牛津词条已全量离线就绪（${cached}/${total} 分片）`);
+          showToast(`✅ 4.9 万牛津词条已全量离线就绪（${pwaState.dictCachedCount}/${total} 分片）`);
         }
       }
     } else if (msgType === 'PAPERS_CACHE_PROGRESS') {
-      pwaState.papersCaching = true;
+      const isSilent = Boolean(d.silent);
       const done = Math.max(0, Number(d.done) || 0);
       const total = Math.max(1, Number(d.total) || pwaState.papersTotal || 1);
-      pwaState.papersProgressDone = done;
-      pwaState.papersProgressTotal = total;
+      const failed = Math.max(0, Number(d.failed) || 0);
+      const succeeded = typeof d.cached === 'number'
+        ? Math.max(0, d.cached)
+        : ((typeof d.updated === 'number' || typeof d.unchanged === 'number')
+            ? Math.max(0, (Number(d.updated) || 0) + (Number(d.unchanged) || 0))
+            : Math.max(0, done - failed));
+      if (!isSilent) {
+        pwaState.papersCaching = true;
+        pwaState.papersProgressDone = done;
+        pwaState.papersProgressTotal = total;
+      }
       pwaState.papersTotal = total;
-      pwaState.papersCachedCount = Math.max(pwaState.papersCachedCount, done);
+      pwaState.papersCachedCount = Math.min(total, Math.max(pwaState.papersCachedCount, succeeded));
       refreshPwaModalSectionUi();
     } else if (msgType === 'PAPERS_CACHE_DONE') {
-      pwaState.papersCaching = false;
+      const isSilent = Boolean(d.silent);
+      if (!isSilent) pwaState.papersCaching = false;
+      const prevCached = Math.max(0, Number(pwaState.papersCachedCount) || 0);
       const total = Math.max(0, Number(d.total) || pwaState.papersTotal || 0);
-      const cached = Math.max(0, Number(d.cached) || 0);
+      const rawCached = Math.max(0, Number(d.cached) || 0);
       const failed = Math.max(0, Number(d.failed) || 0);
+      const hasActual = typeof d.actualCachedCount === 'number' && !isNaN(d.actualCachedCount);
+      const nextCached = hasActual
+        ? Math.max(0, d.actualCachedCount)
+        : (failed > 0 ? Math.max(prevCached, rawCached) : rawCached);
+      const hasIncStats = typeof d.updated === 'number' || typeof d.unchanged === 'number';
+      const updated = Math.max(0, Number(d.updated) || 0);
+      const unchanged = Math.max(0, Number(d.unchanged) || 0);
       pwaState.papersTotal = total;
-      pwaState.papersCachedCount = cached;
-      pwaState.papersProgressDone = cached;
+      pwaState.papersCachedCount = total > 0 ? Math.min(total, nextCached) : nextCached;
+      pwaState.papersProgressDone = pwaState.papersCachedCount;
       pwaState.papersProgressTotal = total;
       pwaState.papersLastFailed = failed;
+      if (typeof d.papersFingerprint === 'string' && d.papersFingerprint) {
+        pwaState.papersFingerprint = d.papersFingerprint;
+      }
+      const fp = String(d.papersFingerprint || pwaState.papersFingerprint || '');
+      if (failed === 0 && total > 0 && pwaState.papersCachedCount >= total && fp) {
+        writePwaFingerprints({ papersFingerprint: fp });
+      }
+      if (pwaState.papersCachedCount > 0) {
+        requestPwaStoragePersist({ afterCache: true });
+      }
       refreshPwaModalSectionUi();
       if (typeof showToast === 'function') {
-        if (total === 0) {
+        if (isSilent) {
+          if (updated > 0) {
+            showToast(`✨ 剑雅真卷后台增量更新完成：更新 ${updated} 项，${unchanged} 项未变（${pwaState.papersCachedCount}/${total}）`);
+          }
+        } else if (total === 0) {
           showToast('未检测到本地剑雅真卷文本分片（请先确认 papers/ 目录已就绪）');
         } else if (failed > 0) {
-          showToast(`剑雅真卷文本预缓存完成：已就绪 ${cached}/${total} 分片（${failed} 项未命中，联网后可重试）`);
+          showToast(`剑雅真卷文本校验完成：已就绪 ${pwaState.papersCachedCount}/${total} 分片（${failed} 项未命中，联网后可重试）`);
+        } else if (hasIncStats && updated === 0 && unchanged > 0) {
+          showToast(`✅ 剑雅真卷文本已是最新（${pwaState.papersCachedCount}/${total}，0 个需更新）`);
+        } else if (hasIncStats && updated > 0 && unchanged > 0) {
+          showToast(`✅ 剑雅真卷增量更新完成：更新 ${updated} 项，${unchanged} 项未变（${pwaState.papersCachedCount}/${total}）`);
         } else {
-          showToast(`✅ 剑雅真卷文本已全量离线就绪（${cached}/${total} 分片，不含音频）`);
+          showToast(`✅ 剑雅真卷文本已全量离线就绪（${pwaState.papersCachedCount}/${total} 分片，不含音频）`);
         }
       }
     } else if (msgType === 'AUDIO_CACHE_PROGRESS') {
@@ -9582,29 +11803,44 @@
       pwaState.audioProgressDone = done;
       pwaState.audioProgressTotal = total;
       pwaState.audioStageTotal = total;
-      if (typeof d.cached === 'number') pwaState.audioCachedCount = Math.max(pwaState.audioCachedCount, d.cached);
+      if (typeof d.cached === 'number') {
+        const c = Math.max(0, d.cached);
+        pwaState.audioStageCachedCount = Math.min(total, Math.max(pwaState.audioStageCachedCount, c));
+        pwaState.audioCachedCount = Math.max(pwaState.audioCachedCount, c);
+      }
       refreshPwaModalSectionUi();
     } else if (msgType === 'AUDIO_CACHE_DONE') {
       pwaState.audioCaching = false;
+      const prevStage = Math.max(0, Number(pwaState.audioStageCachedCount) || 0);
+      const prevTotal = Math.max(0, Number(pwaState.audioCachedCount) || 0);
       const total = Math.max(0, Number(d.total) || pwaState.audioStageTotal || 0);
       const cached = Math.max(0, Number(d.cached) || 0);
       const failed = Math.max(0, Number(d.failed) || 0);
       const totalInCache = Math.max(cached, Number(d.totalInCache) || 0);
+      const nextStage = typeof d.stageAudioCachedCount === 'number'
+        ? Math.max(0, d.stageAudioCachedCount)
+        : (failed > 0 ? Math.max(prevStage, cached) : cached);
       pwaState.audioStageTotal = total;
-      pwaState.audioCachedCount = totalInCache;
-      pwaState.audioProgressDone = cached;
+      pwaState.audioStageCachedCount = total > 0 ? Math.min(total, nextStage) : nextStage;
+      pwaState.audioCachedCount = failed > 0 ? Math.max(prevTotal, totalInCache) : Math.max(pwaState.audioStageCachedCount, totalInCache);
+      pwaState.audioProgressDone = pwaState.audioStageCachedCount;
       pwaState.audioProgressTotal = total;
       pwaState.audioLastFailed = failed;
+      if (pwaState.audioCachedCount > 0) {
+        requestPwaStoragePersist({ afterCache: true });
+      }
       refreshPwaModalSectionUi();
       if (typeof showToast === 'function') {
         if (total === 0) {
           showToast('当前阶段暂未匹配到可缓存的离线语音片段');
         } else if (failed > 0) {
-          showToast(`本阶段离线语音缓存完成：${cached}/${total} 条就绪（${failed} 条未命中，联网后可重试）`);
+          showToast(`本阶段离线语音缓存完成：${pwaState.audioStageCachedCount}/${total} 条就绪（${failed} 条未命中，联网后可重试）`);
         } else {
-          showToast(`✅ 本阶段 ${cached} 条神经语音已离线存入本机，断网/飞行模式可直接听！`);
+          showToast(`✅ 本阶段 ${pwaState.audioStageCachedCount} 条神经语音已离线存入本机，断网/飞行模式可直接听！`);
         }
       }
+    } else if (msgType === 'SW_VERSION_INFO') {
+      _applySwVersionInfoForBanner(d, { fromBroadcast: true });
     } else if (msgType === 'APP_CACHE_REFRESHED') {
       pwaState.lastAppCacheRefreshAt = getNowIso();
       if (d.ok) pwaState.appCached = true;
@@ -9622,11 +11858,11 @@
     if (pwaState.dictCaching) return false;
     pwaState.dictCaching = true;
     pwaState.dictProgressDone = 0;
-    pwaState.dictProgressTotal = pwaState.dictTotal || 29;
+    pwaState.dictProgressTotal = pwaState.dictTotal || 30;
     pwaState.dictLastFailed = 0;
     refreshPwaModalSectionUi();
 
-    const sent = await postSwMessage({ type: 'CACHE_ALL_DICT' });
+    const sent = await postSwMessage({ type: 'CACHE_ALL_DICT', silent: false, mode: 'incremental' });
     if (!sent) {
       pwaState.dictCaching = false;
       refreshPwaModalSectionUi();
@@ -9847,8 +12083,12 @@
       return { ok: false, unauthorized: true, authRequired: true, recordings: [] };
     }
     const o = (opts && typeof opts === 'object') ? opts : {};
+    const cleanScope = String(o.scope || '').replace(/[\\/]+/g, '_').replace(/\.\./g, '').trim();
+    const qs = new URLSearchParams();
+    if (cleanScope) qs.set('scope', cleanScope);
+    const url = qs.toString() ? `/api/speaking/recordings?${qs.toString()}` : '/api/speaking/recordings';
     try {
-      const resp = await fetch('/api/speaking/recordings', {
+      const resp = await fetch(url, {
         method: 'GET',
         credentials: 'same-origin',
         headers: buildAuthHeaders(),
@@ -9868,9 +12108,60 @@
       const list = Array.isArray(data.recordings)
         ? data.recordings
         : (Array.isArray(data.items) ? data.items : []);
-      return { ok: true, recordings: list };
+      return { ok: true, recordings: list, scope: String(data.scope || cleanScope || '') };
     } catch (e) {
       return { ok: false, offline: true, recordings: [] };
+    }
+  }
+
+  async function deleteLanSpeakingRecording(filename, opts) {
+    if (!isNetworkOriginAvailable() || lanSyncState.staticWeb || typeof fetch !== 'function' || !lanSyncState.online) {
+      return { ok: false, offline: true, staticWeb: Boolean(lanSyncState.staticWeb) };
+    }
+    if (lanSyncState.status === 'auth_required' || (lanSyncState.authRequired && !lanSyncState.authenticated)) {
+      return { ok: false, unauthorized: true, authRequired: true };
+    }
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const rawFn = String(filename || '').trim();
+    if (!rawFn || rawFn.includes('/') || rawFn.includes('\\') || rawFn.includes('..')) {
+      return { ok: false, error: 'invalid-filename' };
+    }
+    const url = `/api/speaking/recordings/echo/${encodeURIComponent(rawFn)}`;
+    try {
+      const resp = await fetch(url, {
+        method: 'DELETE',
+        credentials: 'same-origin',
+        headers: buildAuthHeaders({
+          'X-Requested-With': 'XMLHttpRequest'
+        })
+      });
+      if (resp.status === 401 || resp.status === 429) {
+        let retryAfter = 0;
+        if (resp.status === 429) {
+          try {
+            const errJson = await resp.json();
+            retryAfter = Number(errJson && errJson.retryAfter) || 0;
+          } catch (_e) {}
+        }
+        markLanAuthRequired({ silentAuthPrompt: Boolean(o.silentAuthPrompt), retryAfter });
+        return { ok: false, unauthorized: true, authRequired: true, rateLimited: resp.status === 429 };
+      }
+      let data = null;
+      try { data = await resp.json(); } catch (_e) { data = null; }
+      if (!resp.ok || !data || !data.ok) {
+        return {
+          ok: false,
+          status: resp.status,
+          error: String((data && data.error) || `HTTP ${resp.status}`)
+        };
+      }
+      return {
+        ok: true,
+        deleted: String(data.deleted || rawFn),
+        ...(typeof data.remainingCount === 'number' ? { remainingCount: data.remainingCount } : {})
+      };
+    } catch (e) {
+      return { ok: false, offline: true, error: String((e && e.message) || 'network-error') };
     }
   }
 
@@ -9902,11 +12193,19 @@
     try {
       if (typeof computeAdaptivePacingSnapshot === 'function') {
         const snap = computeAdaptivePacingSnapshot(data);
-        const stg = snap && snap.roadmap && Array.isArray(snap.roadmap.stages)
-          ? snap.roadmap.stages[snap.roadmap.calendarStageIdx || 0]
-          : null;
-        if (stg && stg.tier && /^T[123]$/i.test(String(stg.tier))) {
-          activeTier = String(stg.tier).toUpperCase();
+        const rm = snap && snap.roadmap;
+        if (rm) {
+          const activeNode = rm.activeStageNode;
+          const stages = Array.isArray(rm.stages) ? rm.stages : [];
+          const calIdx = Number(rm.calendarStageIdx) || 1;
+          const stg = (activeNode && activeNode.tier && /^T[1234]$/i.test(String(activeNode.tier)))
+            ? activeNode
+            : (stages.find(s => s && s.stageIdx === calIdx) ||
+               stages[Math.max(0, Math.min(stages.length - 1, calIdx - 1))] ||
+               null);
+          if (stg && stg.tier && /^T[1234]$/i.test(String(stg.tier))) {
+            activeTier = String(stg.tier).toUpperCase();
+          }
         }
       }
     } catch (e) {}
@@ -10039,6 +12338,19 @@
       return false;
     }
     if (pwaState.audioCaching) return false;
+    if (typeof autoAudioStore !== 'undefined' && autoAudioStore && autoAudioStore.failed) {
+      const resetAudioFn = typeof resetAutoAudioManifestLoad === 'function'
+        ? resetAutoAudioManifestLoad
+        : (typeof window !== 'undefined' && typeof window.resetAutoAudioManifestLoad === 'function' ? window.resetAutoAudioManifestLoad : null);
+      if (resetAudioFn) {
+        try { resetAudioFn(); } catch (_e) {}
+      }
+    }
+    if (typeof ensureOfflineAudioManifestLoaded === 'function') {
+      try { await ensureOfflineAudioManifestLoaded(); } catch (_e) {}
+    } else if (typeof ensureAutoAudioManifestLoaded === 'function') {
+      try { await ensureAutoAudioManifestLoaded(); } catch (_e) {}
+    }
     const acc = typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB';
     const picked = collectCurrentStageAudioUrls(acc);
     if (!picked.urls.length) {
@@ -10077,7 +12389,7 @@
     pwaState.papersLastFailed = 0;
     refreshPwaModalSectionUi();
 
-    const sent = await postSwMessage({ type: 'CACHE_ALL_PAPERS' });
+    const sent = await postSwMessage({ type: 'CACHE_ALL_PAPERS', silent: false, mode: 'incremental' });
     if (!sent) {
       pwaState.papersCaching = false;
       refreshPwaModalSectionUi();
@@ -10088,8 +12400,228 @@
   }
 
   let _pwaUpdateBannerBound = false;
+  let _pwaPendingUpdateCheck = false;
+  let _pwaDeferredMismatchCheck = false;
+  let _pwaDeferredMismatchTimer = null;
+  let _pwaUpdateDismissedHash = '';
+  let _pwaLastUpdateSwHash = '';
+  let _pwaUpdateBannerAutoShown = false;
+  const _pwaWatchedWorkers = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+  function _normalizePwaCodeHash(val) {
+    return String(val || '').trim().toLowerCase();
+  }
+
+  function _getPwaDismissKey(swHash) {
+    return _normalizePwaCodeHash(swHash) || '__legacy__';
+  }
+
+  function _isPwaUpdateDismissed(swHash) {
+    if (!_pwaUpdateDismissedHash) return false;
+    return _pwaUpdateDismissedHash === _getPwaDismissKey(swHash);
+  }
+
+  function _clearDeferredMismatchTimer() {
+    if (_pwaDeferredMismatchTimer !== null) {
+      try { clearTimeout(_pwaDeferredMismatchTimer); } catch (_e) {}
+      _pwaDeferredMismatchTimer = null;
+    }
+  }
+
+  function getCurrentPageCodeHash() {
+    try {
+      if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return '';
+      const metaEl = document.querySelector('meta[name="ielts-folio-code-hash"]');
+      if (!metaEl) return '';
+      const attrVal = typeof metaEl.getAttribute === 'function' ? metaEl.getAttribute('content') : null;
+      const raw = (attrVal !== null && attrVal !== undefined && String(attrVal).trim() !== '')
+        ? attrVal
+        : (metaEl.content || '');
+      return _normalizePwaCodeHash(raw);
+    } catch (_e) {
+      return '';
+    }
+  }
+
+  function shouldShowPwaUpdateBanner(swMeta) {
+    const pageHash = getCurrentPageCodeHash();
+    const swHash = _normalizePwaCodeHash(swMeta && swMeta.appCodeHash);
+    if (pageHash && swHash) {
+      return pageHash !== swHash;
+    }
+    if (!pageHash && swHash) {
+      return true;
+    }
+    return true;
+  }
+
+  function _hideAutoShownPwaUpdateBanner() {
+    if (!_pwaUpdateBannerAutoShown) return;
+    _pwaUpdateBannerAutoShown = false;
+    pwaState.updateReady = false;
+    if (typeof document === 'undefined') return;
+    const banner = document.getElementById('pwa-update-banner');
+    if (banner) {
+      banner.style.display = 'none';
+      if (banner.classList && typeof banner.classList.remove === 'function') {
+        banner.classList.remove('show');
+      }
+    }
+  }
+
+  function _autoShowPwaUpdateBanner(swHash) {
+    const normHash = _normalizePwaCodeHash(swHash);
+    if (_isPwaUpdateDismissed(normHash)) return false;
+    const dismissKey = _getPwaDismissKey(normHash);
+    const shown = showPwaUpdateBanner();
+    _pwaLastUpdateSwHash = dismissKey;
+    _pwaUpdateBannerAutoShown = true;
+    return shown;
+  }
+
+  function _applySwVersionInfoForBanner(meta, opts) {
+    const m = (meta && typeof meta === 'object') ? meta : {};
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const swHash = _normalizePwaCodeHash(m.appCodeHash);
+    if (swHash) {
+      pwaState.swAppCodeHash = swHash;
+    }
+    if (typeof m.appFingerprint === 'string' && m.appFingerprint) {
+      pwaState.appFingerprint = m.appFingerprint;
+    }
+    if (typeof m.swSchemaVersion === 'string' && m.swSchemaVersion) {
+      pwaState.swSchemaVersion = m.swSchemaVersion;
+    }
+    const hadPendingCheck = _pwaPendingUpdateCheck;
+    _pwaPendingUpdateCheck = false;
+
+    const pageHash = getCurrentPageCodeHash();
+    if (pageHash && swHash && pageHash === swHash) {
+      _pwaDeferredMismatchCheck = false;
+      _clearDeferredMismatchTimer();
+      if (_pwaUpdateBannerAutoShown) {
+        _hideAutoShownPwaUpdateBanner();
+      }
+      return false;
+    }
+    if (!shouldShowPwaUpdateBanner({ appCodeHash: swHash })) {
+      return false;
+    }
+    if (_isPwaUpdateDismissed(swHash)) {
+      return false;
+    }
+    if (o.fromBroadcast && !hadPendingCheck && pageHash && swHash) {
+      const reg = pwaState.swRegistration;
+      if (_pwaRegisterInFlight || (reg && (reg.installing || reg.waiting))) {
+        _pwaDeferredMismatchCheck = true;
+        return false;
+      }
+    }
+    _pwaDeferredMismatchCheck = false;
+    _clearDeferredMismatchTimer();
+    return _autoShowPwaUpdateBanner(swHash);
+  }
+
+  function _flushDeferredMismatchCheck() {
+    _clearDeferredMismatchTimer();
+    if (!_pwaDeferredMismatchCheck) return false;
+    const reg = pwaState.swRegistration;
+    if (_pwaRegisterInFlight || (reg && (reg.installing || reg.waiting))) {
+      return false;
+    }
+    _pwaDeferredMismatchCheck = false;
+    const swHash = _normalizePwaCodeHash(pwaState.swAppCodeHash);
+    const pageHash = getCurrentPageCodeHash();
+    if (pageHash && swHash && pageHash === swHash) {
+      if (_pwaUpdateBannerAutoShown) _hideAutoShownPwaUpdateBanner();
+      return false;
+    }
+    if (swHash && pageHash !== swHash && pwaState.swActive && !_isPwaUpdateDismissed(swHash)) {
+      return _autoShowPwaUpdateBanner(swHash);
+    }
+    return false;
+  }
+
+  function verifyAndMaybeShowPwaUpdateBanner(targetWorker) {
+    const swContainer = (typeof navigator !== 'undefined' && navigator.serviceWorker) ? navigator.serviceWorker : null;
+    const worker = (targetWorker && typeof targetWorker.postMessage === 'function')
+      ? targetWorker
+      : ((swContainer && swContainer.controller && typeof swContainer.controller.postMessage === 'function')
+          ? swContainer.controller
+          : null);
+
+    if (!worker) {
+      _pwaPendingUpdateCheck = true;
+      requestPwaCacheStatus();
+      return Promise.resolve(false);
+    }
+
+    if (typeof MessageChannel !== 'function') {
+      _pwaPendingUpdateCheck = true;
+      try { worker.postMessage({ type: 'GET_SW_VERSION' }); } catch (_e) {}
+      requestPwaCacheStatus();
+      return Promise.resolve(false);
+    }
+
+    return new Promise(resolve => {
+      let settled = false;
+      let timer = null;
+      let channel = null;
+
+      const cleanup = () => {
+        if (timer !== null) {
+          try { clearTimeout(timer); } catch (_e) {}
+          timer = null;
+        }
+        if (channel) {
+          try { if (channel.port1) channel.port1.onmessage = null; } catch (_e) {}
+          try { if (channel.port1 && typeof channel.port1.close === 'function') channel.port1.close(); } catch (_e) {}
+          channel = null;
+        }
+      };
+
+      const fallbackToCacheStatus = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        _pwaPendingUpdateCheck = true;
+        requestPwaCacheStatus();
+        resolve(false);
+      };
+
+      try {
+        channel = new MessageChannel();
+        const port1 = channel.port1;
+        const port2 = channel.port2;
+        if (!port1 || !port2) {
+          fallbackToCacheStatus();
+          return;
+        }
+        port1.onmessage = (ev) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const meta = (ev && ev.data && typeof ev.data === 'object') ? ev.data : {};
+          const shown = _applySwVersionInfoForBanner(meta);
+          resolve(shown);
+        };
+        if (typeof port1.start === 'function') {
+          try { port1.start(); } catch (_e) {}
+        }
+        if (typeof setTimeout === 'function') {
+          timer = setTimeout(fallbackToCacheStatus, 1200);
+        }
+        worker.postMessage({ type: 'GET_SW_VERSION' }, [port2]);
+      } catch (_e) {
+        fallbackToCacheStatus();
+      }
+    });
+  }
+
   function showPwaUpdateBanner() {
     pwaState.updateReady = true;
+    _pwaUpdateBannerAutoShown = false;
+    _pwaLastUpdateSwHash = '';
     if (typeof document === 'undefined') return false;
     const banner = document.getElementById('pwa-update-banner');
     if (!banner) return false;
@@ -10108,17 +12640,71 @@
         dismissBtn.addEventListener('click', () => {
           banner.style.display = 'none';
           banner.classList.remove('show');
+          _pwaUpdateBannerAutoShown = false;
+          _pwaUpdateDismissedHash = _pwaLastUpdateSwHash || _getPwaDismissKey(pwaState.swAppCodeHash);
         });
       }
     }
     return true;
   }
 
-  let _pwaClientInited = false;
+  let _pwaSwEventsBound = false;
+  let _pwaReadyHooked = false;
+  let _pwaRegisterInFlight = false;
+  let _pwaHadControllerAtBoot = false;
+  let _pwaTrackedController = null;
+  let _pwaFirstInstallWorker = null;
+  let _pwaUpdateFoundBoundReg = null;
+
+  function _bindSwRegistrationUpdates(reg) {
+    if (!reg) return;
+    pwaState.swRegistration = reg;
+    pwaState.swRegistered = true;
+    pwaState.swError = '';
+    if ((reg && reg.active) || (typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller)) {
+      pwaState.swActive = true;
+    }
+    const watchUpdateWorker = worker => {
+      if (!worker || worker === _pwaFirstInstallWorker || typeof worker.addEventListener !== 'function') return;
+      if (_pwaWatchedWorkers && _pwaWatchedWorkers.has(worker)) return;
+      if (_pwaWatchedWorkers) _pwaWatchedWorkers.add(worker);
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' || worker.state === 'activated') {
+          verifyAndMaybeShowPwaUpdateBanner(worker);
+        }
+      });
+      if (worker.state === 'installed' || worker.state === 'activated') {
+        verifyAndMaybeShowPwaUpdateBanner(worker);
+      }
+    };
+    if (!_pwaHadControllerAtBoot && !_pwaTrackedController && reg.installing) {
+      _pwaFirstInstallWorker = reg.installing;
+    }
+    if (_pwaHadControllerAtBoot) {
+      if (reg.waiting) {
+        verifyAndMaybeShowPwaUpdateBanner(reg.waiting);
+      }
+      if (reg.installing) {
+        watchUpdateWorker(reg.installing);
+      }
+    }
+    if (typeof reg.addEventListener === 'function' && _pwaUpdateFoundBoundReg !== reg) {
+      _pwaUpdateFoundBoundReg = reg;
+      reg.addEventListener('updatefound', () => {
+        const newWorker = reg.installing;
+        if (!newWorker) return;
+        const isRealUpdate = Boolean(_pwaHadControllerAtBoot || _pwaTrackedController);
+        if (!isRealUpdate) {
+          _pwaFirstInstallWorker = newWorker;
+          return;
+        }
+        watchUpdateWorker(newWorker);
+      });
+    }
+  }
+
   function initPwaClient() {
-    if (_pwaClientInited) return;
     if (!isNetworkOriginAvailable() || lanSyncState.staticWeb) return;
-    _pwaClientInited = true;
 
     injectDynamicManifestLink();
     pwaState.secureContext = isSecurePwaContext();
@@ -10132,79 +12718,87 @@
 
     if (!pwaState.secureContext || !pwaState.supported) return;
 
+    requestPwaStoragePersist();
+
     try {
-      const hadControllerAtBoot = Boolean(navigator.serviceWorker.controller);
-      let trackedController = navigator.serviceWorker.controller || null;
-      let firstInstallWorker = null;
-
-      const watchUpdateWorker = worker => {
-        if (!worker || worker === firstInstallWorker || typeof worker.addEventListener !== 'function') return;
-        worker.addEventListener('statechange', () => {
-          if (worker.state === 'installed' || worker.state === 'activated') {
-            showPwaUpdateBanner();
-          }
-        });
-      };
-
-      if (typeof navigator.serviceWorker.addEventListener === 'function') {
-        navigator.serviceWorker.addEventListener('message', handleSwMessage);
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-          const curCtrl = navigator.serviceWorker.controller;
-          // Ignore the very first clients.claim() on a fresh profile with no prior controller
-          if (!hadControllerAtBoot && !trackedController) {
-            trackedController = curCtrl || { _initialClaimed: true };
-            return;
-          }
-          if (!curCtrl || curCtrl !== trackedController) {
-            trackedController = curCtrl || trackedController;
-            showPwaUpdateBanner();
-          }
-        });
+      const curController = navigator.serviceWorker.controller || null;
+      if (curController) {
+        pwaState.swActive = true;
       }
-      navigator.serviceWorker.register('/sw.js').then(reg => {
-        pwaState.swRegistered = true;
-        pwaState.swError = '';
-        if (reg && reg.active) pwaState.swActive = true;
-        if (!hadControllerAtBoot && !trackedController && reg && reg.installing) {
-          firstInstallWorker = reg.installing;
-        }
-        if (hadControllerAtBoot) {
-          if (reg && reg.waiting) {
-            showPwaUpdateBanner();
-          } else if (reg && reg.installing) {
-            watchUpdateWorker(reg.installing);
-          }
-        }
-        if (reg && typeof reg.addEventListener === 'function') {
-          reg.addEventListener('updatefound', () => {
-            const newWorker = reg.installing;
-            if (!newWorker) return;
-            const isRealUpdate = Boolean(hadControllerAtBoot || trackedController);
-            if (!isRealUpdate) {
-              firstInstallWorker = newWorker;
+
+      if (!_pwaSwEventsBound) {
+        _pwaSwEventsBound = true;
+        _pwaHadControllerAtBoot = Boolean(curController);
+        _pwaTrackedController = curController;
+
+        if (typeof navigator.serviceWorker.addEventListener === 'function') {
+          navigator.serviceWorker.addEventListener('message', handleSwMessage);
+          navigator.serviceWorker.addEventListener('controllerchange', () => {
+            const curCtrl = navigator.serviceWorker.controller;
+            if (curCtrl) pwaState.swActive = true;
+            requestPwaCacheStatus();
+            // Ignore the very first clients.claim() on a fresh profile with no prior controller
+            if (!_pwaHadControllerAtBoot && !_pwaTrackedController) {
+              _pwaTrackedController = curCtrl || { _initialClaimed: true };
               return;
             }
-            watchUpdateWorker(newWorker);
+            if (!curCtrl || curCtrl !== _pwaTrackedController) {
+              _pwaTrackedController = curCtrl || _pwaTrackedController;
+              verifyAndMaybeShowPwaUpdateBanner(curCtrl);
+            }
           });
         }
-        refreshPwaModalSectionUi();
-      }).catch(err => {
-        pwaState.swError = (err && err.message) ? String(err.message) : '注册失败';
-        refreshPwaModalSectionUi();
-      });
+        if (curController) {
+          refreshPwaModalSectionUi();
+          requestPwaCacheStatus();
+        }
+      }
 
-      if (navigator.serviceWorker.ready && typeof navigator.serviceWorker.ready.then === 'function') {
-        navigator.serviceWorker.ready.then(reg => {
-          pwaState.swRegistered = true;
-          pwaState.swActive = Boolean((reg && reg.active) || navigator.serviceWorker.controller);
+      if (!pwaState.swRegistration && !_pwaRegisterInFlight) {
+        _pwaRegisterInFlight = true;
+        navigator.serviceWorker.register('/sw.js').then(reg => {
+          _pwaRegisterInFlight = false;
+          _bindSwRegistrationUpdates(reg);
           refreshPwaModalSectionUi();
           if (pwaState.swActive) {
-            postSwMessage({ type: 'GET_CACHE_STATUS' });
+            requestPwaCacheStatus();
+          }
+          _flushDeferredMismatchCheck();
+        }).catch(err => {
+          _pwaRegisterInFlight = false;
+          if (!navigator.serviceWorker.controller) {
+            pwaState.swError = (err && err.message) ? String(err.message) : '注册失败';
+          }
+          refreshPwaModalSectionUi();
+          _flushDeferredMismatchCheck();
+        });
+      }
+
+      if (!_pwaReadyHooked && navigator.serviceWorker.ready && typeof navigator.serviceWorker.ready.then === 'function') {
+        _pwaReadyHooked = true;
+        navigator.serviceWorker.ready.then(reg => {
+          if (
+            reg &&
+            !pwaState.swRegistration &&
+            typeof reg.addEventListener === 'function' &&
+            typeof reg.update === 'function'
+          ) {
+            _bindSwRegistrationUpdates(reg);
+          } else {
+            if (reg && reg.active) pwaState.swRegistered = true;
+            pwaState.swActive = Boolean((reg && reg.active) || navigator.serviceWorker.controller);
+          }
+          refreshPwaModalSectionUi();
+          if (pwaState.swActive) {
+            requestPwaCacheStatus();
           }
         }).catch(() => {});
       }
     } catch (e) {
-      pwaState.swError = (e && e.message) ? String(e.message) : '初始化异常';
+      _pwaRegisterInFlight = false;
+      if (!(typeof navigator !== 'undefined' && navigator.serviceWorker && navigator.serviceWorker.controller)) {
+        pwaState.swError = (e && e.message) ? String(e.message) : '初始化异常';
+      }
       refreshPwaModalSectionUi();
     }
   }
@@ -10344,7 +12938,17 @@
       });
     }
 
-    // Probe server first so static-web hosts (e.g. GitHub Pages) skip /sw.js, /manifest.webmanifest & /icon-180.png cleanly
+    // If a Service Worker controller is already active (e.g. iPhone PWA cold boot offline),
+    // initialize PWA listeners and query cache status immediately without blocking 5-7s behind probeLanServer().
+    if (
+      typeof navigator !== 'undefined' &&
+      navigator.serviceWorker &&
+      navigator.serviceWorker.controller
+    ) {
+      initPwaClient();
+    }
+
+    // Probe server first on fresh visits so static-web hosts (e.g. GitHub Pages) skip /sw.js, /manifest.webmanifest & /icon-180.png cleanly
     probeLanServer().then(() => {
       if (!lanSyncState.staticWeb) {
         initPwaClient();
@@ -10357,9 +12961,19 @@
     window.classifyTypoPatterns = classifyTypoPatterns;
     window.computeEbbinghausFuzzDays = computeEbbinghausFuzzDays;
     window.getDailyReviewCap = getDailyReviewCap;
+    window.getReviewedTodayForMod = getReviewedTodayForMod;
+    window.getAheadReviewedTodayForMod = getAheadReviewedTodayForMod;
+    window.getEffectiveDayModCap = getEffectiveDayModCap;
     window.getDailyReviewPartition = getDailyReviewPartition;
+    window.getReviewAheadSummary = getReviewAheadSummary;
     window.inspectUpcomingReviewPeaks = inspectUpcomingReviewPeaks;
     window.smoothUpcomingSrsBacklog = smoothUpcomingSrsBacklog;
+    window.hasSmoothUndoSnapshot = hasSmoothUndoSnapshot;
+    window.getSmoothUndoMeta = getSmoothUndoMeta;
+    window.undoSmoothUpcomingSrsBacklog = undoSmoothUpcomingSrsBacklog;
+    window.inspectOverDeferredL3Srs = inspectOverDeferredL3Srs;
+    window.pullBackOverDeferredL3Srs = pullBackOverDeferredL3Srs;
+    window.applyOffDayDueShift = applyOffDayDueShift;
     window.getLocalSyncStats = getLocalSyncStats;
     window.initLanSyncClient = initLanSyncClient;
     window.initPwaClient = initPwaClient;
@@ -10370,22 +12984,39 @@
     window.stopLanLivePoll = stopLanLivePoll;
     window.uploadSpeakingRecordingToLan = uploadSpeakingRecordingToLan;
     window.fetchLanSpeakingRecordings = fetchLanSpeakingRecordings;
+    window.deleteLanSpeakingRecording = deleteLanSpeakingRecording;
+    if (typeof window.ensureOfflineAudioManifestLoaded !== 'function') {
+      window.ensureOfflineAudioManifestLoaded = () => (
+        typeof ensureAutoAudioManifestLoaded === 'function'
+          ? ensureAutoAudioManifestLoaded()
+          : Promise.resolve(false)
+      );
+    }
     window.triggerPreCacheAllDict = triggerPreCacheAllDict;
     window.triggerPreCacheAllPapers = triggerPreCacheAllPapers;
+    window.requestPwaCacheStatus = requestPwaCacheStatus;
     window.__IELTS_PWA__ = {
       getState: () => ({ ...pwaState }),
       init: initPwaClient,
       showUpdateBanner: showPwaUpdateBanner,
+      shouldShowUpdateBanner: shouldShowPwaUpdateBanner,
+      getPageCodeHash: getCurrentPageCodeHash,
+      verifyAndMaybeShowUpdateBanner: verifyAndMaybeShowPwaUpdateBanner,
       cacheAllDict: triggerPreCacheAllDict,
       cacheAllPapers: triggerPreCacheAllPapers,
       refreshAppCache: requestSwAppCacheRefresh,
-      queryStatus: () => postSwMessage({ type: 'GET_CACHE_STATUS' })
+      queryStatus: requestPwaCacheStatus,
+      getOriginModeInfo: getPwaOriginModeInfo,
+      clearFingerprints: clearPwaFingerprints,
+      requestStoragePersist: requestPwaStoragePersist
     };
     window.__IELTS_LAN_SYNC__ = {
       getState: () => ({ ...lanSyncState }),
       getLocalStats: getLocalSyncStats,
       getDirtySrsKeys: () => Array.from(_dirtySrsKeys),
       getDirtyUiSyncKeys: () => Array.from(_dirtyUiSyncKeys),
+      getDirtyMockIds: () => Array.from(_dirtyMockIds),
+      getDirtyDraftKeys: () => Array.from(_dirtyDraftKeys),
       getMutationSeq: () => _mutationSeq,
       getReconnectProbeIntervalMs: () => RECONNECT_PROBE_INTERVAL_MS,
       utf8ByteLength,
@@ -10397,6 +13028,7 @@
       stopLivePoll: stopLanLivePoll,
       uploadSpeakingRecording: uploadSpeakingRecordingToLan,
       fetchSpeakingRecordings: fetchLanSpeakingRecordings,
+      deleteSpeakingRecording: deleteLanSpeakingRecording,
       probe: probeLanServer,
       probeAndReconnect: probeAndReconnectLanServer,
       pull: pullServerState,

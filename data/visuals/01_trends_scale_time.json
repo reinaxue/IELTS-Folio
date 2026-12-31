@@ -744,7 +744,8 @@
         "aliases": [
           "flourished",
           "flourishing",
-          "bloom"
+          "bloom",
+          "burgeon"
         ],
         "cn": "欣欣向荣；繁茂发展",
         "tag": "枝繁叶茂",
@@ -2738,7 +2739,8 @@
         "aliases": [
           "be devoid of",
           "bankrupt",
-          "lacking"
+          "lacking",
+          "be devoid of sth"
         ],
         "cn": "完全缺乏的；荡然无存",
         "tag": "彻底为零",
@@ -3582,7 +3584,8 @@
         "aliases": [
           "an integral part of",
           "fundamental",
-          "basic"
+          "basic",
+          "an integral part of sth"
         ],
         "cn": "构成整体的；不可或缺的",
         "tag": "整体基石",
@@ -3600,7 +3603,8 @@
         "aliases": [
           "central",
           "keystone",
-          "the key to"
+          "the key to",
+          "the key to sth"
         ],
         "cn": "枢纽般的；转折关键的",
         "tag": "枢轴转折",
@@ -5457,7 +5461,8 @@
         "aliases": [
           "faraway",
           "far-off",
-          "far from"
+          "far from",
+          "far from sth"
         ],
         "cn": "遥远的；疏远的",
         "tag": "相隔甚远",
@@ -5676,7 +5681,7 @@
           "step": 3,
           "arrow": "forward",
           "accent": "c1",
-          "glyph": "cal-postpone"
+          "glyph": "cal-deadline"
         }
       },
       {
@@ -5807,7 +5812,7 @@
           "step": 4,
           "arrow": "forward",
           "accent": "warn",
-          "glyph": "arrow-right"
+          "glyph": "clock-fast"
         }
       },
       {
@@ -7811,7 +7816,8 @@
         "w": "ratio",
         "aliases": [
           "at a rate of",
-          "per capita"
+          "per capita",
+          "at a rate of sth"
         ],
         "cn": "比值；两者之比（A:B）",
         "tag": "两项对比",

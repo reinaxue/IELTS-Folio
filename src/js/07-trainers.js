@@ -105,6 +105,7 @@
       const prevSrc = st.source;
       const nextSrc = srcSel.value;
       if (nextSrc !== 'due') st.dueAheadDays = 0;
+      if (nextSrc !== 'due') st.dueAheadMode = 'combined';
       st.source = nextSrc;
       updLock(true, fresh);
       if (_trIsReviewSource(mod, st)) {
@@ -188,7 +189,11 @@
     const aheadDays = o.aheadDays !== undefined
       ? Math.max(0, Math.min(7, Math.round(Number(o.aheadDays) || 0)))
       : (inDueSrc && stMod ? Math.max(0, Math.min(7, Math.round(Number(stMod.dueAheadDays) || 0))) : 0);
-    const passOpts = aheadDays > 0 ? { ...o, aheadDays } : o;
+    const rawAheadMode = o.aheadMode !== undefined
+      ? o.aheadMode
+      : (inDueSrc && stMod ? stMod.dueAheadMode : 'combined');
+    const aheadMode = (aheadDays > 0 && rawAheadMode === 'tomorrow_only') ? 'tomorrow_only' : 'combined';
+    const passOpts = aheadDays > 0 ? { ...o, aheadDays, aheadMode } : { ...o, aheadMode: 'combined' };
     if (typeof window !== 'undefined' && typeof window.getDailyReviewPartition === 'function') {
       return window.getDailyReviewPartition(data, mod, passOpts);
     }
@@ -199,7 +204,11 @@
       ? getDailyReviewCap(data)
       : Number(data && data.studyPlan && data.studyPlan.dailyReviewCap);
     const cap = (isFinite(rawCap) && rawCap >= 8 && rawCap <= 40) ? Math.round(rawCap) : 16;
-    const rawDue = typeof getDueSrsList === 'function' ? getDueSrsList(data, mod, passOpts) : [];
+    const today = typeof getTodayIso === 'function' ? getTodayIso() : '';
+    const rawDueAll = typeof getDueSrsList === 'function' ? getDueSrsList(data, mod, passOpts) : [];
+    const rawDue = (aheadMode === 'tomorrow_only' && aheadDays > 0 && today)
+      ? rawDueAll.filter(e => e && e.due && e.due > today)
+      : rawDueAll;
     const fullOrderedList = rawDue.slice().sort((a, b) => {
       const la = Math.min(3, Math.max(1, Number(a && a.level) || 1));
       const lb = Math.min(3, Math.max(1, Number(b && b.level) || 1));
@@ -217,7 +226,6 @@
       if (dc !== 0) return dc;
       return (Number(a.level) || 3) - (Number(b.level) || 3);
     });
-    const today = typeof getTodayIso === 'function' ? getTodayIso() : '';
     let reviewedToday = 0;
     const track = data && data.uiMemory && data.uiMemory.srsTodayTrack;
     if (track && track.date === today && Array.isArray(track.creditedReview)) {
@@ -226,11 +234,24 @@
     }
     const urgentL1L2 = fullOrderedList.filter(e => (Number(e && e.level) || 1) <= 2);
     const l3Plus = fullOrderedList.filter(e => (Number(e && e.level) || 1) >= 3);
-    const l3Allowance = Math.max(0, cap - reviewedToday - urgentL1L2.length);
+    const effectiveCap = aheadDays > 0
+      ? (aheadMode === 'tomorrow_only' ? cap * aheadDays : cap * (1 + aheadDays))
+      : cap;
+    const l3Allowance = aheadMode === 'tomorrow_only'
+      ? Math.max(0, effectiveCap - urgentL1L2.length)
+      : Math.max(0, effectiveCap - reviewedToday - urgentL1L2.length);
     const requiredList = [...urgentL1L2, ...l3Plus.slice(0, l3Allowance)];
     const bufferedList = l3Plus.slice(l3Allowance);
+    const aheadOnlyCountUncapped = (aheadDays > 0 && today) ? fullOrderedList.filter(e => e && e.due && e.due > today).length : 0;
+    const aheadOnlyCount = (aheadDays > 0 && today) ? requiredList.filter(e => e && e.due && e.due > today).length : 0;
     return {
       cap,
+      effectiveCap,
+      aheadDays,
+      aheadMode,
+      aheadOnlyCount,
+      aheadOnlyCountUncapped,
+      starvedAheadCount: Math.max(0, aheadOnlyCountUncapped - aheadOnlyCount),
       reviewedToday,
       totalDue: fullOrderedList.length,
       urgentL1L2Count: urgentL1L2.length,
@@ -269,6 +290,7 @@
     const wantLobby = typeof shouldOpenReadyLobby === 'function' ? shouldOpenReadyLobby() : true;
     st.manualSourceLock = false;
     st.dueAheadDays = 0;
+    st.dueAheadMode = 'combined';
     st._cpAutoAligned = true;
     st._cpNeedsRefresh = false;
     if (typeof buildPackPlanSignature === 'function' && cp) {
@@ -371,43 +393,105 @@
     };
   }
 
+  function resolvePartAheadMode(part, stOpt) {
+    const aheadDays = Math.max(0, Number(part && part.aheadDays) || 0);
+    if (aheadDays <= 0) return 'combined';
+    if (part && part.aheadMode === 'tomorrow_only') return 'tomorrow_only';
+    if (stOpt && stOpt.dueAheadMode === 'tomorrow_only') return 'tomorrow_only';
+    return 'combined';
+  }
+
+  function formatAheadDueCompletionBanner(modCn, part, opts) {
+    const o = opts || {};
+    const prefix = o.sessionPrefix ? String(o.sessionPrefix) : '';
+    const bufCnt = Math.max(0, Number(part && part.bufferedCount) || 0);
+    const aheadMode = resolvePartAheadMode(part, o.st);
+    const isTomorrowOnly = aheadMode === 'tomorrow_only';
+    if (isTomorrowOnly) {
+      if (bufCnt === 0) {
+        return {
+          heading: `✅ ${modCn}明日到期词已全部提前清完！`,
+          desc: `${prefix}✅ 明日到期词已全部提前清完！`
+        };
+      }
+      return {
+        heading: `✅ ${modCn}本轮明日必复配额已达标！`,
+        desc: `${prefix}✅ 本轮必复配额已达标（仍有 ${bufCnt} 个缓冲词，可顺手巩固或前往「请假/保底」错峰平摊）`
+      };
+    }
+    if (bufCnt === 0) {
+      return {
+        heading: `✅ ${modCn}今日+明日复习已全部清零！`,
+        desc: `${prefix}✅ 今日+明日复习已全部清零！`
+      };
+    }
+    return {
+      heading: `✅ ${modCn}本轮必复配额已达标！`,
+      desc: `${prefix}✅ 本轮必复配额已达标（仍有 ${bufCnt} 个缓冲词，可顺手巩固或前往「请假/保底」错峰平摊）`
+    };
+  }
+
   function formatDueSoftCapStatusInfo(part, meta) {
     const aheadDays = Math.max(0, Number(part && part.aheadDays) || 0);
+    const aheadMode = resolvePartAheadMode(part);
+    const isTomorrowOnly = aheadDays > 0 && aheadMode === 'tomorrow_only';
     const effCapLbl = (part && (part.effectiveCap || part.cap)) || 16;
     const reqCnt = Math.max(0, Number(part && part.requiredCount) || 0);
     const revToday = Math.max(0, Number(part && part.reviewedToday) || 0);
     const urgCnt = Math.max(0, Number(part && part.urgentL1L2Count) || 0);
     const bufCnt = Math.max(0, Number(part && part.bufferedCount) || 0);
     const aheadOnly = Math.max(0, Number(part && part.aheadOnlyCount) || 0);
-    const isLight = Boolean(part && part.isLightDay);
+    const totalDue = Math.max(0, Number(part && part.totalDue) || 0);
+    const isOffDay = Boolean(part && (part.isOffDay || part.reviewsOptional));
+    const isLight = Boolean(!isOffDay && part && part.isLightDay);
     const incBuf = Boolean(meta && meta.includeBuffered);
     const chunkSz = Math.max(1, Number(meta && meta.chunkSize) || 8);
 
-    const fullTip = aheadDays > 0
-      ? (reqCnt > 0
-        ? `提前清明日复习（+${aheadDays}天）：剩余 ${reqCnt} 词（含明日到期 ${aheadOnly} 词）`
-        : `今日 + 明日复习已全部清零！明日休整无积压`)
-      : (reqCnt > 0
+    let fullTip = '';
+    let statusText = '';
+    if (isTomorrowOnly) {
+      if (reqCnt > 0) {
+        fullTip = `仅清明日到期复习（+${aheadDays}天）：剩余 ${reqCnt} 词${bufCnt > 0 ? `（另有 ${bufCnt} 个缓冲词）` : ''}`;
+        statusText = `⚡ 仅清明日到期（+${aheadDays}天）：剩余 <strong>${reqCnt}</strong> 词<span class="due-sc-meta">· 不受今日缓冲挤占${bufCnt > 0 ? ` · 缓冲 ${bufCnt}` : ''}</span>`;
+      } else if (bufCnt === 0) {
+        fullTip = '明日到期词已全部提前清完！';
+        statusText = '✅ 明日到期词已全部提前清完！';
+      } else {
+        fullTip = `本轮必复配额已达标（仍有 ${bufCnt} 个缓冲词，可顺手巩固或前往「请假/保底」错峰平摊）`;
+        statusText = `✅ 本轮明日必复已达标<span class="due-sc-meta">· 仍有 ${bufCnt} 缓冲词${incBuf ? '（加练中）' : ''}</span>`;
+      }
+    } else if (aheadDays > 0) {
+      if (reqCnt > 0) {
+        fullTip = `提前清明日复习（+${aheadDays}天）：剩余 ${reqCnt} 词（含明日到期 ${aheadOnly} 词${bufCnt > 0 ? ` · 另有 ${bufCnt} 个缓冲词` : ''}）`;
+        statusText = `⏩ 提前清明日复习（+${aheadDays}天）：剩余 <strong>${reqCnt}</strong> 词<span class="due-sc-meta">${aheadOnly > 0 ? `· 含明日 ${aheadOnly}` : ''}${bufCnt > 0 ? ` · 缓冲 ${bufCnt}` : ''}</span>`;
+      } else if (bufCnt === 0) {
+        fullTip = '今日+明日复习已全部清零！';
+        statusText = '✅ 今日+明日复习已全部清零！';
+      } else {
+        fullTip = `本轮必复配额已达标（仍有 ${bufCnt} 个缓冲词，可顺手巩固或前往「请假/保底」错峰平摊）`;
+        statusText = `✅ 本轮必复配额已达标<span class="due-sc-meta">· 仍有 ${bufCnt} 缓冲词${incBuf ? '（加练中）' : ''}</span>`;
+      }
+    } else if (isOffDay) {
+      fullTip = `🛌 休整日 · 复习完全可选（今日剩余 ${totalDue} 词）`;
+      statusText = `🛌 休整日 · 复习完全可选（今日剩余 ${totalDue} 词）`;
+    } else {
+      fullTip = reqCnt > 0
         ? `今日急需复习剩余 ${reqCnt} 词（每块 ${chunkSz} 词 · 每日软上限 ${effCapLbl} 词${isLight ? ' · 极简保底' : ''}${urgCnt > 0 ? ` · 含高危 L1/L2 ${urgCnt}` : ''}）`
-        : `今日急需复习已达标（今日已复 ${revToday}/${effCapLbl} 词）`);
-
-    const statusText = aheadDays > 0
-      ? (reqCnt > 0
-        ? `⏩ 提前清明日复习（+${aheadDays}天）：剩余 <strong>${reqCnt}</strong> 词<span class="due-sc-meta">${aheadOnly > 0 ? `· 含明日 ${aheadOnly}` : ''}</span>`
-        : `✅ 今日 + 明日复习已全部清零！明日休整无积压`)
-      : (reqCnt > 0
+        : `今日急需复习已达标（今日已复 ${revToday}/${effCapLbl} 词）`;
+      statusText = reqCnt > 0
         ? `${isLight ? '🌿 极简保底复习' : '📌 急需复习'}：剩余 <strong>${reqCnt}</strong> 词<span class="due-sc-meta">· 上限 ${effCapLbl}${urgCnt > 0 ? ` · 高危 ${urgCnt}` : ''}</span>`
-        : `✅ 急需已达标 <strong>${revToday}</strong>/${effCapLbl}${incBuf && bufCnt > 0 ? '<span class="due-sc-meta">· 加练缓冲中</span>' : ''}`);
+        : `✅ 急需已达标 <strong>${revToday}</strong>/${effCapLbl}${incBuf && bufCnt > 0 ? '<span class="due-sc-meta">· 加练缓冲中</span>' : ''}`;
+    }
 
-    return { aheadDays, effCapLbl, fullTip, statusText };
+    return { aheadDays, aheadMode, effCapLbl, fullTip, statusText };
   }
 
   function renderDueSoftCapBarHtml(data, mod, st) {
     const part = getSafeDailyReviewPartition(data, mod);
     const meta = getModDueChunkMeta(mod, st);
-    const { aheadDays, fullTip, statusText } = formatDueSoftCapStatusInfo(part, meta);
+    const { aheadDays, aheadMode, fullTip, statusText } = formatDueSoftCapStatusInfo(part, meta);
     const exitAheadHtml = aheadDays > 0
-      ? `<button type="button" class="btn btn-sm" data-due-exit-ahead="${escapeHtml(mod)}" title="退出提前清明日模式，仅看今日到期复习">仅看今日</button>`
+      ? `<button type="button" class="btn btn-sm" data-due-exit-ahead="${escapeHtml(mod)}" title="${aheadMode === 'tomorrow_only' ? '退出仅清明日到期模式，切回今日到期复习' : '退出提前清明日模式，仅看今日到期复习'}">仅看今日</button>`
       : '';
 
     const sizeBtnsHtml = `
@@ -434,7 +518,7 @@
     ` : '';
 
     return `
-      <div class="due-softcap-bar ${part.reviewQuotaMet ? 'is-met' : ''}" id="due-softcap-bar-${escapeHtml(mod)}" role="region" aria-label="今日急需复习软上限状态条">
+      <div class="due-softcap-bar ${(part.reviewQuotaMet || part.isOffDay || part.reviewsOptional) ? 'is-met' : ''}" id="due-softcap-bar-${escapeHtml(mod)}" role="region" aria-label="今日急需复习软上限状态条">
         <div class="due-sc-main">
           <span class="due-sc-status" title="${escapeHtml(fullTip)}">${statusText}</span>
           ${chunkPillsHtml}
@@ -454,35 +538,262 @@
     const st = trainerState && trainerState[mod];
     const meta = getModDueChunkMeta(mod, st || {});
     const aheadDays = Math.max(0, Number(part && part.aheadDays) || 0);
+    const aheadMode = resolvePartAheadMode(part, st);
+    const isTomorrowOnly = aheadDays > 0 && aheadMode === 'tomorrow_only';
+    const bufCnt = Math.max(0, Number(part && part.bufferedCount) || 0);
     const isMet = part.requiredCount === 0 || part.reviewQuotaMet;
+    const snap = typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot(data) : null;
+    const isLightDay = Boolean((part && part.isLightDay) || (snap && snap.isLightDay));
+    const isOffDay = Boolean((part && part.isOffDay) || (snap && snap.isOffDay));
+    const cpMandatoryNew = target && target.cp && typeof target.cp.mandatoryNew === 'number' ? target.cp.mandatoryNew : null;
+    const noMandatoryNew = Boolean(isLightDay || isOffDay || cpMandatoryNew === 0);
+
     if (isMet) {
       let nextAheadBtnHtml = '';
+      let hasNextAhead = false;
       if (aheadDays > 0 && typeof getReviewAheadSummary === 'function') {
         const aheadSum = getReviewAheadSummary(data, aheadDays);
         const modCn = { listening: '听力', reading: '阅读', writing: '写作', speaking: '口语' };
-        const nextMod = ['listening', 'reading', 'writing', 'speaking'].find(m => m !== mod && (aheadSum.byMod[m] || 0) > 0);
+        const nextMap = (isTomorrowOnly && aheadSum && aheadSum.tomorrowOnlyByMod) ? aheadSum.tomorrowOnlyByMod : ((aheadSum && aheadSum.byMod) || {});
+        const nextMod = ['listening', 'reading', 'writing', 'speaking'].find(m => m !== mod && (nextMap[m] || 0) > 0);
         if (nextMod) {
-          nextAheadBtnHtml = `<button type="button" class="btn btn-accent-soft btn-sm" id="btn-due-next-ahead-${escapeHtml(mod)}" data-due-next-ahead-mod="${escapeHtml(nextMod)}" data-due-next-ahead-days="${aheadDays}">⏩ 继续提前清下一科（${escapeHtml(modCn[nextMod] || nextMod)} ${aheadSum.byMod[nextMod]} 词）</button>`;
+          hasNextAhead = true;
+          const nextLbl = isTomorrowOnly
+            ? `⚡ 继续仅清下一科明日到期（${escapeHtml(modCn[nextMod] || nextMod)} ${nextMap[nextMod]} 词）`
+            : `⏩ 继续提前清下一科（${escapeHtml(modCn[nextMod] || nextMod)} ${nextMap[nextMod]} 词）`;
+          nextAheadBtnHtml = `<button type="button" class="btn btn-primary btn-sm" id="btn-due-next-ahead-${escapeHtml(mod)}" data-due-next-ahead-mod="${escapeHtml(nextMod)}" data-due-next-ahead-days="${aheadDays}" data-due-next-ahead-mode="${escapeHtml(aheadMode)}">${nextLbl}</button>`;
         }
       }
-      const primaryLbl = aheadDays > 0
-        ? `✅ 本科今日+明日复习已清零！续刷今日新词（${escapeHtml(target.partLabel)}）`
-        : `▶ 今日急需复习已达标！顺滑续刷今日新词（${escapeHtml(target.partLabel)}）`;
+      const primaryCls = hasNextAhead ? 'btn btn-sm' : 'btn btn-primary btn-sm';
+      let mainActionHtml = '';
+      if (noMandatoryNew) {
+        const backLbl = isTomorrowOnly
+          ? (hasNextAhead ? '返回今日学习' : (bufCnt === 0 ? '✅ 明日到期词已全部提前清完！返回今日学习' : '✅ 本轮必复配额已达标！返回今日学习'))
+          : (aheadDays > 0
+            ? (hasNextAhead ? '返回今日学习' : (bufCnt === 0 ? '✅ 今日+明日复习已全部清零！返回今日学习' : '✅ 本轮必复配额已达标！返回今日学习'))
+            : (isOffDay ? '✓ 休整日加练已完成！返回今日学习' : '✓ 今日保底复习已完成！返回今日学习'));
+        mainActionHtml = `<button type="button" class="${primaryCls}" id="btn-due-back-focus-${escapeHtml(mod)}" data-due-back-focus="${escapeHtml(mod)}">${backLbl}</button>`;
+      } else {
+        const primaryLbl = isTomorrowOnly
+          ? (hasNextAhead
+            ? `续刷今日新词（${escapeHtml(target.partLabel)}）`
+            : (bufCnt === 0
+              ? `✅ 明日到期词已全部提前清完！续刷今日新词（${escapeHtml(target.partLabel)}）`
+              : `✅ 本轮必复配额已达标！续刷今日新词（${escapeHtml(target.partLabel)}）`))
+          : (aheadDays > 0
+            ? (hasNextAhead
+              ? `续刷今日新词（${escapeHtml(target.partLabel)}）`
+              : (bufCnt === 0
+                ? `✅ 今日+明日复习已全部清零！续刷今日新词（${escapeHtml(target.partLabel)}）`
+                : `✅ 本轮必复配额已达标！续刷今日新词（${escapeHtml(target.partLabel)}）`))
+            : `▶ 今日急需复习已达标！顺滑续刷今日新词（${escapeHtml(target.partLabel)}）`);
+        mainActionHtml = `<button type="button" class="${primaryCls}" id="btn-due-resume-new-${escapeHtml(mod)}" data-due-resume-new="${escapeHtml(mod)}">${primaryLbl}</button>`;
+      }
       return `
         ${nextAheadBtnHtml}
-        <button type="button" class="btn btn-primary btn-sm" id="btn-due-resume-new-${escapeHtml(mod)}" data-due-resume-new="${escapeHtml(mod)}">${primaryLbl}</button>
-        ${part.bufferedCount > 0 ? `<button type="button" class="btn btn-sm" id="btn-due-continue-buf-${escapeHtml(mod)}" data-due-continue-buf="${escapeHtml(mod)}">${meta.includeBuffered ? `继续下一小块缓冲词（剩 ${part.bufferedCount} 词）` : `继续顺手巩固缓冲词（${part.bufferedCount} 词）`}</button>` : ''}
+        ${mainActionHtml}
+        ${bufCnt > 0 ? `<button type="button" class="btn btn-sm" id="btn-due-continue-buf-${escapeHtml(mod)}" data-due-continue-buf="${escapeHtml(mod)}">${meta.includeBuffered ? `继续下一小块缓冲词（剩 ${bufCnt} 词）` : `继续顺手巩固缓冲词（${bufCnt} 词）`}</button>` : ''}
       `;
     }
     return `
-      <button type="button" class="btn btn-primary btn-sm" id="btn-due-next-chunk-${escapeHtml(mod)}" data-due-next-chunk="${escapeHtml(mod)}">▶ 继续下一小块${aheadDays > 0 ? '提前复习' : '急需复习'}（剩余 ${part.requiredCount} 词）</button>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-due-next-chunk-${escapeHtml(mod)}" data-due-next-chunk="${escapeHtml(mod)}">▶ 继续下一小块${isTomorrowOnly ? '明日到期复习' : (aheadDays > 0 ? '提前复习' : '急需复习')}（剩余 ${part.requiredCount} 词）</button>
     `;
   }
 
-  function reinitModuleDueQueue(dataOpt, mod, opts) {
-    const freshData = typeof getMergedData === 'function' ? getMergedData() : dataOpt;
-    const o = opts || {};
+  function buildDuePartitionPolicySig(data, mod, st, partOpt) {
+    const part = partOpt || getSafeDailyReviewPartition(data, mod);
+    const today = typeof getTodayIso === 'function' ? getTodayIso() : '';
+    const aheadDays = Math.max(0, Number(part && part.aheadDays) || 0);
+    const aheadMode = resolvePartAheadMode(part, st);
+    const incBuf = mod === 'speaking' ? Boolean(st && st.flashDueIncludeBuffered) : Boolean(st && st.dueIncludeBuffered);
+    const chunkSz = mod === 'speaking'
+      ? normalizeDueChunkSize(st && st.flashChunkSize)
+      : normalizeDueChunkSize(st && st.dueChunkSize);
+    const planUpd = String((data && data.studyPlan && data.studyPlan.updatedAt) || '');
+    return [
+      today,
+      Number(part && part.cap) || 0,
+      Number(part && part.effectiveCap) || 0,
+      (part && part.isLightDay) ? 1 : 0,
+      (part && (part.isOffDay || part.reviewsOptional)) ? 1 : 0,
+      aheadDays,
+      aheadMode,
+      incBuf ? 1 : 0,
+      chunkSz,
+      planUpd
+    ].join('|');
+  }
+
+  function buildDuePoolWordKeys(entries) {
+    if (!Array.isArray(entries)) return [];
+    return entries.map(e => String(e && e.w || '').trim().toLowerCase()).filter(Boolean);
+  }
+
+  function stampDueQueuePartitionMeta(data, mod, st, part, srcEntries) {
+    if (!st) return;
+    st._duePartitionSig = buildDuePartitionPolicySig(data, mod, st, part);
+    st._duePoolWordKeys = buildDuePoolWordKeys(srcEntries);
+    st._dueBuiltChunksRef = mod === 'speaking'
+      ? st.flashChunks
+      : (mod === 'writing' ? st.chunks : st.dueChunks);
+  }
+
+  function clearDueQueuePartitionMeta(st) {
+    if (!st) return;
+    st._duePartitionSig = '';
+    st._duePoolWordKeys = null;
+    st._dueBuiltChunksRef = null;
+  }
+
+  function isTargetedCustomDueDrill(mod, st) {
+    if (!st) return false;
+    if (st.isRetryWrong) return true;
+    if (
+      mod === 'reading' &&
+      st.source === 'due' &&
+      Array.isArray(st.dueChunks) &&
+      st.dueChunks.length === 1 &&
+      Array.isArray(st.dueFullPool) &&
+      st.dueFullPool.length > 0 &&
+      st.dueChunks[0] === st.dueFullPool &&
+      st.items === st.dueFullPool &&
+      st._dueBuiltChunksRef !== st.dueChunks
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function getSessionAnsweredDueWordSet(mod, st) {
+    const answered = new Set();
+    if (!st) return answered;
+    const addW = w => {
+      const k = String(w || '').trim().toLowerCase();
+      if (k) answered.add(k);
+    };
+    if (mod === 'listening') {
+      if (Array.isArray(st.history)) st.history.forEach(h => addW(h && h.item && h.item.w));
+      if (st.checked && Array.isArray(st.queue) && st.queue[0]) addW(st.queue[0].w);
+    } else if (mod === 'reading' || mod === 'writing') {
+      if (st.history && typeof st.history === 'object' && Array.isArray(st.items)) {
+        Object.keys(st.history).forEach(idxStr => {
+          const it = st.items[Number(idxStr)];
+          if (it) addW(it.w);
+        });
+      }
+    } else if (mod === 'speaking') {
+      if (st.flashHistory && typeof st.flashHistory === 'object' && Array.isArray(st.flashItems)) {
+        Object.keys(st.flashHistory).forEach(idxStr => {
+          const it = st.flashItems[Number(idxStr)];
+          if (it) addW(it.w);
+        });
+      }
+    }
+    return answered;
+  }
+
+  function hasActiveDueDrillProgress(mod, st) {
+    if (!st) return false;
+    if (mod === 'listening') {
+      return Boolean(
+        (Number(st.sessionTotal) || 0) > 0 ||
+        st.checked ||
+        (Array.isArray(st.history) && st.history.length > 0)
+      );
+    }
+    if (mod === 'reading') {
+      return Boolean(
+        st.roundDone ||
+        (Number(st.roundTotal) || 0) > 0 ||
+        (Number(st.idx) || 0) > 0 ||
+        st.mcqPicked !== null ||
+        st.flipped ||
+        (st.history && Object.keys(st.history).length > 0)
+      );
+    }
+    if (mod === 'writing') {
+      return Boolean(
+        st.roundDone ||
+        (Number(st.roundTotal) || 0) > 0 ||
+        (Number(st.idx) || 0) > 0 ||
+        st.checked ||
+        (st.history && Object.keys(st.history).length > 0)
+      );
+    }
+    if (mod === 'speaking') {
+      return Boolean(
+        st.flashSessionDone ||
+        (Number(st.flashIdx) || 0) > 0 ||
+        st.flashRevealed ||
+        (st.flashRoundStats && (Number(st.flashRoundStats.total) || 0) > 0) ||
+        (st.flashHistory && Object.keys(st.flashHistory).length > 0)
+      );
+    }
+    return false;
+  }
+
+  function isDueQueueStale(data, mod, st) {
+    if (!st) return false;
+    const inDue = mod === 'speaking' ? (st.flashSource === 'due') : (st.source === 'due');
+    if (!inDue) return false;
+    if (isTargetedCustomDueDrill(mod, st)) return false;
+    const part = getSafeDailyReviewPartition(data, mod);
+    const curSig = buildDuePartitionPolicySig(data, mod, st, part);
+    if (st._duePartitionSig !== curSig) return true;
+
+    const incBuf = mod === 'speaking' ? Boolean(st.flashDueIncludeBuffered) : Boolean(st.dueIncludeBuffered);
+    const liveEntries = incBuf ? (part.fullOrderedList || []) : (part.requiredList || []);
+    const liveKeys = buildDuePoolWordKeys(liveEntries);
+    const builtKeys = Array.isArray(st._duePoolWordKeys)
+      ? st._duePoolWordKeys
+      : buildDuePoolWordKeys(mod === 'speaking' ? st.flashFullPool : (mod === 'writing' ? st.fullPool : st.dueFullPool));
+
+    if (!hasActiveDueDrillProgress(mod, st)) {
+      if (liveKeys.length !== builtKeys.length) return true;
+      for (let i = 0; i < liveKeys.length; i++) {
+        if (liveKeys[i] !== builtKeys[i]) return true;
+      }
+      return false;
+    }
+
+    const builtSet = new Set(builtKeys);
+    for (let i = 0; i < liveKeys.length; i++) {
+      if (!builtSet.has(liveKeys[i])) return true;
+    }
+    const liveSet = new Set(liveKeys);
+    const liveFullSet = new Set(buildDuePoolWordKeys(part.fullOrderedList || []));
+    const answeredSet = getSessionAnsweredDueWordSet(mod, st);
+    for (let i = 0; i < builtKeys.length; i++) {
+      const bk = builtKeys[i];
+      if (!liveSet.has(bk) && !liveFullSet.has(bk) && !answeredSet.has(bk)) return true;
+    }
+    return false;
+  }
+
+  function ensureDueQueueFresh(data, mod) {
     const st = trainerState && trainerState[mod];
+    if (!st) return false;
+    const inDue = mod === 'speaking' ? (st.flashSource === 'due') : (st.source === 'due');
+    if (!inDue) return false;
+    if (!isDueQueueStale(data, mod, st)) return false;
+    const keepPrev = Boolean(mod === 'speaking' ? st.flashPreviewOpen : st.previewOpen);
+    reinitModuleDueQueue(data, mod, { chunkIdx: 0, preservePreview: keepPrev, openPreview: keepPrev });
+    return true;
+  }
+
+  function reinitModuleDueQueue(dataOpt, mod, opts) {
+    let targetMod = mod;
+    let o = opts || {};
+    let freshData = dataOpt;
+    if (typeof dataOpt === 'string' && MODULE_ORDER.includes(dataOpt)) {
+      targetMod = dataOpt;
+      o = (mod && typeof mod === 'object') ? mod : {};
+      freshData = typeof getMergedData === 'function' ? getMergedData() : null;
+    } else {
+      freshData = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    }
+    if (!freshData) return;
+    const st = trainerState && trainerState[targetMod];
     if (!st) return;
     const keepPrev = Boolean(o.preservePreview && o.openPreview !== false);
     if (!keepPrev) {
@@ -490,17 +801,145 @@
       st._isReadyLobby = false;
       st._pendingLobby = false;
     }
-    if (mod === 'listening') {
+    if (targetMod === 'listening') {
       if (typeof o.chunkIdx === 'number') st.dueChunkIdx = o.chunkIdx;
       initListeningQueue(freshData, { preservePreview: keepPrev, dueChunkIdx: o.chunkIdx });
-    } else if (mod === 'reading') {
+    } else if (targetMod === 'reading') {
       if (typeof o.chunkIdx === 'number') st.dueChunkIdx = o.chunkIdx;
       initReadingVocab(freshData, { preservePreview: keepPrev, dueChunkIdx: o.chunkIdx });
-    } else if (mod === 'writing') {
+    } else if (targetMod === 'writing') {
       initWritingCollocations(freshData, { preservePreview: keepPrev, chunkIdx: o.chunkIdx });
-    } else if (mod === 'speaking') {
+    } else if (targetMod === 'speaking') {
       initSpeakingFlashQueue(freshData, { preservePreview: keepPrev, chunkIdx: o.chunkIdx, openPreview: o.openPreview === true ? true : false });
     }
+  }
+
+  function reinitActiveDueTrainers(opts) {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    const freshData = o.data || (typeof getMergedData === 'function' ? getMergedData() : null);
+    if (!freshData || typeof trainerState === 'undefined' || !trainerState) return [];
+    const reinited = [];
+    MODULE_ORDER.forEach(mod => {
+      const st = trainerState[mod];
+      if (!st) return;
+      const inDue = mod === 'speaking' ? (st.flashSource === 'due') : (st.source === 'due');
+      if (inDue && !isTargetedCustomDueDrill(mod, st)) {
+        const keepPrev = Boolean(mod === 'speaking' ? st.flashPreviewOpen : st.previewOpen);
+        reinitModuleDueQueue(freshData, mod, {
+          chunkIdx: 0,
+          preservePreview: keepPrev,
+          openPreview: keepPrev
+        });
+        reinited.push(mod);
+      }
+      if (mod === 'speaking' && st.phraseSource === 'due' && !st._isFlashHandoff) {
+        st._phrasesSourceActual = '';
+        if (!reinited.includes('speaking')) reinited.push('speaking');
+      }
+    });
+    if (
+      reinited.length &&
+      o.skipRender !== true &&
+      typeof currentView !== 'undefined' && currentView === 'train' &&
+      typeof currentModule !== 'undefined' && reinited.includes(currentModule)
+    ) {
+      if (typeof renderAll === 'function') renderAll();
+      else if (typeof renderTrainerStageOnly === 'function') renderTrainerStageOnly(currentModule);
+    }
+    return reinited;
+  }
+  if (typeof window !== 'undefined') window.__reinitActiveDueTrainers = reinitActiveDueTrainers;
+
+  function handleDueDoneHandoff(dataOpt, mod) {
+    const data = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    const st = trainerState && trainerState[mod];
+    if (!data || !st) return false;
+    const part = getSafeDailyReviewPartition(data, mod);
+    if (part.requiredCount === 0 || part.reviewQuotaMet) {
+      const aheadDays = Math.max(0, Number(part && part.aheadDays) || 0);
+      const aheadMode = resolvePartAheadMode(part, st);
+      if (aheadDays > 0 && typeof getReviewAheadSummary === 'function') {
+        const aheadSum = getReviewAheadSummary(data, aheadDays);
+        const nextMap = (aheadMode === 'tomorrow_only' && aheadSum && aheadSum.tomorrowOnlyByMod)
+          ? aheadSum.tomorrowOnlyByMod
+          : ((aheadSum && aheadSum.byMod) || {});
+        const nextMod = ['listening', 'reading', 'writing', 'speaking'].find(m => m !== mod && (nextMap[m] || 0) > 0);
+        if (nextMod && typeof launchDueReviewForModule === 'function') {
+          st.dueAheadDays = 0;
+          st.dueAheadMode = 'combined';
+          launchDueReviewForModule(nextMod, { aheadDays, aheadMode, openLobby: false });
+          return true;
+        }
+      }
+      const snap = typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot(data) : null;
+      const cp = (snap && snap.checkpoints && snap.checkpoints[mod])
+        ? snap.checkpoints[mod]
+        : (typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(data, mod) : null);
+      const isOffDay = Boolean((part && (part.isOffDay || part.reviewsOptional)) || (snap && (snap.isOffDay || snap.todayOverride === 'off')));
+      const isLightDay = Boolean(!isOffDay && ((part && part.isLightDay) || (snap && (snap.isLightDay || snap.todayOverride === 'light'))));
+      const mandatoryNew = (cp && typeof cp.mandatoryNew === 'number') ? cp.mandatoryNew : null;
+      const noNew = Boolean(isLightDay || isOffDay || mandatoryNew === 0);
+      if (noNew) {
+        st.dueAheadDays = 0;
+        st.dueAheadMode = 'combined';
+        stopDrillTimer();
+        cancelTts();
+        if (isOffDay) {
+          if (typeof navigateTo === 'function') navigateTo('focus');
+          showToast('🛌 休整日加练已完成，安心休息！');
+          return true;
+        }
+        const flowOrder = ['listening', 'reading', 'writing', 'speaking'];
+        const curIdx = flowOrder.indexOf(mod);
+        let nextDueMod = null;
+        for (let step = 1; step < flowOrder.length; step++) {
+          const cand = flowOrder[(curIdx + step) % flowOrder.length];
+          const candPart = getSafeDailyReviewPartition(data, cand, { aheadDays: 0, aheadMode: 'combined' });
+          if (candPart && candPart.requiredCount > 0) {
+            nextDueMod = cand;
+            break;
+          }
+        }
+        if (nextDueMod && typeof launchDueReviewForModule === 'function') {
+          launchDueReviewForModule(nextDueMod, { openLobby: false });
+          return true;
+        }
+        if (typeof navigateTo === 'function') navigateTo('focus');
+        showToast(isLightDay ? '🌿 今日极简保底复习已全部达标！' : '✅ 今日急需复习已全部达标！');
+        return true;
+      }
+      return resumeTodayNewWordsFromDue(data, mod);
+    }
+    reinitModuleDueQueue(data, mod, { chunkIdx: 0, preservePreview: false, openPreview: false });
+    if (typeof renderAll === 'function') renderAll();
+    else if (typeof renderTrainerStageOnly === 'function') renderTrainerStageOnly(mod);
+    if (!st.previewOpen && !st.flashPreviewOpen) {
+      if (mod === 'listening') _trFocusIfKbd(byId('listen-spell-input'));
+      else if (mod === 'writing') _trFocusIfKbd(byId('write-cloze-input'));
+    }
+    return true;
+  }
+
+  function startListeningNextOrRestart(dataOpt) {
+    const data = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    const st = trainerState.listening;
+    if (!st || !data) return false;
+    const isRev = typeof st.reviewPos === 'number' && st.reviewPos >= 0 && st.history && st.history[st.reviewPos];
+    const cur = isRev ? st.history[st.reviewPos].item : st.queue[0];
+    if (cur) return false;
+    if (st.source === 'due') {
+      return handleDueDoneHandoff(data, 'listening');
+    }
+    if (st.sessionTotal <= 0) return false;
+    const np = (st.source === 'pack' && st.packId) ? getNextPackForModule(data, 'listening', st.packId) : null;
+    if (np) {
+      advanceTrainerToPack(data, 'listening', np);
+    } else {
+      initListeningQueue(data);
+      if (typeof renderAll === 'function') renderAll();
+      else renderTrainerStageOnly('listening');
+    }
+    return true;
   }
 
   function bindDueSoftCapControls(container, data, mod) {
@@ -540,6 +979,7 @@
     container.querySelectorAll(`[data-due-exit-ahead="${mod}"]`).forEach(btn => {
       btn.addEventListener('click', () => {
         st.dueAheadDays = 0;
+        st.dueAheadMode = 'combined';
         reinitModuleDueQueue(getMergedData(), mod, { chunkIdx: 0, preservePreview: false, openPreview: false });
         renderAll();
         showToast('已切回今日急需复习队列');
@@ -549,14 +989,25 @@
       btn.addEventListener('click', () => {
         const nextMod = btn.dataset.dueNextAheadMod || 'listening';
         const days = Math.max(1, Number(btn.dataset.dueNextAheadDays) || 1);
+        const nextMode = btn.dataset.dueNextAheadMode === 'tomorrow_only' ? 'tomorrow_only' : 'combined';
         st.dueAheadDays = 0;
+        st.dueAheadMode = 'combined';
         if (typeof launchDueReviewForModule === 'function') {
-          launchDueReviewForModule(nextMod, { aheadDays: days, openLobby: false });
+          launchDueReviewForModule(nextMod, { aheadDays: days, aheadMode: nextMode, openLobby: false });
         }
       });
     });
     container.querySelectorAll(`[data-due-resume-new="${mod}"]`).forEach(btn => {
       btn.addEventListener('click', () => resumeTodayNewWordsFromDue(getMergedData(), mod));
+    });
+    container.querySelectorAll(`[data-due-back-focus]`).forEach(btn => {
+      btn.addEventListener('click', () => {
+        st.dueAheadDays = 0;
+        st.dueAheadMode = 'combined';
+        stopDrillTimer();
+        cancelTts();
+        if (typeof navigateTo === 'function') navigateTo('focus');
+      });
     });
     container.querySelectorAll(`[data-due-continue-buf="${mod}"]`).forEach(btn => {
       btn.addEventListener('click', () => {
@@ -892,6 +1343,7 @@
     if (!MODULE_ORDER.includes(mod) || typeof computeAdaptivePacingSnapshot !== 'function') return null;
     const snap = computeAdaptivePacingSnapshot(data);
     if (!snap || !snap.checkpoints || !snap.checkpoints[mod]) return null;
+    if (snap.isOffDay || snap.todayOverride === 'off') return null;
     const curCp = snap.checkpoints[mod];
     const curRemNew = Math.max(0, (Number(curCp.mandatoryNew) || 0) - (Number(curCp.newTouchedToday) || 0));
     const curRemDue = Math.max(0, Number(curCp.dueMod) || 0);
@@ -965,17 +1417,55 @@
     });
   }
 
+  function formatTrainerTodayPillInfo(data) {
+    const tStats = (data && data.todayStats) || { done: 0, correct: 0, goal: 25 };
+    const done = Math.max(0, Number(tStats.done) || 0);
+    const correct = Math.max(0, Number(tStats.correct) || 0);
+    const acc = done > 0 ? Math.round((correct / done) * 100) : 0;
+    const snap = typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot(data) : null;
+    const isOff = Boolean(snap && (snap.isOffDay || snap.todayOverride === 'off'));
+    const isLight = Boolean(!isOff && snap && (snap.isLightDay || snap.todayOverride === 'light'));
+    if (isOff) {
+      const pct = done > 0 ? 100 : 0;
+      return {
+        title: `今日休整日（0 强制目标）· 休整选练 ${done} 项${done > 0 ? ` · 正确率 ${acc}%` : ''}`,
+        innerHtml: `休整选练 <strong>${done}</strong>${done > 0 ? ` · ${acc}%` : ''}<span class="tch-today-bar" style="width:${pct}%;"></span>`
+      };
+    }
+    if (isLight) {
+      const lightGoal = Object.values((snap && snap.checkpoints) || {}).reduce(
+        (sum, cp) => sum + (Number(cp && cp.dueAtStartOfDay) || 0),
+        0
+      );
+      const pct = lightGoal > 0 ? Math.min(100, Math.round((done / lightGoal) * 100)) : 100;
+      if (lightGoal > 0) {
+        return {
+          title: `今日极简保底日 · 保底已练 ${done} / ${lightGoal} 项${done > 0 ? ` · 正确率 ${acc}%` : ''}`,
+          innerHtml: `保底 <strong>${done}/${lightGoal}</strong>${done > 0 ? ` · ${acc}%` : ''}<span class="tch-today-bar" style="width:${pct}%;"></span>`
+        };
+      }
+      return {
+        title: `今日极简保底日 · 0 急需复习${done > 0 ? `（额外已练 ${done} 项 · 正确率 ${acc}%）` : ''}`,
+        innerHtml: `保底 <strong>${done > 0 ? `${done} · ✓` : '✓'}</strong>${done > 0 ? ` · ${acc}%` : ''}<span class="tch-today-bar" style="width:100%;"></span>`
+      };
+    }
+    const goal = Math.max(1, Number(tStats.goal) || 25);
+    const pct = Math.min(100, Math.round((done / goal) * 100));
+    return {
+      title: `今日已练 ${done} / ${goal} 项${done > 0 ? ` · 正确率 ${acc}%` : ''}`,
+      innerHtml: `今日 <strong>${done}/${goal}</strong>${done > 0 ? ` · ${acc}%` : ''}<span class="tch-today-bar" style="width:${pct}%;"></span>`
+    };
+  }
+
   function updateTrainerChromeBadges(data, mod) {
     if (typeof document === 'undefined' || !data) return;
-    const tStats = data.todayStats || { done: 0, correct: 0, goal: 25 };
-    const pct = Math.min(100, Math.round((tStats.done / Math.max(1, tStats.goal)) * 100));
-    const acc = tStats.done > 0 ? Math.round((tStats.correct / tStats.done) * 100) : 0;
 
-    // 1. Compact head today progress badge
+    // 1. Compact head today progress badge (respects lightGoal on light days & 休整选练 on off days)
     const todayPill = byId('tch-today-pill') || document.querySelector('.trainer-compact-head .tch-pill.is-today');
     if (todayPill) {
-      todayPill.title = `今日已练 ${tStats.done} / ${tStats.goal} 项${tStats.done > 0 ? ` · 正确率 ${acc}%` : ''}`;
-      todayPill.innerHTML = `今日 <strong>${tStats.done}/${tStats.goal}</strong>${tStats.done > 0 ? ` · ${acc}%` : ''}<span class="tch-today-bar" style="width:${pct}%;"></span>`;
+      const pillInfo = formatTrainerTodayPillInfo(data);
+      todayPill.title = pillInfo.title;
+      todayPill.innerHTML = pillInfo.innerHtml;
     }
 
     // 2. Module-specific lightweight topbar toggles & progress pills
@@ -1138,10 +1628,13 @@
           if (!pillEl || typeof computeAdaptivePacingSnapshot !== 'function') return;
           const snapSide = computeAdaptivePacingSnapshot(freshData);
           if (snapSide && snapSide.checkpoints) {
+            const isOffDaySide = Boolean(snapSide.isOffDay || snapSide.todayOverride === 'off');
             const doneMods = MODULE_ORDER.filter(m => snapSide.checkpoints[m] && snapSide.checkpoints[m].todayCompleted).length;
             const remMods = Math.max(0, MODULE_ORDER.length - doneMods);
             const dueCnt = Number(snapSide.dueReviewCount) || 0;
-            pillEl.textContent = remMods > 0 ? `剩${remMods}科` : (dueCnt > 0 ? `复${dueCnt}` : '✓');
+            pillEl.textContent = isOffDaySide
+              ? '休整日'
+              : (remMods > 0 ? `剩${remMods}科` : (dueCnt > 0 ? `复${dueCnt}` : '✓'));
           }
           _lastSidebarDuePillRev = typeof _stateRev !== 'undefined' ? _stateRev : curStateRev;
           _lastSidebarDuePillAt = Date.now();
@@ -1829,6 +2322,7 @@
     const forceMode = Boolean(opts && opts.forceMode);
     const forceReinit = Boolean(opts && opts.forceReinit);
     st.dueAheadDays = 0;
+    st.dueAheadMode = 'combined';
 
     if (mod === 'listening') {
       if (cpPart) {
@@ -2566,10 +3060,6 @@
     return sortSlice(allIdx);
   }
 
-  function renderPreviewMeaningLinesHtml(rawMean, opts) {
-    return parsePreviewMeaningMeta(rawMean, opts).bodyHtml;
-  }
-
   function detectPreviewResumeSplit(list, mod, srsMap, resumeInfo, activeIdx) {
     if (!resumeInfo || !resumeInfo.isPartialResume || !Array.isArray(list) || list.length < 2) return -1;
     const startIdx = Math.max(0, Math.min(list.length - 1, Number(activeIdx) || 0));
@@ -2642,7 +3132,7 @@
       const ttsBtnHtml = (supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn tp-tts" data-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>` : '';
       const dictBtnHtml = `<button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>`;
       const vlPillHtml = (!(isOut && isMask) && typeof renderVisualLexiconPillHtml === 'function')
-        ? renderVisualLexiconPillHtml(it.w, { compact: true })
+        ? renderVisualLexiconPillHtml(it.w, { compact: true, allowFamilyFallback: true })
         : '';
       const spPhModePrev = (mod === 'speaking') ? resolveSpeakingPhoneticsModeLocal(st, 'showPhonetics') : 'clean';
       const spPreviewIpaHtml = (mod === 'speaking' && spPhModePrev !== 'clean' && typeof renderSpeakingIpaChipsHtml === 'function')
@@ -2733,7 +3223,7 @@
               ? renderSpeakingIpaChipsHtml(info.w, { variant: 'preview', maxCount: spPhModePeek === 'focus' ? 2 : 3 })
               : '';
             const vlPeekHtml = (on && typeof renderVisualLexiconPillHtml === 'function')
-              ? renderVisualLexiconPillHtml(info.w, { compact: true })
+              ? renderVisualLexiconPillHtml(info.w, { compact: true, allowFamilyFallback: true })
               : '';
             ab.innerHTML = on
               ? `<div class="tp-en-ans-row"><span class="tp-en-reveal" data-tp-peek="${i}" title="点此收起"><strong class="tp-word">${escapeHtml(info.w)}</strong><span class="kind-pill ${info.k === 'phrase' ? 'k-phrase' : ''}">${info.k === 'phrase' ? '词组' : '单词'}</span></span><button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(info.w)}" title="查牛津离线词典">📖</button>${vlPeekHtml}</div>${spIpaInline}`
@@ -2958,9 +3448,7 @@
 
   function renderTrainerCompactHead(data, mod, cp, opts) {
     const o = opts || {};
-    const tStats = (data && data.todayStats) || { done: 0, correct: 0, goal: 25 };
-    const pct = Math.min(100, Math.round((tStats.done / Math.max(1, tStats.goal)) * 100));
-    const acc = tStats.done > 0 ? Math.round((tStats.correct / tStats.done) * 100) : 0;
+    const todayPillInfo = formatTrainerTodayPillInfo(data);
 
     let cpPillHtml = '';
     if (cp && cp.activeTier) {
@@ -3028,9 +3516,8 @@
         </div>
         <div class="tch-right">
           ${cpPillHtml}
-          <span class="tch-pill is-today" id="tch-today-pill" title="今日已练 ${tStats.done} / ${tStats.goal} 项${tStats.done > 0 ? ` · 正确率 ${acc}%` : ''}">
-            今日 <strong>${tStats.done}/${tStats.goal}</strong>${tStats.done > 0 ? ` · ${acc}%` : ''}
-            <span class="tch-today-bar" style="width:${pct}%;"></span>
+          <span class="tch-pill is-today" id="tch-today-pill" title="${escapeHtml(todayPillInfo.title)}">
+            ${todayPillInfo.innerHtml}
           </span>
           ${kbdPopHtml}
           ${miniToolsHtml}
@@ -3209,12 +3696,16 @@
         : (st.dueChunkIdx || 0);
       st.dueChunkIdx = st.dueChunks.length ? Math.max(0, Math.min(st.dueChunks.length - 1, reqChunkIdx)) : 0;
       rawList = st.dueChunks[st.dueChunkIdx] || [];
+      stampDueQueuePartitionMeta(data, 'listening', st, part, srcEntries);
     } else if (st.source === 'pack') {
+      clearDueQueuePartitionMeta(st);
       const pk = modPacks.find(p => p.id === st.packId) || modPacks[0];
       if (pk) {
         st.packId = pk.id;
         rawList = (pk.items || []).map(it => ({ w: it.w, m: it.m, k: it.k, tip: it.tip || '' }));
       }
+    } else {
+      clearDueQueuePartitionMeta(st);
     }
 
     if (st.source === 'pack' && rawList.length) {
@@ -3361,7 +3852,7 @@
               <strong>标准拼写：</strong><span class="good-chip">${escapeHtml(rItem.w)}</span>
               ${renderLeechPillHtml(data, 'listening', rItem.w)}
               <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(rItem.w)}" title="查牛津离线词典">📖</button>
-              ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(rItem.w) : ''}
+              ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(rItem.w, { allowFamilyFallback: true }) : ''}
               <span class="listen-std-meaning">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(rItem.m, 'inline', { w: rItem.w, tip: rItem.tip, k: rItem.k, showCountability: true }) : escapeHtml(rItem.m)}</span>
             </div>
             ${typeof renderVocabUsageStrip === 'function' ? renderVocabUsageStrip(rItem.w, rItem.m, rItem.tip, rItem.k, false) : ''}
@@ -3387,23 +3878,38 @@
       const completedScope = (!nextPack && st.source === 'pack' && st.packId) ? hasOutOfScopePacksAfter(data, 'listening', st.packId) : null;
       const curPackObj = findCurPack(st, modPacks);
       const isDueMode = st.source === 'due';
+      const lAhead = Math.max(0, Number(lDuePart && lDuePart.aheadDays) || 0);
+      const lSnap = isDueMode && typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot(data) : null;
+      const lNoNew = Boolean((lDuePart && lDuePart.isLightDay) || (lSnap && (lSnap.isLightDay || lSnap.isOffDay)) || (lSnap && lSnap.checkpoints && lSnap.checkpoints.listening && lSnap.checkpoints.listening.mandatoryNew === 0));
       const dueMet = isDueMode && (lDuePart.requiredCount === 0 || lDuePart.reviewQuotaMet);
+      const lAheadBanner = (isDueMode && dueMet && lAhead > 0)
+        ? formatAheadDueCompletionBanner('听力', lDuePart, {
+            st,
+            sessionPrefix: st.sessionTotal > 0 ? `本轮共作答 ${st.sessionTotal} 次，正确率 ${rate}%。` : ''
+          })
+        : null;
       const doneHeading = isDueMode
         ? (dueMet
-          ? '🎉 听力今日急需复习已达标！'
+          ? (lAheadBanner ? lAheadBanner.heading : '🎉 听力今日急需复习已达标！')
           : (st.sessionTotal > 0 ? `🎉 本小块听力待复习已完成！（剩余急需 ${lDuePart.requiredCount} 词）` : '当前待复习小块暂无词条'))
         : (st.sessionTotal > 0 ? `🎉 ${curPackObj ? `${escapeHtml(curPackObj.tier)} · ${escapeHtml(curPackObj.part)} ` : '本组'}盲拼已全部完成！` : '当前词源暂无词条');
       const doneDesc = isDueMode
         ? (dueMet
-          ? (st.sessionTotal > 0
-            ? `本轮共作答 ${st.sessionTotal} 次，正确率 ${rate}%。今日听力急需复习已完成，可一键顺滑续刷今日新词！`
-            : `今日听力急需复习队列已完成${lDuePart.bufferedCount > 0 ? `（另有 ${lDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，直接进入今日新词继续推进！`)
+          ? (lAheadBanner
+            ? lAheadBanner.desc
+            : (lNoNew
+              ? (st.sessionTotal > 0
+                ? `本轮共作答 ${st.sessionTotal} 次，正确率 ${rate}%。今日听力保底复习已完成，可安心返回今日学习！`
+                : `今日听力保底复习已完成${lDuePart.bufferedCount > 0 ? `（另有 ${lDuePart.bufferedCount} 词 L3+ 温和缓冲，可按需选练）` : ''}，可安心返回今日学习！`)
+              : (st.sessionTotal > 0
+                ? `本轮共作答 ${st.sessionTotal} 次，正确率 ${rate}%。今日听力急需复习已完成，可一键顺滑续刷今日新词！`
+                : `今日听力急需复习队列已完成${lDuePart.bufferedCount > 0 ? `（另有 ${lDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，直接进入今日新词继续推进！`)))
           : `本小块共作答 ${st.sessionTotal} 次，正确率 ${rate}%。所有拼错过的词条均已连续拼对 2 次彻底巩固！`)
         : (st.sessionTotal > 0
           ? `本轮共作答 ${st.sessionTotal} 次，正确率 ${rate}%。所有拼错过的词条均已连续拼对 2 次彻底巩固！`
           : '请点击下方「切换到内置高频 60 词」或选择其他听力词包开始训练。');
       const doneTypoHtml = renderTypoPatternBarHtml(data, 'listening', { expanded: true });
-      const crossNextHtml = renderCrossModuleNextCtaHtml(data, 'listening');
+      const crossNextHtml = (isDueMode && lAhead > 0) ? '' : renderCrossModuleNextCtaHtml(data, 'listening');
       return `
         <div class="empty-state" style="padding:30px 20px;">
           <h3>${doneHeading}</h3>
@@ -3458,7 +3964,7 @@
           <div class="listen-std-row">
             <strong>标准拼写：</strong><span class="good-chip">${escapeHtml(cur.w)}</span>
             <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
-            ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w) : ''}
+            ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w, { allowFamilyFallback: true }) : ''}
             <span class="listen-std-meaning">${typeof formatVocabMeaning === 'function' ? formatVocabMeaning(cur.m, 'inline', { w: cur.w, tip: cur.tip, k: cur.k, showCountability: true }) : escapeHtml(cur.m)}</span>
           </div>
           ${typeof renderVocabUsageStrip === 'function' ? renderVocabUsageStrip(cur.w, cur.m, cur.tip, cur.k, false) : ''}
@@ -3535,6 +4041,7 @@
     const modPacks = data.packs.filter(p => p.module === 'listening');
     const cp = ensureTrainerAutoAligned(data, 'listening');
     const cpPartId = getCpPartId(cp);
+    if (st.source === 'due') ensureDueQueueFresh(data, 'listening');
     if (!st.queue.length && st.sessionTotal === 0) initListeningQueue(data);
     st._pendingLobby = false;
 
@@ -3997,7 +4504,9 @@
         : (st.dueChunkIdx || 0);
       st.dueChunkIdx = st.dueChunks.length ? Math.max(0, Math.min(st.dueChunks.length - 1, reqChunkIdx)) : 0;
       list = st.dueChunks[st.dueChunkIdx] || [];
+      stampDueQueuePartitionMeta(data, 'reading', st, part, srcEntries);
     }
+    if (st.source !== 'due') clearDueQueuePartitionMeta(st);
 
     if (st.source === 'pack' && list.length) {
       const prio = prioritizeUnfinishedPackItems(list, 'reading', data.srs || {});
@@ -4052,14 +4561,22 @@
     if (st.mode === 'vocab') {
       const cur = st.items[st.idx] || null;
       const rDuePart = getSafeDailyReviewPartition(data, 'reading');
+      const rAhead = Math.max(0, Number(rDuePart && rDuePart.aheadDays) || 0);
       if (!st.items.length) {
         const isDueEmpty = st.source === 'due';
-        const crossNextHtml = isDueEmpty ? renderCrossModuleNextCtaHtml(data, 'reading') : '';
+        const rSnap = isDueEmpty && typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot(data) : null;
+        const rNoNew = Boolean((rDuePart && rDuePart.isLightDay) || (rSnap && (rSnap.isLightDay || rSnap.isOffDay)) || (rSnap && rSnap.checkpoints && rSnap.checkpoints.reading && rSnap.checkpoints.reading.mandatoryNew === 0));
+        const rAheadBanner = (isDueEmpty && rAhead > 0) ? formatAheadDueCompletionBanner('阅读', rDuePart, { st }) : null;
+        const crossNextHtml = (isDueEmpty && rAhead === 0) ? renderCrossModuleNextCtaHtml(data, 'reading') : '';
         return `
           <div class="empty-state">
-            <h3>${isDueEmpty ? '🎉 阅读今日急需复习已达标！' : '当前词源暂无阅读词条'}</h3>
+            <h3>${isDueEmpty ? (rAheadBanner ? rAheadBanner.heading : '🎉 阅读今日急需复习已达标！') : '当前词源暂无阅读词条'}</h3>
             <p>${isDueEmpty
-              ? `今日阅读急需复习队列已完成${rDuePart.bufferedCount > 0 ? `（另有 ${rDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，可一键顺滑续刷今日新词！`
+              ? (rAheadBanner
+                ? rAheadBanner.desc
+                : (rNoNew
+                  ? `今日阅读保底复习已完成${rDuePart.bufferedCount > 0 ? `（另有 ${rDuePart.bufferedCount} 词 L3+ 温和缓冲，可按需选练）` : ''}，可安心返回今日学习！`
+                  : `今日阅读急需复习队列已完成${rDuePart.bufferedCount > 0 ? `（另有 ${rDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，可一键顺滑续刷今日新词！`))
               : '可切换其他词包、录入自定义阅读词汇，或直接开启内置「同义替换速配」起步训练。'}</p>
             <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px;">
               ${crossNextHtml}
@@ -4085,17 +4602,18 @@
         const rate = totalCnt ? Math.round((rightCnt / totalCnt) * 100) : 100;
         const isDueDone = st.source === 'due';
         const isDueMet = isDueDone && (rDuePart.requiredCount === 0 || rDuePart.reviewQuotaMet);
+        const rDoneAheadBanner = (isDueDone && isDueMet && rAhead > 0) ? formatAheadDueCompletionBanner('阅读', rDuePart, { st }) : null;
         const titlePrefix = st.isRetryWrong
           ? '本组错词回炉'
           : (isDueDone
-            ? (isDueMet ? '阅读今日急需复习已达标' : '本小块阅读待复习')
+            ? (isDueMet ? (rDoneAheadBanner ? rDoneAheadBanner.heading.replace(/^[✅🎉]\s*/, '').replace(/！$/, '') : '阅读今日急需复习已达标') : '本小块阅读待复习')
             : (curPackObj ? `${curPackObj.tier} · ${curPackObj.part}` : '本组阅读词条'));
-        const crossNextHtml = renderCrossModuleNextCtaHtml(data, 'reading');
+        const crossNextHtml = (isDueDone && rAhead > 0) ? '' : renderCrossModuleNextCtaHtml(data, 'reading');
         return ((st.idx === 0 && st.roundTotal === 0 && st.mcqPicked === null && !st.flipped) ? renderTrainerPreStartStrip(st.items.length, '阅读词') : '') + `
           <div class="trainer-stage reading-vocab-stage">
             <div class="empty-state" style="padding:28px 18px;border:none;background:transparent;box-shadow:none;">
               <h3>🎉 ${escapeHtml(titlePrefix)}${isDueMet ? '！' : ` 已全部刷完！（${totalCnt} / ${totalCnt}）`}</h3>
-              <p>本轮共检验 <strong>${totalCnt}</strong> 词，秒认/答对 <strong>${rightCnt}</strong> 词（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 词曾选错，均已回炉成功选对 2 次彻底通关！` : '，本组全对通关！'}</p>
+              <p>本轮共检验 <strong>${totalCnt}</strong> 词，秒认/答对 <strong>${rightCnt}</strong> 词（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 词曾选错，均已回炉成功选对 2 次彻底通关！` : '，本组全对通关！'}${rDoneAheadBanner && rDuePart.bufferedCount > 0 ? ` ${escapeHtml(rDoneAheadBanner.desc)}` : ''}</p>
               ${renderRoundSpeedSummaryHtml(st)}
               ${scopeDoneHtml(completedScope, '阅读')}
               <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
@@ -4216,7 +4734,7 @@
             <div class="fa-section-label" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
               <span>完整释义</span>
               <span class="vl-inline-tools">
-                ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w) : ''}
+                ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w, { allowFamilyFallback: true }) : ''}
                 <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
               </span>
             </div>
@@ -4246,7 +4764,7 @@
             <div class="fa-section-label" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
               <span>完整释义</span>
               <span class="vl-inline-tools">
-                ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w) : ''}
+                ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w, { allowFamilyFallback: true }) : ''}
                 <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
               </span>
             </div>
@@ -4419,6 +4937,7 @@
     const cp = ensureTrainerAutoAligned(data, 'reading');
     const cpPartId = getCpPartId(cp);
 
+    if (st.mode === 'vocab' && st.source === 'due') ensureDueQueueFresh(data, 'reading');
     if (st.mode === 'vocab' && !st.items.length) initReadingVocab(data);
     st._pendingLobby = false;
     // Blank Personal Folio cold-start: auto-fallback to built-in paraphrase match starter when 0 packs & 0 KB vocab exist
@@ -4700,15 +5219,9 @@
 
   function startReadingNextOrRestart(data) {
     const st = trainerState.reading;
-    if (!st.roundDone) return;
+    if (!st || (!st.roundDone && !(st.source === 'due' && !st.items.length))) return;
     if (st.source === 'due') {
-      const rPart = getSafeDailyReviewPartition(data, 'reading');
-      if (rPart.requiredCount === 0 || rPart.reviewQuotaMet) {
-        resumeTodayNewWordsFromDue(data, 'reading');
-      } else {
-        initReadingVocab(data, { dueChunkIdx: 0 });
-        renderTrainerStageOnly('reading');
-      }
+      handleDueDoneHandoff(data, 'reading');
       return;
     }
     const np = (st.source === 'pack' && st.packId) ? getNextPackForModule(data, 'reading', st.packId) : null;
@@ -5175,10 +5688,19 @@
           usage: (ref && ref.usage) || null
         };
       });
+      st._pendingDueStamp = { part, srcEntries };
+    }
+    if (st.source !== 'due') {
+      st._pendingDueStamp = null;
+      clearDueQueuePartitionMeta(st);
     }
 
     st.fullPool = list.map(it => ({ ...it }));
     st.chunks = sliceWritingChunks(st.fullPool, st.source, st.chunkSize, st.dueChunkSize);
+    if (st.source === 'due' && st._pendingDueStamp) {
+      stampDueQueuePartitionMeta(data, 'writing', st, st._pendingDueStamp.part, st._pendingDueStamp.srcEntries);
+      st._pendingDueStamp = null;
+    }
 
     if (!st.chunks.length) {
       st.chunkIdx = 0;
@@ -5471,16 +5993,24 @@
     if (st.mode === 'collocation') {
       const cur = st.items[st.idx] || null;
       const wDuePart = getSafeDailyReviewPartition(data, 'writing');
+      const wAhead = Math.max(0, Number(wDuePart && wDuePart.aheadDays) || 0);
       const dueTypoBarHtml = st.source === 'due' ? renderTypoPatternBarHtml(data, 'writing') : '';
 
       if (!st.items.length) {
         const isDueEmpty = st.source === 'due';
-        const crossNextHtml = isDueEmpty ? renderCrossModuleNextCtaHtml(data, 'writing') : '';
+        const wSnap = isDueEmpty && typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot(data) : null;
+        const wNoNew = Boolean((wDuePart && wDuePart.isLightDay) || (wSnap && (wSnap.isLightDay || wSnap.isOffDay)) || (wSnap && wSnap.checkpoints && wSnap.checkpoints.writing && wSnap.checkpoints.writing.mandatoryNew === 0));
+        const wAheadBanner = (isDueEmpty && wAhead > 0) ? formatAheadDueCompletionBanner('写作', wDuePart, { st }) : null;
+        const crossNextHtml = (isDueEmpty && wAhead === 0) ? renderCrossModuleNextCtaHtml(data, 'writing') : '';
         return dueTypoBarHtml + `
           <div class="empty-state">
-            <h3>${isDueEmpty ? '🎉 写作今日急需复习已达标！' : '当前词源暂无写作搭配'}</h3>
+            <h3>${isDueEmpty ? (wAheadBanner ? wAheadBanner.heading : '🎉 写作今日急需复习已达标！') : '当前词源暂无写作搭配'}</h3>
             <p>${isDueEmpty
-              ? `今日写作急需复习队列已完成${wDuePart.bufferedCount > 0 ? `（另有 ${wDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，可一键顺滑续刷今日新词！`
+              ? (wAheadBanner
+                ? wAheadBanner.desc
+                : (wNoNew
+                  ? `今日写作保底复习已完成${wDuePart.bufferedCount > 0 ? `（另有 ${wDuePart.bufferedCount} 词 L3+ 温和缓冲，可按需选练）` : ''}，可安心返回今日学习！`
+                  : `今日写作急需复习队列已完成${wDuePart.bufferedCount > 0 ? `（另有 ${wDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，可一键顺滑续刷今日新词！`))
               : '切换写作分级词包或「范文自动抽取高分搭配」即可开始手敲拼写训练。'}</p>
             ${isDueEmpty ? `<div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px;">${crossNextHtml}${renderDueDoneActionsHtml(data, 'writing')}</div>` : ''}
           </div>
@@ -5503,13 +6033,14 @@
           const rightCnt = Math.min(totalCnt, st.roundRight || 0);
           const rate = totalCnt ? Math.round((rightCnt / totalCnt) * 100) : 100;
           const isDueMet = wDuePart.requiredCount === 0 || wDuePart.reviewQuotaMet;
-          const crossNextHtml = renderCrossModuleNextCtaHtml(data, 'writing');
+          const wDoneAheadBanner = (isDueMet && wAhead > 0) ? formatAheadDueCompletionBanner('写作', wDuePart, { st }) : null;
+          const crossNextHtml = wAhead > 0 ? '' : renderCrossModuleNextCtaHtml(data, 'writing');
           const uniqCnt = new Set(st.items.map(it => String(it && it.w || '').trim().toLowerCase()).filter(Boolean)).size || st.items.length;
           return `
             <div class="trainer-stage">
               <div class="empty-state" style="padding:28px 18px;border:none;background:transparent;box-shadow:none;">
-                <h3>${isDueMet ? '🎉 写作今日急需复习已达标！' : `🎉 本小块写作待复习已完成！（${totalCnt} / ${totalCnt}）`}</h3>
-                <p>本小块共手敲 <strong>${totalCnt}</strong> 条，首轮精准 <strong>${rightCnt}</strong> 条（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 条曾答错，均已回炉连续答对 2 次彻底通关！` : '，全部精准通关！'}</p>
+                <h3>${isDueMet ? (wDoneAheadBanner ? wDoneAheadBanner.heading : '🎉 写作今日急需复习已达标！') : `🎉 本小块写作待复习已完成！（${totalCnt} / ${totalCnt}）`}</h3>
+                <p>本小块共手敲 <strong>${totalCnt}</strong> 条，首轮精准 <strong>${rightCnt}</strong> 条（正确率 <strong>${rate}%</strong>）${wrongCnt ? `，其中 <strong>${wrongCnt}</strong> 条曾答错，均已回炉连续答对 2 次彻底通关！` : '，全部精准通关！'}${wDoneAheadBanner && wDuePart.bufferedCount > 0 ? ` ${escapeHtml(wDoneAheadBanner.desc)}` : ''}</p>
                 ${renderRoundSpeedSummaryHtml(st)}
                 ${renderTypoPatternBarHtml(data, 'writing', { expanded: true })}
                 <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:6px;">
@@ -5747,7 +6278,7 @@
                       <span class="kind-pill ${curKind === 'phrase' ? 'k-phrase' : ''}">${curKind === 'phrase' ? '词组' : '单词'}</span>
                       ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(cur.w)}">🔊 朗读</button>` : ''}
                       <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖</button>
-                      ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w) : ''}
+                      ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(cur.w, { allowFamilyFallback: true }) : ''}
                       <span class="listen-std-meaning">${feedbackMeaningHtml}</span>
                     </div>
                     ${usageStripHtml}
@@ -5883,6 +6414,7 @@
     const cp = ensureTrainerAutoAligned(data, 'writing');
     const cpPartId = getCpPartId(cp);
 
+    if (st.mode === 'collocation' && st.source === 'due') ensureDueQueueFresh(data, 'writing');
     if (st.mode === 'collocation' && (!st.items.length || !st.chunks.length)) initWritingCollocations(data);
     st._pendingLobby = false;
     const hasChunks = Boolean(st.mode === 'collocation' && Array.isArray(st.chunks) && st.chunks.length > 1);
@@ -6153,15 +6685,9 @@
 
   function startWritingNextOrRestart(data) {
     const st = ensureWritingChunkState(data);
-    if (!st || !st.roundDone) return;
+    if (!st || (!st.roundDone && !(st.source === 'due' && !st.items.length))) return;
     if (st.source === 'due') {
-      const wPart = getSafeDailyReviewPartition(data, 'writing');
-      if (wPart.requiredCount === 0 || wPart.reviewQuotaMet) {
-        resumeTodayNewWordsFromDue(data, 'writing');
-      } else {
-        initWritingCollocations(data, { chunkIdx: 0 });
-        renderTrainerStageOnly('writing');
-      }
+      handleDueDoneHandoff(data, 'writing');
       return;
     }
     if (Array.isArray(st.chunks) && st.chunks.length > 1 && st.chunkIdx + 1 < st.chunks.length) {
@@ -7341,14 +7867,23 @@
     try { onUpdate(echoRec); } catch (e) {}
 
     const wavPromise = echoRec.trimmedBlob
-      ? Promise.resolve(echoRec.trimmedBlob)
+      ? Promise.resolve({ blob: echoRec.trimmedBlob, converted: true })
       : (typeof convertAudioBlobToWav16k === 'function'
-        ? Promise.resolve(convertAudioBlobToWav16k(echoRec.blob)).then(r => (r && r.blob) || echoRec.blob).catch(() => echoRec.blob)
-        : Promise.resolve(echoRec.blob));
+        ? Promise.resolve(convertAudioBlobToWav16k(echoRec.blob)).catch(() => ({ blob: echoRec.blob, converted: false }))
+        : Promise.resolve({ blob: echoRec.blob, converted: false }));
 
     return wavPromise
-      .then(wavBlob => {
-        if (!wavBlob || !isStillValid()) return null;
+      .then(conv => {
+        const wavBlob = conv && conv.blob;
+        const isWav = Boolean(wavBlob && (conv.converted || /wav/i.test(String(wavBlob.type || (echoRec.blob && echoRec.blob.type) || ''))));
+        // Skip WAV-only worker POST when decode/conversion failed on non-WAV blob (avoids wasted HTTP 400)
+        if (!wavBlob || !isWav || !isStillValid()) {
+          if (isStillValid()) {
+            echoRec.assess = null;
+            try { onUpdate(echoRec); } catch (e) {}
+          }
+          return null;
+        }
         return assessSpeakingAudioViaLan(wavBlob, {
           targetText: spokenTarget,
           accent,
@@ -7376,28 +7911,58 @@
         }
         echoRec.assess = norm;
 
+        const explicitSrsWord = o.srsWord !== undefined
+          ? String(o.srsWord || '').trim()
+          : String(o.rawWord || rawText).trim();
+
         // Auto-telemetry on genuine weak pronunciation ONLY (NEVER bump pronWeakCount or archive pure noise when speechDetected===false!)
         if (norm.speechDetected !== false && norm.isWeak && !echoRec._pronWeakTelemetryLogged) {
           echoRec._pronWeakTelemetryLogged = true;
-          const srsWord = String(o.srsWord || o.rawWord || rawText).trim();
-          if (srsWord && !o.skipSrsWeakBump && typeof incrementSrsPronWeakCount === 'function') {
+          if (explicitSrsWord && !o.skipSrsWeakBump && typeof incrementSrsPronWeakCount === 'function') {
             try {
-              incrementSrsPronWeakCount('speaking', srsWord, 1, o.meaning || '');
-              if (typeof o.onPronWeakBumped === 'function') o.onPronWeakBumped(srsWord, norm);
+              incrementSrsPronWeakCount('speaking', explicitSrsWord, 1, o.meaning || '');
+              if (typeof o.onPronWeakBumped === 'function') o.onPronWeakBumped(explicitSrsWord, norm);
             } catch (e) {}
           }
           if (wavBlob && typeof uploadSpeakingRecordingToLan === 'function') {
-            const safeSlug = srsWord.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'clip';
+            const labelBase = explicitSrsWord || String(o.rawWord || rawText || 'clip').trim();
+            const safeSlug = labelBase.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 32) || 'clip';
             try {
               Promise.resolve(uploadSpeakingRecordingToLan(wavBlob, {
                 scope: 'echo_weak',
                 topicId: `echo-weak-${safeSlug}`,
-                word: srsWord.slice(0, 48),
+                word: labelBase.slice(0, 48),
                 slotKey: String(o.echoKey || safeSlug).replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 48),
                 ext: 'wav',
                 mimeType: 'audio/wav',
                 silentAuthPrompt: true
-              })).catch(() => {});
+              })).then(upRes => {
+                if (upRes && upRes.ok && trainerState && trainerState.speaking) {
+                  trainerState.speaking._echoArchiveDirty = true;
+                }
+              }).catch(() => {});
+            } catch (e) {}
+          }
+        } else if (norm.speechDetected !== false && !norm.isWeak && norm.score >= 85 && !echoRec._pronGraduatedLogged) {
+          // V26.6 Clinic graduation closed-loop: clean green pass (>=85 & !isWeak) clears SRS pronWeakCount & examiner clinic mastery
+          echoRec._pronGraduatedLogged = true;
+          if (explicitSrsWord && !o.skipSrsWeakBump && typeof clearSrsPronWeakCount === 'function') {
+            try {
+              const clearedRec = clearSrsPronWeakCount('speaking', explicitSrsWord);
+              if (clearedRec) {
+                if (typeof syncSpeakingFlashClinicOptionCount === 'function') syncSpeakingFlashClinicOptionCount();
+                if (typeof o.onPronCleared === 'function') o.onPronCleared(explicitSrsWord, norm);
+              }
+            } catch (e) {}
+          }
+          if (o.clinicId && !o.isSrsWeakClinic && typeof markClinicItemMastered === 'function') {
+            try {
+              const alreadyMastered = typeof isClinicItemMastered === 'function' && isClinicItemMastered(o.clinicId);
+              if (!alreadyMastered) {
+                markClinicItemMastered(o.clinicId, true);
+                if (typeof syncSpeakingFlashClinicOptionCount === 'function') syncSpeakingFlashClinicOptionCount();
+                if (typeof o.onClinicMastered === 'function') o.onClinicMastered(o.clinicId, norm);
+              }
             } catch (e) {}
           }
         }
@@ -7633,18 +8198,47 @@
     if (typeof collectPersonalPronunciationClinic !== 'function') return [];
     const raw = collectPersonalPronunciationClinic(data);
     if (!Array.isArray(raw) || !raw.length) return [];
-    return raw.map(it => ({
-      w: it.speakText || it.title || '',
-      m: it.tip || it.title || '个人发音诊所纠音项',
-      k: 'phrase',
-      t: '诊所',
-      f: it.noteId ? String(it.noteId) : '发音诊所',
-      tip: it.tip || '',
-      ipa: it.ipa || '',
-      _isClinicItem: true,
-      _clinicId: it.id || it.title,
-      _clinicTitle: it.title || it.speakText || ''
-    })).filter(it => it.w);
+    return raw.map(it => {
+      const isSrsWeak = it.source === 'srs_pron_weak';
+      return {
+        w: it.speakText || it.title || '',
+        m: it.tip || it.title || (isSrsWeak ? '自练弱音纠音项' : '考官发音诊所纠音项'),
+        k: 'phrase',
+        t: '诊所',
+        f: isSrsWeak ? '自练弱音' : (it.noteId ? String(it.noteId) : '考官纠音'),
+        tip: it.tip || '',
+        ipa: it.ipa || '',
+        _isClinicItem: true,
+        _isSrsWeakClinic: isSrsWeak,
+        _srsWord: isSrsWeak ? (it.title || '') : '',
+        _clinicId: it.id || it.title,
+        _clinicTitle: it.title || it.speakText || ''
+      };
+    }).filter(it => it.w);
+  }
+
+  function syncSpeakingFlashClinicOptionCount(dataOpt) {
+    if (typeof document === 'undefined') return;
+    const sel = document.getElementById('sp-flash-source-sel');
+    if (!sel) return;
+    const d = dataOpt || (typeof getMergedData === 'function' ? getMergedData() : null);
+    if (!d) return;
+    const clinicCnt = buildSpeakingClinicFlashPool(d).length;
+    const existingOpt = sel.querySelector ? sel.querySelector('option[value="clinic"]') : null;
+    if (clinicCnt > 0) {
+      const label = `🩺 个人发音诊所（${clinicCnt} 项）`;
+      if (existingOpt) {
+        existingOpt.textContent = label;
+      } else if (typeof document.createElement === 'function') {
+        const opt = document.createElement('option');
+        opt.value = 'clinic';
+        opt.textContent = label;
+        sel.appendChild(opt);
+      }
+    } else if (existingOpt) {
+      if (sel.value !== 'clinic') existingOpt.remove();
+      else existingOpt.textContent = '🩺 个人发音诊所（0 项）';
+    }
   }
 
   function buildSpeakingShadowFlashPool(data, stOpt) {
@@ -7814,7 +8408,10 @@
           isDueSrs: true
         };
       });
+      st._pendingDueStamp = { part, srcEntries };
     } else if (st.flashSource === 'pack') {
+      st._pendingDueStamp = null;
+      clearDueQueuePartitionMeta(st);
       if (!st.flashPackId || !modPacks.some(p => p.id === st.flashPackId)) {
         if (cpPartId && modPacks.some(p => p.id === cpPartId)) st.flashPackId = cpPartId;
         else if (st.packId && modPacks.some(p => p.id === st.packId)) st.flashPackId = st.packId;
@@ -7850,8 +8447,16 @@
     const effChunkSz = st.flashSource === 'due'
       ? normalizeDueChunkSize(st.flashChunkSize)
       : ((st.flashSource === 'clinic' || st.flashSource === 'shadow') ? 0 : normalizeSpeakingFlashChunkSize(st.flashChunkSize));
+    if (st.flashSource !== 'due') {
+      st._pendingDueStamp = null;
+      clearDueQueuePartitionMeta(st);
+    }
     st.flashFullPool = pool;
     st.flashChunks = sliceItemsIntoChunks(pool, effChunkSz);
+    if (st.flashSource === 'due' && st._pendingDueStamp) {
+      stampDueQueuePartitionMeta(data, 'speaking', st, st._pendingDueStamp.part, st._pendingDueStamp.srcEntries);
+      st._pendingDueStamp = null;
+    }
 
     if (!st.flashChunks.length) {
       selectSpeakingFlashChunk(data, 0, o);
@@ -7909,28 +8514,41 @@
     cancelSpeakingEchoSafe(true);
     const rating = choice === 1 ? 1 : (choice === 2 ? 2 : 3);
     const freshData = getMergedData();
-    const key = srsKey('speaking', cur.w);
+    const isExaminerClinic = Boolean(cur._isClinicItem && !cur._isSrsWeakClinic);
+    const srsTargetWord = cur._isSrsWeakClinic ? (cur._srsWord || cur.w) : cur.w;
+    const key = srsKey('speaking', srsTargetWord);
     const curRec = (freshData.srs && freshData.srs[key]) || null;
     const curLv = curRec ? (Number(curRec.level) || 0) : 0;
     const targetLv = rating === 1 ? 1 : (rating === 2 ? 2 : Math.min(6, Math.max(3, curLv + 1)));
+    const cardKeys = buildSpeakingFlashCardKeys(st, cur);
+    const wordRecNow = (st.flashEchoByKey && st.flashEchoByKey[cardKeys.wordKey]) || null;
+    const justScoredWeak = Boolean(wordRecNow && wordRecNow.assess && wordRecNow.assess.ok && wordRecNow.assess.isWeak);
 
-    // Only rate SRS for words/phrases/clinic (not multi-clause full shadow sentences unless desired)
-    if (!cur._isShadowSent) {
+    // Only rate SRS for real vocab/phrases/SRS-weak items (NEVER pollute SRS with shadow sentences or examiner titles like "quiet vs quite")
+    if (!cur._isShadowSent && !isExaminerClinic) {
       // Rating 2 ("略生硬") marks explicitCorrect=false + increments SRS wrong & session pronWeakCount so hesitation is never buried as 0 wrong
-      setSrsRating('speaking', cur.w, cur.m, targetLv, true, rating === 3);
+      setSrsRating('speaking', srsTargetWord, cur.m, targetLv, true, rating === 3);
       if (rating === 2 && typeof localState !== 'undefined' && localState && localState.srs && localState.srs[key]) {
         const prevWrong = Math.max(0, Number(curRec && curRec.wrong) || 0);
         localState.srs[key].wrong = Math.max(Number(localState.srs[key].wrong) || 0, prevWrong + 1);
-        const alreadyWeakCredited = Boolean(st._flashPronWeakCreditedKeys instanceof Set && st._flashPronWeakCreditedKeys.has(buildSpeakingFlashCardKeys(st, cur).cardKey));
+        const alreadyWeakCredited = Boolean(st._flashPronWeakCreditedKeys instanceof Set && st._flashPronWeakCreditedKeys.has(cardKeys.cardKey));
         if (!alreadyWeakCredited) {
           localState.srs[key].pronWeakCount = Math.max(0, Number(localState.srs[key].pronWeakCount || (curRec && curRec.pronWeakCount)) || 0) + 1;
         }
         if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
         if (typeof markDirty === 'function') markDirty({ srsOnly: true });
+      } else if (rating === 3 && !justScoredWeak && curRec && Number(curRec.pronWeakCount) > 0 && typeof clearSrsPronWeakCount === 'function') {
+        clearSrsPronWeakCount('speaking', srsTargetWord);
       }
+      syncSpeakingFlashClinicOptionCount();
+    } else if (isExaminerClinic && rating === 3 && cur._clinicId && typeof markClinicItemMastered === 'function') {
+      markClinicItemMastered(cur._clinicId, true);
+      if (cur.w && typeof clearSrsPronWeakCount === 'function') {
+        clearSrsPronWeakCount('speaking', cur.w);
+      }
+      syncSpeakingFlashClinicOptionCount();
     }
 
-    const cardKeys = buildSpeakingFlashCardKeys(st, cur);
     const hasSpokenTake = k => {
       const rec = st.flashEchoByKey && st.flashEchoByKey[k];
       if (rec) return rec.hasSpeech !== false && !(rec.acoustic && rec.acoustic.speechPct === 0);
@@ -8073,15 +8691,9 @@
   function advanceSpeakingFlashAfterDone(dataOpt) {
     const data = dataOpt || getMergedData();
     const st = trainerState.speaking;
-    if (!st || !st.flashSessionDone) return false;
+    if (!st || (!st.flashSessionDone && !(st.flashSource === 'due' && (!st.flashItems || !st.flashItems.length)))) return false;
     if (st.flashSource === 'due') {
-      const part = getSafeDailyReviewPartition(data, 'speaking');
-      if (part.requiredCount === 0 || part.reviewQuotaMet) {
-        return resumeTodayNewWordsFromDue(data, 'speaking');
-      }
-      initSpeakingFlashQueue(data, { chunkIdx: 0, openPreview: false });
-      renderTrainerStageOnly('speaking');
-      return true;
+      return handleDueDoneHandoff(data, 'speaking');
     }
     if (st.flashSource === 'clinic' || st.flashSource === 'shadow') {
       selectSpeakingFlashChunk(data, 0, { openPreview: false });
@@ -8159,7 +8771,7 @@
         : '';
       const dictBtn = `<button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>`;
       const vlFlashPrevPill = (!isMask && typeof renderVisualLexiconPillHtml === 'function')
-        ? renderVisualLexiconPillHtml(it.w, { compact: true })
+        ? renderVisualLexiconPillHtml(it.w, { compact: true, allowFamilyFallback: true })
         : '';
       const kindPill = `<span class="kind-pill ${k === 'phrase' ? 'k-phrase' : ''}">${k === 'phrase' ? '词组' : '单词'}</span>`;
       const spPreviewIpaHtml = (!isMask && phMode !== 'clean' && typeof renderSpeakingIpaChipsHtml === 'function')
@@ -8211,6 +8823,7 @@
   function renderSpeakingFlashStageHtml(data, modPacks) {
     const st = trainerState.speaking;
     const spDuePart = getSafeDailyReviewPartition(data, 'speaking');
+    const sAhead = Math.max(0, Number(spDuePart && spDuePart.aheadDays) || 0);
     const isDue = st.flashSource === 'due';
     const isClinic = st.flashSource === 'clinic';
     const isShadowSrc = st.flashSource === 'shadow';
@@ -8226,12 +8839,19 @@
           : `${curPackObj ? `${curPackObj.tier} · ${curPackObj.part} · ${curPackObj.title}` : '口语核心词块'}${hasChunks ? ` · 块 ${st.flashChunkIdx + 1}/${st.flashChunks.length}（第 ${chunkRange} 词）` : ''}`));
 
     if (!st.flashItems.length) {
-      const crossNextHtml = isDue ? renderCrossModuleNextCtaHtml(data, 'speaking') : '';
+      const sSnap = isDue && typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot(data) : null;
+      const sNoNew = Boolean((spDuePart && spDuePart.isLightDay) || (sSnap && (sSnap.isLightDay || sSnap.isOffDay)) || (sSnap && sSnap.checkpoints && sSnap.checkpoints.speaking && sSnap.checkpoints.speaking.mandatoryNew === 0));
+      const sAheadBanner = (isDue && sAhead > 0) ? formatAheadDueCompletionBanner('口语', spDuePart, { st }) : null;
+      const crossNextHtml = (isDue && sAhead === 0) ? renderCrossModuleNextCtaHtml(data, 'speaking') : '';
       return `
         <div class="empty-state" style="padding:32px 20px;">
-          <h3>${isDue ? '🎉 口语今日急需复习已达标！' : (isClinic ? '🩺 暂无考官发音诊所项' : '当前词包暂无口语词块')}</h3>
+          <h3>${isDue ? (sAheadBanner ? sAheadBanner.heading : '🎉 口语今日急需复习已达标！') : (isClinic ? '🩺 暂无发音诊所待纠音项' : '当前词包暂无口语词块')}</h3>
           <p>${isDue
-            ? `今日口语急需复习队列已完成${spDuePart.bufferedCount > 0 ? `（另有 ${spDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，可一键顺滑续刷今日新词，或切进实战录音室开口练！`
+            ? (sAheadBanner
+              ? sAheadBanner.desc
+              : (sNoNew
+                ? `今日口语保底复习已完成${spDuePart.bufferedCount > 0 ? `（另有 ${spDuePart.bufferedCount} 词 L3+ 温和缓冲，可按需选练）` : ''}，可安心返回今日学习！`
+                : `今日口语急需复习队列已完成${spDuePart.bufferedCount > 0 ? `（另有 ${spDuePart.bufferedCount} 词 L3+ 温和缓冲，不占新词预算）` : ''}，可一键顺滑续刷今日新词，或切进实战录音室开口练！`))
             : '请选择其他口语数据源，或点击下方一键切换至「开口实战录音室」。'}</p>
           <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:8px;">
             ${crossNextHtml}
@@ -8274,7 +8894,7 @@
             <div class="wcr-right">
               <button type="button" class="tts-btn wcr-tts" data-sp-flash-speak="${escapeHtml(it.w)}" title="朗读">🔊</button>
               ${!it._isShadowSent ? `<button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>` : ''}
-              ${(!it._isShadowSent && typeof renderVisualLexiconPillHtml === 'function') ? renderVisualLexiconPillHtml(it.w) : ''}
+              ${(!it._isShadowSent && typeof renderVisualLexiconPillHtml === 'function') ? renderVisualLexiconPillHtml(it.w, { allowFamilyFallback: true }) : ''}
               <span class="wcr-badge ${badgeCls}">${badgeTxt}</span>
             </div>
           </div>
@@ -8283,13 +8903,14 @@
       const hasNextChunk = !isDue && !isClinic && !isShadowSrc && Array.isArray(st.flashChunks) && st.flashChunkIdx + 1 < st.flashChunks.length;
       const nextPack = (!isDue && !isClinic && !isShadowSrc && !hasNextChunk && st.flashPackId) ? getNextPackForModule(data, 'speaking', st.flashPackId) : null;
       const isDueMet = isDue && (spDuePart.requiredCount === 0 || spDuePart.reviewQuotaMet);
-      const crossNextHtml = renderCrossModuleNextCtaHtml(data, 'speaking');
+      const sDoneAheadBanner = (isDueMet && sAhead > 0) ? formatAheadDueCompletionBanner('口语', spDuePart, { st }) : null;
+      const crossNextHtml = (isDue && sAhead > 0) ? '' : renderCrossModuleNextCtaHtml(data, 'speaking');
       return `
         <div class="trainer-stage sp-flash-done-card" id="sp-flash-done-card">
           <div class="sp-flash-done-head">
             <div>
-              <h3 class="wcr-title">${isDueMet ? '🎉 口语今日急需复习已达标！' : `🎉 本组听音跟读快练完成！（${escapeHtml(packLabel)}）`}</h3>
-              <div class="wcr-sub">听音 → 跟读 → A/B 对听闭环完成 · 可顺手进实战录音室把刚练顺的表达融入完整回答！</div>
+              <h3 class="wcr-title">${isDueMet ? (sDoneAheadBanner ? sDoneAheadBanner.heading : '🎉 口语今日急需复习已达标！') : `🎉 本组听音跟读快练完成！（${escapeHtml(packLabel)}）`}</h3>
+              <div class="wcr-sub">${sDoneAheadBanner && spDuePart.bufferedCount > 0 ? escapeHtml(sDoneAheadBanner.desc) : '听音 → 跟读 → A/B 对听闭环完成 · 可顺手进实战录音室把刚练顺的表达融入完整回答！'}</div>
             </div>
           </div>
           <div class="sp-flash-stat-grid">
@@ -8471,7 +9092,7 @@
                 <button type="button" class="btn btn-sm" id="btn-sp-flash-replay">🔊 听原声${_trKbdHint('R', { paren: true, space: true })}</button>
                 <button type="button" class="btn btn-sm" id="btn-sp-flash-slow" title="0.85x 慢速听音模仿">🐢 0.85x 慢听${_trKbdHint('S', { paren: true, space: true })}</button>
                 ${!cur._isShadowSent ? `<button type="button" class="dict-inline-btn sp-flash-dict-btn" data-open-dict data-dict-query="${escapeHtml(cur.w)}" title="查牛津离线词典">📖 查词</button>` : ''}
-                ${(!cur._isShadowSent && typeof renderVisualLexiconPillHtml === 'function') ? renderVisualLexiconPillHtml(cur.w) : ''}
+                ${(!cur._isShadowSent && typeof renderVisualLexiconPillHtml === 'function') ? renderVisualLexiconPillHtml(cur.w, { allowFamilyFallback: true }) : ''}
               </div>
             </div>
             ${echoBarHtml}
@@ -8531,6 +9152,7 @@
     if (st._flashBootRestored || st._flashNeedsInit || (!st.flashItems.length && !st.flashSessionDone && !st.flashFullPool.length)) {
       initSpeakingFlashQueue(data, { fromBoot: Boolean(st._flashBootRestored), preservePreview: true });
     }
+    if (st.flashSource === 'due') ensureDueQueueFresh(data, 'speaking');
     const spDuePart = getSafeDailyReviewPartition(data, 'speaking');
     const clinicPool = buildSpeakingClinicFlashPool(data);
     const shadowPool = buildSpeakingShadowFlashPool(data, st);
@@ -8783,6 +9405,11 @@
       const recObj = st.flashEchoByKey && st.flashEchoByKey[targetKey];
       if (!eng || !recObj || !recObj.blob || typeof eng.playAbEcho !== 'function') return false;
       const isAuto = Boolean(abOpts && abOpts.auto);
+      if (!isAuto) {
+        recObj._autoAbBlocked = false;
+        const hintEl = byId('sp-flash-echo-hint');
+        if (hintEl) { hintEl.hidden = true; hintEl.textContent = ''; }
+      }
       clearPendingSpeakingAutoAb();
       const spokenTarget = typeof formatPhraseForTts === 'function'
         ? (formatPhraseForTts(recObj.text || curItem.w) || (recObj.text || curItem.w))
@@ -8810,7 +9437,10 @@
           else b.innerHTML = abIdleHtml;
         },
         onEnd: info => {
-          if (isAuto && info && info.ok === false && info.reason === 'play-blocked') {
+          const r = info && info.reason;
+          const isAutoplayBlocked = r === 'play-blocked' || r === 'NotAllowedError' || r === 'AbortError';
+          if (isAuto && info && info.ok === false && isAutoplayBlocked) {
+            recObj._autoAbBlocked = true;
             const hint = byId('sp-flash-echo-hint');
             if (hint) {
               hint.hidden = false;
@@ -8849,6 +9479,9 @@
           const k = selfBtn.dataset.flashEchoSelf || '';
           const recObj = st.flashEchoByKey && st.flashEchoByKey[k];
           if (eng && recObj && recObj.blob && typeof eng.playUserBlob === 'function') {
+            recObj._autoAbBlocked = false;
+            const hintEl = byId('sp-flash-echo-hint');
+            if (hintEl) { hintEl.hidden = true; hintEl.textContent = ''; }
             clearPendingSpeakingAutoAb();
             eng.playUserBlob(recObj.trimmedBlob || recObj.blob, { key: k });
           }
@@ -8898,7 +9531,10 @@
       bindFlashEchoResultHost(resultHost);
       const hint = byId('sp-flash-echo-hint');
       if (hint) {
-        if (activeRec) {
+        if (activeRec && activeRec._autoAbBlocked) {
+          hint.textContent = '已录好 · 点下方「原声→自录 A/B」播放对比';
+          hint.hidden = false;
+        } else if (activeRec) {
           hint.textContent = '';
           hint.hidden = true;
         } else {
@@ -9130,18 +9766,33 @@
             const assessMode = (isExample || curItem._isShadowSent)
               ? 'sentence'
               : (isShortEchoTarget(targetText, recObj) ? (/\s/.test(targetText.trim()) ? 'phrase' : 'word') : 'sentence');
+            const isExaminerClinicCard = Boolean(curItem._isClinicItem && !curItem._isSrsWeakClinic);
+            const flashSrsWord = (curItem._isShadowSent || isExaminerClinicCard)
+              ? ''
+              : (curItem._isSrsWeakClinic ? (curItem._srsWord || curItem.w) : curItem.w);
             triggerSpeakingEchoAssess(recObj, {
               echoKey: targetKey,
               targetText,
               rawWord: curItem.w,
-              srsWord: curItem._isShadowSent ? '' : curItem.w,
+              srsWord: flashSrsWord,
+              clinicId: isExaminerClinicCard ? (curItem._clinicId || '') : '',
+              isSrsWeakClinic: Boolean(curItem._isSrsWeakClinic),
               meaning: curItem.m || '',
               mode: assessMode,
-              skipSrsWeakBump: Boolean(curItem._isShadowSent),
+              skipSrsWeakBump: Boolean(curItem._isShadowSent || isExaminerClinicCard),
               isStillValid: () => isSpeakingFlashCardStillActive(st, expectedCardKey) && st.flashEchoByKey && st.flashEchoByKey[targetKey] === recObj,
               onPronWeakBumped: () => {
                 if (!(st._flashPronWeakCreditedKeys instanceof Set)) st._flashPronWeakCreditedKeys = new Set();
                 st._flashPronWeakCreditedKeys.add(expectedCardKey);
+                syncSpeakingFlashClinicOptionCount();
+              },
+              onPronCleared: () => {
+                syncSpeakingFlashClinicOptionCount();
+                if (st.flashSource === 'clinic') showToast('🎉 发音清晰过关，已从发音诊所毕业！');
+              },
+              onClinicMastered: () => {
+                syncSpeakingFlashClinicOptionCount();
+                showToast('🎉 考官纠音项已清晰过关并毕业！');
               },
               onUpdate: () => {
                 if (!isSpeakingFlashCardStillActive(st, expectedCardKey)) return;
@@ -9282,6 +9933,7 @@
         const val = srcSel.value;
         const nextSrc = ['due', 'shadow', 'clinic'].includes(val) ? val : 'pack';
         if (nextSrc !== 'due') st.dueAheadDays = 0;
+        if (nextSrc !== 'due') st.dueAheadMode = 'combined';
         st.flashSource = nextSrc;
         const cp = typeof getModuleCheckpoint === 'function' ? getModuleCheckpoint(fresh, 'speaking') : null;
         const cpId = getCpPartId(cp);
@@ -9419,12 +10071,12 @@
 
       if (isEscLike) return;
 
-      if (st.flashSessionDone) {
+      if (st.flashSessionDone || (st.flashSource === 'due' && (!st.flashItems || !st.flashItems.length))) {
         if (e.key === 'Enter' && !isInteractiveFocus) {
           e.preventDefault();
           e.stopImmediatePropagation();
           advanceSpeakingFlashAfterDone(getMergedData());
-        } else if (e.key === 'ArrowLeft') {
+        } else if (st.flashSessionDone && e.key === 'ArrowLeft') {
           e.preventDefault();
           e.stopImmediatePropagation();
           goPrevSpeakingFlashCard();
@@ -9580,10 +10232,198 @@
     return html;
   }
 
+  function extractEchoArchiveWordLabel(clip) {
+    if (!clip || typeof clip !== 'object') return '弱音片段';
+    if (clip.word && String(clip.word).trim()) return String(clip.word).trim();
+    const rawNote = String(clip.noteId || '').trim();
+    if (/^echo[-_]weak[-_]/i.test(rawNote)) {
+      const slug = rawNote.replace(/^echo[-_]weak[-_]+/i, '').replace(/[-_]+/g, ' ').trim();
+      if (slug) return slug;
+    }
+    const fn = String(clip.filename || '').replace(/\.[^.]+$/, '');
+    const seg0 = fn.split('__')[0] || fn;
+    const cleaned = seg0.replace(/^echo[-_]weak[-_]+/i, '').replace(/[-_]+/g, ' ').trim();
+    return cleaned || fn || '弱音片段';
+  }
+
+  function formatEchoArchiveTime(isoStr) {
+    const raw = String(isoStr || '').trim();
+    if (!raw) return '';
+    try {
+      const dt = new Date(raw);
+      if (isNaN(dt.getTime())) return raw.slice(0, 16).replace('T', ' ');
+      const mm = String(dt.getMonth() + 1).padStart(2, '0');
+      const dd = String(dt.getDate()).padStart(2, '0');
+      const hh = String(dt.getHours()).padStart(2, '0');
+      const mi = String(dt.getMinutes()).padStart(2, '0');
+      return `${mm}-${dd} ${hh}:${mi}`;
+    } catch (e) {
+      return raw.slice(0, 16).replace('T', ' ');
+    }
+  }
+
+  function renderSpeakingEchoArchiveHtml(st) {
+    const clips = st && Array.isArray(st._echoArchiveClips) ? st._echoArchiveClips : [];
+    if (!clips.length) return '';
+    const isOpen = Boolean(st && st.echoArchiveOpen);
+    const rowsHtml = clips.map(clip => {
+      const fn = String(clip.filename || '').trim();
+      if (!fn) return '';
+      const wordLabel = extractEchoArchiveWordLabel(clip);
+      const tsLabel = formatEchoArchiveTime(clip.mtime);
+      const kbLabel = clip.sizeBytes ? `${Math.max(1, Math.round(Number(clip.sizeBytes) / 1024))} KB` : '';
+      const url = clip.playbackUrl || `/api/speaking/recordings/echo/${encodeURIComponent(fn)}`;
+      return `
+        <div class="sp-echo-archive-row" data-echo-archive-fn="${escapeHtml(fn)}">
+          <div class="sp-echo-archive-meta">
+            <strong class="sp-echo-archive-word">${escapeHtml(wordLabel)}</strong>
+            <span class="sp-echo-archive-ts">${escapeHtml([tsLabel, kbLabel].filter(Boolean).join(' · '))}</span>
+          </div>
+          <div class="sp-echo-archive-controls">
+            <audio class="sp-echo-archive-audio" controls preload="none" src="${escapeHtml(url)}" aria-label="回听自录 ${escapeHtml(wordLabel)}"></audio>
+            <button type="button" class="btn btn-sm sp-echo-archive-play-btn" data-echo-archive-play="${escapeHtml(fn)}" title="播放这段自录弱音">▶ 回听自录</button>
+            <button type="button" class="btn btn-sm sp-echo-archive-native-btn" data-echo-archive-speak="${escapeHtml(wordLabel)}" title="播放原声对照">🔊 听原声</button>
+            <button type="button" class="btn btn-sm btn-danger-ghost sp-echo-archive-del-btn" data-echo-archive-del="${escapeHtml(fn)}" title="从电脑端删除这段弱音录音">🗑️ 删除</button>
+          </div>
+        </div>
+      `;
+    }).filter(Boolean).join('');
+    if (!rowsHtml) return '';
+    return `
+      <details class="sp-echo-archive-box" id="sp-echo-archive-box"${isOpen ? ' open' : ''}>
+        <summary class="sp-echo-archive-summary">
+          <span>🗂️ 弱音留存回听</span>
+          <span class="sp-echo-archive-count">${clips.length} 条弱音录音</span>
+        </summary>
+        <div class="sp-echo-archive-body">${rowsHtml}</div>
+      </details>
+    `;
+  }
+
+  function bindSpeakingEchoArchiveDom(hostEl, st) {
+    if (!hostEl || !st) return;
+    const box = hostEl.querySelector ? hostEl.querySelector('#sp-echo-archive-box') : null;
+    if (box) {
+      box.addEventListener('toggle', () => { st.echoArchiveOpen = box.open; });
+    }
+    const pauseOtherArchiveAudios = currentAudioEl => {
+      hostEl.querySelectorAll('audio.sp-echo-archive-audio').forEach(other => {
+        if (other && other !== currentAudioEl && !other.paused) {
+          try { other.pause(); } catch (_) {}
+        }
+      });
+    };
+    hostEl.querySelectorAll('audio.sp-echo-archive-audio').forEach(audioEl => {
+      audioEl.addEventListener('play', () => pauseOtherArchiveAudios(audioEl));
+    });
+    hostEl.querySelectorAll('[data-echo-archive-play]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const row = btn.closest('.sp-echo-archive-row');
+        const audioEl = row ? row.querySelector('audio.sp-echo-archive-audio') : null;
+        if (!audioEl) return;
+        try {
+          if (!audioEl.paused) {
+            audioEl.pause();
+            audioEl.currentTime = 0;
+          } else {
+            pauseOtherArchiveAudios(audioEl);
+            audioEl.currentTime = 0;
+            const p = audioEl.play();
+            if (p && typeof p.catch === 'function') p.catch(() => {});
+          }
+        } catch (err) {}
+      });
+    });
+    hostEl.querySelectorAll('[data-echo-archive-speak]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const w = btn.dataset.echoArchiveSpeak || '';
+        if (w && typeof speakWord === 'function') speakWord(w, { rate: 0.9 });
+        else if (w && typeof speakText === 'function') speakText(w, { rate: 0.9 });
+      });
+    });
+    hostEl.querySelectorAll('[data-echo-archive-del]').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const fn = btn.dataset.echoArchiveDel || '';
+        if (!fn || typeof deleteLanSpeakingRecording !== 'function') return;
+        btn.disabled = true;
+        btn.textContent = '删除中...';
+        Promise.resolve(deleteLanSpeakingRecording(fn, { silentAuthPrompt: false }))
+          .then(res => {
+            if (res && res.ok) {
+              if (Array.isArray(st._echoArchiveClips)) {
+                st._echoArchiveClips = st._echoArchiveClips.filter(c => c && c.filename !== fn);
+              }
+              showToast('🗑️ 已删除弱音留存录音');
+              const curHost = byId('sp-echo-archive-host');
+              if (curHost) {
+                curHost.innerHTML = renderSpeakingEchoArchiveHtml(st);
+                bindSpeakingEchoArchiveDom(curHost, st);
+              }
+              refreshSpeakingEchoArchiveAsync(st, true);
+            } else {
+              btn.disabled = false;
+              btn.textContent = '🗑️ 删除';
+              showToast(res && res.unauthorized ? '请先完成局域网配对后再删除录音' : '删除失败，请检查本机服务连接');
+            }
+          })
+          .catch(() => {
+            btn.disabled = false;
+            btn.textContent = '🗑️ 删除';
+            showToast('删除失败，请检查本机服务连接');
+          });
+      });
+    });
+  }
+
+  function refreshSpeakingEchoArchiveAsync(st, force) {
+    if (!st || typeof fetchLanSpeakingRecordings !== 'function') return;
+    const canLan = typeof canUploadSpeakingRecordingToLan === 'function'
+      ? canUploadSpeakingRecordingToLan()
+      : Boolean(typeof lanSyncState !== 'undefined' && lanSyncState && lanSyncState.online && !lanSyncState.staticWeb);
+    if (!canLan) {
+      if (st._echoArchiveClips && st._echoArchiveClips.length) {
+        st._echoArchiveClips = [];
+        const curHost = byId('sp-echo-archive-host');
+        if (curHost) curHost.innerHTML = '';
+      }
+      return;
+    }
+    if (st._echoArchiveLoading) return;
+    const freshEnough = !force && !st._echoArchiveDirty && Array.isArray(st._echoArchiveClips) && (Date.now() - (st._echoArchiveLoadedAt || 0) < 15000);
+    if (freshEnough) return;
+    st._echoArchiveLoading = true;
+    const reqSeq = (st._echoArchiveSeq = (st._echoArchiveSeq || 0) + 1);
+    Promise.resolve(fetchLanSpeakingRecordings({ scope: 'echo_weak', silentAuthPrompt: true }))
+      .then(res => {
+        st._echoArchiveLoading = false;
+        if (st._echoArchiveSeq !== reqSeq) return;
+        st._echoArchiveLoadedAt = Date.now();
+        st._echoArchiveDirty = false;
+        st._echoArchiveClips = (res && res.ok && Array.isArray(res.recordings)) ? res.recordings : [];
+        if (currentModule === 'speaking' && currentView === 'train' && st.mode === 'studio') {
+          const curHost = byId('sp-echo-archive-host');
+          if (curHost && curHost.isConnected) {
+            curHost.innerHTML = renderSpeakingEchoArchiveHtml(st);
+            bindSpeakingEchoArchiveDom(curHost, st);
+          }
+        }
+      })
+      .catch(() => {
+        st._echoArchiveLoading = false;
+      });
+  }
+
   function renderSpeakingClinicStripHtml(data, st) {
-    if (typeof collectPersonalPronunciationClinic !== 'function') return '';
-    const items = collectPersonalPronunciationClinic(data);
-    if (!Array.isArray(items) || !items.length) return '';
+    const items = typeof collectPersonalPronunciationClinic === 'function'
+      ? (collectPersonalPronunciationClinic(data) || [])
+      : [];
+    const archiveHtml = `<div id="sp-echo-archive-host">${renderSpeakingEchoArchiveHtml(st)}</div>`;
+    if (!Array.isArray(items) || !items.length) {
+      return archiveHtml;
+    }
     const practicedSet = (st && st.clinicPracticed instanceof Set) ? st.clinicPracticed : new Set();
     const practicedCnt = items.filter(it => practicedSet.has(it.id)).length;
     const isOpen = st ? (st.clinicOpen !== false) : true;
@@ -9592,18 +10432,32 @@
       ? eng.getActiveKey()
       : '';
 
-    const cardsHtml = items.slice(0, 12).map((it, idx) => {
+    const examinerCnt = items.filter(it => it.source !== 'srs_pron_weak').length;
+    const srsWeakCnt = items.filter(it => it.source === 'srs_pron_weak').length;
+    const countParts = [];
+    if (examinerCnt > 0) countParts.push(`${examinerCnt} 项考官纠音`);
+    if (srsWeakCnt > 0) countParts.push(`${srsWeakCnt} 项自练弱音`);
+    const countSummary = countParts.join(' · ') || `${items.length} 项待纠音`;
+
+    const isExpanded = Boolean(st && st.clinicExpanded);
+    const visibleItems = isExpanded ? items : items.slice(0, 12);
+
+    const cardsHtml = visibleItems.map((it, idx) => {
       const done = practicedSet.has(it.id);
+      const isSrsWeak = it.source === 'srs_pron_weak';
       const cKey = `clinic:${it.id}`;
       const isThisRec = activeRecKey === cKey;
       const echoRec = (st && st.clinicEchoById && st.clinicEchoById[it.id]) || null;
       const speakTarget = it.speakText || it.title || '';
-      const srcMeta = [it.noteId, it.slotKey && !String(it.slotKey).includes(it.noteId || '') ? it.slotKey : ''].filter(Boolean).join(' · ');
+      const srcMeta = isSrsWeak
+        ? ''
+        : [it.noteId, it.slotKey && !String(it.slotKey).includes(it.noteId || '') ? it.slotKey : ''].filter(Boolean).join(' · ');
       return `
         <div class="sp-clinic-card${done ? ' is-practiced' : ''}${isThisRec ? ' is-recording' : ''}${echoRec ? ' has-echo' : ''}" data-clinic-id="${escapeHtml(it.id)}">
           <div class="sp-clinic-card-top">
             <div class="sp-clinic-title-wrap">
               <strong class="sp-clinic-title">${escapeHtml(it.title || speakTarget)}</strong>
+              <span class="sp-clinic-src-tag ${isSrsWeak ? 'is-srs-weak' : 'is-examiner'}">${isSrsWeak ? '自练弱音' : '考官纠音'}</span>
               ${it.ipa ? `<span class="sp-clinic-ipa">${escapeHtml(it.ipa)}</span>` : ''}
               ${srcMeta ? `<span class="sp-faint">${escapeHtml(srcMeta)}</span>` : ''}
             </div>
@@ -9611,7 +10465,7 @@
               <button type="button" class="btn btn-sm" data-clinic-slow="${idx}" data-clinic-speak="${escapeHtml(speakTarget)}" title="0.85x 慢速示范">🐢 0.85x</button>
               <button type="button" class="btn btn-sm${isThisRec ? ' sp-rec-stop-btn' : ''}" data-clinic-rec="${idx}" data-clinic-key="${escapeHtml(cKey)}" title="${isThisRec ? '停止录音' : '秒录纠音 (3–6s)'}">${isThisRec ? '⏹ 停止' : '🎙️ 秒录'}</button>
               <button type="button" class="btn btn-sm${echoRec ? ' btn-accent-soft' : ''}" data-clinic-ab="${idx}" data-clinic-key="${escapeHtml(cKey)}" title="${echoRec ? '原声→自录 A/B 对比听' : '先点秒录后再 A/B 对听'}">🔁 A/B 对听</button>
-              <button type="button" class="btn btn-sm${done ? ' btn-primary' : ''}" data-clinic-done="${idx}" data-clinic-done-id="${escapeHtml(it.id)}" title="标记本次已练顺并记入今日开口输出">${done ? '✓ 已练顺' : '✓ 练顺'}</button>
+              <button type="button" class="btn btn-sm${done ? ' btn-primary' : ''}" data-clinic-done="${idx}" data-clinic-done-id="${escapeHtml(it.id)}" title="标记已练顺毕业（持久化并同步）并记入今日开口输出">${done ? '✓ 已练顺' : '✓ 练顺'}</button>
             </div>
           </div>
           ${it.tip ? `<div class="sp-clinic-tip">${escapeHtml(it.tip)}</div>` : ''}
@@ -9625,13 +10479,17 @@
       `;
     }).join('');
 
+    const expandToggleHtml = items.length > 12
+      ? `<div class="sp-clinic-expand-wrap"><button type="button" class="btn btn-sm sp-clinic-expand-btn" id="btn-sp-clinic-expand-all">${isExpanded ? '收起至前 12 项' : `展开全部 (${items.length} 项)`}</button></div>`
+      : '';
+
     return `
       <details class="sp-clinic-strip" id="sp-clinic-strip"${isOpen ? ' open' : ''}>
         <summary class="sp-clinic-summary">
           <span>🩺 个人发音诊所</span>
-          <span class="sp-clinic-count">${items.length} 项考官纠音${practicedCnt > 0 ? ` · 已练顺 ${practicedCnt}` : ''}</span>
+          <span class="sp-clinic-count">${escapeHtml(countSummary)}${practicedCnt > 0 ? ` · 本次已练 ${practicedCnt}` : ''}</span>
         </summary>
-        <div class="sp-clinic-body">${cardsHtml}</div>
+        <div class="sp-clinic-body">${cardsHtml}${expandToggleHtml}${archiveHtml}</div>
       </details>
     `;
   }
@@ -9816,7 +10674,7 @@
                       <span class="phrase-chip-acts">
                         ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="phrase-chip-tts" data-speak="${escapeHtml(ph.w)}" title="朗读词块">🔊</button>` : ''}
                         <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(ph.w)}" title="查牛津离线词典">📖</button>
-                        ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(ph.w, { compact: true }) : ''}
+                        ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(ph.w, { compact: true, allowFamilyFallback: true }) : ''}
                         <button type="button" class="phrase-chip-miss" data-miss-phrase="${escapeHtml(ph.w)}" data-miss-m="${escapeHtml(ph.m || '')}" data-miss-tip="${escapeHtml(ph.tip || '')}" title="标错/卡壳：自动入队，需连续成功用对 2 次通关">✗</button>
                       </span>
                     </div>
@@ -9856,6 +10714,7 @@
     const cp = ensureTrainerAutoAligned(data, 'speaking');
     const cpPartId = getCpPartId(cp);
 
+    if (st.flashSource === 'due' && !st._flashBootRestored) ensureDueQueueFresh(data, 'speaking');
     if (st.mode !== 'studio') {
       return renderSpeakingFlashTrack(data, modPacks, cp, cpPartId);
     }
@@ -9971,11 +10830,20 @@
       });
     });
 
-    // Personal Pronunciation Clinic Strip bindings
+    // Personal Pronunciation Clinic Strip + Archived Weak-Echo Drawer bindings
     const clinicDetails = byId('sp-clinic-strip');
     if (clinicDetails) {
       clinicDetails.addEventListener('toggle', () => { st.clinicOpen = clinicDetails.open; });
     }
+    onClick('btn-sp-clinic-expand-all', () => {
+      st.clinicExpanded = !st.clinicExpanded;
+      renderTrainerStageOnly('speaking');
+    });
+    const echoArchiveHost = byId('sp-echo-archive-host');
+    if (echoArchiveHost) {
+      bindSpeakingEchoArchiveDom(echoArchiveHost, st);
+    }
+    refreshSpeakingEchoArchiveAsync(st, false);
     const clinicItems = (typeof collectPersonalPronunciationClinic === 'function')
       ? (collectPersonalPronunciationClinic(data) || [])
       : [];
@@ -10092,15 +10960,28 @@
             const clinicSpeechDetected = recObj.hasSpeech !== false && !(recObj.acoustic && recObj.acoustic.speechPct === 0);
             if (clinicSpeechDetected) {
               const isClinicSent = !isShortEchoTarget(speakTarget, recObj);
+              const isSrsWeakItem = item.source === 'srs_pron_weak';
               recordSpeakingOralPractice(1, { kind: 'clinic_echo', granularity: isClinicSent ? 'sentence' : 'word', id: item.id });
               triggerSpeakingEchoAssess(recObj, {
                 echoKey: cKey,
                 targetText: speakTarget,
                 rawWord: item.title || speakTarget,
-                srsWord: item.title || speakTarget,
+                // NEVER pass examiner item.title ("quiet vs quite") as srsWord — prevents junk SRS card creation!
+                srsWord: isSrsWeakItem ? (item.title || '') : '',
+                skipSrsWeakBump: !isSrsWeakItem,
+                clinicId: isSrsWeakItem ? '' : (item.id || ''),
+                isSrsWeakClinic: isSrsWeakItem,
                 targetIpa: item.ipa || '',
                 mode: isClinicSent ? 'sentence' : 'phrase',
                 isStillValid: () => isClinicStillActive() && st.clinicEchoById && st.clinicEchoById[item.id] === recObj,
+                onPronCleared: () => {
+                  showToast(`🎉 「${item.title || speakTarget}」发音过关，已从发音诊所毕业！`);
+                  if (isClinicStillActive()) renderTrainerStageOnly('speaking');
+                },
+                onClinicMastered: () => {
+                  showToast(`🎉 「${item.title || speakTarget}」考官纠音过关，已毕业！`);
+                  if (isClinicStillActive()) renderTrainerStageOnly('speaking');
+                },
                 onUpdate: () => { if (isClinicStillActive()) renderTrainerStageOnly('speaking'); }
               });
             }
@@ -10167,16 +11048,31 @@
       btn.addEventListener('click', e => {
         e.stopPropagation();
         const doneId = btn.dataset.clinicDoneId || '';
+        const idx = Number(btn.dataset.clinicDone);
+        const item = (!isNaN(idx) && clinicItems[idx]) || clinicItems.find(x => x && x.id === doneId) || null;
         if (!doneId) return;
         if (!(st.clinicPracticed instanceof Set)) st.clinicPracticed = new Set();
-        const wasDone = st.clinicPracticed.has(doneId);
-        if (wasDone) {
-          st.clinicPracticed.delete(doneId);
+        const isSrsWeakItem = Boolean(item && item.source === 'srs_pron_weak');
+        let persisted = false;
+        if (isSrsWeakItem) {
+          if (typeof clearSrsPronWeakCount === 'function' && item && item.title) {
+            clearSrsPronWeakCount('speaking', item.title);
+            persisted = true;
+          }
         } else {
-          st.clinicPracticed.add(doneId);
-          recordSpeakingOralPractice(1, { kind: 'clinic_done', id: doneId });
-          showToast('✅ 已标为练顺并记入今日口语开口练习！');
+          if (typeof markClinicItemMastered === 'function') {
+            markClinicItemMastered(doneId, true);
+            persisted = true;
+          }
+          if (item && item.speakText && typeof clearSrsPronWeakCount === 'function') {
+            clearSrsPronWeakCount('speaking', item.speakText);
+          }
         }
+        st.clinicPracticed.add(doneId);
+        recordSpeakingOralPractice(1, { kind: 'clinic_done', id: doneId });
+        showToast(persisted
+          ? '✅ 已标为练顺并毕业移出诊所（跨设备同步）！'
+          : '✅ 已标为练顺并记入今日口语开口练习！');
         renderTrainerStageOnly('speaking');
       });
     });

@@ -1556,21 +1556,6 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 .mcs-status.is-ahead-covered {
   color: var(--slate, var(--accent-deep));
 }
-.mcs-stage-sel {
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 600;
-  padding: 3px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--line-strong);
-  background: var(--subtle);
-  color: var(--ink);
-  cursor: pointer;
-  outline: none;
-}
-.mcs-stage-sel:focus {
-  border-color: var(--accent);
-}
 
 /* Packs Checkpoint Ring & Return-to-Plan Pill */
 .part-chip.is-checkpoint {
@@ -1653,7 +1638,6 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 }
 @media print {
   .mod-checkpoint-strip,
-  .mcs-stage-sel,
   .cl-actions,
   .header-action-bar,
   .accent-popover-wrap,
@@ -3035,7 +3019,7 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 }
 .tp-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(275px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(275px, 100%), 1fr));
   gap: 10px;
   max-height: 520px;
   overflow-y: auto;
@@ -3044,11 +3028,14 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 .tp-item {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
   padding: 10px 12px;
+  min-width: 0;
   border-radius: var(--radius-sm);
   background: var(--paper);
   border: 1px solid var(--line-soft);
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.18s ease;
 }
 .tp-item-top {
   display: flex;
@@ -3080,8 +3067,12 @@ body.sidebar-is-hidden .sidebar-reopen-btn {
 }
 .tp-tts {
   margin-left: auto;
-  padding: 1px 6px;
-  font-size: 11.5px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 3px 8px;
+  justify-content: center;
+  font-size: 12.5px;
+  flex-shrink: 0;
 }
 .tp-mean {
   font-size: 12.5px;

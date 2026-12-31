@@ -33,7 +33,7 @@
 <p align="center">
   <a href="https://github.com/reinaxue/IELTS-Folio/actions/workflows/deploy-pages.yml"><img src="https://github.com/reinaxue/IELTS-Folio/actions/workflows/deploy-pages.yml/badge.svg" alt="Deploy Demo" /></a>
   <a href="https://github.com/reinaxue/IELTS-Folio/stargazers"><img src="https://img.shields.io/github/stars/reinaxue/IELTS-Folio?style=flat&color=3d6b52" alt="GitHub Stars" /></a>
-  <img src="https://img.shields.io/badge/edition-V25%20%E5%85%A8%E9%97%AD%E7%8E%AF%E7%89%88-265446" alt="V25 全闭环版" />
+  <img src="https://img.shields.io/badge/edition-V26.6%20%E5%85%A8%E9%97%AD%E7%8E%AF%E7%89%88-265446" alt="V26.6 全闭环版" />
   <img src="https://img.shields.io/badge/dependencies-zero-3d6b52" alt="零外部依赖" />
   <img src="https://img.shields.io/badge/output-single--file%20offline%20HTML-265446" alt="单文件离线 HTML" />
   <img src="https://img.shields.io/badge/CLI-Python%203%20stdlib-3d6073" alt="Python 3 标准库" />
@@ -46,14 +46,14 @@
 
 备考雅思时最容易踩的坑：错题本满屏红叉让你反倒背熟了自己的中式错句；AI 批改完的聊天记录 10 分钟后就淹没在窗口里；买了一堆机考刷题网站、背词 App 和录音工具，结果考前既不知道每天该刷多少，也没法离线集中复盘。
 
-| 传统雅思备考痛点 😩 | IELTS Folio（V25 全闭环离线实战版）🌿 |
+| 传统雅思备考痛点 😩 | IELTS Folio（V26.6 全闭环离线实战版）🌿 |
 | :--- | :--- |
 | 复习第一眼全是自己的错句红字，大脑反倒记牢了 `the plenty of` 和 `be lack of`。 | **Band 8.0+ 正规高分范式置顶**；原始作答、考官诊断与保底修正默认折叠收纳，不干扰高分语感。 |
-| 刷题时做不到真实剑雅机考分屏、高亮批注，考完也难以把错题与 AI 批改沉淀为长期笔记。 | **单一统一 1:1 CD-IELTS 考场引擎（`10-cdielts-exam.js` + `noteToCdSectionAdapter()`）**：同一 Inspera 仿真画布同时承载**剑雅全真整卷（`🖥️ 考场真卷`）**与**个人笔记抽测（`🎓 本科笔记抽测`）**，支持零重绘切色/字号、行内批注与交卷前体检、AI 精批闭环与一键沉淀永久笔记。 |
-| 断网或平板复习时没法顺手查词，切出去查网页词典还容易打断做题节奏。 | **49,484 词条离线分片大词典（`Alt+D` / 划词 / 行内 `📖`）**：零跨域 JSONP 29 分片，支持英汉/汉英/词形还原/牛津习语与一键收入 SRS，配合 `Ctrl+K` 全站命令面板。 |
-| 浏览器语音识别总把口语口误“脑补修好”或听错，导致发给 AI 考官评审时产生偏置。 | **口语纯净听音评审**：导出 `.wav` 原声供 AI 考官盲听，回传 **`verbatimTranscript` 真实逐字稿**与四维评分；点击「🎙️ 录音并计时」一键自动覆盖重录，本地转写自查默认折叠。 |
-| 电脑和手机/平板跨设备同步进度通常要买云端会员，或者每次手动拷贝备份文件。 | **本地/局域网 `--https` 实时同步 + PWA 断网秒开**：免装第三方 App 自动签发 Root CA + `.local` mDNS 扫码配对，支持 29 分片词典与真卷文本离线预缓存及防误覆盖保护。 |
-| 5,000 词盲刷不知考前能否刷完，错词反复错却抓不到薄弱模式。 | **宁静专注主页（`🎯 今日学习`）+ SLA 高杠杆闭环**：6 档自适应 SRS（`L2 1天`、首过 `L3 1/2/3天` 巩固窗、`L5/L6 → L2` 软降级）、错误模式 Top-2 诊断与 `🩹 易错词`、L/R→W/S 产出升级微桥、写作 8 词→中译英弹药条与双层离线英/美/澳语音。 |
+| 刷题时做不到真实剑雅机考分屏、高亮批注，考完也难以把错题与 AI 批改沉淀为长期笔记。 | **单一统一 1:1 CD-IELTS 考场引擎（`10-cdielts-exam.js` + `noteToCdSectionAdapter()`）**：同一 Inspera 仿真画布同时承载**剑雅全真整卷（`🖥️ 考场真卷`）**与**个人笔记抽测（`🎓 本科笔记抽测`）**，支持零重绘切色/字号、行内批注与交卷前体检、智能过滤人名的错词闭环与一键沉淀永久笔记。 |
+| 断网或平板复习时没法顺手查词，切出去查网页词典还容易打断做题节奏。 | **49,484 词条离线分片大词典 + 🎨 视觉辨析图鉴（`Alt+D` / 划词 / 行内 `📖`）**：零跨域 JSONP **30 分片（~4.6 MiB gz，含 V2 紧缩版 `visuals.js`）**，支持英汉/汉英/词形还原/牛津习语、场景图解与形近词辨析，配合 `Ctrl+K` 全站命令面板。 |
+| 浏览器语音识别总把口语口误“脑补修好”或听错，导致发给 AI 考官评审时产生偏置。 | **口语双引擎本地发音纠错 + 纯净听音评审**：可选局域网本地音素纠错（牛津英音 IPA 优先）、个人发音诊所练顺毕业持久化与 **🗂️ 弱音留存回听/删除抽屉**，支持导出 `.wav` 原声供 AI 考官盲听并回传 **`verbatimTranscript` 真实逐字稿**与四维评分。 |
+| 电脑和手机/平板跨设备同步进度通常要买云端会员，或者每次手动拷贝备份文件。 | **本地/局域网 `--https` 实时同步 + PWA 断网秒开**：免装第三方 App 自动签发 Root CA + `.local` mDNS 扫码配对，支持 **30 分片词典（~4.6 MiB gz）** 与真卷文本离线预缓存、指纹分桶防滞留及防误覆盖保护。 |
+| 5,000 词盲刷不知考前能否刷完，错词反复错却抓不到薄弱模式。 | **宁静专注主页（`🎯 今日学习`）+ 临时请假保底与 SLA 闭环**：6 档自适应 SRS（`L2 1天`、首过 `L3 1/2/3天` 巩固窗、`L5/L6 → L2` 软降级、休整日避让与错峰平摊撤销）、**`📅 请假/保底`** 与 **`⏩ 提前清明日复习`**、错误模式 Top-2 诊断与 `🩹 易错词`、L/R→W/S 产出升级微桥及双层离线英/美/澳语音。 |
 | 笔记锁在云端 SaaS，或者单文件越存越臃肿、几百条笔记渲染卡顿。 | **纯单文件高压缩离线 `.html`（0 外链）**：`v3-tuple` 列式压缩 + Deflate-raw + Safe Base85 共享解包器（`>32 KiB` 阈值，Demo 约 `792 KiB` 与个人本约 `1.73 MiB` 均享高压缩），配合懒解包提示词与 20 篇分页秒开。 |
 
 ---
@@ -71,7 +71,7 @@
 
 ---
 
-## 🎯 核心实战能力（V3 → V25 全闭环）
+## 🎯 核心实战能力（V3 → V26.6 全闭环）
 
 ### 1. 单一统一 1:1 CD-IELTS 考场引擎（`10-cdielts-exam.js`）
 
@@ -85,7 +85,7 @@
 
 ### 2. 49,484 词条离线分片大词典与 `Ctrl+K` 全站命令面板
 
-- **零跨域 JSONP 离线大词典（`scripts/build_dict_shards.py`）**：纯 Python 标准库将 **49,484 词条**与牛津高频习语/生活词块编为 **29 个轻量分片**（`manifest.js`、`a.js–z.js`、`cn.js`、`phrases.js`），无论是直接双击 `file://` 打开还是局域网服务均可瞬间按需加载。
+- **零跨域 JSONP 离线大词典与场景图解（`scripts/build_dict_shards.py` + `scripts/build_visual_lexicon.py`）**：纯 Python 标准库将 **49,484 词条**、牛津高频习语/生活词块与 V2 紧缩版视觉辨析图鉴编为 **30 个轻量分片（~4.6 MiB gz）**（`manifest.js`、`a.js–z.js`、`cn.js`、`phrases.js`、`visuals.js`），无论是直接双击 `file://` 打开还是局域网服务均可瞬间按需加载。
 - **全域无缝查词**：随时按 **`Alt+D`**、划词浮窗或点击词库/笔记/知识表/考后报告页中的行内 **`📖`** 按钮即可秒查；支持英汉/汉英双向检索、词形还原（如变形直达原形）、一键收入指定科目 SRS 与自定义词袋；全真严考答题中严格禁用，断网失败后联网（`online`）或 SW 缓存完成自动恢复分片。
 - **`Ctrl+K` 全局命令面板**：`<30ms` 毫秒级检索全站词库（联动 `00-word-families.js` 离线词族与派生词条）、笔记、知识卡/技巧与高频快捷命令（含一键直达 **1:1 剑雅真卷考场** 与 **跨设备实时同步 / PWA 离线设置**）。
 
@@ -96,7 +96,7 @@
 - **三种模式一键切换**：`[1]` **本机安全模式**（`127.0.0.1` 免密）· `[2]` **局域网 HTTP 联机**（`--lan`）· `[3]` **局域网 HTTPS + PWA 离线模式**（`--lan --https`，强烈推荐 iPhone/iPad：免装第三方 App、解锁手机录音与主屏离线安装）。
 - **免装 App 自动 Root CA + `.local` mDNS**：首次运行自动生成长期有效的本机 Root CA（存放于已 `.gitignore` 的 `data/<profile>/.certs/`），每当切换 Wi-Fi / 手机热点导致局域网 IP 变化时自动静默重签 825 天 SAN 域名证书（`<hostname>.local` + 当前私有 IPv4），无需重装根证书；内置标准库 **mDNS（`.local`）响应器**、配套 CA 安装引导页、标准库 **SVG 二维码**、6 位配对码 / `HttpOnly` Cookie 认证、防爆破限流与跨站 CSRF 保护。
 - **跨设备实时双向同步 & 防误覆盖保护**：支持 PC ↔ 手机/平板实时双向同步 SRS、打卡、笔记、知识卡与自定义词（`GET /api/state?includeContent=1`、快速/增量 `delta: true` `POST /api/sync` 根治 `pagehide` 64 KiB 截断、`POST /api/rebuild` 内置 HTTP `409` 防空/防降级误覆盖守卫）。部署至 GitHub Pages 等纯静态托管时自动进入静默 `static-web` 模式，不误报离线也不轮询。
-- **PWA 断网秒开与离线预缓存**：提供 `/manifest.webmanifest`、标准库生成的 `/icon-180.png` 与 `/sw.js`，电脑休眠时手机/平板仍可断网秒开；弹窗内置一键预缓存 **29 分片离线大词典** 与 **剑雅真卷文本（不含 `.mp3` 音频）**。
+- **PWA 断网秒开与离线预缓存**：提供 `/manifest.webmanifest`、标准库生成的 `/icon-180.png` 与 `/sw.js`（v26.6 指纹分桶），电脑休眠时手机/平板仍可断网秒开；弹窗内置一键预缓存 **30 分片离线大词典（~4.6 MiB gz，含场景辨析图鉴）** 与 **剑雅真卷文本（不含 `.mp3` 音频）**。
 
 ### 4. 极简顶栏（`+ 录入 ▾`）、3 态侧栏与双层离线英/美/澳语音
 
@@ -254,8 +254,8 @@ python scripts/sync_state.py --from ielts-folio-backup.json --profile personal -
 | :--- | :--- | :--- |
 | `python scripts/validate.py` | 校验数据与 `schema/ielts-folio.schema.json` 一致性（笔记/知识卡/词包 ID 正则、阅读引用完整性、听力 `___` 空格数与 `blanks` 长度、`meta` 状态、紧凑元组 SRS 与 `examinerFeedback.verbatimTranscript`）。 | `--profile demo\|personal`、`--all` |
 | `python scripts/build.py` | 校验并合并 `src/styles/*.css` + `src/js/00-*.js`..`10-*.js`、注入单源 `{{PROMPT_SPEC_JSON}}`、在 HTML 内压缩 `packs`（`v3-tuple`）并以 **Deflate-raw + Safe Base85 共享解包器**无损打包 CSS/JS/提示词与 `>32 KiB` 数据仓（Demo 与 Personal 均享压缩，磁盘 `data/*.json` 不动），强制 **0 外链**并生成单文件离线 HTML。 | `--profile demo\|personal`、`--init`、`--out <路径>`、`--sync-prompts`、`--no-minify` |
-| `python scripts/build_dict_shards.py` | 纯标准库构建 **49,484 词条**离线 JSONP 分片大词典（`manifest.js`、`a.js–z.js`、`cn.js`、`phrases.js`，共 29 个分片），支持 `Alt+D`、划词与行内 `📖` 查词。 | `--source <ecdict.csv>`、`--out <目录>`、`--merge-phrases <json>` |
-| `python scripts/start_exam_server.py` | 本地与局域网 HTTP/HTTPS 真卷考场、PWA 与实时同步服务：默认 `127.0.0.1`，`--lan --https` 免装第三方 App 自动 Root CA + 动态 SAN + `.local` mDNS + SVG 二维码 + Cookie/配对码认证 + CSRF/限流、PWA `/sw.js` 与 `/icon-180.png`（29 分片词典与真卷文本预缓存）、增量 `/api/sync` 与防误覆盖 409 `/api/rebuild`。 | `--lan`、`--https`、`--port 8765`、`--pair-code <4..16位>`、`--profile personal\|demo`、`--no-browser` |
+| `python scripts/build_dict_shards.py` | 纯标准库构建 **49,484 词条**离线 JSONP 分片大词典（`manifest.js`、`a.js–z.js`、`cn.js`、`phrases.js`，搭配 `build_visual_lexicon.py` 共 30 个分片 · ~4.6 MiB gz），支持 `Alt+D`、划词与行内 `📖` 查词。 | `--source <ecdict.csv>`、`--out <目录>`、`--merge-phrases <json>` |
+| `python scripts/start_exam_server.py` | 本地与局域网 HTTP/HTTPS 真卷考场、PWA 与实时同步服务：默认 `127.0.0.1`，`--lan --https` 免装第三方 App 自动 Root CA + 动态 SAN + `.local` mDNS + SVG 二维码 + Cookie/配对码认证 + CSRF/限流、PWA `/sw.js` 与 `/icon-180.png`（30 分片词典与真卷文本预缓存）、增量 `/api/sync`、可选本地发音评估/离线 ASR（含弱音留存回听与 `DELETE` 管理）及防误覆盖 409 `/api/rebuild`。 | `--lan`、`--https`、`--port 8765`、`--pair-code <4..16位>`、`--profile personal\|demo`、`--no-browser` |
 | `python scripts/add_note.py` | 解析笔记/知识卡/词包 JSON（自动去围栏与分配 ID），内置**相似度防重守卫**（`>= 0.55` 或词包重词时左右对照并默认拦截/跳过），事务性校验落盘并可选重打包。 | `--profile demo\|personal`、`--file <路径>`、`--module`、`--threshold`、`--skip-duplicates`、`--merge`、`--force`、`--dry-run`、`--build` |
 | `python scripts/sync_state.py` | 将浏览器导出的 `.json`/`.html` 或 `/api/sync` 增量/全量状态（紧凑元组 SRS、`dailyLog`、`noteMemory` 含 `verbatimTranscript`、`kbMemory`、`studyPlan`、`mockHistory`、`uiMemory`、笔记、自定义词与孤立 SRS 清理）无损合并回 `data/personal/`，默认拒绝写入 `demo`。 | `--from <备份JSON或HTML>`、`--profile personal`、`--meta-only`、`--dry-run`、`--build`、`--allow-demo` |
 | `python scripts/import_vocab.py` | 纯标准库解析「不背单词」导出 PDF 或两列 `word,meaning` 的 `CSV/TSV` 词表，自动按 `T1–T4` 梯度与四科路由拆分轻量 Part 词包并合并进目标档案（完整保留已有笔记、知识卡与 `PK-*-CUSTOM` 自定义词包）。 | `--pdf <路径>`（可多传）、`--csv <路径>`、`--tsv <路径>`、`--profile personal`、`--mode merge\|replace`、`--dry-run`、`--build` |

@@ -264,12 +264,18 @@
               "byMod": { "type": "object" },
               "byModNew": { "type": "object" },
               "byModReview": { "type": "object" },
+              "byModAheadReview": { "type": "object" },
               "byModExam": { "type": "object" },
               "byModNote": { "type": "object" },
               "byModOral": { "type": "object" },
               "byModOralWord": { "type": "object" },
               "byModOralSent": { "type": "object" },
-              "startTargets": { "type": "object" },
+              "startTargets": { "type": ["object", "null"] },
+              "startTargetsUpdatedAt": {
+                "type": "string",
+                "description": "Optional ISO-8601 timestamp of the latest startTargets snapshot or clear."
+              },
+              "updatedAt": { "type": "string" },
               "examDone": { "type": "integer", "minimum": 0 },
               "vocabDone": { "type": "integer", "minimum": 0 },
               "notesReviewed": { "type": "integer", "minimum": 0 },
@@ -323,6 +329,7 @@
             "properties": {
               "id": { "type": "string" },
               "testId": { "type": "string" },
+              "testTitle": { "type": "string" },
               "bookId": { "type": "string" },
               "year": { "type": ["integer", "null"], "minimum": 0 },
               "module": { "type": "string", "enum": ["listening", "reading", "writing", "speaking", "full"] },
@@ -334,6 +341,33 @@
               "band": { "type": ["number", "null"], "minimum": 0, "maximum": 9 },
               "durationSec": { "type": "integer", "minimum": 0 },
               "missedWords": { "type": "array", "items": { "type": "string" } },
+              "missedItems": { "type": "array", "items": { "type": "object" } },
+              "answers": {
+                "type": "object",
+                "description": "Optional per-question objective answers map (string or string[] per question number).",
+                "additionalProperties": {
+                  "type": ["string", "array", "null"],
+                  "items": { "type": "string" }
+                }
+              },
+              "subScores": {
+                "type": ["object", "null"],
+                "description": "Optional Writing/Speaking criterion sub-scores (e.g. tr/cc/lr/gra or fc/lr/gra/pr).",
+                "additionalProperties": { "type": ["number", "null"], "minimum": 0, "maximum": 9 }
+              },
+              "srsAdded": { "type": "boolean" },
+              "noteSavedId": { "type": "string" },
+              "syncedToPlan": { "type": "boolean" },
+              "writingDrafts": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              },
+              "speakingTranscripts": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              },
+              "speakingPrepNote": { "type": "string" },
+              "aiFeedback": { "type": ["object", "null"] },
               "essayWordCount": { "type": ["integer", "null"], "minimum": 0 },
               "notes": { "type": "string" },
               "updatedAt": { "type": "string" }
@@ -346,12 +380,49 @@
           "additionalProperties": true,
           "properties": {
             "dismissedAdviceSig": { "type": "string" },
+            "dismissedRecoverySig": { "type": "string" },
+            "sprintT1DismissedExamDate": { "type": "string" },
+            "activeDrafts": {
+              "type": "object",
+              "description": "Bounded map of per-note active draft entries or cleared tombstones keyed by note/topic ID.",
+              "additionalProperties": {
+                "oneOf": [
+                  { "type": "string" },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "text": { "type": "string" },
+                      "cleared": { "type": "boolean" },
+                      "updatedAt": { "type": "string" }
+                    }
+                  }
+                ]
+              }
+            },
+            "clearedClinicKeys": {
+              "type": "object",
+              "description": "Bounded map (max 200) of graduated/unmarked Clinic items keyed by clinic key (ISO timestamp, true, or {cleared, updatedAt} tombstone).",
+              "additionalProperties": {
+                "oneOf": [
+                  { "type": "boolean" },
+                  { "type": "string" },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "cleared": { "type": "boolean" },
+                      "updatedAt": { "type": "string" }
+                    }
+                  }
+                ]
+              }
+            },
             "srsTodayTrack": {
               "type": ["object", "null"],
               "properties": {
                 "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
                 "creditedNew": { "type": "array", "items": { "type": "string" } },
                 "creditedReview": { "type": "array", "items": { "type": "string" } },
+                "creditedAheadReview": { "type": "array", "items": { "type": "string" } },
                 "untracked": { "type": "array", "items": { "type": "string" } }
               }
             },
@@ -369,6 +440,10 @@
               "type": "array",
               "maxItems": 30,
               "items": { "type": "string", "minLength": 1 }
+            },
+            "dictHistoryUpdatedAt": {
+              "type": "string",
+              "description": "Optional ISO-8601 timestamp of the latest dictionary history addition or explicit clear."
             },
             "speakingEchoAutoStop": { "type": "boolean" },
             "speakingEchoAutoAb": { "type": "boolean" },

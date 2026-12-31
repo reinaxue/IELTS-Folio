@@ -7,6 +7,8 @@ cd "$SCRIPT_DIR"
 PY_EXE=""
 if [[ -n "${CONDA_PREFIX:-}" && -x "${CONDA_PREFIX}/bin/python" ]]; then
   PY_EXE="${CONDA_PREFIX}/bin/python"
+elif [[ -n "${CONDA_PREFIX:-}" && -x "${CONDA_PREFIX}/python.exe" ]]; then
+  PY_EXE="${CONDA_PREFIX}/python.exe"
 elif command -v python3 >/dev/null 2>&1; then
   PY_EXE="$(command -v python3)"
 elif command -v python >/dev/null 2>&1; then
@@ -22,8 +24,19 @@ if [[ ! -f "dist/personal/ielts-notes.html" ]]; then
 fi
 
 ASR_PY_EXE=""
-if [[ -n "${FOLIO_SPEECH_PYTHON:-}" && -x "${FOLIO_SPEECH_PYTHON}" ]]; then
-  ASR_PY_EXE="${FOLIO_SPEECH_PYTHON}"
+ASR_DISABLED=0
+if [[ -n "${FOLIO_SPEECH_PYTHON:-}" ]]; then
+  _folio_asr_low="$(printf '%s' "${FOLIO_SPEECH_PYTHON}" | tr '[:upper:]' '[:lower:]')"
+  case "$_folio_asr_low" in
+    none|off|0|false|disabled)
+      ASR_DISABLED=1
+      ;;
+    *)
+      if [[ -x "${FOLIO_SPEECH_PYTHON}" || -f "${FOLIO_SPEECH_PYTHON}" ]]; then
+        ASR_PY_EXE="${FOLIO_SPEECH_PYTHON}"
+      fi
+      ;;
+  esac
 elif [[ -f "W:/conda/envs/folio-asr/python.exe" ]]; then
   ASR_PY_EXE="W:\\conda\\envs\\folio-asr\\python.exe"
 elif [[ -x "/w/conda/envs/folio-asr/python.exe" ]]; then
@@ -44,7 +57,9 @@ fi
 
 ASR_ARGS=()
 ASR_STATUS_LINE="[ASR] Optional local worker not installed"
-if [[ -n "$ASR_PY_EXE" ]]; then
+if [[ "$ASR_DISABLED" -eq 1 ]]; then
+  ASR_STATUS_LINE="[ASR] Disabled via FOLIO_SPEECH_PYTHON"
+elif [[ -n "$ASR_PY_EXE" ]]; then
   ASR_ARGS=(--asr-python "$ASR_PY_EXE")
   if [[ "$ASR_PY_EXE" == "W:\\conda\\envs\\folio-asr\\python.exe" ]]; then
     ASR_STATUS_LINE="[ASR] Ready: W:\\conda\\envs\\folio-asr"
@@ -59,7 +74,7 @@ fi
 
 # Direct CLI pass-through when arguments are supplied (e.g. ./start_ielts_exam.sh --lan --https)
 if [[ $# -gt 0 ]]; then
-  echo "Launching IELTS Folio V26.4 Exam & Sync Server..."
+  echo "Launching IELTS Folio V26.6 Exam & Sync Server..."
   echo "$ASR_STATUS_LINE"
   exec "$PY_EXE" "scripts/start_exam_server.py" ${ASR_ARGS[@]+"${ASR_ARGS[@]}"} "$@"
 fi
@@ -67,13 +82,27 @@ fi
 # Check if 127.0.0.1:8765 is ALREADY serving healthy IELTS Folio (/api/health)
 if command -v curl >/dev/null 2>&1; then
   RUNNING_URL=""
-  if curl -sk --connect-timeout 1 --max-time 2 "https://127.0.0.1:8765/api/health" 2>/dev/null | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'; then
+  RUNNING_HEALTH=""
+  _h_https="$(curl -sk --connect-timeout 1 --max-time 2 "https://127.0.0.1:8765/api/health" 2>/dev/null || true)"
+  if printf '%s' "$_h_https" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'; then
     RUNNING_URL="https://127.0.0.1:8765/ielts-notes.html"
-  elif curl -s --connect-timeout 1 --max-time 2 "http://127.0.0.1:8765/api/health" 2>/dev/null | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'; then
-    RUNNING_URL="http://127.0.0.1:8765/ielts-notes.html"
+    RUNNING_HEALTH="$_h_https"
+  else
+    _h_http="$(curl -s --connect-timeout 1 --max-time 2 "http://127.0.0.1:8765/api/health" 2>/dev/null || true)"
+    if printf '%s' "$_h_http" | grep -Eq '"ok"[[:space:]]*:[[:space:]]*true'; then
+      RUNNING_URL="http://127.0.0.1:8765/ielts-notes.html"
+      RUNNING_HEALTH="$_h_http"
+    fi
   fi
   if [[ -n "$RUNNING_URL" ]]; then
-    echo "[OK] 检测到 IELTS Folio 服务已在 127.0.0.1:8765 运行，直接打开浏览器：$RUNNING_URL"
+    RUNNING_ASR_STATUS="[ASR] Optional local worker not installed on running server"
+    if printf '%s' "$RUNNING_HEALTH" | grep -Eq '"speechAssessReady"[[:space:]]*:[[:space:]]*true'; then
+      RUNNING_ASR_STATUS="[ASR] Ready (warm) on running server"
+    elif printf '%s' "$RUNNING_HEALTH" | grep -Eq '"speechAssessConfigured"[[:space:]]*:[[:space:]]*true'; then
+      RUNNING_ASR_STATUS="[ASR] Ready (lazy-start) on running server"
+    fi
+    echo "[OK] 检测到 IELTS Folio V26.6 服务已在 127.0.0.1:8765 运行，直接打开浏览器：$RUNNING_URL"
+    echo "     ${RUNNING_ASR_STATUS}"
     if command -v open >/dev/null 2>&1; then
       open "$RUNNING_URL" >/dev/null 2>&1 || true
     elif command -v xdg-open >/dev/null 2>&1; then
@@ -84,7 +113,7 @@ if command -v curl >/dev/null 2>&1; then
 fi
 
 echo "============================================================================"
-echo "  IELTS Folio V26.4 - Local, LAN & HTTPS/PWA Exam / Sync Server (macOS/Linux)"
+echo "  IELTS Folio V26.6 - Local, LAN & HTTPS/PWA Exam / Sync Server (macOS/Linux)"
 echo "============================================================================"
 echo "  ${ASR_STATUS_LINE}"
 echo "  [1] 本机安全模式 (127.0.0.1)"

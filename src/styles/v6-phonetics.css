@@ -398,10 +398,6 @@
 }
 
 /* ---- Shadowing Card Phonetics Strip ---- */
-.sp-shadow-text {
-  line-height: 1.78;
-}
-
 .sp-shadow-ipa-wrap {
   margin-top: 8px;
   padding-top: 7px;
@@ -1173,21 +1169,6 @@
   border-radius: var(--radius-sm);
   padding: 6px 10px;
   line-height: 1.45;
-}
-
-/* ---- Instant Modality Swap Helpers (Reading MCQ A-D vs 1-4 & Touch Tips) ---- */
-.mcq-key-touch,
-.touch-only-hint {
-  display: none;
-}
-
-html[data-input-mode="touch"] .mcq-key-kbd {
-  display: none;
-}
-
-html[data-input-mode="touch"] .mcq-key-touch,
-html[data-input-mode="touch"] .touch-only-hint {
-  display: inline;
 }
 
 /* ==========================================================================

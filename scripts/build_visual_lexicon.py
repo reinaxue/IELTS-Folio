@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and compile visual disambiguation lexicon shards for IELTS Folio V26.3.
+"""Validate and compile visual disambiguation lexicon shards for IELTS Folio V26.6.
 
 Pure Python 3.8+ standard library only (zero third-party dependencies).
 
@@ -7,10 +7,10 @@ Reads all `data/visuals/*.json` files in sorted order, strictly validates every 
 item, glyph ID, archetype layout/vis field, relatedGroups integrity, duplicate-pair
 audit warnings, and hygiene rules (0 forbidden terms, 0 external URLs), expands clean
 UK/US spelling equivalents and collision-safe inflections into the lookup index, and
-emits a compact zero-CORS JS shard:
+emits a lossless V2 compact zero-CORS JS shard:
 
     dist/<profile>/dict/visuals.js
-    -> window.__IELTS_VISUAL_LEXICON__={version:1,groupCount,wordCount,indexCount,groups:{...},index:{...}};
+    -> window.__IELTS_VISUAL_LEXICON__={version:2,groupCount,wordCount,indexCount,...,groups:[...],deltaIdx:{...}};
 
 Usage:
     python scripts/build_visual_lexicon.py --all
@@ -23,6 +23,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -891,6 +892,9 @@ INFLECTION_COLLISION_BLOCKLIST = frozenset(
         "bases",
         "lives",
         "leaves",
+        "cover",
+        "layer",
+        "curly",
     }
 )
 
@@ -1707,11 +1711,368 @@ def build_visual_payload(groups: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _trim_trailing_none(seq: list[Any]) -> list[Any]:
+    end = len(seq)
+    while end > 0 and seq[end - 1] is None:
+        end -= 1
+    return seq[:end]
+
+
+def _build_freq_table(counter: Counter, *, min_freq: int = 1) -> tuple[list[str], dict[str, int]]:
+    items = sorted(
+        ((k, cnt) for k, cnt in counter.items() if cnt >= min_freq),
+        key=lambda kv: (-kv[1], kv[0]),
+    )
+    table = [k for k, _ in items]
+    lookup = {k: i for i, k in enumerate(table)}
+    return table, lookup
+
+
+def encode_visual_payload_v2(v1_payload: dict[str, Any]) -> dict[str, Any]:
+    """Losslessly compact a V1 visual lexicon payload into V2 tuple + interned-table + delta-index format.
+
+    Runtime hydration in `08b-visual-lexicon.js` (and `hydrate_visual_payload_v2` below) reconstructs
+    the exact V1 `{ version: 1, groupCount, wordCount, indexCount, groups, index }` structure.
+    """
+    if v1_payload.get("version") == 2:
+        return v1_payload
+
+    groups_map = v1_payload.get("groups") or {}
+    index_map = v1_payload.get("index") or {}
+    group_list = list(groups_map.values())
+    gid_to_int = {grp["id"]: idx for idx, grp in enumerate(group_list)}
+
+    cat_c: Counter = Counter()
+    arch_c: Counter = Counter()
+    layout_c: Counter = Counter()
+    reg_c: Counter = Counter()
+    acc_c: Counter = Counter()
+    shape_c: Counter = Counter()
+    glyph_c: Counter = Counter()
+    pos_c: Counter = Counter()
+    role_c: Counter = Counter()
+    arrow_c: Counter = Counter()
+
+    for grp in group_list:
+        cat_c[grp["category"]] += 1
+        arch_c[grp["archetype"]] += 1
+        if "layout" in grp and grp["layout"] is not None:
+            layout_c[grp["layout"]] += 1
+        for it in grp.get("items") or []:
+            reg_c[it["reg"]] += 1
+            vis = it.get("vis") or {}
+            if "accent" in vis:
+                acc_c[vis["accent"]] += 1
+            if "shape" in vis:
+                shape_c[vis["shape"]] += 1
+            if "glyph" in vis:
+                glyph_c[vis["glyph"]] += 1
+            if "pos" in vis:
+                pos_c[vis["pos"]] += 1
+            if "role" in vis:
+                role_c[vis["role"]] += 1
+            if "arrow" in vis:
+                arrow_c[vis["arrow"]] += 1
+
+    cats, cat_map = _build_freq_table(cat_c)
+    archs, arch_map = _build_freq_table(arch_c)
+    layouts, layout_map = _build_freq_table(layout_c)
+    regs, reg_map = _build_freq_table(reg_c, min_freq=2)
+    accs, acc_map = _build_freq_table(acc_c)
+    shapes, shape_map = _build_freq_table(shape_c)
+    glyphs, glyph_map = _build_freq_table(glyph_c)
+    poses, pos_map = _build_freq_table(pos_c)
+    roles, role_map = _build_freq_table(role_c)
+    arrows, arrow_map = _build_freq_table(arrow_c)
+
+    enc_groups: list[list[Any]] = []
+    base_index: dict[str, list[str]] = {}
+
+    def _add_base(key: str, gid: str) -> None:
+        if not key:
+            return
+        bucket = base_index.setdefault(key, [])
+        if gid not in bucket:
+            bucket.append(gid)
+
+    for grp in group_list:
+        gid = grp["id"]
+        arch = grp["archetype"]
+        enc_items: list[list[Any]] = []
+        for it in grp.get("items") or []:
+            vis = it.get("vis") or {}
+            acc_i = acc_map[vis["accent"]]
+            glyph_i = glyph_map[vis["glyph"]] if "glyph" in vis else None
+            hl_v = vis.get("hl")
+
+            if arch == "curve":
+                vis_enc: Any = _trim_trailing_none(
+                    [acc_i, shape_map[vis["shape"]], vis["level"], glyph_i, hl_v]
+                )
+            elif arch == "scale":
+                vis_enc = _trim_trailing_none([acc_i, vis["rank"], glyph_i, hl_v])
+            elif arch == "scene":
+                vis_enc = _trim_trailing_none([acc_i, glyph_i, hl_v])
+            elif arch == "space":
+                vis_enc = _trim_trailing_none([acc_i, pos_map[vis["pos"]], glyph_i, hl_v])
+            elif arch == "matrix":
+                vis_enc = _trim_trailing_none([acc_i, glyph_i, vis["target"], vis["cue"], hl_v])
+            elif arch == "flow":
+                vis_enc = _trim_trailing_none(
+                    [
+                        acc_i,
+                        glyph_i,
+                        arrow_map[vis["arrow"]],
+                        vis.get("step"),
+                        role_map[vis["role"]] if "role" in vis else None,
+                        hl_v,
+                    ]
+                )
+            else:
+                vis_enc = vis
+
+            reg_raw = it["reg"]
+            reg_enc: Any = reg_map[reg_raw] if reg_raw in reg_map else reg_raw
+            it_tup: list[Any] = [
+                it["w"],
+                it["cn"],
+                it["tag"],
+                reg_enc,
+                it["diff"],
+                it["colloc"],
+                vis_enc,
+            ]
+            aliases = it.get("aliases")
+            if aliases:
+                it_tup.append(aliases)
+            enc_items.append(it_tup)
+
+            _add_base(_norm_key(it["w"]), gid)
+            for al in aliases or []:
+                _add_base(_norm_key(al), gid)
+
+        rel_ints = [gid_to_int[rid] for rid in (grp.get("relatedGroups") or []) if rid in gid_to_int]
+        rel_enc = rel_ints if rel_ints else None
+        lay_enc = layout_map[grp["layout"]] if "layout" in grp and grp["layout"] is not None else None
+        grp_tup = _trim_trailing_none(
+            [
+                gid,
+                grp["title"],
+                cat_map[grp["category"]],
+                arch_map[arch],
+                enc_items,
+                rel_enc,
+                lay_enc,
+            ]
+        )
+        enc_groups.append(grp_tup)
+
+    delta_idx: dict[str, Any] = {}
+    for key, full_gids in index_map.items():
+        base_gids = base_index.get(key)
+        if base_gids:
+            if full_gids == base_gids:
+                continue
+            if full_gids[: len(base_gids)] == base_gids:
+                extras = [gid_to_int[g] for g in full_gids[len(base_gids) :]]
+            else:
+                base_set = set(base_gids)
+                extras = [gid_to_int[g] for g in full_gids if g not in base_set]
+        else:
+            extras = [gid_to_int[g] for g in full_gids]
+        if extras:
+            delta_idx[key] = extras[0] if len(extras) == 1 else extras
+
+    return {
+        "version": 2,
+        "groupCount": v1_payload["groupCount"],
+        "wordCount": v1_payload["wordCount"],
+        "indexCount": v1_payload["indexCount"],
+        "cats": cats,
+        "archs": archs,
+        "layouts": layouts,
+        "regs": regs,
+        "accs": accs,
+        "shapes": shapes,
+        "glyphs": glyphs,
+        "poses": poses,
+        "roles": roles,
+        "arrows": arrows,
+        "groups": enc_groups,
+        "deltaIdx": delta_idx,
+    }
+
+
+def build_visual_payload_v2(groups: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build and encode the lossless V2 compact runtime payload for `dict/visuals.js`."""
+    return encode_visual_payload_v2(build_visual_payload(groups))
+
+
+def hydrate_visual_payload_v2(payload: dict[str, Any]) -> dict[str, Any]:
+    """Hydrate a V2 compact payload back into the exact V1 `{ version: 1, ..., groups, index }` shape."""
+    if not isinstance(payload, dict) or payload.get("version") != 2:
+        return payload
+
+    cats = payload.get("cats") or []
+    archs = payload.get("archs") or []
+    layouts = payload.get("layouts") or []
+    regs = payload.get("regs") or []
+    accs = payload.get("accs") or []
+    shapes = payload.get("shapes") or []
+    glyphs = payload.get("glyphs") or []
+    poses = payload.get("poses") or []
+    roles = payload.get("roles") or []
+    arrows = payload.get("arrows") or []
+    raw_groups = payload.get("groups") or []
+
+    group_ids = [str(g[0]) for g in raw_groups]
+    groups_map: dict[str, dict[str, Any]] = {}
+    index_map: dict[str, list[str]] = {}
+
+    def _add_idx(key: str, gid: str) -> None:
+        nk = _norm_key(key)
+        if not nk:
+            return
+        bucket = index_map.setdefault(nk, [])
+        if gid not in bucket:
+            bucket.append(gid)
+
+    for gi, tup in enumerate(raw_groups):
+        gid = group_ids[gi]
+        title = tup[1]
+        category = cats[tup[2]] if isinstance(tup[2], int) else str(tup[2])
+        arch = archs[tup[3]] if isinstance(tup[3], int) else str(tup[3])
+        items_out: list[dict[str, Any]] = []
+
+        for it in tup[4]:
+            w = it[0]
+            reg_raw = it[3]
+            reg = regs[reg_raw] if isinstance(reg_raw, int) else str(reg_raw)
+            rv = it[6]
+            if isinstance(rv, list):
+                vis: dict[str, Any] = {"accent": accs[rv[0]] if isinstance(rv[0], int) else rv[0]}
+                if arch == "curve":
+                    if len(rv) > 1 and rv[1] is not None:
+                        vis["shape"] = shapes[rv[1]] if isinstance(rv[1], int) else rv[1]
+                    if len(rv) > 2 and rv[2] is not None:
+                        vis["level"] = rv[2]
+                    if len(rv) > 3 and rv[3] is not None:
+                        vis["glyph"] = glyphs[rv[3]] if isinstance(rv[3], int) else rv[3]
+                    if len(rv) > 4 and rv[4] is not None:
+                        vis["hl"] = rv[4]
+                elif arch == "scale":
+                    if len(rv) > 1 and rv[1] is not None:
+                        vis["rank"] = rv[1]
+                    if len(rv) > 2 and rv[2] is not None:
+                        vis["glyph"] = glyphs[rv[2]] if isinstance(rv[2], int) else rv[2]
+                    if len(rv) > 3 and rv[3] is not None:
+                        vis["hl"] = rv[3]
+                elif arch == "scene":
+                    if len(rv) > 1 and rv[1] is not None:
+                        vis["glyph"] = glyphs[rv[1]] if isinstance(rv[1], int) else rv[1]
+                    if len(rv) > 2 and rv[2] is not None:
+                        vis["hl"] = rv[2]
+                elif arch == "space":
+                    if len(rv) > 1 and rv[1] is not None:
+                        vis["pos"] = poses[rv[1]] if isinstance(rv[1], int) else rv[1]
+                    if len(rv) > 2 and rv[2] is not None:
+                        vis["glyph"] = glyphs[rv[2]] if isinstance(rv[2], int) else rv[2]
+                    if len(rv) > 3 and rv[3] is not None:
+                        vis["hl"] = rv[3]
+                elif arch == "matrix":
+                    if len(rv) > 1 and rv[1] is not None:
+                        vis["glyph"] = glyphs[rv[1]] if isinstance(rv[1], int) else rv[1]
+                    if len(rv) > 2 and rv[2] is not None:
+                        vis["target"] = rv[2]
+                    if len(rv) > 3 and rv[3] is not None:
+                        vis["cue"] = rv[3]
+                    if len(rv) > 4 and rv[4] is not None:
+                        vis["hl"] = rv[4]
+                elif arch == "flow":
+                    if len(rv) > 1 and rv[1] is not None:
+                        vis["glyph"] = glyphs[rv[1]] if isinstance(rv[1], int) else rv[1]
+                    if len(rv) > 2 and rv[2] is not None:
+                        vis["arrow"] = arrows[rv[2]] if isinstance(rv[2], int) else rv[2]
+                    if len(rv) > 3 and rv[3] is not None:
+                        vis["step"] = rv[3]
+                    if len(rv) > 4 and rv[4] is not None:
+                        vis["role"] = roles[rv[4]] if isinstance(rv[4], int) else rv[4]
+                    if len(rv) > 5 and rv[5] is not None:
+                        vis["hl"] = rv[5]
+            else:
+                vis = dict(rv) if isinstance(rv, dict) else {}
+
+            item_obj: dict[str, Any] = {
+                "w": w,
+                "cn": it[1],
+                "tag": it[2],
+                "reg": reg,
+                "diff": it[4],
+                "colloc": it[5],
+                "vis": vis,
+            }
+            if len(it) > 7 and it[7]:
+                item_obj["aliases"] = list(it[7])
+            items_out.append(item_obj)
+
+            _add_idx(w, gid)
+            for al in item_obj.get("aliases") or []:
+                _add_idx(al, gid)
+
+        grp_obj: dict[str, Any] = {
+            "id": gid,
+            "title": title,
+            "category": category,
+            "archetype": arch,
+            "items": items_out,
+        }
+        if len(tup) > 6 and tup[6] is not None:
+            grp_obj["layout"] = layouts[tup[6]] if isinstance(tup[6], int) else str(tup[6])
+        if len(tup) > 5 and tup[5]:
+            grp_obj["relatedGroups"] = [
+                group_ids[r] if isinstance(r, int) else str(r) for r in tup[5]
+            ]
+        groups_map[gid] = grp_obj
+
+    delta = payload.get("deltaIdx") or {}
+    for k, v in delta.items():
+        if isinstance(v, int):
+            _add_idx(k, group_ids[v])
+        elif isinstance(v, list):
+            for rv in v:
+                _add_idx(k, group_ids[rv] if isinstance(rv, int) else str(rv))
+
+    sorted_index = {k: index_map[k] for k in sorted(index_map.keys())}
+    return {
+        "version": 1,
+        "groupCount": int(payload.get("groupCount") or len(groups_map)),
+        "wordCount": int(payload.get("wordCount") or 0),
+        "indexCount": int(payload.get("indexCount") or len(sorted_index)),
+        "groups": groups_map,
+        "index": sorted_index,
+    }
+
+
 def serialize_visual_shard_js(payload: dict[str, Any]) -> str:
     """Serialize visual lexicon payload as compact zero-CORS JS assignment."""
     raw_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     safe_json = _escape_script_close(raw_json)
     return f"window.__IELTS_VISUAL_LEXICON__={safe_json};\n"
+
+
+def _write_text_if_changed(target: Path, text: str) -> bool:
+    """Write UTF-8 LF text only when missing or bytes differ, preserving mtime_ns when unchanged."""
+    new_bytes = text.replace("\r\n", "\n").encode("utf-8")
+    if target.is_file():
+        try:
+            if target.read_bytes() == new_bytes:
+                return False
+        except OSError:
+            pass
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("wb") as fh:
+        fh.write(new_bytes)
+    return True
 
 
 def build_visual_shard(
@@ -1725,8 +2086,9 @@ def build_visual_shard(
     if not ok:
         return False, None, errors, stats
 
-    payload = build_visual_payload(groups)
-    js_text = serialize_visual_shard_js(payload)
+    v1_payload = build_visual_payload(groups)
+    v2_payload = encode_visual_payload_v2(v1_payload)
+    js_text = serialize_visual_shard_js(v2_payload)
 
     hygiene_errors: list[str] = []
     _check_hygiene_text(js_text, "visuals.js", hygiene_errors)
@@ -1734,9 +2096,7 @@ def build_visual_shard(
         return False, None, hygiene_errors, stats
 
     target = Path(out_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with target.open("w", encoding="utf-8", newline="\n") as fh:
-        fh.write(js_text)
+    _write_text_if_changed(target, js_text)
 
     stats["bytes"] = target.stat().st_size
     return True, target, [], stats
@@ -1751,7 +2111,8 @@ def compute_vocab_coverage(
     Gracefully skips missing profiles (e.g., `data/personal/` absent in clean CI).
     """
     base = Path(data_dir) if data_dir is not None else DEFAULT_DATA_DIR
-    index = payload.get("index") or {}
+    hydrated = hydrate_visual_payload_v2(payload) if payload.get("version") == 2 else payload
+    index = hydrated.get("index") or {}
     results: dict[str, dict[str, Any]] = {}
 
     for profile in PROFILES:
@@ -1864,12 +2225,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  ... (+{len(errors) - 50} more error(s))", file=sys.stderr)
         return 1
 
-    payload = build_visual_payload(groups)
+    v1_payload = build_visual_payload(groups)
+    v2_payload = encode_visual_payload_v2(v1_payload)
 
     if args.check_only:
         print(
-            f"[OK] visuals validated: {stats['files']} files, {payload['groupCount']} groups, "
-            f"{payload['wordCount']} unique words, {payload['indexCount']} indexed keys."
+            f"[OK] visuals validated: {stats['files']} files, {v1_payload['groupCount']} groups, "
+            f"{v1_payload['wordCount']} unique words, {v1_payload['indexCount']} indexed keys "
+            f"(V2 deltaIdx={len(v2_payload['deltaIdx'])} keys)."
         )
     else:
         targets: list[Path] = []
@@ -1881,7 +2244,7 @@ def main(argv: list[str] | None = None) -> int:
             prof = args.profile or "demo"
             targets.append(DEFAULT_SHARD_PATHS[prof])
 
-        js_text = serialize_visual_shard_js(payload)
+        js_text = serialize_visual_shard_js(v2_payload)
         hygiene_errors: list[str] = []
         _check_hygiene_text(js_text, "visuals.js", hygiene_errors)
         if hygiene_errors:
@@ -1890,18 +2253,18 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         for target in targets:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("w", encoding="utf-8", newline="\n") as fh:
-                fh.write(js_text)
+            changed = _write_text_if_changed(target, js_text)
             size_kb = target.stat().st_size / 1024
+            unchanged_note = ", unchanged" if not changed else ""
             print(
-                f"[OK] built visual lexicon shard -> {target} "
-                f"({payload['groupCount']} groups, {payload['wordCount']} words, "
-                f"{payload['indexCount']} keys, {size_kb:.1f} KiB, 0 external URLs)"
+                f"[OK] built visual lexicon shard (V2 compact) -> {target} "
+                f"({v2_payload['groupCount']} groups, {v2_payload['wordCount']} words, "
+                f"{v2_payload['indexCount']} keys [delta={len(v2_payload['deltaIdx'])}], "
+                f"{size_kb:.1f} KiB, 0 external URLs{unchanged_note})"
             )
 
     if args.coverage:
-        cov = compute_vocab_coverage(payload)
+        cov = compute_vocab_coverage(v1_payload)
         for prof in PROFILES:
             info = cov.get(prof)
             if info is None:

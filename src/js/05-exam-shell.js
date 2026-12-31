@@ -2710,11 +2710,17 @@
         applyRate();
         const p = el.play();
         if (p && typeof p.catch === 'function') {
-          p.catch(err => done(true, (err && err.name) || 'play-blocked'));
+          p.catch(err => {
+            const nm = (err && err.name) || '';
+            const blocked = nm === 'NotAllowedError' || nm === 'AbortError' || nm === 'play-blocked';
+            done(true, blocked ? 'play-blocked' : (nm || 'play-blocked'));
+          });
         }
         return { ok: true };
       } catch (e) {
-        done(true, (e && e.name) || 'play-exception');
+        const nm = (e && e.name) || '';
+        const blocked = nm === 'NotAllowedError' || nm === 'AbortError' || nm === 'play-blocked';
+        done(true, blocked ? 'play-blocked' : (nm || 'play-exception'));
         return { ok: false };
       }
     }
@@ -2816,11 +2822,16 @@
       _withIosRouteSettle(mySeq, () => {
         if (_echoSeq !== mySeq) return;
         let stage1Done = false;
+        const isBlockedReason = r => r === 'play-blocked' || r === 'NotAllowedError' || r === 'AbortError';
         const onceAfterNative = info => {
           if (stage1Done || _echoSeq !== mySeq) return;
           stage1Done = true;
           if (info && info.muted) {
             finishAll({ ok: false, muted: true });
+            return;
+          }
+          if (info && info.ok === false && isBlockedReason(info.reason)) {
+            finishAll({ ok: false, reason: 'play-blocked' });
             return;
           }
           afterNative();
@@ -2849,6 +2860,7 @@
             onEnd: () => onceAfterNative({ ok: true }),
             onError: info => {
               if (info && info.muted) { onceAfterNative(info); return; }
+              if (info && isBlockedReason(info.reason)) { onceAfterNative({ ok: false, reason: 'play-blocked' }); return; }
               runSpeakTextFallback();
             }
           });
@@ -3514,11 +3526,13 @@
     const rawWords = Array.isArray(raw.words) ? raw.words : (Array.isArray(raw.wordScores) ? raw.wordScores : []);
     const words = [];
     const collectedWeakPhones = [];
-    const pushWeakPhone = ph => {
+    const severeWeakPhones = [];
+    const pushWeakPhone = (ph, isSevere) => {
       const clean = String(ph || '').trim();
       if (!clean) return;
       const wrapped = (clean.startsWith('/') && clean.endsWith('/')) ? clean : `/${clean.replace(/^\/|\/$/g, '')}/`;
       if (!collectedWeakPhones.includes(wrapped)) collectedWeakPhones.push(wrapped);
+      if (isSevere && !severeWeakPhones.includes(wrapped)) severeWeakPhones.push(wrapped);
     };
 
     for (let i = 0; i < rawWords.length && i < 24; i++) {
@@ -3533,7 +3547,7 @@
       const wScore = (w.score != null && !isNaN(Number(w.score))) ? Math.max(0, Math.min(100, Math.round(Number(w.score)))) : null;
       const rawPhones = Array.isArray(w.phones) ? w.phones : (Array.isArray(w.phonemes) ? w.phonemes : []);
       const phones = rawPhones.map(normalizePhone).filter(Boolean);
-      phones.forEach(ph => { if (ph.weak) pushWeakPhone(ph.phone); });
+      phones.forEach(ph => { if (ph.weak) pushWeakPhone(ph.phone, ph.status === 'bad'); });
       const stRaw = String(w.status || '').trim().toLowerCase();
       let wStatus = 'good';
       if (stRaw === 'bad' || stRaw === 'weak' || stRaw === 'miss' || stRaw === 'missing' || stRaw === 'error' || stRaw === 'wrong') wStatus = 'bad';
@@ -3554,9 +3568,15 @@
     const rawWeakPhones = Array.isArray(raw.weakPhones)
       ? raw.weakPhones
       : (Array.isArray(raw.weakPhonemes) ? raw.weakPhonemes : []);
+    const hasWordLevelPhones = words.some(w => Array.isArray(w.phones) && w.phones.length > 0);
     rawWeakPhones.forEach(item => {
-      if (typeof item === 'string') pushWeakPhone(item);
-      else if (item && typeof item === 'object') pushWeakPhone(item.ipa || item.phone || item.expected || item.symbol || '');
+      if (typeof item === 'string') {
+        pushWeakPhone(item, !hasWordLevelPhones);
+      } else if (item && typeof item === 'object') {
+        const stItem = String(item.status || '').trim().toLowerCase();
+        const isSev = stItem === 'bad' || stItem === 'error' || stItem === 'miss' || stItem === 'missing' || (!hasWordLevelPhones && stItem !== 'warn' && stItem !== 'fair' && stItem !== 'good' && stItem !== 'ok');
+        pushWeakPhone(item.ipa || item.phone || item.expected || item.symbol || '', isSev);
+      }
     });
 
     const rawTips = Array.isArray(raw.tips)
@@ -3569,7 +3589,7 @@
     const tips = rawTips.map(t => String(t || '').trim()).filter(Boolean).slice(0, 2);
 
     const isWeak = speechDetected
-      ? Boolean(score < 75 || suggestedRating <= 2 || collectedWeakPhones.length > 0)
+      ? Boolean(score < 75 || suggestedRating <= 2 || (score < 80 && severeWeakPhones.length > 0))
       : false;
     return {
       ok: true,
@@ -3743,6 +3763,14 @@
         tone: 'good',
         badge: '本地离线逐字稿',
         text: '已由本地离线 ASR 忠实还原原声逐字稿（含 um/uh 与停顿），词块命中与语速体检已自动刷新。'
+      };
+    }
+    if (status === 'local-asr-offline') {
+      if (o.hasText && !isRec) return null;
+      return {
+        tone: 'info',
+        badge: '本地转写未就绪',
+        text: '本地离线转写未就绪，已保留原声可导出精批。如需本地语速/词块自查，可聚焦下方输入框粘贴或口述英文文本。'
       };
     }
     if (o.hasText && !isRec) return null;
@@ -4086,8 +4114,8 @@
     const expTr = _expandTranscriptContractions(rawTr);
     const testBoth = re => re.test(expTr) || re.test(rawTr);
 
-    // Fast exact hit (supports hyphenated words like "easy-going" or "easy going")
-    const exactPat = esc(rawPhrase).replace(/-/g, '[\\s-]+');
+    // Fast exact hit (supports hyphenated & closed compounds like "easy-going", "easy going", "easygoing" & optional apostrophes)
+    const exactPat = esc(rawPhrase).replace(/-/g, '[\\s-]*').replace(/'/g, "'?");
     if (!/[\/….]|\b(?:sth|sb|someone|something|somebody|one's)\b/.test(rawPhrase)) {
       if (testBoth(new RegExp(`\\b${exactPat}\\b`, 'i'))) return true;
     }
@@ -4129,8 +4157,14 @@
 
     const buildVerbPattern = (word, allowRegular) => {
       if (SP_IRREG_MAP[word]) return `(?:${SP_IRREG_MAP[word]})`;
+      if (allowRegular && word.includes('-') && /^[a-z]+(?:-[a-z]+)+$/.test(word)) {
+        const parts = word.split('-');
+        const head = parts.slice(0, -1).map(p => esc(p)).join('[\\s-]*');
+        const tail = buildVerbPattern(parts[parts.length - 1], true);
+        return `${head}[\\s-]*${tail}`;
+      }
       if (!allowRegular || word.length < 3 || !/^[a-z]+$/.test(word)) {
-        return esc(word).replace(/-/g, '[\\s-]+');
+        return esc(word).replace(/-/g, '[\\s-]*').replace(/'/g, "'?");
       }
       if (/[bcdfghjklmnpqrstvwxz]y$/.test(word)) {
         const stem = esc(word.slice(0, -1));
@@ -4148,7 +4182,13 @@
 
     const buildTokenPattern = (tok, isVerbPos, isFinalContent) => {
       if (['my', 'your', 'his', 'her', 'our', 'their', "one's"].includes(tok)) {
-        return "(?:my|your|his|her|our|their|its|the|[a-z]+'s)";
+        return "(?:my|your|his|her|our|their|its|the|[a-z]+'?s)";
+      }
+      if (tok === 'be' || tok === 'is' || tok === 'are' || tok === 'am') {
+        return '(?:be|am|is|are|was|were|been|being)';
+      }
+      if (tok === "can't") {
+        return "(?:can'?t|can\\s+not|cannot)";
       }
       if (tok.includes('/')) {
         const alts = tok.split('/').map(a => a.trim()).filter(Boolean)
@@ -4163,7 +4203,7 @@
         }
         return `(?:${esc(tok)}(?:es|s)?)`;
       }
-      return esc(tok).replace(/-/g, '[\\s-]+');
+      return esc(tok).replace(/-/g, '[\\s-]*').replace(/'/g, "'?");
     };
 
     // Single content word (e.g. "celebrate", "easy-going", "appreciate")
@@ -4640,15 +4680,6 @@
     return `<div class="recorder-box is-unified">${toolbarHtml}${sp.isRecording ? '<div class="sp-level-track"><div class="sp-level-bar" id="sp-live-level-bar" style="width:8%"></div></div>' : ''}${sp.recError ? `<div class="rec-fallback">${escapeHtml(sp.recError)}</div>` : ''}${audioStripHtml || em}${visibleFluencyHtml}${rhythmHostHtml}${trHtml}</div>`;
   }
 
-  function renderSpeakingSelfRatingBoxHtml(sp, opts) {
-    const o = opts || {};
-    const ov = calcIeltsOverall({ listening: sp.selfRatings.fc, reading: sp.selfRatings.lr, writing: sp.selfRatings.gra, speaking: sp.selfRatings.pr }) || 7.0;
-    const sels = [['fc', 'FC'], ['lr', 'LR'], ['gra', 'GRA'], ['pr', 'PR']].map(([k, lb]) =>
-      `<div><span class="mini-label">${lb}</span><select class="form-control" ${o.rateAttr || 'data-tr-sp-rate'}="${k}" style="padding:2px 4px;font-size:11.8px;">${[5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9].map(v => `<option value="${v}" ${Number(sp.selfRatings[k]) === v ? 'selected' : ''}>${v.toFixed(1)}</option>`).join('')}</select></div>`
-    ).join('');
-    return `<div class="cue-card-box" style="background:var(--paper);"><div class="sp-between" style="margin-bottom:6px;"><span class="mini-label" style="margin:0;">四维自评（Overall <span id="${o.overallId || 'tr-sp-overall-val'}">${ov.toFixed(1)}</span>）</span><button type="button" class="btn btn-primary btn-sm" id="${o.saveBtnId || 'btn-sp-save-session'}">✓ 保存本次记录</button></div><div class="plan-4col">${sels}</div></div>`;
-  }
-
   async function startSpeakingRecordingSession(card, slotKey, opts) {
     const o = opts || {};
     const sp = trainerState.speaking;
@@ -4714,110 +4745,67 @@
           const initEnv = computeRmsTraceEnvelopeBars(rawTrace, 24, 0.05, { trimSilence: true, clickGuard: true });
           sp.envelopeBySlot[slotKey] = initEnv;
           const trTxt = (sp.transcripts && sp.transcripts[slotKey]) || '';
-          const shouldRunLocalAsr = Boolean(
+          const localAsrAvailable = Boolean(
             typeof isLocalSpeechAssessAvailable === 'function' &&
             isLocalSpeechAssessAvailable() &&
-            typeof transcribeSpeakingAudioViaLan === 'function' &&
-            acStats.hasSpeech !== false
+            typeof transcribeSpeakingAudioViaLan === 'function'
           );
-          if (shouldRunLocalAsr) {
-            setSpeakingAsrState(sp, slotKey, 'local-asr-loading', '');
-          } else if (String(trTxt).trim()) {
-            setSpeakingAsrState(sp, slotKey, 'ok', '');
-          } else {
-            const curAsr = getSpeakingSlotAsrState(sp, slotKey);
-            if (curAsr.status === 'listening' || curAsr.status === 'idle' || curAsr.status === 'local-asr-armed') {
-              const hasSR = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-              if (!hasSR) setSpeakingAsrState(sp, slotKey, 'unsupported', 'unsupported');
-              else if (sp.asrEnabled) setSpeakingAsrState(sp, slotKey, 'no-speech', 'no-speech');
-            }
-          }
-          if (o.onTranscriptLive) o.onTranscriptLive(trTxt);
+          const canDecodePcm = Boolean(
+            typeof window !== 'undefined' &&
+            (window.AudioContext || window.webkitAudioContext) &&
+            typeof blob.arrayBuffer === 'function'
+          );
+          const shouldRunLocalAsrNow = Boolean(localAsrAvailable && acStats.hasSpeech !== false);
+          let localAsrStarted = false;
+          let activityLoggedForSession = false;
           const refSc = o.referenceScript || (sp.practiceMode === 'shadow' ? getActiveShadowScript(card, sp) : null);
-          sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({
-            card, part, slotKey, qIdx: sp.qIdx, transcript: trTxt, durationSec: sp.recSeconds, acousticStats: acStats,
-            targetPhrases: o.targetPhrases || sp.activePhrases || card.idioms || [],
-            referenceScript: refSc
-          });
-          if (isCurrentSession) {
-            if (sp.recAudioUrl) URL.revokeObjectURL(sp.recAudioUrl);
-            sp.recAudioBlob = blob;
-            sp.recAudioUrl = URL.createObjectURL(blob);
-            sp.recAudioExt = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(blob.type) : 'webm';
-            sp.recAudioTopicId = slotKey;
-          }
-          if (acStats.hasSpeech !== false) {
-            if (sp.recSeconds >= 10) {
-              sp._recExamLoggedKey = `${slotKey}|${sp.recAudioUrl || myRecSeq}`;
-              recordTodayActivity(true, 'speaking', Math.max(1, Math.round(sp.recSeconds / 60)), { examDone: true });
-            } else {
-              recordTodayActivity(true, 'speaking', 1);
+
+          const clearStaleLoadingForSlot = () => {
+            if (sp.asrStatusBySlot && sp.asrStatusBySlot[slotKey] === 'local-asr-loading') {
+              const exTr = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
+              sp.asrStatusBySlot[slotKey] = exTr ? 'ok' : 'idle';
+              if (sp.asrErrorCodeBySlot) sp.asrErrorCodeBySlot[slotKey] = '';
             }
-          }
+          };
 
-          // Non-blocking full-PCM decode -> prefer trimmed full-PCM acoustic stats & update rhythm visual smoothly
-          if (typeof window !== 'undefined' && (window.AudioContext || window.webkitAudioContext) && typeof blob.arrayBuffer === 'function') {
-            const refText = (refSc && refSc.text && refSc.text.length <= 280) ? refSc.text : '';
-            Promise.all([
-              decodeBlobToPcm16kMono(blob).then(pcm => (pcm && pcm.length ? computePcmEnvelopeBars(pcm, 24, 16000, { trimSilence: true, clickGuard: true }) : null)).catch(() => null),
-              refText ? loadRefRhythmBarsForText(refText).catch(() => null) : Promise.resolve(null)
-            ]).then(([pcmEnv, refEnv]) => {
-              if (!pcmEnv || sp._recSessionSeq !== myRecSeq) return;
-              const pcmAcStats = {
-                durationSec: pcmEnv.hasSpeech && pcmEnv.durationSec > 0 ? pcmEnv.durationSec : (sp.recSeconds || acStats.durationSec),
-                rawDurationSec: pcmEnv.rawDurationSec || sp.recSeconds || acStats.durationSec,
-                activeSpeechSec: pcmEnv.activeSpeechSec || 0,
-                trimmedDurationSec: pcmEnv.trimmedDurationSec || 0,
-                hasSpeech: Boolean(pcmEnv.hasSpeech),
-                speechPct: pcmEnv.speechPct,
-                silencePct: Math.max(0, 100 - pcmEnv.speechPct),
-                hesitationPauses: pcmEnv.hesitationPauses,
-                maxSilenceSec: pcmEnv.maxSilenceSec,
-                source: 'pcm'
-              };
-              sp.acousticBySlot[slotKey] = pcmAcStats;
-              const mergedEnv = {
-                ...pcmEnv,
-                refBars: refEnv && Array.isArray(refEnv.bars) ? refEnv.bars : null,
-                refDurationSec: refEnv && refEnv.durationSec ? refEnv.durationSec : 0
-              };
-              sp.envelopeBySlot[slotKey] = mergedEnv;
-              const latestTr = (sp.transcripts && sp.transcripts[slotKey]) || '';
-              const slotAsrMetrics = (sp.asrMetricsBySlot && sp.asrMetricsBySlot[slotKey]) || null;
-              sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({
-                card, part, slotKey, qIdx: sp.qIdx, transcript: latestTr, durationSec: sp.recSeconds || pcmAcStats.durationSec,
-                acousticStats: pcmAcStats,
-                asrMetrics: slotAsrMetrics,
-                targetPhrases: o.targetPhrases || sp.activePhrases || card.idioms || [],
-                referenceScript: refSc
-              });
-              if (typeof document !== 'undefined') {
-                const sc = spScope();
-                const host = sc && typeof sc.querySelector === 'function' ? sc.querySelector('#sp-rhythm-host') : null;
-                if (host && host.isConnected) {
-                  host.innerHTML = renderDualRhythmBarsHtml(mergedEnv.bars, mergedEnv.refBars, {
-                    userDurationSec: mergedEnv.durationSec || pcmAcStats.durationSec,
-                    refDurationSec: mergedEnv.refDurationSec,
-                    compact: true
-                  });
-                }
-              }
-              if ((!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
-            }).catch(() => {});
-          }
-
-          // V26.4 Local LAN Verbatim Offline ASR (POST /api/speaking/asr) when configured
-          if (shouldRunLocalAsr) {
+          const launchLocalAsr = (preDecodedPcm) => {
+            if (localAsrStarted || !localAsrAvailable || sp._recSessionSeq !== myRecSeq) return;
+            localAsrStarted = true;
+            setSpeakingAsrState(sp, slotKey, 'local-asr-loading', '');
+            updateSpeakingAsrHintDom(sp, slotKey);
             const targetList = o.targetPhrases || sp.activePhrases || card.idioms || [];
             const accent = (typeof getTtsAccent === 'function' ? getTtsAccent() : 'en-GB') || 'en-GB';
-            Promise.resolve(convertAudioBlobToWav16k(blob))
-              .then(conv => transcribeSpeakingAudioViaLan((conv && conv.blob) || blob, {
-                accent,
-                preserveDisfluencies: true,
-                targetPhrases: targetList
-              }))
+            const wavConvPromise = (preDecodedPcm && preDecodedPcm.length && typeof encodeAudioBufferToWavBlob === 'function')
+              ? Promise.resolve({ blob: encodeAudioBufferToWavBlob(preDecodedPcm, 16000), ext: 'wav', sampleRate: 16000, converted: true })
+              : Promise.resolve(convertAudioBlobToWav16k(blob));
+            wavConvPromise
+              .then(conv => {
+                if (sp._recSessionSeq !== myRecSeq) {
+                  clearStaleLoadingForSlot();
+                  return null;
+                }
+                const outBlob = (conv && conv.blob) || blob;
+                const isWav = Boolean((conv && conv.converted) || /wav/i.test(String((outBlob && outBlob.type) || (blob && blob.type) || '')));
+                if (!isWav || !outBlob) {
+                  // Skip WAV-only worker POST instead of triggering HTTP 400 on undecodable non-WAV audio
+                  const existingTr = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
+                  setSpeakingAsrState(sp, slotKey, existingTr ? 'ok' : 'local-asr-offline', existingTr ? '' : 'wav-convert-failed');
+                  updateSpeakingAsrHintDom(sp, slotKey);
+                  if ((!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
+                  return null;
+                }
+                return transcribeSpeakingAudioViaLan(outBlob, {
+                  accent,
+                  preserveDisfluencies: true,
+                  targetPhrases: targetList
+                });
+              })
               .then(asrRes => {
-                if (sp._recSessionSeq !== myRecSeq) return;
+                if (asrRes === null) return;
+                if (sp._recSessionSeq !== myRecSeq) {
+                  clearStaleLoadingForSlot();
+                  return;
+                }
                 if (asrRes && asrRes.ok) {
                   const metrics = computeVerbatimAsrMetrics(asrRes, sp.recSeconds);
                   const verbatim = metrics ? metrics.verbatimTranscript : '';
@@ -4844,19 +4832,160 @@
                     if ((!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
                     return;
                   }
+                  // Worker responded ok but genuinely detected no spoken words
+                  const existingTr = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
+                  setSpeakingAsrState(sp, slotKey, existingTr ? 'ok' : 'no-speech', existingTr ? '' : 'no-speech');
+                  updateSpeakingAsrHintDom(sp, slotKey);
+                  if ((!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
+                  return;
                 }
-                // Graceful fallback to honest acoustic-only (ZERO error popups on 503/offline)
+                // Honest offline/503 copy (ZERO error popups; NEVER falsely claim "未捕获到文本")
                 const existingTr = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
-                setSpeakingAsrState(sp, slotKey, existingTr ? 'ok' : 'no-speech', existingTr ? '' : 'local-asr-unavailable');
+                const errCode = String((asrRes && (asrRes.status || asrRes.error)) || 'local-asr-unavailable');
+                setSpeakingAsrState(sp, slotKey, existingTr ? 'ok' : 'local-asr-offline', existingTr ? '' : errCode);
                 updateSpeakingAsrHintDom(sp, slotKey);
                 if ((!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
               })
               .catch(() => {
-                if (sp._recSessionSeq !== myRecSeq) return;
+                if (sp._recSessionSeq !== myRecSeq) {
+                  clearStaleLoadingForSlot();
+                  return;
+                }
                 const existingTr = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
-                setSpeakingAsrState(sp, slotKey, existingTr ? 'ok' : 'no-speech', existingTr ? '' : 'local-asr-unavailable');
+                setSpeakingAsrState(sp, slotKey, existingTr ? 'ok' : 'local-asr-offline', existingTr ? '' : 'local-asr-unavailable');
                 updateSpeakingAsrHintDom(sp, slotKey);
               });
+          };
+
+          if (shouldRunLocalAsrNow) {
+            setSpeakingAsrState(sp, slotKey, 'local-asr-loading', '');
+          } else if (String(trTxt).trim()) {
+            setSpeakingAsrState(sp, slotKey, 'ok', '');
+          } else if (!(localAsrAvailable && canDecodePcm)) {
+            const curAsr = getSpeakingSlotAsrState(sp, slotKey);
+            if (curAsr.status === 'listening' || curAsr.status === 'idle' || curAsr.status === 'local-asr-armed') {
+              const hasSR = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+              if (!hasSR) setSpeakingAsrState(sp, slotKey, 'unsupported', 'unsupported');
+              else if (sp.asrEnabled) setSpeakingAsrState(sp, slotKey, 'no-speech', 'no-speech');
+            }
+          }
+          if (o.onTranscriptLive) o.onTranscriptLive(trTxt);
+          sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({
+            card, part, slotKey, qIdx: sp.qIdx, transcript: trTxt, durationSec: sp.recSeconds, acousticStats: acStats,
+            targetPhrases: o.targetPhrases || sp.activePhrases || card.idioms || [],
+            referenceScript: refSc
+          });
+          if (isCurrentSession) {
+            if (sp.recAudioUrl) URL.revokeObjectURL(sp.recAudioUrl);
+            sp.recAudioBlob = blob;
+            sp.recAudioUrl = URL.createObjectURL(blob);
+            sp.recAudioExt = typeof getAudioExtFromMime === 'function' ? getAudioExtFromMime(blob.type) : 'webm';
+            sp.recAudioTopicId = slotKey;
+          }
+          if (acStats.hasSpeech !== false) {
+            activityLoggedForSession = true;
+            if (sp.recSeconds >= 10) {
+              sp._recExamLoggedKey = `${slotKey}|${sp.recAudioUrl || myRecSeq}`;
+              recordTodayActivity(true, 'speaking', Math.max(1, Math.round(sp.recSeconds / 60)), { examDone: true });
+            } else {
+              recordTodayActivity(true, 'speaking', 1);
+            }
+          }
+
+          // Non-blocking full-PCM decode -> prefer trimmed full-PCM acoustic stats & fallback speech check if live AnalyserNode was suspended
+          if (canDecodePcm) {
+            const refText = (refSc && refSc.text && refSc.text.length <= 280) ? refSc.text : '';
+            Promise.all([
+              decodeBlobToPcm16kMono(blob).then(pcm => ({
+                pcm,
+                env: (pcm && pcm.length ? computePcmEnvelopeBars(pcm, 24, 16000, { trimSilence: true, clickGuard: true }) : null)
+              })).catch(() => ({ pcm: null, env: null })),
+              refText ? loadRefRhythmBarsForText(refText).catch(() => null) : Promise.resolve(null)
+            ]).then(([pcmPack, refEnv]) => {
+              const pcmSamples = pcmPack && pcmPack.pcm;
+              const pcmEnv = pcmPack && pcmPack.env;
+              if (sp._recSessionSeq !== myRecSeq) {
+                clearStaleLoadingForSlot();
+                return;
+              }
+              if (!pcmEnv) {
+                // Decode failed & live analyser saw no speech -> finalize honest status if armed
+                if (!localAsrStarted && localAsrAvailable) {
+                  const curAsrNow = getSpeakingSlotAsrState(sp, slotKey);
+                  if (curAsrNow.status === 'local-asr-armed' || curAsrNow.status === 'local-asr-loading') {
+                    const exTr = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
+                    setSpeakingAsrState(sp, slotKey, exTr ? 'ok' : 'no-speech', exTr ? '' : 'no-speech');
+                    updateSpeakingAsrHintDom(sp, slotKey);
+                  }
+                }
+                return;
+              }
+              const pcmAcStats = {
+                durationSec: pcmEnv.hasSpeech && pcmEnv.durationSec > 0 ? pcmEnv.durationSec : (sp.recSeconds || acStats.durationSec),
+                rawDurationSec: pcmEnv.rawDurationSec || sp.recSeconds || acStats.durationSec,
+                activeSpeechSec: pcmEnv.activeSpeechSec || 0,
+                trimmedDurationSec: pcmEnv.trimmedDurationSec || 0,
+                hasSpeech: Boolean(pcmEnv.hasSpeech),
+                speechPct: pcmEnv.speechPct,
+                silencePct: Math.max(0, 100 - pcmEnv.speechPct),
+                hesitationPauses: pcmEnv.hesitationPauses,
+                maxSilenceSec: pcmEnv.maxSilenceSec,
+                source: 'pcm'
+              };
+              sp.acousticBySlot[slotKey] = pcmAcStats;
+              const mergedEnv = {
+                ...pcmEnv,
+                refBars: refEnv && Array.isArray(refEnv.bars) ? refEnv.bars : null,
+                refDurationSec: refEnv && refEnv.durationSec ? refEnv.durationSec : 0
+              };
+              sp.envelopeBySlot[slotKey] = mergedEnv;
+              if (pcmEnv.hasSpeech && !activityLoggedForSession) {
+                activityLoggedForSession = true;
+                if (sp.recSeconds >= 10) {
+                  sp._recExamLoggedKey = `${slotKey}|${sp.recAudioUrl || myRecSeq}`;
+                  recordTodayActivity(true, 'speaking', Math.max(1, Math.round(sp.recSeconds / 60)), { examDone: true });
+                } else {
+                  recordTodayActivity(true, 'speaking', 1);
+                }
+              }
+              if (pcmEnv.hasSpeech && localAsrAvailable && !localAsrStarted) {
+                // Live AnalyserNode had false-silence (e.g. suspended AudioContext), but decoded PCM has genuine speech -> run local ASR now!
+                launchLocalAsr(pcmSamples);
+              } else if (!pcmEnv.hasSpeech && !localAsrStarted) {
+                const curAsrNow = getSpeakingSlotAsrState(sp, slotKey);
+                if (curAsrNow.status === 'local-asr-armed' || curAsrNow.status === 'listening') {
+                  const exTr = String((sp.transcripts && sp.transcripts[slotKey]) || '').trim();
+                  setSpeakingAsrState(sp, slotKey, exTr ? 'ok' : 'no-speech', exTr ? '' : 'no-speech');
+                  updateSpeakingAsrHintDom(sp, slotKey);
+                }
+              }
+              const latestTr = (sp.transcripts && sp.transcripts[slotKey]) || '';
+              const slotAsrMetrics = (sp.asrMetricsBySlot && sp.asrMetricsBySlot[slotKey]) || null;
+              sp.localDiagBySlot[slotKey] = analyzeSpeakingLocalCheck({
+                card, part, slotKey, qIdx: sp.qIdx, transcript: latestTr, durationSec: sp.recSeconds || pcmAcStats.durationSec,
+                acousticStats: pcmAcStats,
+                asrMetrics: slotAsrMetrics,
+                targetPhrases: o.targetPhrases || sp.activePhrases || card.idioms || [],
+                referenceScript: refSc
+              });
+              if (typeof document !== 'undefined') {
+                const sc = spScope();
+                const host = sc && typeof sc.querySelector === 'function' ? sc.querySelector('#sp-rhythm-host') : null;
+                if (host && host.isConnected) {
+                  host.innerHTML = renderDualRhythmBarsHtml(mergedEnv.bars, mergedEnv.refBars, {
+                    userDurationSec: mergedEnv.durationSec || pcmAcStats.durationSec,
+                    refDurationSec: mergedEnv.refDurationSec,
+                    compact: true
+                  });
+                }
+              }
+              if ((!o.isStillActive || o.isStillActive()) && o.onRefresh) o.onRefresh();
+            }).catch(() => {});
+          }
+
+          // V26.4 Local LAN Verbatim Offline ASR (POST /api/speaking/asr) when configured & live speech detected
+          if (shouldRunLocalAsrNow) {
+            launchLocalAsr(null);
           }
 
           // Optional auto-upload to Windows LAN host when toggled on

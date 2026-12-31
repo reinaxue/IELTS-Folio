@@ -69,17 +69,155 @@
     return VALID_DAY_OVERRIDES_LIST.includes(v) ? v : '';
   }
 
-  function countOffDaysInRange(plan, startIso, endIsoExclusive) {
-    if (!plan || !plan.dayOverrides || typeof plan.dayOverrides !== 'object') return 0;
-    if (!startIso || !endIsoExclusive || startIso >= endIsoExclusive) return 0;
+  function _extractDayOverridesMap(planOrOverrides) {
+    if (!planOrOverrides || typeof planOrOverrides !== 'object') return null;
+    if (planOrOverrides.dayOverrides && typeof planOrOverrides.dayOverrides === 'object') {
+      return planOrOverrides.dayOverrides;
+    }
+    if (planOrOverrides.studyPlan && planOrOverrides.studyPlan.dayOverrides && typeof planOrOverrides.studyPlan.dayOverrides === 'object') {
+      return planOrOverrides.studyPlan.dayOverrides;
+    }
+    if (planOrOverrides.meta && planOrOverrides.meta.studyPlan && planOrOverrides.meta.studyPlan.dayOverrides && typeof planOrOverrides.meta.studyPlan.dayOverrides === 'object') {
+      return planOrOverrides.meta.studyPlan.dayOverrides;
+    }
+    if (
+      Object.prototype.hasOwnProperty.call(planOrOverrides, 'examDate') ||
+      Object.prototype.hasOwnProperty.call(planOrOverrides, 'vocabScope') ||
+      Object.prototype.hasOwnProperty.call(planOrOverrides, 'studyDaysPerWeek')
+    ) {
+      return null;
+    }
+    return planOrOverrides;
+  }
+
+  function isNoNewWordOverride(ov) {
+    return ov === 'off' || ov === 'light';
+  }
+
+  function countOffDaysInRange(planOrOverrides, startIso, endIsoExclusive) {
+    const map = _extractDayOverridesMap(planOrOverrides);
+    if (!map || !startIso || !endIsoExclusive || startIso >= endIsoExclusive) return 0;
     let cnt = 0;
-    const map = plan.dayOverrides;
     const keys = Object.keys(map);
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (map[k] === 'off' && k >= startIso && k < endIsoExclusive) cnt++;
     }
     return cnt;
+  }
+
+  function countLightDaysInRange(planOrOverrides, startIso, endIsoExclusive) {
+    const map = _extractDayOverridesMap(planOrOverrides);
+    if (!map || !startIso || !endIsoExclusive || startIso >= endIsoExclusive) return 0;
+    let cnt = 0;
+    const keys = Object.keys(map);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (map[k] === 'light' && k >= startIso && k < endIsoExclusive) cnt++;
+    }
+    return cnt;
+  }
+
+  function countNoNewWordDaysInRange(planOrOverrides, startIso, endIsoExclusive) {
+    const map = _extractDayOverridesMap(planOrOverrides);
+    if (!map || !startIso || !endIsoExclusive || startIso >= endIsoExclusive) return 0;
+    let cnt = 0;
+    const keys = Object.keys(map);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (isNoNewWordOverride(map[k]) && k >= startIso && k < endIsoExclusive) cnt++;
+    }
+    return cnt;
+  }
+
+  // Half-open [startIso, endIsoExclusive) effective calendar day split into weekday vs weekend days:
+  // - 'off' and 'light' days carry 0 new-word weight.
+  // - For studyDaysPerWeek < 7, explicit 'off'/'light' days consume the weekly planned rest budget
+  //   (7 - studyDaysPerWeek) first per 7-day window; only unallocated rest days reduce active days.
+  // - Independent of weekendNewPace so switching 'mock' -> 'uniform' can NEVER invert capacity.
+  function computeEffectiveCalendarSplit(startIso, endIsoExclusive, overrides, studyDaysPerWeek) {
+    if (!startIso || !endIsoExclusive || startIso >= endIsoExclusive) {
+      return { effWdDays: 0, effWeDays: 0 };
+    }
+    const startEp = isoToDayEpoch(startIso);
+    const endEp = isoToDayEpoch(endIsoExclusive);
+    if (!isFinite(startEp) || !isFinite(endEp) || startEp >= endEp) {
+      return { effWdDays: 0, effWeDays: 0 };
+    }
+    const ovMap = _extractDayOverridesMap(overrides);
+    const hasOv = Boolean(ovMap && Object.keys(ovMap).length > 0);
+    const dpw = (studyDaysPerWeek !== undefined && studyDaysPerWeek !== null && studyDaysPerWeek !== '' && !isNaN(Number(studyDaysPerWeek)) && isFinite(Number(studyDaysPerWeek)))
+      ? Math.min(7, Math.max(1, Math.round(Number(studyDaysPerWeek))))
+      : 7;
+    const weeklyRestBudget = Math.max(0, 7 - dpw);
+
+    let effWdDays = 0;
+    let effWeDays = 0;
+    for (let chunkStart = startEp; chunkStart < endEp; chunkStart += 7) {
+      const chunkEnd = Math.min(endEp, chunkStart + 7);
+      const chunkLen = chunkEnd - chunkStart;
+      let chunkNoNew = 0;
+      let chunkActiveWd = 0;
+      let chunkActiveWe = 0;
+      for (let ep = chunkStart; ep < chunkEnd; ep++) {
+        if (hasOv) {
+          const iso = dayEpochToIso(ep);
+          if (isNoNewWordOverride(ovMap[iso])) {
+            chunkNoNew++;
+            continue;
+          }
+        }
+        const dow = ((ep + 4) % 7 + 7) % 7;
+        if (dow === 0 || dow === 6) chunkActiveWe++;
+        else chunkActiveWd++;
+      }
+      const chunkActive = chunkActiveWd + chunkActiveWe;
+      if (chunkActive <= 0) continue;
+      let scale = 1;
+      if (weeklyRestBudget > 0) {
+        const plannedRest = weeklyRestBudget * (chunkLen / 7);
+        const remainingRest = Math.max(0, plannedRest - chunkNoNew);
+        if (remainingRest > 0) {
+          scale = Math.max(0, chunkActive - remainingRest) / chunkActive;
+        }
+      }
+      effWdDays += chunkActiveWd * scale;
+      effWeDays += chunkActiveWe * scale;
+    }
+    return {
+      effWdDays: Math.round(effWdDays * 10000) / 10000,
+      effWeDays: Math.round(effWeDays * 10000) / 10000
+    };
+  }
+
+  // Half-open [startIso, endIsoExclusive) weighted new-word study days:
+  // - 'off' and 'light' days carry 0 new-word weight.
+  // - Normal weekday = 1.0; normal weekend = 0.35 ('mock') or 1.0 ('uniform').
+  // - For studyDaysPerWeek < 7, explicit 'off'/'light' days consume the weekly planned rest budget
+  //   (7 - studyDaysPerWeek) first per 7-day window; only unallocated rest days reduce active weight.
+  function computeWeightedNewWordDays(startIso, endIsoExclusive, overrides, weekendNewPace, studyDaysPerWeek) {
+    const split = computeEffectiveCalendarSplit(startIso, endIsoExclusive, overrides, studyDaysPerWeek);
+    const weWeight = weekendNewPace === 'uniform' ? 1.0 : 0.35;
+    return Math.round((split.effWdDays + split.effWeDays * weWeight) * 10000) / 10000;
+  }
+
+  function _nextMonotonicIsoSafe() {
+    if (typeof nextMonotonicIso === 'function') {
+      return nextMonotonicIso.apply(null, arguments);
+    }
+    let prevMaxSec = 0;
+    for (let i = 0; i < arguments.length; i++) {
+      const s = arguments[i];
+      if (typeof s !== 'string' || !s.trim()) continue;
+      const ms = Date.parse(s);
+      if (isFinite(ms) && ms > 0) {
+        const sec = Math.floor(ms / 1000);
+        if (sec > prevMaxSec) prevMaxSec = sec;
+      }
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const nextSec = prevMaxSec > 0 ? Math.max(nowSec, prevMaxSec + 1) : nowSec;
+    return new Date(nextSec * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
   }
 
   const VOCAB_SCOPE_SEQUENCES = {
@@ -403,18 +541,36 @@
       if (remB > 0) return remB;
       return st.isConquered ? 0 : Math.max(1, st.totalItems - st.nonWeakItems);
     });
-    const allocDays = allocateProportionalDays(nonSprintDays, tierWeights);
+    const sprintStart = addDaysIso(plan.examDate, -effSprint);
+    const allNoNew = sprintStart > planStart ? countNoNewWordDaysInRange(plan, planStart, sprintStart) : 0;
+    const effNonSprint = Math.max(0, nonSprintDays - allNoNew);
+    if (effNonSprint <= 0) return false;
+    const allocEffDays = allocateProportionalDays(effNonSprint, tierWeights);
     const t1Pos = modSeq.indexOf('T1');
-    const t1Days = allocDays[t1Pos] || 0;
-    const t1End = addDaysIso(planStart, t1Days);
-    if (t1Days > 0 && today >= t1End) return true;
-    const elapsed = Math.max(0, daysBetweenIso(planStart, today));
+    const t1EffDays = allocEffDays[t1Pos] || 0;
+    const ovMap = plan.dayOverrides || {};
+    let t1End = planStart;
+    if (t1Pos === modSeq.length - 1) {
+      t1End = sprintStart;
+    } else {
+      let need = t1EffDays;
+      while (need > 0 && t1End < sprintStart) {
+        if (!isNoNewWordOverride(ovMap[t1End])) need--;
+        t1End = addDaysIso(t1End, 1);
+      }
+    }
+    if (t1EffDays > 0 && today >= t1End) return true;
     const effBaseline = Math.min(t1Stat.totalItems, getBaselineTouchedForModTier(plan, 'speaking', 'T1'));
     const remFromBaseline = Math.max(0, t1Stat.totalItems - effBaseline);
-    if (remFromBaseline <= 0 || t1Days <= 0) return false;
+    if (remFromBaseline <= 0 || t1EffDays <= 0) return false;
+    const t1TotalRawW = computeWeightedNewWordDays(planStart, t1End, plan.dayOverrides, plan.weekendNewPace, 7);
+    if (t1TotalRawW <= 0) return false;
+    const elapsedRawW = today > planStart
+      ? computeWeightedNewWordDays(planStart, today, plan.dayOverrides, plan.weekendNewPace, 7)
+      : 0;
     const expectedByYesterday = Math.min(
       t1Stat.totalItems,
-      effBaseline + Math.round(remFromBaseline * Math.min(1, elapsed / Math.max(1, t1Days)))
+      effBaseline + Math.round(remFromBaseline * Math.min(1, elapsedRawW / t1TotalRawW))
     );
     return t1Stat.touchedItems < expectedByYesterday;
   }
@@ -526,20 +682,41 @@
     const velocity = computePersonalVelocityFactors(d);
     const today = getTodayIso();
     const daysLeft = plan.examDate ? daysBetweenIso(today, plan.examDate) : null;
+    const isExamDay = Boolean(plan.examDate && daysLeft === 0);
+    const isPastExam = Boolean(plan.examDate && daysLeft !== null && daysLeft < 0);
     const hasSchedule = Boolean(plan.examDate && daysLeft !== null && daysLeft >= 0);
     const effSprintDays = hasSchedule ? Math.min(plan.sprintBufferDays, daysLeft) : plan.sprintBufferDays;
-    const nonSprintDays = hasSchedule ? Math.max(0, daysLeft - effSprintDays) : null;
+    const nonSprintDays = hasSchedule ? Math.max(0, daysLeft - effSprintDays) : (isPastExam ? 0 : null);
     const sprintStartIsoForHealth = hasSchedule ? addDaysIso(plan.examDate, -effSprintDays) : '';
     const futureOffDaysBeforeSprint = (hasSchedule && sprintStartIsoForHealth > today)
       ? countOffDaysInRange(plan, today, sprintStartIsoForHealth)
       : 0;
-    const effectiveNonSprintDays = hasSchedule ? Math.max(0, nonSprintDays - futureOffDaysBeforeSprint) : null;
-    const inSprint = Boolean(hasSchedule && effSprintDays > 0 && daysLeft <= effSprintDays);
-    const nonSprintWeeks = hasSchedule ? Math.max(0, effectiveNonSprintDays / 7) : 8;
-
+    const futureLightDaysBeforeSprint = (hasSchedule && sprintStartIsoForHealth > today)
+      ? countLightDaysInRange(plan, today, sprintStartIsoForHealth)
+      : 0;
+    const futureNoNewDaysBeforeSprint = futureOffDaysBeforeSprint + futureLightDaysBeforeSprint;
+    const effectiveNonSprintDays = hasSchedule
+      ? Math.max(0, nonSprintDays - futureNoNewDaysBeforeSprint)
+      : (isPastExam ? 0 : null);
+    const inSprint = Boolean(hasSchedule && (isExamDay || (effSprintDays > 0 && daysLeft <= effSprintDays)));
+    const isSprintPhase = Boolean(inSprint || isExamDay || isPastExam);
     const daysPerWeek = plan.studyDaysPerWeek;
     const weekendStudyDays = daysPerWeek >= 6 ? 2 : 1;
     const weekdayStudyDays = Math.max(0, daysPerWeek - weekendStudyDays);
+    const calSplit = (hasSchedule && !isSprintPhase && sprintStartIsoForHealth > today)
+      ? computeEffectiveCalendarSplit(today, sprintStartIsoForHealth, plan.dayOverrides, daysPerWeek)
+      : (isSprintPhase || hasSchedule
+          ? { effWdDays: 0, effWeDays: 0 }
+          : { effWdDays: weekdayStudyDays * 8, effWeDays: weekendStudyDays * 8 });
+    const weightedNonSprintDays = (hasSchedule && !isSprintPhase && sprintStartIsoForHealth > today)
+      ? computeWeightedNewWordDays(today, sprintStartIsoForHealth, plan.dayOverrides, plan.weekendNewPace, daysPerWeek)
+      : (hasSchedule || isPastExam ? 0 : null);
+    const nonSprintWeeks = (isSprintPhase || (hasSchedule && effectiveNonSprintDays <= 0))
+      ? 0
+      : (hasSchedule
+          ? Math.max(0, (calSplit.effWdDays + calSplit.effWeDays) / Math.max(1, daysPerWeek))
+          : 8);
+
     const weekdayTotalWk = weekdayStudyDays * plan.weekdayMinutes;
     const weekendTotalWk = weekendStudyDays * plan.weekendMinutes;
     const weeklyTotalMin = weekdayTotalWk + weekendTotalWk;
@@ -693,16 +870,19 @@
     let sustainableWkNew = 0;
     let wdNewFromWd = 0;
     let weNewMaxFromWe = 0;
+    let weNewCap = 0;
     let effWeRatio = weekendPaceFactor;
     let effActualSlots = Math.max(weekendPaceFactor, weekdayStudyDays + weekendStudyDays * weekendPaceFactor);
+    const wdVocabPerDay = weekdayStudyDays > 0 ? (wdVocabAvail / weekdayStudyDays) : 0;
+    const weVocabPerDay = weekendStudyDays > 0 ? (weVocabAvail / weekendStudyDays) : 0;
 
     if (weekdayStudyDays > 0) {
-      const nomSlots = weekdayStudyDays + weekendStudyDays * weekendPaceFactor;
-      const wdVocabPerDay = wdVocabAvail / weekdayStudyDays;
-      const wdUnitCost = Math.max(0.5, avgFirstPassMin + WD_SRS_FLOOR_FRAC * (nomSlots / Math.max(1, daysPerWeek)) * effSrsReserveMin);
+      // Pace-invariant weekday unit cost so switching 'mock' -> 'uniform' NEVER shrinks weekday capacity
+      const baseSlots = weekdayStudyDays + weekendStudyDays * 0.35;
+      const wdUnitCost = Math.max(0.5, avgFirstPassMin + WD_SRS_FLOOR_FRAC * (baseSlots / Math.max(1, daysPerWeek)) * effSrsReserveMin);
       wdNewFromWd = wdVocabPerDay / wdUnitCost;
-      weNewMaxFromWe = weekendStudyDays > 0 ? (weVocabAvail / (weekendStudyDays * Math.max(0.5, avgFirstPassMin))) : 0;
-      const weNewCap = Math.min(wdNewFromWd * weekendPaceFactor, weNewMaxFromWe);
+      weNewMaxFromWe = weekendStudyDays > 0 ? (weVocabPerDay / Math.max(0.5, avgFirstPassMin)) : 0;
+      weNewCap = Math.min(wdNewFromWd * weekendPaceFactor, weNewMaxFromWe);
       const sustBySlots = weekdayStudyDays * wdNewFromWd + weekendStudyDays * weNewCap;
       const sustByTotal = (wdVocabAvail + weVocabAvail) / Math.max(0.5, avgLifecycleMin);
       const sustFloat = Math.max(0, Math.min(sustBySlots, sustByTotal));
@@ -714,34 +894,67 @@
       vocabPoolWk = weVocabAvail;
       const sustFloat = vocabPoolWk / Math.max(0.5, avgLifecycleMin);
       sustainableWkNew = Math.round(sustFloat);
-      weNewMaxFromWe = weekendStudyDays > 0 ? (weVocabAvail / (weekendStudyDays * Math.max(0.5, avgLifecycleMin))) : 0;
+      weNewMaxFromWe = weekendStudyDays > 0 ? (weVocabPerDay / Math.max(0.5, avgLifecycleMin)) : 0;
+      weNewCap = weNewMaxFromWe;
     }
 
     const newMin = Math.round(vocabPoolWk * newShareRatio);
     const srsMin = Math.max(0, vocabPoolWk - newMin);
     const drillMin = Math.max(0, weeklyTotalMin - mockMin - vocabPoolWk);
 
-    const realisticCapacity = (hasSchedule && effectiveNonSprintDays <= 0)
-      ? 0
-      : Math.max(0, Math.round((vocabPoolWk * nonSprintWeeks) / Math.max(0.5, avgLifecycleMin)));
+    // Direct calendar-day remaining non-sprint capacity (guarantees uniform >= mock on EVERY calendar!)
+    let realisticCapacity = 0;
+    if (!isSprintPhase && !(hasSchedule && effectiveNonSprintDays <= 0)) {
+      if (weekdayStudyDays > 0) {
+        const capByCalendarSlots = calSplit.effWdDays * wdNewFromWd + calSplit.effWeDays * weNewCap;
+        const windowVocabBudget = calSplit.effWdDays * wdVocabPerDay + calSplit.effWeDays * weVocabPerDay;
+        const capByCalendarLifecycle = windowVocabBudget / Math.max(0.5, avgLifecycleMin);
+        realisticCapacity = Math.max(0, Math.round(Math.min(capByCalendarSlots, capByCalendarLifecycle)));
+      } else {
+        const effWeOnlyDays = calSplit.effWdDays + calSplit.effWeDays;
+        const capByCalendarSlots = effWeOnlyDays * weNewCap;
+        const capByCalendarLifecycle = (effWeOnlyDays * weVocabPerDay) / Math.max(0.5, avgLifecycleMin);
+        realisticCapacity = Math.max(0, Math.round(Math.min(capByCalendarSlots, capByCalendarLifecycle)));
+      }
+    }
 
-    const loadRatio = selectedRemaining === 0
-      ? 0
-      : Math.round((selectedRemaining / Math.max(1, realisticCapacity)) * 100) / 100;
-
+    let loadRatio = 0;
     let healthLevel = 'ok';
     let healthBadge = '🟢 负荷健康';
-    if (loadRatio > 1.35) {
-      healthLevel = 'over';
-      healthBadge = '🧭 建议减负（当前偏紧）';
-    } else if (loadRatio > 1.0) {
-      healthLevel = 'warn';
-      healthBadge = '🟡 节奏偏紧';
+    let advice = '';
+
+    if (isSprintPhase) {
+      realisticCapacity = 0;
+      loadRatio = 0;
+      healthLevel = 'ok';
+      if (isExamDay) {
+        healthBadge = '🏁 今日开考 · 保持状态';
+        advice = '今日正式开考，已暂停全部强制新词，仅按需轻量浏览易错词，稳住心态发挥最佳状态。';
+      } else if (isPastExam) {
+        healthBadge = '📅 考期已过 · 待重设';
+        advice = '原定考期已过，已暂停强制新词；请更新下一场目标考试日期以重新排期。';
+      } else {
+        healthBadge = '🏁 考前冲刺 · 负荷平稳';
+        advice = '已进入考前冲刺期，暂停扩张生词，专注收口薄弱错词与全真模考节奏。';
+      }
+    } else {
+      loadRatio = selectedRemaining === 0
+        ? 0
+        : Math.round((selectedRemaining / Math.max(1, realisticCapacity)) * 100) / 100;
+      if (loadRatio > 1.35) {
+        healthLevel = 'over';
+        healthBadge = '🧭 建议减负（当前偏紧）';
+        advice = '当前词库范围超过考前非冲刺期真实净承载，建议收缩词库范围或适当增加学习时长。';
+      } else if (loadRatio > 1.0) {
+        healthLevel = 'warn';
+        healthBadge = '🟡 节奏偏紧';
+        advice = '当前节奏略紧，建议保持稳定打卡或适度微调词库范围与学习时长。';
+      }
     }
 
     // Weekday vs Weekend estimated daily new words (strictly bounded by achievable weekday/weekend budgets)
     const requiredWkNew = nonSprintWeeks > 0 ? Math.ceil(selectedRemaining / Math.max(0.25, nonSprintWeeks)) : 0;
-    const plannedWkNew = (hasSchedule && effectiveNonSprintDays <= 0)
+    const plannedWkNew = (isSprintPhase || (hasSchedule && effectiveNonSprintDays <= 0))
       ? 0
       : (selectedRemaining > 0 ? Math.min(sustainableWkNew, requiredWkNew) : sustainableWkNew);
     let weekdayNewEst = 0;
@@ -761,9 +974,14 @@
     return {
       hasSchedule,
       daysLeft,
+      isExamDay,
+      isSprintPhase,
       nonSprintDays,
       effectiveNonSprintDays,
+      weightedNonSprintDays: weightedNonSprintDays !== null ? Math.round(weightedNonSprintDays * 100) / 100 : null,
       futureOffDaysBeforeSprint,
+      futureLightDaysBeforeSprint,
+      futureNoNewDaysBeforeSprint,
       nonSprintWeeks: Math.round(nonSprintWeeks * 100) / 100,
       inSprint,
       dominantStage,
@@ -785,6 +1003,7 @@
       loadRatio,
       healthLevel,
       healthBadge,
+      advice,
       weekdayNewEst,
       weekendNewEst,
       velocity,
@@ -1012,6 +1231,7 @@
     const track = (uiMem.srsTodayTrack && uiMem.srsTodayTrack.date === today) ? uiMem.srsTodayTrack : null;
     const creditedNewSet = new Set(Array.isArray(track && track.creditedNew) ? track.creditedNew : []);
     const creditedReviewSet = new Set(Array.isArray(track && track.creditedReview) ? track.creditedReview : []);
+    const creditedAheadReviewSet = new Set(Array.isArray(track && track.creditedAheadReview) ? track.creditedAheadReview : []);
     const untrackedSet = new Set(Array.isArray(track && track.untracked) ? track.untracked : []);
     const out = {};
     MODULE_ORDER.forEach(m => {
@@ -1039,7 +1259,7 @@
             if (track) {
               if (creditedNewSet.has(fullKey)) {
                 isPrior = false;
-              } else if (creditedReviewSet.has(fullKey) || untrackedSet.has(fullKey) || recUpd !== today || isEstablishedReview) {
+              } else if (creditedReviewSet.has(fullKey) || creditedAheadReviewSet.has(fullKey) || untrackedSet.has(fullKey) || recUpd !== today || isEstablishedReview) {
                 isPrior = true;
               }
             } else {
@@ -1183,13 +1403,26 @@
   }
 
   function getStudyPlan(data) {
-    const raw = (data && data.studyPlan) || (localState && localState.studyPlan) || (baseData.meta && baseData.meta.studyPlan) || {};
+    let raw = (data && data.studyPlan) || (data && data.meta && data.meta.studyPlan) || null;
+    if (!raw && typeof getMergedData === 'function') {
+      const merged = getMergedData();
+      if (merged && merged.studyPlan) raw = merged.studyPlan;
+    }
+    if (!raw) {
+      raw = (typeof localState !== 'undefined' && localState && localState.studyPlan)
+        || (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.studyPlan)
+        || {};
+    }
     return normalizeStudyPlanObj(raw);
   }
 
   function saveStudyPlan(planObj) {
     const src = (planObj && typeof planObj === 'object') ? planObj : {};
-    const prevRaw = (localState && localState.studyPlan) || (baseData.meta && baseData.meta.studyPlan) || {};
+    const mergedPrePlan = typeof getMergedData === 'function' ? getMergedData() : null;
+    const prevRaw = (mergedPrePlan && mergedPrePlan.studyPlan)
+      || (typeof localState !== 'undefined' && localState && localState.studyPlan)
+      || (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.studyPlan)
+      || {};
     const prevNorm = normalizeStudyPlanObj(prevRaw);
     const prevExam = typeof prevRaw.examDate === 'string' ? prevRaw.examDate.trim() : '';
     const prevStart = (typeof prevRaw.planStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(prevRaw.planStartDate.trim()))
@@ -1291,6 +1524,7 @@
       ...cleaned,
       examDate: nextExam,
       planStartDate: nextStart,
+      vocabScope: nextVocabScope,
       stageOverrides: nextOverrides,
       moduleStages: nextModuleStages,
       scopeOverrides: nextScopeOverrides,
@@ -1330,51 +1564,110 @@
       nextStoredPlan.dailyReviewCap = DEFAULT_STUDY_PLAN.dailyReviewCap;
     }
 
+    // Stamp monotonic studyPlan.updatedAt BEFORE getMergedData() so mergeStudyPlanObjects always picks the new plan
+    const prevLocalPlanTs = (localState && localState.studyPlan && localState.studyPlan.updatedAt) || '';
+    const prevBasePlanTs = (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.studyPlan && baseData.meta.studyPlan.updatedAt) || '';
+    const prevMergedPlanTs = (prevRaw && prevRaw.updatedAt) || '';
+    const srcPlanTs = (src && src.updatedAt) || '';
+    nextStoredPlan.updatedAt = _nextMonotonicIsoSafe(prevLocalPlanTs, prevBasePlanTs, prevMergedPlanTs, srcPlanTs);
+
+    const _pickPacingSigFields = p => ({
+      examDate: p.examDate || '',
+      planStartDate: p.planStartDate || '',
+      targetOverall: p.targetOverall,
+      targets: p.targets,
+      weekdayMinutes: p.weekdayMinutes,
+      weekendMinutes: p.weekendMinutes,
+      dailyMinutesBudget: p.dailyMinutesBudget,
+      studyDaysPerWeek: p.studyDaysPerWeek,
+      sprintBufferDays: p.sprintBufferDays,
+      vocabScope: p.vocabScope,
+      scopeOverrides: p.scopeOverrides,
+      stageOverrides: p.stageOverrides,
+      aheadStrategy: p.aheadStrategy,
+      weekendNewPace: p.weekendNewPace,
+      dayOverrides: p.dayOverrides,
+      baselineTouched: p.baselineTouched
+    });
+    const nextNorm = normalizeStudyPlanObj(nextStoredPlan);
+    const pacingFieldsChanged = JSON.stringify(_pickPacingSigFields(prevNorm)) !== JSON.stringify(_pickPacingSigFields(nextNorm));
+
     localState.studyPlan = nextStoredPlan;
     if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
 
-    // Refresh today's cached startTargets when plan parameters change (handles both localState and baked HTML dailyLog!)
-    // NEVER write frozen startTargets on 'off' or 'light' days!
+    // Refresh today's cached startTargets ONLY when pacing-relevant parameters change or today is 'off'/'light':
+    // - Pure no-op save on a normal day leaves existing dailyLog[today].startTargets untouched (zero wipe/jump!).
+    // - Real pacing change or 'off'/'light' ALWAYS stamps monotonic startTargetsUpdatedAt & updatedAt (even on a
+    //   fresh device with no prior startTargets) so stale remote startTargets can NEVER resurrect across sync!
     const today = getTodayIso();
     const nextTodayOverride = getDayOverride(nextStoredPlan, today);
-    const hadBakedTodaySt = Boolean(baseData.meta && baseData.meta.dailyLog && baseData.meta.dailyLog[today] && baseData.meta.dailyLog[today].startTargets);
-    const hadLocalTodaySt = Boolean(localState.dailyLog && localState.dailyLog[today] && localState.dailyLog[today].startTargets);
-    if (hadBakedTodaySt || hadLocalTodaySt) {
+    const bakedTodayLog = (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.dailyLog && baseData.meta.dailyLog[today]) || null;
+    const localTodayLog = (localState.dailyLog && localState.dailyLog[today]) || null;
+    if (pacingFieldsChanged || isNoNewWordOverride(nextTodayOverride)) {
       const mergedPre = typeof getMergedData === 'function' ? getMergedData() : null;
       const baseTodayLog = (mergedPre && mergedPre.dailyLog && mergedPre.dailyLog[today])
-        || (localState.dailyLog && localState.dailyLog[today])
-        || (baseData.meta && baseData.meta.dailyLog && baseData.meta.dailyLog[today])
+        || localTodayLog
+        || bakedTodayLog
         || null;
       if (!localState.dailyLog) {
         localState.dailyLog = mergedPre && mergedPre.dailyLog ? { ...mergedPre.dailyLog } : {};
       }
-      if (baseTodayLog) {
-        const updatedToday = { ...baseTodayLog };
-        delete updatedToday.startTargets;
+      const monotonicStIso = _nextMonotonicIsoSafe(
+        baseTodayLog && baseTodayLog.startTargetsUpdatedAt,
+        bakedTodayLog && bakedTodayLog.startTargetsUpdatedAt,
+        localTodayLog && localTodayLog.startTargetsUpdatedAt
+      );
+      const monotonicDayIso = _nextMonotonicIsoSafe(
+        baseTodayLog && baseTodayLog.updatedAt,
+        bakedTodayLog && bakedTodayLog.updatedAt,
+        localTodayLog && localTodayLog.updatedAt,
+        monotonicStIso
+      );
+
+      const updatedToday = baseTodayLog ? { ...baseTodayLog } : { done: 0, correct: 0, minutes: 0 };
+      delete updatedToday.startTargets;
+      updatedToday.startTargetsUpdatedAt = monotonicStIso;
+      updatedToday.updatedAt = monotonicDayIso;
+
+      if (isNoNewWordOverride(nextTodayOverride)) {
+        // Explicit clear tombstone (null + monotonic startTargetsUpdatedAt) stops stale target resurrection on off/light days
+        updatedToday.startTargets = null;
         localState.dailyLog[today] = updatedToday;
         if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
-      }
-      if (hadBakedTodaySt && nextTodayOverride !== 'off' && nextTodayOverride !== 'light') {
-        // Compute fresh targets under the new plan so localWinsScalar overrides baked startTargets even across reloads
+      } else {
+        // Compute fresh targets under the new plan for BOTH baked and local/LAN today logs (incl. fresh devices)
+        localState.dailyLog[today] = updatedToday;
+        if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
         const snapFresh = computeAdaptivePacingSnapshot(
-          { ...(mergedPre || {}), dailyLog: { ...((mergedPre && mergedPre.dailyLog) || {}), [today]: localState.dailyLog[today] } },
+          { ...(mergedPre || {}), studyPlan: localState.studyPlan, dailyLog: { ...((mergedPre && mergedPre.dailyLog) || {}), [today]: updatedToday } },
           localState.studyPlan
         );
         const refreshed = {};
         PACING_MOD_ORDER.forEach(m => {
           refreshed[m] = snapFresh.checkpoints[m] ? (Number(snapFresh.checkpoints[m].mandatoryNew) || 0) : 0;
         });
-        localState.dailyLog[today] = { ...(localState.dailyLog[today] || {}), startTargets: refreshed };
+        localState.dailyLog[today] = {
+          ...updatedToday,
+          startTargets: refreshed,
+          startTargetsUpdatedAt: monotonicStIso,
+          updatedAt: monotonicDayIso
+        };
         if (typeof invalidateMergedCache === 'function') invalidateMergedCache();
       }
     }
 
     markDirty();
+    if (typeof window !== 'undefined' && typeof window.__reinitActiveDueTrainers === 'function') {
+      window.__reinitActiveDueTrainers();
+    }
   }
 
   function setDayOverride(isoDate, modeOrNull, opts) {
     const o = (opts && typeof opts === 'object') ? opts : {};
     if (!_isValidCalendarIso(isoDate)) return false;
+    const today = getTodayIso();
+    const ageDays = daysBetweenIso(isoDate, today);
+    if (ageDays !== null && ageDays > 60) return false;
     const curPlan = getStudyPlan(typeof getMergedData === 'function' ? getMergedData() : null);
     const nextMap = { ...(curPlan.dayOverrides || {}) };
     if (modeOrNull === 'off' || modeOrNull === 'light') {
@@ -1396,11 +1689,14 @@
   function setDayOverridesBatch(dateModeMap, opts) {
     const o = (opts && typeof opts === 'object') ? opts : {};
     if (!dateModeMap || typeof dateModeMap !== 'object') return 0;
+    const today = getTodayIso();
     const curPlan = getStudyPlan(typeof getMergedData === 'function' ? getMergedData() : null);
     const nextMap = { ...(curPlan.dayOverrides || {}) };
     let changed = 0;
     Object.keys(dateModeMap).forEach(iso => {
       if (!_isValidCalendarIso(iso)) return;
+      const ageDays = daysBetweenIso(iso, today);
+      if (ageDays !== null && ageDays > 60) return;
       const mode = dateModeMap[iso];
       if (mode === 'off' || mode === 'light') {
         if (nextMap[iso] !== mode) { nextMap[iso] = mode; changed++; }
@@ -1460,15 +1756,23 @@
 
   // Selective pre-exam SRS clamping ONLY for vulnerable items (level<=2, wrong>0, or streak<=1)
   function applySelectivePreExamClamp(computedDue, level, wrong, streak, studyPlan) {
-    const plan = studyPlan || getStudyPlan(null);
-    if (!plan || !plan.examDate) return computedDue;
+    const plan = (studyPlan && typeof studyPlan === 'object')
+      ? normalizeStudyPlanObj(studyPlan.studyPlan || studyPlan)
+      : getStudyPlan(null);
+    const validExamDate = (plan && typeof plan.examDate === 'string' && _isValidCalendarIso(plan.examDate.trim()))
+      ? plan.examDate.trim()
+      : '';
+    if (!validExamDate) return computedDue;
     const today = getTodayIso();
-    const daysToExam = daysBetweenIso(today, plan.examDate);
+    if (!computedDue || computedDue <= today) return computedDue;
+    const daysToExam = daysBetweenIso(today, validExamDate);
     if (daysToExam === null || daysToExam <= 0) return computedDue;
     const isVulnerable = (level <= 2) || (wrong > 0) || (streak <= 1);
     if (!isVulnerable) return computedDue;
-    const clampCeiling = addDaysIso(plan.examDate, -1);
-    if (clampCeiling >= today && computedDue > clampCeiling) {
+    // On D-2+, clamp to examDate - 1 (strictly > today); on Exam Eve (D-1), clamp to validExamDate (tomorrow > today)
+    // so rating L2/L3+ on D-1 NEVER pulls due back to <= today (infinite due-queue loop).
+    const clampCeiling = daysToExam >= 2 ? addDaysIso(validExamDate, -1) : validExamDate;
+    if (clampCeiling > today && computedDue > clampCeiling) {
       return clampCeiling;
     }
     return computedDue;
@@ -1725,6 +2029,8 @@
     });
     const stageSeq = TIER_ORDER.filter(t => seqSet.has(t));
     const daysLeft = plan.examDate ? daysBetweenIso(today, plan.examDate) : null;
+    const isExamDay = Boolean(plan.examDate && daysLeft === 0);
+    const isPastExam = Boolean(plan.examDate && daysLeft !== null && daysLeft < 0);
     const hasSchedule = Boolean(plan.examDate && daysLeft !== null && daysLeft >= 0);
 
     // Aggregate stats per tier across the modules participating in that tier
@@ -1763,11 +2069,15 @@
     let effSprintDays = plan.sprintBufferDays;
     let nonSprintDays = 0;
     let futureOffDaysBeforeSprint = 0;
+    let futureLightDaysBeforeSprint = 0;
+    let futureNoNewDaysBeforeSprint = 0;
     let allOffDaysBeforeSprint = 0;
+    let allLightDaysBeforeSprint = 0;
+    let allNoNewDaysBeforeSprint = 0;
     let effectiveNonSprintDays = 0;
     let stageAllocDays = stageSeq.map(() => 0);
     let stageEffectiveAllocDays = stageSeq.map(() => 0);
-    let stageCalendarRanges = stageSeq.map(() => ({ startDate: '', endDate: '', days: 0, effectiveDays: 0, offDays: 0 }));
+    let stageCalendarRanges = stageSeq.map(() => ({ startDate: '', endDate: '', days: 0, effectiveDays: 0, offDays: 0, lightDays: 0, noNewDays: 0 }));
 
     if (hasSchedule) {
       planStartDate = (plan.planStartDate && plan.planStartDate <= plan.examDate && plan.planStartDate <= today)
@@ -1780,13 +2090,21 @@
       futureOffDaysBeforeSprint = sprintStartDate > today
         ? countOffDaysInRange(plan, today, sprintStartDate)
         : 0;
+      futureLightDaysBeforeSprint = sprintStartDate > today
+        ? countLightDaysInRange(plan, today, sprintStartDate)
+        : 0;
+      futureNoNewDaysBeforeSprint = futureOffDaysBeforeSprint + futureLightDaysBeforeSprint;
       allOffDaysBeforeSprint = sprintStartDate > planStartDate
         ? countOffDaysInRange(plan, planStartDate, sprintStartDate)
         : 0;
-      effectiveNonSprintDays = Math.max(0, nonSprintDays - allOffDaysBeforeSprint);
+      allLightDaysBeforeSprint = sprintStartDate > planStartDate
+        ? countLightDaysInRange(plan, planStartDate, sprintStartDate)
+        : 0;
+      allNoNewDaysBeforeSprint = allOffDaysBeforeSprint + allLightDaysBeforeSprint;
+      effectiveNonSprintDays = Math.max(0, nonSprintDays - allNoNewDaysBeforeSprint);
 
       // Allocate pre-sprint effective study days proportionally across ALL tiers in stageSeq
-      // (deducting declared 'off' days so planned leave never distorts tier ratios!)
+      // (deducting BOTH 'off' and 'light' days so no-new-word overrides shift stage ranges cleanly!)
       const stageWeights = stageSeq.map(t => {
         if (!useRealWeights || tierStats[t].totalItems <= 0) return STAGE_FALLBACK_WEIGHTS[t] || 10;
         const remB = tierRemFromBaseline[t];
@@ -1796,7 +2114,7 @@
         return tierStats[t].isConquered ? 0 : Math.max(1, remNonW);
       });
 
-      if (allOffDaysBeforeSprint === 0 || effectiveNonSprintDays <= 0) {
+      if (allNoNewDaysBeforeSprint === 0 || effectiveNonSprintDays <= 0) {
         stageAllocDays = allocateProportionalDays(nonSprintDays, stageWeights);
         let c = planStartDate;
         stageCalendarRanges = stageSeq.map((_t, i) => {
@@ -1805,8 +2123,10 @@
           const eD = (i === stageSeq.length - 1) ? sprintStartDate : addDaysIso(c, dCnt);
           c = eD;
           const offCnt = countOffDaysInRange(plan, sD, eD);
+          const lightCnt = countLightDaysInRange(plan, sD, eD);
+          const noNewCnt = offCnt + lightCnt;
           const calCnt = Math.max(0, daysBetweenIso(sD, eD) || 0);
-          return { startDate: sD, endDate: eD, days: calCnt, effectiveDays: Math.max(0, calCnt - offCnt), offDays: offCnt };
+          return { startDate: sD, endDate: eD, days: calCnt, effectiveDays: Math.max(0, calCnt - noNewCnt), offDays: offCnt, lightDays: lightCnt, noNewDays: noNewCnt };
         });
         stageEffectiveAllocDays = stageCalendarRanges.map(r => r.effectiveDays);
       } else {
@@ -1820,30 +2140,34 @@
           } else {
             let needEff = stageEffectiveAllocDays[i] || 0;
             while (needEff > 0 && c < sprintStartDate) {
-              if (ovMap[c] !== 'off') needEff--;
+              if (!isNoNewWordOverride(ovMap[c])) needEff--;
               c = addDaysIso(c, 1);
             }
           }
           const eD = c;
           const offCnt = countOffDaysInRange(plan, sD, eD);
+          const lightCnt = countLightDaysInRange(plan, sD, eD);
+          const noNewCnt = offCnt + lightCnt;
           const calCnt = Math.max(0, daysBetweenIso(sD, eD) || 0);
-          return { startDate: sD, endDate: eD, days: calCnt, effectiveDays: Math.max(0, calCnt - offCnt), offDays: offCnt };
+          return { startDate: sD, endDate: eD, days: calCnt, effectiveDays: Math.max(0, calCnt - noNewCnt), offDays: offCnt, lightDays: lightCnt, noNewDays: noNewCnt };
         });
         stageAllocDays = stageCalendarRanges.map(r => r.days);
       }
     }
 
-    const inSprint = hasSchedule && effSprintDays > 0 && daysLeft <= effSprintDays;
+    const inSprint = Boolean(hasSchedule && (isExamDay || (effSprintDays > 0 && daysLeft <= effSprintDays)));
     let calendarStageIdx = 1; // 1-based across stageSeq; stageSeq.length + 1 means Sprint
     let firstUnconqueredFound = false;
 
     const stages = stageSeq.map((tier, i) => {
       const st = tierStats[tier];
       const isExtendedTier = !globalBaseSeq.includes(tier);
-      const rng = stageCalendarRanges[i] || { startDate: '', endDate: '', days: 0, effectiveDays: 0, offDays: 0 };
+      const rng = stageCalendarRanges[i] || { startDate: '', endDate: '', days: 0, effectiveDays: 0, offDays: 0, lightDays: 0, noNewDays: 0 };
       const days = hasSchedule ? rng.days : 0;
       const effectiveDays = hasSchedule ? rng.effectiveDays : 0;
       const offDays = hasSchedule ? rng.offDays : 0;
+      const lightDays = hasSchedule ? (rng.lightDays || 0) : 0;
+      const noNewDays = hasSchedule ? (rng.noNewDays || (offDays + lightDays)) : 0;
       const startDate = hasSchedule ? rng.startDate : '';
       const endDate = hasSchedule ? rng.endDate : '';
 
@@ -1857,10 +2181,12 @@
       }
 
       const tm = (typeof TIER_META !== 'undefined' && TIER_META[tier]) ? TIER_META[tier] : { label: tier, short: tier, dot: '🟢' };
-      const endDateInclusive = hasSchedule ? getInclusiveStageEndIso(startDate, endDate) : '';
-      const dateRangeLabel = hasSchedule
-        ? `${formatShortDateIso(startDate)} – ${formatShortDateIso(endDateInclusive)}`
-        : '设考期后排期';
+      const endDateInclusive = (hasSchedule && days > 0) ? getInclusiveStageEndIso(startDate, endDate) : '';
+      const dateRangeLabel = !hasSchedule
+        ? '设考期后排期'
+        : (days === 0
+          ? '0天（已并入后续）'
+          : `${formatShortDateIso(startDate)} – ${formatShortDateIso(endDateInclusive)}`);
 
       return {
         tier,
@@ -1874,12 +2200,14 @@
         startDate,
         endDate,
         endDateInclusive,
-        startShort: formatShortDateIso(startDate),
-        endShort: formatShortDateIso(endDateInclusive),
+        startShort: (hasSchedule && days > 0) ? formatShortDateIso(startDate) : '',
+        endShort: (hasSchedule && days > 0) ? formatShortDateIso(endDateInclusive) : '',
         dateRangeLabel,
         days,
         effectiveDays,
         offDays,
+        lightDays,
+        noNewDays,
         totalItems: st.totalItems,
         touchedItems: st.touchedItems,
         nonWeakItems: st.nonWeakItems,
@@ -1913,7 +2241,7 @@
       node.isOverdue = Boolean(hasSchedule && node.endDate && today >= node.endDate && node.status !== 'done' && (node.days > 0 || inSprint));
     });
 
-    const sprintEndInclusive = hasSchedule ? getInclusiveStageEndIso(sprintStartDate, plan.examDate) : '';
+    const sprintEndInclusive = (hasSchedule && effSprintDays > 0) ? getInclusiveStageEndIso(sprintStartDate, plan.examDate) : '';
     const sprintNode = {
       tier: 'SPRINT',
       stageIdx: stageSeq.length + 1,
@@ -1926,11 +2254,13 @@
       startDate: sprintStartDate,
       endDate: hasSchedule ? plan.examDate : '',
       endDateInclusive: sprintEndInclusive,
-      startShort: formatShortDateIso(sprintStartDate),
-      endShort: formatShortDateIso(sprintEndInclusive),
-      dateRangeLabel: hasSchedule
-        ? `${formatShortDateIso(sprintStartDate)} – ${formatShortDateIso(sprintEndInclusive)}`
-        : `考前 ${plan.sprintBufferDays} 天`,
+      startShort: (hasSchedule && effSprintDays > 0) ? formatShortDateIso(sprintStartDate) : '',
+      endShort: (hasSchedule && effSprintDays > 0) ? formatShortDateIso(sprintEndInclusive) : '',
+      dateRangeLabel: !hasSchedule
+        ? `考前 ${plan.sprintBufferDays} 天`
+        : (effSprintDays === 0
+          ? '0天（已并入后续）'
+          : `${formatShortDateIso(sprintStartDate)} – ${formatShortDateIso(sprintEndInclusive)}`),
       days: effSprintDays,
       totalItems: 0,
       touchedItems: 0,
@@ -1938,8 +2268,10 @@
       solidItems: 0,
       touchedPct: 0,
       nonWeakPct: 0,
-      pct: (hasSchedule && inSprint && effSprintDays > 0)
-        ? Math.min(100, Math.max(0, Math.round(((effSprintDays - Math.max(0, daysLeft)) / effSprintDays) * 100)))
+      pct: (hasSchedule && inSprint)
+        ? (isExamDay
+          ? 100
+          : (effSprintDays > 0 ? Math.min(100, Math.max(0, Math.round(((effSprintDays - Math.max(0, daysLeft)) / effSprintDays) * 100))) : 100))
         : 0,
       isConquered: false,
       isCalendarCurrent: inSprint,
@@ -1965,11 +2297,17 @@
       sprintStartDate,
       examDate: plan.examDate,
       daysLeft,
+      isExamDay,
+      isPastExam,
       effSprintDays,
       nonSprintDays,
       effectiveNonSprintDays,
       futureOffDaysBeforeSprint,
+      futureLightDaysBeforeSprint,
+      futureNoNewDaysBeforeSprint,
       allOffDaysBeforeSprint,
+      allLightDaysBeforeSprint,
+      allNoNewDaysBeforeSprint,
       inSprint,
       calendarStageIdx,
       allStagesConquered,
@@ -2126,11 +2464,16 @@
     const velocity = computePersonalVelocityFactors(d);
     const scheduleHealth = computeScheduleHealth(plan, d);
     const daysLeft = plan.examDate ? daysBetweenIso(today, plan.examDate) : null;
+    const isExamDay = Boolean(plan.examDate && daysLeft === 0);
+    const isPastExam = Boolean(plan.examDate && daysLeft !== null && daysLeft < 0);
     const roadmap = computeSequentialRoadmap(d, plan);
     const futureOffDaysBeforeSprint = Number(roadmap.futureOffDaysBeforeSprint) || 0;
+    const futureLightDaysBeforeSprint = Number(roadmap.futureLightDaysBeforeSprint) || 0;
+    const futureNoNewDaysBeforeSprint = Number(roadmap.futureNoNewDaysBeforeSprint) || (futureOffDaysBeforeSprint + futureLightDaysBeforeSprint);
     const recentMissedDays = detectRecentMissedDays(d, plan, today);
     const srsMap = d.srs || {};
     const studyRatio = plan.studyDaysPerWeek / 7;
+    const avgWeightedPerCalDay = ((5 + 2 * (isUniformWeekend ? 1.0 : 0.35)) * studyRatio) / 7;
 
     // 1. Disjoint scopeMap accounting honoring per-module scopeOverrides & manual stageOverrides
     const scopeMap = new Map();
@@ -2154,6 +2497,7 @@
     let solidCount = 0;
     const unseenByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
     const dueByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
+    const preExistingDueByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
     const stillDueReviewedTodayByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
     const srsTrackToday = (d.uiMemory && d.uiMemory.srsTodayTrack && d.uiMemory.srsTodayTrack.date === today)
       ? d.uiMemory.srsTodayTrack
@@ -2178,6 +2522,9 @@
       } else if (rec.level === 1 || !rec.due || rec.due <= today) {
         dueInScopeCount++;
         dueByMod[info.mod] = (dueByMod[info.mod] || 0) + 1;
+        if (!creditedNewSet.has(k)) {
+          preExistingDueByMod[info.mod] = (preExistingDueByMod[info.mod] || 0) + 1;
+        }
         if (isStillDueReviewedToday(k, rec)) {
           stillDueReviewedTodayByMod[info.mod] = (stillDueReviewedTodayByMod[info.mod] || 0) + 1;
         }
@@ -2196,6 +2543,9 @@
         dueOutOfScopeCount++;
         if (dueByMod[rec.mod] !== undefined) {
           dueByMod[rec.mod]++;
+          if (!creditedNewSet.has(k)) {
+            preExistingDueByMod[rec.mod]++;
+          }
           if (isStillDueReviewedToday(k, rec)) {
             stillDueReviewedTodayByMod[rec.mod] = (stillDueReviewedTodayByMod[rec.mod] || 0) + 1;
           }
@@ -2205,13 +2555,30 @@
 
     const dueTotalCount = dueInScopeCount + dueOutOfScopeCount;
     const srsUpdatedTodayByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
+    const srsClearedReviewsTodayByMod = { writing: 0, speaking: 0, listening: 0, reading: 0 };
+    let srsPoolSteadyReviews = 0;
     Object.keys(srsMap).forEach(k => {
-      if (untrackedSet.has(k)) return;
       const rec = srsMap[k];
       if (!rec || srsUpdatedTodayByMod[rec.mod] === undefined) return;
       const upd = String(rec.updated || (rec.updatedAt ? isoTimestampToLocalDate(String(rec.updatedAt)) : ''));
-      if (upd === today) {
+      const isUntracked = untrackedSet.has(k);
+      if (!isUntracked && upd === today) {
         srsUpdatedTodayByMod[rec.mod]++;
+      }
+      const isNewToday = creditedNewSet.has(k);
+      const isClearedReviewToday = Boolean(
+        !isUntracked && !isNewToday && upd === today && rec.due && rec.due > today && (Number(rec.level) || 0) >= 2 && (
+          srsTrackToday ? creditedRevSet.has(k) : ((Number(rec.streak) || 0) >= 2 || (Number(rec.level) || 0) >= 3)
+        )
+      );
+      if (isClearedReviewToday) {
+        srsClearedReviewsTodayByMod[rec.mod]++;
+      }
+      if (!isNewToday) {
+        const rawLv = Number(rec.level) || 1;
+        const preLv = isClearedReviewToday ? Math.max(1, rawLv - 1) : rawLv;
+        const rate = preLv <= 1 ? 0.50 : (preLv === 2 ? 0.35 : (preLv === 3 ? 0.25 : (preLv === 4 ? 0.12 : (preLv === 5 ? 0.06 : 0.03))));
+        srsPoolSteadyReviews += rate;
       }
     });
     const totalScopeItems = scopeMap.size;
@@ -2234,8 +2601,13 @@
       if (daysLeft < 0) {
         phaseId = 'past';
         phaseLabel = '考期已过';
-        phaseDesc = '所设考试日期已过，请更新下一场目标考试日期以重新排程。';
-        phaseExamFloor = 25;
+        phaseDesc = '所设考试日期已过，已暂停强制新词；请更新下一场目标考试日期以重新排程。';
+        phaseExamFloor = 0;
+      } else if (isExamDay) {
+        phaseId = 'sprint';
+        phaseLabel = '今日开考';
+        phaseDesc = '今天正式开考！已暂停全部强制新词，仅可轻量浏览核心易错词，稳住心态发挥最佳状态。';
+        phaseExamFloor = 0;
       } else if (roadmap.inSprint) {
         phaseId = 'sprint';
         phaseLabel = '冲刺模考期';
@@ -2266,8 +2638,8 @@
     const todayRec = rawTodayRec && typeof normalizeDailyLogEntry === 'function'
       ? normalizeDailyLogEntry(rawTodayRec)
       : rawTodayRec;
-    // Ignore persisted startTargets when an explicit draft `planOpt` is passed OR on 'off'/'light' days!
-    const storedStartTargets = (!planOpt && !isOffDay && !isLightDay && todayRec && todayRec.startTargets && typeof todayRec.startTargets === 'object')
+    // Ignore persisted startTargets when an explicit draft `planOpt` is passed OR on 'off'/'light'/Exam Day/Past Exam!
+    const storedStartTargets = (!planOpt && !isOffDay && !isLightDay && !isExamDay && !isPastExam && todayRec && todayRec.startTargets && typeof todayRec.startTargets === 'object')
       ? todayRec.startTargets
       : null;
 
@@ -2278,8 +2650,11 @@
       ? Math.max(0, daysBetweenIso(today, roadmap.sprintStartDate))
       : null;
     const effectiveDaysToSprint = daysToSprint !== null
-      ? Math.max(0, daysToSprint - futureOffDaysBeforeSprint)
+      ? Math.max(0, daysToSprint - futureNoNewDaysBeforeSprint)
       : null;
+    const weightedDaysToSprint = (roadmap.hasSchedule && roadmap.sprintStartDate && today < roadmap.sprintStartDate)
+      ? computeWeightedNewWordDays(today, roadmap.sprintStartDate, plan.dayOverrides, plan.weekendNewPace, plan.studyDaysPerWeek)
+      : 0;
     const fmtP = n => `Part ${String(n).padStart(2, '0')}`;
     const uiMemForSnap = (d && d.uiMemory && typeof d.uiMemory === 'object') ? d.uiMemory : {};
     const todaySrsTrack = (uiMemForSnap.srsTodayTrack && uiMemForSnap.srsTodayTrack.date === today)
@@ -2414,6 +2789,7 @@
       // Today's granular counts (A3): only fall back to legacy byMod when entry predates granular schema
       const newTouchedToday = (todayRec && todayRec.byModNew && Number(todayRec.byModNew[m])) || 0;
       const reviewedToday = (todayRec && todayRec.byModReview && Number(todayRec.byModReview[m])) || 0;
+      const aheadReviewedToday = (todayRec && todayRec.byModAheadReview && Number(todayRec.byModAheadReview[m])) || 0;
       const examDoneToday = (todayRec && todayRec.byModExam && Number(todayRec.byModExam[m])) || 0;
       const noteDoneToday = (todayRec && todayRec.byModNote && Number(todayRec.byModNote[m])) || 0;
       const rawOralWordToday = (rawTodayRec && rawTodayRec.byModOralWord && Number(rawTodayRec.byModOralWord[m])) || 0;
@@ -2440,6 +2816,7 @@
         rawTodayRec && (
           rawTodayRec.byModNew !== undefined ||
           rawTodayRec.byModReview !== undefined ||
+          rawTodayRec.byModAheadReview !== undefined ||
           rawTodayRec.byModExam !== undefined ||
           rawTodayRec.byModNote !== undefined ||
           rawTodayRec.byModOral !== undefined ||
@@ -2447,10 +2824,10 @@
           rawTodayRec.byModOralSent !== undefined
         )
       );
-      const modGranularSum = newTouchedToday + reviewedToday + examDoneToday + noteDoneToday + oralShadowToday;
+      const modGranularSum = newTouchedToday + reviewedToday + aheadReviewedToday + examDoneToday + noteDoneToday + oralShadowToday;
       const srsUpdToday = srsUpdatedTodayByMod[m] || 0;
       const unaccountedLegacyMod = Math.max(0, legacyModDone - modGranularSum);
-      const unaccountedSrsToday = Math.max(0, srsUpdToday - (newTouchedToday + reviewedToday));
+      const unaccountedSrsToday = Math.max(0, srsUpdToday - (newTouchedToday + reviewedToday + aheadReviewedToday));
       const recoveredLegacyModNew = (hasGranularSchema && unaccountedLegacyMod > 0 && unaccountedSrsToday > 0)
         ? Math.min(unaccountedLegacyMod, unaccountedSrsToday)
         : 0;
@@ -2469,7 +2846,8 @@
       const dueUrgentL1L2Mod = revPart ? revPart.urgentL1L2Count : 0;
       const reviewQuotaMet = revPart ? revPart.reviewQuotaMet : (dueMod === 0);
       const effRevTodayForDue = revPart ? Math.max(effectiveReviewToday, revPart.reviewedToday) : effectiveReviewToday;
-      const reviewStillDue = Math.min(effRevTodayForDue, stillDueReviewedTodayByMod[m] || 0);
+      const revStillFromPart = revPart ? (Number(revPart.reviewedStillUrgent) || 0) : 0;
+      const reviewStillDue = Math.min(effRevTodayForDue, Math.max(stillDueReviewedTodayByMod[m] || 0, revStillFromPart));
       const dueAtStartOfDay = dueMod + Math.max(0, effRevTodayForDue - reviewStillDue);
 
       // Reconstruct start-of-day touched & unseen (Fixes #3: 50% premature completion bug!
@@ -2494,29 +2872,32 @@
       let expectedPartIdx = totalStageParts ? (activePartIdx || 1) : 0;
       let baseDaily = 0;
 
-      const stageOffLeft = (stageEndDate && today < stageEndDate)
-        ? countOffDaysInRange(plan, today, stageEndDate)
+      const stageNoNewLeft = (stageEndDate && today < stageEndDate)
+        ? countNoNewWordDaysInRange(plan, today, stageEndDate)
         : 0;
       const stageEffectiveDaysLeft = stageDaysLeft !== null
-        ? Math.max(0, stageDaysLeft - stageOffLeft)
+        ? Math.max(0, stageDaysLeft - stageNoNewLeft)
         : null;
+      const stageWeightedDaysLeft = (stageEndDate && today < stageEndDate)
+        ? computeWeightedNewWordDays(today, stageEndDate, plan.dayOverrides, plan.weekendNewPace, plan.studyDaysPerWeek)
+        : 0;
+      const todayEffInc = (isOffDay || isLightDay) ? 0 : 1;
+      const todayRawWeight = todayEffInc === 0 ? 0 : (todayIsWeekend && !isUniformWeekend ? 0.35 : 1.0);
 
       if (isScopeExtendedTier && roadmap.hasSchedule && !roadmap.inSprint && totalStageItems > 0) {
         // Optional per-module extended tier (scopeOverrides / stageOverrides outside globalBaseSeq):
-        // Honor this tier's allocated sequential window [stageStartDate, stageEndDate) minus declared 'off' days.
-        const remSpan = (stageEffectiveDaysLeft !== null && stageEffectiveDaysLeft > 0)
-          ? stageEffectiveDaysLeft
-          : Math.max(1, effectiveDaysToSprint !== null && effectiveDaysToSprint > 0 ? effectiveDaysToSprint : (daysToSprint || 1));
-        const effRemDays = Math.max(1, remSpan * studyRatio);
-        baseDaily = unseenAtStartOfDay > 0 ? Math.max(1, Math.ceil(unseenAtStartOfDay / effRemDays)) : 0;
+        // Honor this tier's allocated sequential window [stageStartDate, stageEndDate) weighted by overrides & weekendNewPace.
+        const remWeighted = (stageEffectiveDaysLeft !== null && stageEffectiveDaysLeft > 0 && stageWeightedDaysLeft > 0)
+          ? stageWeightedDaysLeft
+          : (weightedDaysToSprint > 0 ? weightedDaysToSprint : Math.max(0.35, (daysToSprint || 1) * studyRatio));
+        baseDaily = unseenAtStartOfDay > 0 ? Math.max(1, Math.ceil(unseenAtStartOfDay / Math.max(0.25, remWeighted))) : 0;
         expectedByYesterday = actualTouchedAtStartOfDay;
-        expectedItems = Math.min(totalStageItems, actualTouchedAtStartOfDay + baseDaily);
+        expectedItems = Math.min(totalStageItems, actualTouchedAtStartOfDay + Math.round(baseDaily * todayRawWeight));
         expectedPartIdx = totalStageParts ? Math.max(1, activePartIdx || 1) : 0;
       } else if (roadmap.hasSchedule && stageStartDate && stageEndDate && totalStageItems > 0) {
-        const stageSpanDays = Math.max(1, daysBetweenIso(stageStartDate, stageEndDate));
-        const stageOffTotal = countOffDaysInRange(plan, stageStartDate, stageEndDate);
-        const stageSpanNonOff = Math.max(1, stageSpanDays - stageOffTotal);
-        const stageSpanEffDays = Math.max(1, stageSpanNonOff * studyRatio);
+        const stageSpanWeighted = computeWeightedNewWordDays(stageStartDate, stageEndDate, plan.dayOverrides, plan.weekendNewPace, plan.studyDaysPerWeek);
+        const stageSpanRawW = computeWeightedNewWordDays(stageStartDate, stageEndDate, plan.dayOverrides, plan.weekendNewPace, 7);
+        const stageSpanEffDays = Math.max(0.25, stageSpanWeighted);
         baseDaily = remFromBaseline > 0 ? Math.max(1, Math.ceil(remFromBaseline / stageSpanEffDays)) : 0;
         const elapsed = daysBetweenIso(stageStartDate, today);
         if (elapsed < 0) {
@@ -2526,15 +2907,21 @@
           expectedPartIdx = totalStageParts
             ? resolvePartIndexForItemCount(stagePacks, expectedItems, totalStageItems, totalStageParts, activeTier)
             : 0;
+        } else if (stageSpanRawW <= 0) {
+          expectedByYesterday = effBaseline;
+          expectedItems = effBaseline;
+          expectedPartIdx = totalStageParts
+            ? resolvePartIndexForItemCount(stagePacks, expectedItems, totalStageItems, totalStageParts, activeTier)
+            : 0;
         } else {
-          const elapsedOff = elapsed > 0 ? countOffDaysInRange(plan, stageStartDate, today) : 0;
-          const effElapsed = Math.max(0, elapsed - elapsedOff);
-          const todayEffInc = isOffDay ? 0 : 1;
-          const fracYest = Math.min(1, Math.max(0, effElapsed / stageSpanNonOff));
-          const fracToday = Math.min(1, Math.max(0, (effElapsed + todayEffInc) / stageSpanNonOff));
+          const elapsedRawW = elapsed > 0
+            ? computeWeightedNewWordDays(stageStartDate, today, plan.dayOverrides, plan.weekendNewPace, 7)
+            : 0;
+          const fracYest = Math.min(1, Math.max(0, elapsedRawW / stageSpanRawW));
+          const fracToday = Math.min(1, Math.max(0, (elapsedRawW + todayRawWeight) / stageSpanRawW));
           expectedByYesterday = Math.min(totalStageItems, effBaseline + Math.round(remFromBaseline * fracYest));
           expectedItems = remFromBaseline > 0
-            ? Math.min(totalStageItems, Math.max(effBaseline + (todayEffInc > 0 ? 1 : 0), effBaseline + Math.round(remFromBaseline * fracToday)))
+            ? Math.min(totalStageItems, Math.max(effBaseline + (todayRawWeight > 0 ? 1 : 0), effBaseline + Math.round(remFromBaseline * fracToday)))
             : totalStageItems;
           expectedPartIdx = totalStageParts
             ? resolvePartIndexForItemCount(stagePacks, expectedItems, totalStageItems, totalStageParts, activeTier)
@@ -2547,10 +2934,10 @@
       const isOverdueStage = Boolean(roadmap.hasSchedule && !roadmap.inSprint && stageDaysLeft !== null && stageDaysLeft <= 0 && !activeStageConquered);
 
       // Determine Sprint behaviors (Fixes #10)
-      const sprintArchivedStretch = Boolean(roadmap.inSprint && activeTier !== 'T1' && !activeStageConquered && unseenInStage > 0);
-      const sprintHasUnfinishedT1 = Boolean(roadmap.inSprint && activeTier === 'T1' && !tierStat.isConquered);
+      const sprintArchivedStretch = Boolean(roadmap.inSprint && !isExamDay && activeTier !== 'T1' && !activeStageConquered && unseenInStage > 0);
+      const sprintHasUnfinishedT1 = Boolean(roadmap.inSprint && !isExamDay && activeTier === 'T1' && !tierStat.isConquered);
 
-      // Determine Pace Status (Zero red 'behind' guilt on 'off' or 'light' days!)
+      // Determine Pace Status (Zero red 'behind' guilt on 'off', 'light', Exam Day, or past exam!)
       let paceStatus = 'ontrack';
       if (activeStageConquered) {
         paceStatus = 'done';
@@ -2558,6 +2945,10 @@
         paceStatus = 'rest';
       } else if (isLightDay) {
         paceStatus = 'light';
+      } else if (isExamDay) {
+        paceStatus = 'sprint_focus';
+      } else if (isPastExam) {
+        paceStatus = 'unset';
       } else if (!roadmap.hasSchedule) {
         paceStatus = 'unset';
       } else if (roadmap.inSprint) {
@@ -2592,7 +2983,7 @@
         ? storedStartTargets[m]
         : null;
       const hasFrozenPositiveTarget = Boolean(
-        !isOffDay && !isLightDay && storedModTarget !== null && storedModTarget > 0 && !roadmap.inSprint && !activeStageConquered
+        !isOffDay && !isLightDay && !isExamDay && !isPastExam && storedModTarget !== null && storedModTarget > 0 && !roadmap.inSprint && !activeStageConquered
       );
 
       // A1 Ahead-Waiver check (evaluated against start-of-day position so completing today's quota never flickers)
@@ -2618,16 +3009,17 @@
       // Compute bounded daily catch-up ceiling <= ceil(1.35 * baseDaily) (Fixes #4!)
       const catchUpCap = baseDaily > 0 ? Math.max(1, Math.ceil(baseDaily * 1.35)) : 15;
 
-      // Unscaled scheduled daily rate (deducting future declared 'off' days inside stage / before sprint)
+      // Unscaled scheduled daily rate (words per full weekday weight 1.0, deducting both 'off'/'light'
+      // days and honoring weekendNewPace 0.35x weighting without studyDaysPerWeek double-deduction)
       let unscaledDailyRate = 0;
       if (roadmap.hasSchedule && unseenAtStartOfDay > 0) {
         let rawDaily = 0;
-        if (stageEffectiveDaysLeft !== null && stageEffectiveDaysLeft > 0) {
-          const effStageDays = Math.max(1, stageEffectiveDaysLeft * studyRatio);
+        if (stageEffectiveDaysLeft !== null && stageEffectiveDaysLeft > 0 && stageWeightedDaysLeft > 0) {
+          const effStageDays = Math.max(0.25, stageWeightedDaysLeft);
           rawDaily = Math.ceil(unseenAtStartOfDay / effStageDays);
         } else {
           // Sliding remaining window to Sprint (eliminates the stageDaysLeft<=0 -> 14 cliff!)
-          const effToSprint = Math.max(1, (effectiveDaysToSprint > 0 ? effectiveDaysToSprint : (daysToSprint || 1)) * studyRatio);
+          const effToSprint = Math.max(0.25, weightedDaysToSprint > 0 ? weightedDaysToSprint : ((daysToSprint || 1) * studyRatio));
           const rateWithFuture = Math.ceil((unseenAtStartOfDay + futureUnseenInMod) / effToSprint);
           const rateStageOnly = Math.ceil(unseenAtStartOfDay / effToSprint);
           rawDaily = Math.max(rateWithFuture, rateStageOnly);
@@ -2640,7 +3032,7 @@
       let exceedsSprintCapacity = false;
       let optionalStretchNew = 0;
 
-      if (isOffDay || isLightDay || activeStageConquered || roadmap.inSprint || totalStageItems === 0 || isPass2Consolidation) {
+      if (isOffDay || isLightDay || isExamDay || isPastExam || activeStageConquered || roadmap.inSprint || totalStageItems === 0 || isPass2Consolidation) {
         mandatoryNew = 0;
       } else if (hasFrozenPositiveTarget) {
         // Frozen start-of-day target protects against mid-day target shrinkage & tier flips
@@ -2653,27 +3045,15 @@
       } else if (storedModTarget !== null) {
         mandatoryNew = Math.max(0, storedModTarget);
       } else if (unseenAtStartOfDay > 0) {
-        if (roadmap.hasSchedule) {
-          mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, unscaledDailyRate));
+        const unscaledTarget = roadmap.hasSchedule ? unscaledDailyRate : (baseDaily || 12);
+        // Weekend pacing (V20 / V26.5 / V26.7): when weekendNewPace === 'mock' (default), scale the
+        // UNSCALED weekday rate by 0.35x BEFORE clamping to unseenAtStartOfDay so Layer 3 reserves
+        // 真题套卷 + 1:1.3 精炼复盘 while a weekend stage-end day still receives its full planned quota!
+        if (todayIsWeekend && !isUniformWeekend && unseenAtStartOfDay > 3) {
+          mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, Math.round(unscaledTarget * 0.35)));
         } else {
-          mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, baseDaily || 12));
+          mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, unscaledTarget));
         }
-      }
-
-      // Weekend pacing (V20 / V26.5): when weekendNewPace === 'mock' (default), scale today's mandatoryNew to ~0.35x
-      // so Layer 3 reserves 真题套卷 + 1:1.3 精炼复盘; when 'uniform', keep 1.0x full-week pace!
-      if (
-        todayIsWeekend &&
-        !isUniformWeekend &&
-        !isOffDay &&
-        !isLightDay &&
-        !roadmap.inSprint &&
-        !hasFrozenPositiveTarget &&
-        storedModTarget === null &&
-        mandatoryNew > 0 &&
-        unseenAtStartOfDay > 3
-      ) {
-        mandatoryNew = Math.max(1, Math.min(unseenAtStartOfDay, Math.round(mandatoryNew * 0.35)));
       }
 
       // Total remaining unseen & lifecycle load across ALL tiers in this module's active scope (including upcoming T2/T3/T4)
@@ -2688,8 +3068,8 @@
       const modLifecycleUnit = (MOD_FIRST_PASS_MIN[m] || 1.0) + (MOD_SRS_RESERVE_MIN[m] || 0.6) * (1 + capDeltaRatioSnap * 0.28);
       const modTotalLifecycleMin = totalModRemUnseen * modLifecycleUnit * modVelF;
 
-      // Projected slip days (invariant mid-day, free of double-ceil false +1d on Day 1,
-      // and extrapolated at true future daily capacity rather than today's 0.35x weekend quota or weekend-frozen storedModTarget)
+      // Projected slip days (invariant mid-day, free of double-ceil false +1d on Day 1 or weekend stage-end days,
+      // using weighted future new-word days matching weekendNewPace & non-double-deducted studyDaysPerWeek)
       if (!isOffDay && !isLightDay && roadmap.hasSchedule && !roadmap.inSprint && !activeStageConquered && unseenInStage > 0 && mandatoryNew > 0) {
         const futureCapRate = Math.max(1, catchUpCap);
         const overdueFutureRate = Math.max(1, unscaledDailyRate || catchUpCap);
@@ -2700,20 +3080,21 @@
           if (afterTodayUnseen <= 0) {
             projectedSlipDays = 1;
           } else {
-            const extraEffDays = Math.ceil(afterTodayUnseen / overdueFutureRate);
-            projectedSlipDays = 1 + Math.ceil(extraEffDays / Math.max(0.14, studyRatio));
+            const extraWeightedDays = afterTodayUnseen / overdueFutureRate;
+            projectedSlipDays = 1 + Math.ceil(extraWeightedDays / Math.max(0.14, avgWeightedPerCalDay));
           }
         } else if (afterTodayUnseen > 0) {
-          const afterTodayCalDays = Math.max(0, remCalWindow - 1);
-          const afterTodayCap = futureCapRate * (afterTodayCalDays * studyRatio);
+          const afterTodayWeighted = (stageEndDate && tomorrowIso < stageEndDate)
+            ? computeWeightedNewWordDays(tomorrowIso, stageEndDate, plan.dayOverrides, plan.weekendNewPace, plan.studyDaysPerWeek)
+            : 0;
+          const afterTodayCap = futureCapRate * afterTodayWeighted;
           const shortfallWords = afterTodayUnseen - afterTodayCap;
           if (shortfallWords > 0.001) {
-            const extraEffDays = Math.ceil(shortfallWords / futureCapRate);
-            projectedSlipDays = Math.max(1, Math.ceil(extraEffDays / Math.max(0.14, studyRatio)));
+            const extraWeightedDays = shortfallWords / futureCapRate;
+            projectedSlipDays = Math.max(1, Math.ceil(extraWeightedDays / Math.max(0.14, avgWeightedPerCalDay)));
           }
         }
-        const effSprintAvail = effectiveDaysToSprint !== null ? effectiveDaysToSprint : (daysToSprint || 0);
-        const maxCapBeforeSprint = Math.max(1, effSprintAvail * studyRatio) * Math.max(1, catchUpCap);
+        const maxCapBeforeSprint = Math.max(0.35, weightedDaysToSprint) * Math.max(1, catchUpCap);
         const planVocabTotalMin = (scheduleHealth.effectiveNonSprintDays !== null && scheduleHealth.effectiveNonSprintDays <= 0)
           ? 0
           : (scheduleHealth.vocabPoolWk * Math.max(0, scheduleHealth.nonSprintWeeks || 0));
@@ -2741,7 +3122,7 @@
       // V26.4 Strict Dual-Track Speaking: Track 2 requires connected speech (examDoneToday>=1 or >=5 full-sentence shadows).
       // Single-word/chunk micro-echoes (oralWordToday) NEVER satisfy Track 2 on their own!
       const speakingOralGoalMet = Boolean(m === 'speaking' && (examDoneToday >= 1 || oralSentenceToday >= 5));
-      const todayPracticed = (effectiveVocabToday + examDoneToday + noteDoneToday + oralShadowToday) > 0;
+      const todayPracticed = (effectiveVocabToday + aheadReviewedToday + examDoneToday + noteDoneToday + oralShadowToday) > 0;
       const isAheadCovered = Boolean(isAheadWaived && mandatoryNew === 0 && dueMod === 0);
       const todayVocabDone = Boolean(
         !isAheadCovered && !activeStageConquered && (
@@ -2750,11 +3131,11 @@
         )
       );
       // Genuine today-completed (used for checkmark & streak integrity; NEVER faked by ahead-covered 0-action!)
-      // On 'light' day, clearing the trimmed urgent SRS queue with genuine practice counts as completed without full quota pressure.
+      // On 'light' day, zero remaining urgent SRS (dueMet) cleanly completes the module without full quota pressure.
       const todayCompleted = isOffDay
         ? Boolean(todayPracticed && dueMet)
         : (isLightDay
-          ? Boolean(dueMet && todayPracticed)
+          ? Boolean(dueMet)
           : (m === 'speaking'
             ? Boolean(speakingVocabMet && speakingOralGoalMet)
             : Boolean(
@@ -2799,6 +3180,8 @@
         stageEndInclusive,
         stageEndShort: formatShortDateIso(stageEndInclusive),
         stageDaysLeft,
+        stageEffectiveDaysLeft,
+        stageWeightedDaysLeft,
         isOverdueStage,
         unlockedTiers,
         conqueredTiers,
@@ -2834,6 +3217,7 @@
         rawDeltaWords,
         deltaParts,
         baseDaily,
+        unscaledDailyRate,
         catchUpCap,
         mandatoryNew,
         optionalStretchNew,
@@ -2968,6 +3352,7 @@
       // Stage label
       let stageLabel = `阶段 ${md.stageIdx || 1} · 攻克 ${md.activeTier}`;
       if (md.isManualOverride) stageLabel = `手动锁定 · ${md.activeTier}`;
+      else if (isExamDay) stageLabel = '今日开考 · 保持状态';
       else if (roadmap.inSprint) stageLabel = `冲刺模考 · ${md.activeTier}`;
       else if (md.activeStageConquered) stageLabel = `已通关 · ${md.activeTier}`;
       else if (md.isScopeExtendedTier) stageLabel = `单科拓展 · ${md.activeTier}`;
@@ -2985,6 +3370,12 @@
         paceLabel = md.dueMod > 0
           ? `🌿 极简保底日 · 0 新词 · 仅清急需复习 ${md.dueMod} 词`
           : '🌿 极简保底已清零 · 连击护航 ✓';
+      } else if (isExamDay) {
+        paceLabel = md.dueMod > 0
+          ? `🏁 今日开考 · 0 强制新词 · 可选轻量浏览 ${md.dueMod} 个易错词`
+          : '🏁 今日开考 · 0 强制新词 · 稳住心态发挥最佳状态';
+      } else if (isPastExam) {
+        paceLabel = '📅 原定考期已过 · 已暂停强制新词，请更新下一场目标考期';
       } else if (md.isPass2Consolidation) {
         if (md.paceStatus === 'behind') {
           paceLabel = `🔁 L1 错词巩固期 · 待温习 ${md.l1InStage} 词（还需 ${md.needNonWeakToUnlock} 词达 85% 解锁下一阶段）`;
@@ -3116,6 +3507,8 @@
         stageEndInclusive: md.stageEndInclusive,
         stageEndShort: md.stageEndShort,
         stageDaysLeft: md.stageDaysLeft,
+        stageEffectiveDaysLeft: md.stageEffectiveDaysLeft,
+        stageWeightedDaysLeft: md.stageWeightedDaysLeft,
         isOverdueStage: md.isOverdueStage,
         isManualOverride: md.isManualOverride,
         overrideValue: md.overrideValue,
@@ -3226,7 +3619,7 @@
 
     let sprintColdStartInjected = false;
     let sprintColdStartTasks = [];
-    if (!isOffDay && !isLightDay && dailyNewQuota === 0 && dueTotalCount === 0 && !aheadWaivedMods.length && !conqueredEarlyMods.length) {
+    if (!isOffDay && !isLightDay && !isExamDay && !isPastExam && dailyNewQuota === 0 && dueTotalCount === 0 && !aheadWaivedMods.length && !conqueredEarlyMods.length) {
       sprintColdStartInjected = true;
       sprintColdStartTasks = [
         { label: '🎧 听力高频 60 词盲拼抽测（20 词）', mod: 'listening', action: 'train' },
@@ -3236,9 +3629,9 @@
       ];
     }
 
-    // 10. Overload Escape Valve (Zero red guilt / overload warning on 'off' or 'light' days!)
+    // 10. Overload Escape Valve (Zero red guilt / overload warning on 'off', 'light', Exam Day, or past exam!)
     const anyStructuralSlip = PACING_MOD_ORDER.some(m => checkpoints[m].exceedsSprintCapacity);
-    const isOverloaded = (!isOffDay && !isLightDay) && (estimatedMinutes > budget || (roadmap.hasSchedule && !roadmap.inSprint && anyStructuralSlip));
+    const isOverloaded = (!isOffDay && !isLightDay && !isExamDay && !isPastExam) && (estimatedMinutes > budget || (roadmap.hasSchedule && !roadmap.inSprint && anyStructuralSlip));
     const overloadRecommendations = [];
     const escapeActions = [];
     if (isOverloaded) {
@@ -3265,12 +3658,34 @@
       }
     }
 
-    // 11. Fixed Rolling 7-Day Forecast (Fixes #9: scales by studyDaysPerWeek/7, aligns Day-1 & avoids artificial floor!)
+    // 11. Steady-State Rolling 7-Day Forecast (P1-5: skips off/light even if done>0, excludes unfinished today,
+    //     uses invariant steadyDailyTarget = steadyNewTarget + steadyReviewTarget, and preserves prior logs after reanchor!)
     const dailyLog = d.dailyLog || {};
-    const rawVocabTarget = dailyNewQuota + Math.min(dueReviewCount, 40);
-    const totalDailyItemsTarget = rawVocabTarget > 0
-      ? rawVocabTarget
+    let steadyNewWeekdaySum = 0;
+    let normalDueStartTotal = 0;
+    PACING_MOD_ORDER.forEach(m => {
+      const md = modDraft[m];
+      if (md && !roadmap.inSprint && !isExamDay && !isPastExam && !md.activeStageConquered && md.totalStageItems > 0 && !md.isPass2Consolidation) {
+        if (roadmap.hasSchedule) {
+          steadyNewWeekdaySum += md.unscaledDailyRate > 0 ? md.unscaledDailyRate : (md.unseenAtStartOfDay > 0 ? md.baseDaily : 0);
+        } else {
+          steadyNewWeekdaySum += md.unseenAtStartOfDay > 0 ? (md.baseDaily || 12) : 0;
+        }
+      }
+      const clearedByLog = md ? Math.max(0, (Number(md.reviewedToday) || 0) - (stillDueReviewedTodayByMod[m] || 0)) : 0;
+      const clearedTodayMod = Math.max(clearedByLog, srsClearedReviewsTodayByMod[m] || 0);
+      const preExistingMod = (preExistingDueByMod[m] || 0) + clearedTodayMod;
+      normalDueStartTotal += Math.min(plan.dailyReviewCap, preExistingMod);
+    });
+    const avgNewWeightPerActiveDay = isUniformWeekend ? 1.0 : ((5 + 2 * 0.35) / 7);
+    const steadyNewTarget = Math.round(steadyNewWeekdaySum * avgNewWeightPerActiveDay);
+    const steadyRevCap = Math.min(plan.dailyReviewCap * 4, Math.max(40, Math.round(plan.dailyReviewCap * 2.5)));
+    const steadyReviewTarget = Math.min(steadyRevCap, Math.max(normalDueStartTotal, Math.round(srsPoolSteadyReviews)));
+    const rawSteadyVocabTarget = steadyNewTarget + steadyReviewTarget;
+    const steadyDailyTarget = rawSteadyVocabTarget > 0
+      ? rawSteadyVocabTarget
       : (sprintColdStartInjected ? 15 : Math.max(1, pendingNotes > 0 ? 2 : 1));
+    const totalDailyItemsTarget = steadyDailyTarget;
 
     let earliestLogIso = '';
     Object.keys(dailyLog).forEach(iso => {
@@ -3279,13 +3694,25 @@
       }
     });
 
-    let daysSinceOrigin = 0;
+    // Preserve valid prior 7-day logs even after reanchorStudyPlanFromToday sets planStartDate = today!
+    let forecastOriginIso = '';
     if (roadmap.hasSchedule && roadmap.planStartDate && roadmap.planStartDate <= today) {
-      daysSinceOrigin = Math.max(0, daysBetweenIso(roadmap.planStartDate, today));
-    } else if (earliestLogIso && earliestLogIso <= today) {
-      daysSinceOrigin = Math.max(0, daysBetweenIso(earliestLogIso, today));
+      forecastOriginIso = roadmap.planStartDate;
     }
+    if (earliestLogIso && earliestLogIso <= today) {
+      if (!forecastOriginIso || earliestLogIso < forecastOriginIso) {
+        forecastOriginIso = earliestLogIso;
+      }
+    }
+    const daysSinceOrigin = forecastOriginIso ? Math.max(0, daysBetweenIso(forecastOriginIso, today)) : 0;
     const forecastWindowDays = Math.min(7, Math.max(1, daysSinceOrigin + 1));
+
+    const planOverridesMap = (plan && plan.dayOverrides && typeof plan.dayOverrides === 'object') ? plan.dayOverrides : {};
+    const todayLogRecForFc = dailyLog[today];
+    const todayLogDoneForFc = (todayLogRecForFc && Number(todayLogRecForFc.done)) || 0;
+    const todayIsOverrideForFc = isNoNewWordOverride(planOverridesMap[today]);
+    const includeTodayInForecast = Boolean(!todayIsOverrideForFc && todayLogDoneForFc >= steadyDailyTarget);
+    const todayExcludedInForecast = Boolean(!todayIsOverrideForFc && !includeTodayInForecast);
 
     let lastWindowDone = 0;
     let lastWindowMinutes = 0;
@@ -3294,9 +3721,26 @@
     let last7VocabDone = 0;
     let activeDays7 = 0;
     let offDaysInForecastWindow = 0;
-    const planOverridesMap = (plan && plan.dayOverrides && typeof plan.dayOverrides === 'object') ? plan.dayOverrides : {};
-    for (let i = 0; i < forecastWindowDays; i++) {
+    let lightDaysInForecastWindow = 0;
+    let excludedOverrideDaysInForecastWindow = 0;
+    let effForecastDays = 0;
+
+    const fcStartOffset = todayExcludedInForecast ? 1 : 0;
+    const fcEndOffset = todayExcludedInForecast
+      ? Math.min(7, daysSinceOrigin)
+      : (forecastWindowDays - 1);
+
+    for (let i = fcStartOffset; i <= fcEndOffset; i++) {
       const iso = addDaysIso(today, -i);
+      const ov = planOverridesMap[iso];
+      // Skip BOTH 'off' and 'light' override days from denominator EVEN IF user did optional reviews (done > 0)!
+      if (isNoNewWordOverride(ov)) {
+        if (ov === 'off') offDaysInForecastWindow++;
+        else lightDaysInForecastWindow++;
+        excludedOverrideDaysInForecastWindow++;
+        continue;
+      }
+      effForecastDays++;
       const rec = dailyLog[iso];
       const hasDone = Boolean(rec && Number(rec.done) > 0);
       if (hasDone) {
@@ -3306,38 +3750,58 @@
         last7NoteDone += Number(rec.notesReviewed) || 0;
         last7VocabDone += Number(rec.vocabDone) || 0;
         activeDays7++;
-      } else if (planOverridesMap[iso] === 'off') {
-        offDaysInForecastWindow++;
       }
     }
-    const effForecastDays = Math.max(0, forecastWindowDays - offDaysInForecastWindow);
+
+    const evaluatedCalDays = effForecastDays + excludedOverrideDaysInForecastWindow;
     const rollingDailyAvg = effForecastDays > 0
       ? Math.round((lastWindowDone / effForecastDays) * 10) / 10
       : 0;
+    const windowPlannedRest = (7 - plan.studyDaysPerWeek) * (evaluatedCalDays / 7);
+    const unallocRestInWindow = Math.max(0, windowPlannedRest - excludedOverrideDaysInForecastWindow);
     const expectedStudyDaysInWindow = effForecastDays <= 0
       ? 0
-      : (effForecastDays >= 7
-        ? plan.studyDaysPerWeek
-        : Math.max(1, Math.min(effForecastDays, Math.round(effForecastDays * studyRatio))));
+      : Math.max(1, Math.min(effForecastDays, Math.round(effForecastDays - unallocRestInWindow)));
     const expectedCalDailyAvg = effForecastDays > 0
-      ? (totalDailyItemsTarget * expectedStudyDaysInWindow) / effForecastDays
+      ? (steadyDailyTarget * expectedStudyDaysInWindow) / effForecastDays
       : 0;
 
-    let forecastStatus = 'neutral';
-    let forecastLabel = effForecastDays <= 0
-      ? `近 ${forecastWindowDays} 天均已标记休整日，安心休息`
-      : `刚开始记录（近 ${forecastWindowDays} 天暂无足够样本）`;
-    if (lastWindowDone > 0 && effForecastDays > 0) {
+    let forecastStatus = 'calibrating';
+    let forecastLabel = '';
+    if (effForecastDays <= 0) {
+      if (excludedOverrideDaysInForecastWindow > 0) {
+        forecastStatus = 'neutral';
+        forecastLabel = `近 ${Math.max(1, evaluatedCalDays)} 天均已标记休整/保底日，安心休息`;
+      } else {
+        forecastStatus = 'calibrating';
+        forecastLabel = '刚开始记录（暂无已完成的常规学习日，完成 ≥2 天后启用 7 日趋势预测）';
+      }
+    } else if (effForecastDays < 2) {
+      forecastStatus = 'calibrating';
+      forecastLabel = lastWindowDone > 0
+        ? `节奏校准中（当前仅 1 个常规学习日样本 · ${rollingDailyAvg} 项，完成 ≥2 天后启用 7 日趋势预测）`
+        : '刚开始记录（近 1 天暂无足够常规学习样本，完成 ≥2 天后启用趋势预测）';
+    } else if (lastWindowDone <= 0) {
+      forecastStatus = 'calibrating';
+      forecastLabel = `刚开始记录（近 ${Math.max(1, evaluatedCalDays)} 天暂无足够样本）`;
+    } else {
       const itemRatio = rollingDailyAvg / Math.max(0.5, expectedCalDailyAvg);
       const practicalDaysHit = (last7ExamDone + last7NoteDone) / Math.max(1, expectedStudyDaysInWindow);
-      const forecastBudgetBase = Math.max(20, Number(baseDayBudget) || Number(plan.dailyMinutesBudget) || 120);
+      const forecastBudgetBase = Math.max(20, Number(plan.dailyMinutesBudget) || Number(baseDayBudget) || 120);
       const minExpectedWindow = Math.max(1, forecastBudgetBase * 0.6 * expectedStudyDaysInWindow);
       const minuteRatio = lastWindowMinutes / minExpectedWindow;
-      const ratio = rawVocabTarget > 0
+      const ratio = rawSteadyVocabTarget > 0
         ? Math.max(itemRatio, (last7ExamDone > 0 && minuteRatio >= 0.85) ? minuteRatio : 0)
         : Math.max(itemRatio, practicalDaysHit, minuteRatio);
-      const windowTag = forecastWindowDays < 7 ? `近 ${forecastWindowDays} 天` : '近 7 天';
-      const offSuffix = offDaysInForecastWindow > 0 ? `，已剔除 ${offDaysInForecastWindow} 天休整` : '';
+      const windowTag = evaluatedCalDays < 7 ? `近 ${evaluatedCalDays} 天` : '近 7 天';
+      let offSuffix = '';
+      if (offDaysInForecastWindow > 0 && lightDaysInForecastWindow > 0) {
+        offSuffix = `，已剔除 ${excludedOverrideDaysInForecastWindow} 天休整/保底`;
+      } else if (offDaysInForecastWindow > 0) {
+        offSuffix = `，已剔除 ${offDaysInForecastWindow} 天休整`;
+      } else if (lightDaysInForecastWindow > 0) {
+        offSuffix = `，已剔除 ${lightDaysInForecastWindow} 天保底`;
+      }
       if (ratio >= 1.12) {
         const aheadDays = Math.max(1, Math.round((ratio - 1) * effForecastDays));
         forecastStatus = 'ahead';
@@ -3411,6 +3875,8 @@
       tomorrowIso,
       tomorrowOverride,
       futureOffDaysBeforeSprint,
+      futureLightDaysBeforeSprint,
+      futureNoNewDaysBeforeSprint,
       recentMissedDays,
       weekendNewPace: plan.weekendNewPace,
       todayBudgetMinutes: budget,
@@ -3420,6 +3886,8 @@
       velocity,
       postMockPathAdvice: null,
       daysLeft,
+      isExamDay,
+      isPastExam,
       phaseId,
       phaseLabel,
       phaseDesc,
@@ -3444,6 +3912,9 @@
       examDrillQuotaText,
       estimatedMinutes,
       totalDailyItemsTarget,
+      steadyNewTarget,
+      steadyReviewTarget,
+      steadyDailyTarget,
       isOverloaded,
       overloadRecommendations,
       escapeActions,
@@ -3456,6 +3927,9 @@
       aheadWaivedMods,
       streakDays: computeStreakDays(dailyLog, uiMemForSnap.speakingOralLog, plan),
       offDaysInForecastWindow,
+      lightDaysInForecastWindow,
+      excludedOverrideDaysInForecastWindow,
+      todayExcludedInForecast,
       forecastWindowDays,
       expectedCalDailyAvg: Math.round(expectedCalDailyAvg * 10) / 10,
       rollingDailyAvg,
@@ -4476,13 +4950,21 @@
       computePostMockPathAdvice: (dataOpt, planOpt, snapshotOpt) => computePostMockPathAdvice(dataOpt, planOpt, snapshotOpt),
       recommendVocabScope: (planDraft, dataOpt) => recommendVocabScope(planDraft, dataOpt),
       getPacingSnapshot: (dataOpt, planOpt) => computeAdaptivePacingSnapshot(dataOpt, planOpt),
+      isNoNewWordOverride: (ov) => isNoNewWordOverride(ov),
+      countOffDaysInRange: (planOrOverrides, startIso, endIsoExclusive) => countOffDaysInRange(planOrOverrides, startIso, endIsoExclusive),
+      countLightDaysInRange: (planOrOverrides, startIso, endIsoExclusive) => countLightDaysInRange(planOrOverrides, startIso, endIsoExclusive),
+      countNoNewWordDaysInRange: (planOrOverrides, startIso, endIsoExclusive) => countNoNewWordDaysInRange(planOrOverrides, startIso, endIsoExclusive),
+      computeWeightedNewWordDays: (startIso, endIsoExclusive, overrides, weekendNewPace, studyDaysPerWeek) => computeWeightedNewWordDays(startIso, endIsoExclusive, overrides, weekendNewPace, studyDaysPerWeek),
       resolvePartIndexForItemCount: (packs, itemCount, totalStageItems, totalStageParts, tierOpt) => resolvePartIndexForItemCount(packs, itemCount, totalStageItems, totalStageParts, tierOpt),
       getInclusiveStageEndIso: (startDate, endDate) => getInclusiveStageEndIso(startDate, endDate),
       getDailyReviewCap: (dataOpt) => (typeof getDailyReviewCap === 'function' ? getDailyReviewCap(dataOpt) : DEFAULT_STUDY_PLAN.dailyReviewCap),
-      getDailyReviewPartition: (dataOpt, mod) => (typeof getDailyReviewPartition === 'function' ? getDailyReviewPartition(dataOpt, mod) : null),
+      getEffectiveDayModCap: (planOrData, iso, mod, opts) => (typeof getEffectiveDayModCap === 'function' ? getEffectiveDayModCap(planOrData, iso, mod, opts) : null),
+      getDailyReviewPartition: (dataOpt, mod, opts) => (typeof getDailyReviewPartition === 'function' ? getDailyReviewPartition(dataOpt, mod, opts) : null),
       computeEbbinghausFuzzDays: (mod, word, level, todayIso) => (typeof computeEbbinghausFuzzDays === 'function' ? computeEbbinghausFuzzDays(mod, word, level, todayIso) : 0),
       inspectUpcomingReviewPeaks: (dataOpt, daysAhead, opts) => (typeof inspectUpcomingReviewPeaks === 'function' ? inspectUpcomingReviewPeaks(dataOpt, daysAhead, opts) : null),
       smoothUpcomingSrsBacklog: (opts) => (typeof smoothUpcomingSrsBacklog === 'function' ? smoothUpcomingSrsBacklog(opts) : null),
+      inspectOverDeferredL3Srs: (dataOpt) => (typeof inspectOverDeferredL3Srs === 'function' ? inspectOverDeferredL3Srs(dataOpt) : null),
+      pullBackOverDeferredL3Srs: (opts) => (typeof pullBackOverDeferredL3Srs === 'function' ? pullBackOverDeferredL3Srs(opts) : null),
       openExamHall: (opts) => {
         if (typeof openCdIeltsExamHall === 'function') {
           openCdIeltsExamHall(opts);

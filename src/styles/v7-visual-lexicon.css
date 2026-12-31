@@ -317,6 +317,12 @@
   color: var(--clay);
 }
 
+.vl-detail-diff .vl-hl-char {
+  font-weight: 700;
+  padding: 0 2px;
+  text-decoration-thickness: 1.4px;
+}
+
 .vl-speak-btn {
   padding: 1px 7px;
   min-height: 22px;
@@ -548,8 +554,9 @@
 }
 
 /* ---- Lightweight Visual Disambiguation Modal (#visual-lex-modal) ---- */
+/* Above .cd-exam-overlay (9500) & .cd-modal-backdrop (9800); below .cmdp-modal (9900) & #toast (9950) */
 #visual-lex-modal {
-  z-index: 1240;
+  z-index: 9880;
 }
 
 .vl-modal-box {
@@ -1073,7 +1080,10 @@
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
     padding-bottom: 2px;
+    padding-right: 22px;
     max-width: 100%;
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 24px), transparent 100%);
+    mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 24px), transparent 100%);
   }
 
   .vl-browser-filters::-webkit-scrollbar {
@@ -1100,6 +1110,32 @@
 
   .vl-browser-card-badges {
     justify-content: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .vl-svg-stage {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+
+  .vl-svg-stage.is-wide-diagram .vl-svg {
+    min-width: 440px;
+    max-width: none;
+  }
+
+  .vl-svg-stage.is-wide-diagram {
+    background:
+      linear-gradient(to right, var(--subtle) 25%, transparent),
+      linear-gradient(to left, var(--subtle) 25%, transparent),
+      linear-gradient(to right, var(--line), transparent),
+      linear-gradient(to left, var(--line), transparent),
+      var(--subtle);
+    background-position: left center, right center, left center, right center;
+    background-repeat: no-repeat;
+    background-size: 20px 100%, 20px 100%, 8px 100%, 8px 100%;
+    background-attachment: local, local, scroll, scroll;
   }
 }
 

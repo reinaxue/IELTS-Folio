@@ -1885,7 +1885,12 @@
 
     const stageMain = cp.stageLabel || (cp.stageIdx > 0 ? `阶段 ${cp.stageIdx} · 攻克 ${cp.activeTier}` : `攻克 ${cp.activeTier}`);
     const deadlineText = cp.stageEndShort ? ` · 截至 ${cp.stageEndShort}` : '';
-    const intensityText = `${cp.tierBadge || '⚖️ 均衡'} · ${cp.dailyMinutes || 20}m/天`;
+    const effDailyMinutes = (typeof cp.dailyMinutes === 'number' && isFinite(cp.dailyMinutes))
+      ? Math.max(0, Math.round(cp.dailyMinutes))
+      : 20;
+    const intensityText = effDailyMinutes === 0
+      ? '休整日 · 0m'
+      : `${cp.tierBadge || '⚖️ 均衡'} · ${effDailyMinutes}m/天`;
 
     const toneCls = (cp.todayCompleted || cp.paceStatus === 'done')
       ? 'is-done'
@@ -2046,6 +2051,10 @@
     );
     if ((!examState.active && !isTrainerFocusView) || sidebarNeedsInit) {
       renderSidebar(data);
+    } else if (sidebarNavEl && typeof sidebarNavEl.querySelectorAll === 'function') {
+      sidebarNavEl.querySelectorAll('.nav-btn[data-mod]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.mod === currentModule);
+      });
     }
     syncSubTabButtons();
     syncPersistentAudioDock();

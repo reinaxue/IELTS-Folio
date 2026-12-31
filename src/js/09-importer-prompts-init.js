@@ -1833,7 +1833,16 @@
         const n = { ...it.data };
         if (it.action === 'merge' && it.duplicate && it.duplicate.existing) {
           const ex = it.duplicate.existing;
-          const mergedNote = { ...ex, ...n, id: ex.id, module: ex.module };
+          const prevEdited = (localState.editedNotes && localState.editedNotes[ex.id]) || null;
+          const mergedNote = {
+            ...ex,
+            ...n,
+            id: ex.id,
+            module: ex.module,
+            updatedAt: typeof nextMonotonicIso === 'function'
+              ? nextMonotonicIso(ex && ex.updatedAt, prevEdited && prevEdited.updatedAt, n && n.updatedAt)
+              : getNowIso()
+          };
           const addIdx = (localState.addedNotes || []).findIndex(x => x.id === ex.id);
           if (addIdx >= 0) localState.addedNotes[addIdx] = mergedNote;
           localState.editedNotes[ex.id] = mergedNote;
@@ -3009,6 +3018,7 @@
             ? orig.speakingCard.versions
             : (Array.isArray(orig.writingVersions) ? orig.writingVersions : []);
           const modelLines = parseModelVersionsFromEditor(rawWritingVal, origModelArr.length);
+          const prevEdited = (localState.editedNotes && localState.editedNotes[editId]) || null;
           const updated = {
             ...orig,
             source: getV('f-source') || orig.source || '自定义笔记',
@@ -3018,7 +3028,10 @@
             attempt: getV('f-attempt'),
             baseline: getV('f-baseline'),
             diagnosis,
-            tags
+            tags,
+            updatedAt: typeof nextMonotonicIso === 'function'
+              ? nextMonotonicIso(orig && orig.updatedAt, prevEdited && prevEdited.updatedAt)
+              : getNowIso()
           };
           if (mod === 'speaking') {
             if (modelLines.length || orig.speakingCard) {
@@ -4268,13 +4281,25 @@
         return;
       }
       if (!cur) {
-        if (e.key === 'Enter' && st.sessionTotal > 0) {
-          e.preventDefault();
-          const data = getMergedData();
-          const np = (st.source === 'pack' && st.packId && typeof getNextPackForModule === 'function')
-            ? getNextPackForModule(data, 'listening', st.packId) : null;
-          if (np && typeof advanceTrainerToPack === 'function') advanceTrainerToPack(data, 'listening', np);
-          else { initListeningQueue(data); renderAll(); }
+        if (e.key === 'Enter') {
+          if (st.source === 'due') {
+            e.preventDefault();
+            const data = getMergedData();
+            if (typeof startListeningNextOrRestart === 'function') {
+              startListeningNextOrRestart(data);
+            } else if (typeof handleDueDoneHandoff === 'function') {
+              handleDueDoneHandoff(data, 'listening');
+            }
+            return;
+          }
+          if (st.sessionTotal > 0) {
+            e.preventDefault();
+            const data = getMergedData();
+            const np = (st.source === 'pack' && st.packId && typeof getNextPackForModule === 'function')
+              ? getNextPackForModule(data, 'listening', st.packId) : null;
+            if (np && typeof advanceTrainerToPack === 'function') advanceTrainerToPack(data, 'listening', np);
+            else { initListeningQueue(data); renderAll(); }
+          }
         }
         return;
       }
@@ -4313,7 +4338,7 @@
         goPrevReadingVocab(getMergedData());
         return;
       }
-      if (st.mode === 'vocab' && st.roundDone) {
+      if (st.mode === 'vocab' && (st.roundDone || (st.source === 'due' && !st.items.length))) {
         if (e.key === 'Enter' && typeof startReadingNextOrRestart === 'function') {
           e.preventDefault();
           startReadingNextOrRestart(getMergedData());
@@ -4368,12 +4393,19 @@
         goPrevWritingColloc();
         return;
       }
-      if (st.mode === 'collocation' && st.roundDone) {
+      if (st.mode === 'collocation' && (st.roundDone || (st.source === 'due' && !st.items.length))) {
         if (e.key === 'Enter') {
-          if (Date.now() - (st._roundDoneAt || 0) < 260) return;
+          if (st.roundDone && Date.now() - (st._roundDoneAt || 0) < 260) return;
           e.preventDefault();
           const data = getMergedData();
-          if (Array.isArray(st.chunks) && st.chunks.length > 1 && st.chunkIdx + 1 < st.chunks.length && typeof advanceWritingToNextChunk === 'function') {
+          if (st.source === 'due') {
+            if (typeof startWritingNextOrRestart === 'function') {
+              startWritingNextOrRestart(data);
+            } else if (typeof initWritingCollocations === 'function') {
+              initWritingCollocations(data, { chunkIdx: 0 });
+              renderAll();
+            }
+          } else if (Array.isArray(st.chunks) && st.chunks.length > 1 && st.chunkIdx + 1 < st.chunks.length && typeof advanceWritingToNextChunk === 'function') {
             advanceWritingToNextChunk(data);
           } else if (typeof startWritingNextOrRestart === 'function') {
             startWritingNextOrRestart(data);
@@ -4417,6 +4449,35 @@
       }
     }
   });
+
+  function resolveViewSnapshotLocalDate(snap) {
+    if (!snap || typeof snap !== 'object') return '';
+    const rawDate = typeof snap.savedDate === 'string' ? snap.savedDate.trim() : '';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return rawDate;
+    const tsCandidates = [snap.savedAt, snap.ts];
+    for (let i = 0; i < tsCandidates.length; i++) {
+      const val = tsCandidates[i];
+      if (typeof val === 'number' && isFinite(val) && val > 0) {
+        const d = new Date(val);
+        if (!isNaN(d.getTime())) {
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+      } else if (typeof val === 'string' && val.trim()) {
+        const s = val.trim();
+        if (typeof isoTimestampToLocalDate === 'function') {
+          const isoD = isoTimestampToLocalDate(s);
+          if (/^\d{4}-\d{2}-\d{2}$/.test(isoD)) return isoD;
+        }
+        if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+        const ms = Date.parse(s);
+        if (isFinite(ms)) {
+          const d = new Date(ms);
+          return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+      }
+    }
+    return '';
+  }
 
   function restoreViewSnapshot(snap, opts) {
     if (!snap || typeof snap !== 'object') return { restored: false, activeDrillReloaded: false, scrollY: 0 };
@@ -4486,12 +4547,29 @@
     const tSnaps = (snap.trainers && typeof snap.trainers === 'object') ? snap.trainers : {};
     const sameModTrainReload = snap.mod === currentModule && snap.view === 'train' && currentView === 'train';
     let activeDrillReloaded = false;
+    const todayIso = typeof getTodayIso === 'function' ? getTodayIso() : '';
+    const snapDate = resolveViewSnapshotLocalDate(snap);
+    const isAheadSnapExpired = Boolean(snapDate && todayIso && snapDate !== todayIso);
+    if (isAheadSnapExpired && typeof trainerState !== 'undefined' && trainerState) {
+      MODULE_ORDER.forEach(m => {
+        if (trainerState[m]) {
+          trainerState[m].dueAheadDays = 0;
+          trainerState[m].dueAheadMode = 'combined';
+        }
+      });
+    }
 
     // 5a. Listening
     if (tSnaps.listening && trainerState && trainerState.listening) {
       const ls = tSnaps.listening;
       const st = trainerState.listening;
       if (typeof ls.source === 'string') st.source = ls.source;
+      st.dueAheadDays = (!isAheadSnapExpired && st.source === 'due' && typeof ls.dueAheadDays === 'number' && isFinite(ls.dueAheadDays))
+        ? Math.max(0, Math.min(7, Math.round(ls.dueAheadDays)))
+        : 0;
+      st.dueAheadMode = (!isAheadSnapExpired && st.source === 'due' && st.dueAheadDays > 0 && ls.dueAheadMode === 'tomorrow_only')
+        ? 'tomorrow_only'
+        : 'combined';
       if (typeof ls.starterBatch === 'string') st.starterBatch = ls.starterBatch;
       if (ls.packId !== undefined) st.packId = ls.packId || null;
       if (typeof ls.manualSourceLock === 'boolean') st.manualSourceLock = ls.manualSourceLock;
@@ -4537,6 +4615,12 @@
       }
       if (['mcq', 'flash'].includes(rs.subMode)) st.subMode = rs.subMode;
       if (typeof rs.source === 'string') st.source = rs.source;
+      st.dueAheadDays = (!isAheadSnapExpired && st.source === 'due' && typeof rs.dueAheadDays === 'number' && isFinite(rs.dueAheadDays))
+        ? Math.max(0, Math.min(7, Math.round(rs.dueAheadDays)))
+        : 0;
+      st.dueAheadMode = (!isAheadSnapExpired && st.source === 'due' && st.dueAheadDays > 0 && rs.dueAheadMode === 'tomorrow_only')
+        ? 'tomorrow_only'
+        : 'combined';
       if (rs.packId !== undefined) st.packId = rs.packId || null;
       if (typeof rs.manualSourceLock === 'boolean') st.manualSourceLock = rs.manualSourceLock;
       if (typeof rs.blindIdx === 'number' && !isNaN(rs.blindIdx)) st.blindIdx = Math.max(0, rs.blindIdx);
@@ -4596,6 +4680,12 @@
       const st = trainerState.writing;
       if (['collocation', 'translation'].includes(ws.mode)) st.mode = ws.mode;
       if (typeof ws.source === 'string') st.source = ws.source;
+      st.dueAheadDays = (!isAheadSnapExpired && st.source === 'due' && typeof ws.dueAheadDays === 'number' && isFinite(ws.dueAheadDays))
+        ? Math.max(0, Math.min(7, Math.round(ws.dueAheadDays)))
+        : 0;
+      st.dueAheadMode = (!isAheadSnapExpired && st.source === 'due' && st.dueAheadDays > 0 && ws.dueAheadMode === 'tomorrow_only')
+        ? 'tomorrow_only'
+        : 'combined';
       if (ws.packId !== undefined) st.packId = ws.packId || null;
       if (typeof ws.manualSourceLock === 'boolean') st.manualSourceLock = ws.manualSourceLock;
       if (typeof ws.chunkSize === 'number' && typeof normalizeWritingChunkSize === 'function') {
@@ -4657,6 +4747,13 @@
       const ss = tSnaps.speaking;
       const st = trainerState.speaking;
       if (typeof ss.includeStarters === 'boolean') st.includeStarters = ss.includeStarters;
+      if (['due', 'pack', 'clinic', 'shadow'].includes(ss.flashSource)) st.flashSource = ss.flashSource;
+      st.dueAheadDays = (!isAheadSnapExpired && st.flashSource === 'due' && typeof ss.dueAheadDays === 'number' && isFinite(ss.dueAheadDays))
+        ? Math.max(0, Math.min(7, Math.round(ss.dueAheadDays)))
+        : 0;
+      st.dueAheadMode = (!isAheadSnapExpired && st.flashSource === 'due' && st.dueAheadDays > 0 && ss.dueAheadMode === 'tomorrow_only')
+        ? 'tomorrow_only'
+        : 'combined';
       if (ss.packId !== undefined) st.packId = ss.packId || null;
       if (typeof ss.manualSourceLock === 'boolean') st.manualSourceLock = ss.manualSourceLock;
       st._isFlashHandoff = false;
@@ -4737,6 +4834,30 @@
     };
   }
 
+  // Ensure saved view snapshots carry savedDate & savedAt for midnight rollover guard
+  if (typeof saveViewSnapshot === 'function') {
+    const _baseSaveViewSnapshot = saveViewSnapshot;
+    saveViewSnapshot = function saveViewSnapshotWithDate() {
+      const snap = _baseSaveViewSnapshot.apply(this, arguments);
+      if (snap && typeof snap === 'object') {
+        let patched = false;
+        if (!snap.savedDate && typeof getTodayIso === 'function') {
+          snap.savedDate = getTodayIso();
+          patched = true;
+        }
+        if (!snap.savedAt && typeof getNowIso === 'function') {
+          snap.savedAt = getNowIso();
+          patched = true;
+        }
+        if (patched && typeof VIEW_SNAP_KEY === 'string' && typeof localStorage !== 'undefined') {
+          try { localStorage.setItem(VIEW_SNAP_KEY, JSON.stringify(snap)); } catch (e) {}
+        }
+      }
+      return snap;
+    };
+    if (typeof window !== 'undefined') window.saveViewSnapshot = saveViewSnapshot;
+  }
+
   // Wrap renderAll cleanly to route `mock` -> 1:1 CD-IELTS Exam Hall and persist viewSnap
   if (typeof renderAll === 'function' && typeof mountCdIeltsExamHallView === 'function') {
     const _baseRenderAll = renderAll;
@@ -4814,7 +4935,6 @@
       if (lanBootStarted) return;
       lanBootStarted = true;
       if (typeof initLanSyncClient === 'function') initLanSyncClient();
-      if (typeof initPwaClient === 'function') initPwaClient();
     };
     if (typeof attemptIdbStateRecovery !== 'function') {
       startLanAndPwa();

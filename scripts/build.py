@@ -24,6 +24,7 @@ import argparse
 import base64
 import copy
 from datetime import date
+import hashlib
 import html
 import json
 from pathlib import Path
@@ -2570,6 +2571,45 @@ def encode_js_z85_script(js: str) -> str:
     return js
 
 
+_META_CODE_HASH_RE = re.compile(
+    r'<meta\b[^>]*\bname\s*=\s*["\']ielts-folio-code-hash["\'][^>]*>',
+    re.IGNORECASE,
+)
+_META_CHARSET_RE = re.compile(
+    r'<meta\b[^>]*\bcharset\s*=\s*["\'][^"\']+["\'][^>]*>',
+    re.IGNORECASE,
+)
+_META_VIEWPORT_RE = re.compile(
+    r'<meta\b[^>]*\bname\s*=\s*["\']viewport["\'][^>]*>',
+    re.IGNORECASE,
+)
+_HEAD_OPEN_RE = re.compile(r"<head\b[^>]*>", re.IGNORECASE)
+
+
+def compute_code_hash(template_html: str, styles_css: str, app_js: str) -> str:
+    """Compute a deterministic 12-hex SHA-256 hash over template + CSS + JS (independent of data/)."""
+    h = hashlib.sha256()
+    h.update(template_html.encode("utf-8"))
+    h.update(b"\x00")
+    h.update(styles_css.encode("utf-8"))
+    h.update(b"\x00")
+    h.update(app_js.encode("utf-8"))
+    return h.hexdigest()[:12]
+
+
+def _inject_code_hash_meta(template_html: str, code_hash: str, minify: bool = True) -> str:
+    """Inject `<meta name="ielts-folio-code-hash" content="{code_hash}">` into `<head>`."""
+    meta_tag = f'<meta name="ielts-folio-code-hash" content="{code_hash}">'
+    if _META_CODE_HASH_RE.search(template_html):
+        return _META_CODE_HASH_RE.sub(lambda _m: meta_tag, template_html, count=1)
+    sep = "" if minify else "\n"
+    for pat in (_META_CHARSET_RE, _META_VIEWPORT_RE, _HEAD_OPEN_RE):
+        m = pat.search(template_html)
+        if m:
+            return template_html[: m.end()] + sep + meta_tag + template_html[m.end() :]
+    return meta_tag + sep + template_html
+
+
 def render_html(
     payload: dict[str, Any],
     profile: str,
@@ -2588,6 +2628,9 @@ def render_html(
     missing = [ph for ph in REQUIRED_PLACEHOLDERS if ph not in template_html]
     if missing:
         raise ValueError(f"Template {sdir / 'template.html'} is missing placeholders: {missing}")
+
+    code_hash = compute_code_hash(template_html, styles_css, app_js)
+    template_html = _inject_code_hash_meta(template_html, code_hash, minify=minify)
 
     custom_title = payload.get("meta", {}).get("title")
     title = custom_title if isinstance(custom_title, str) and custom_title.strip() else DEFAULT_TITLES[profile]

@@ -720,7 +720,7 @@
         "diff": "从房间内部抬头看到的内表面顶棚；切勿与朝向室外风雨的 roof 混淆（亦喻价格/晋升上限）。",
         "colloc": "high ceiling / ceiling fan / glass ceiling",
         "vis": {
-          "pos": "right",
+          "pos": "inner",
           "accent": "primary",
           "glyph": "house-home"
         }
@@ -738,7 +738,7 @@
         "diff": "水平架设在墙壁或立柱（pillar/column）之间、用于支撑楼板或屋顶的粗大木梁或钢梁。",
         "colloc": "wooden ceiling beams / steel support beam / exposed beams",
         "vis": {
-          "pos": "mid",
+          "pos": "medium",
           "accent": "warn",
           "glyph": "bridge-link"
         }
@@ -773,7 +773,7 @@
         "diff": "呈半球状隆起的大型屋顶结构，常见于大教堂、天文台、议会大厦与体育馆。",
         "colloc": "glass dome / cathedral dome / dome-shaped roof",
         "vis": {
-          "pos": "top",
+          "pos": "wide",
           "accent": "c2",
           "glyph": "star-shine"
         }
@@ -2008,7 +2008,7 @@
         "diff": "最通用词，指横跨河流、峡湾、海峡或道路的连接桥体（人行小桥称 footbridge）。",
         "colloc": "cross the footbridge / suspension bridge / arched stone bridge",
         "vis": {
-          "pos": "top",
+          "pos": "wide",
           "accent": "ok",
           "glyph": "bridge-link"
         }
@@ -2524,7 +2524,7 @@
         "diff": "永久修建在城镇外围、让过境货车不必穿过拥堵市中心的绕城公路；作动词指“绕过/避开”。",
         "colloc": "new town bypass / bypass the city centre / ring road",
         "vis": {
-          "pos": "curved",
+          "pos": "outer",
           "accent": "c2",
           "glyph": "road-path"
         }
@@ -4252,7 +4252,7 @@
         "diff": "连接数座山头的窄长高起山梁背线（也可指海底绵延隆起的海岭 mid-ocean ridge）。",
         "colloc": "mountain ridge / narrow ridge / ocean ridge",
         "vis": {
-          "pos": "top",
+          "pos": "right",
           "accent": "primary",
           "glyph": "mountain-peak"
         }
@@ -4801,7 +4801,7 @@
         "colloc": "ancient woodland / woodland walk / woodland habitat",
         "vis": {
           "accent": "c1",
-          "glyph": "tree-forest"
+          "glyph": "road-path"
         }
       },
       {
@@ -6018,7 +6018,7 @@
         "diff": "不可数集合名词，指树木与植物的整片绿叶群落（森林最上层树冠称 canopy，植物光合作用称 photosynthesis）。",
         "colloc": "dense foliage / autumn foliage / lush vegetation",
         "vis": {
-          "pos": "mid",
+          "pos": "wide",
           "accent": "ok",
           "glyph": "leaf-sprout"
         }
@@ -6054,7 +6054,7 @@
         "diff": "花蕊产生的细微粉状繁殖颗粒，靠蜜蜂或风力传播完成授粉（pollination），也是春季花粉过敏元凶。",
         "colloc": "pollen count / bee pollination / cross-pollinate",
         "vis": {
-          "pos": "top",
+          "pos": "center",
           "accent": "c1",
           "glyph": "sun-bright"
         }

@@ -608,13 +608,14 @@
         </div>
         <div class="form-group" style="display:flex;flex-direction:column;justify-content:space-between;gap:6px;">
           <label>存量复习波峰智能平摊</label>
-          <div id="sp-smooth-peaks-status" style="font-size:11.5px;color:var(--ink-muted);line-height:1.45;">检测未来 7 天四科到期分布中…</div>
+          <div id="sp-smooth-peaks-status" style="font-size:11.5px;color:var(--ink-muted);line-height:1.45;">检测未来 14 天四科到期分布中…</div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
             <button type="button" class="btn btn-accent-soft btn-sm" id="btn-sp-smooth-peaks">🌊 一键错峰平摊未来复习波峰</button>
             <button type="button" class="btn btn-sm" id="btn-sp-undo-smooth" style="display:none;">↩ 撤销平摊</button>
           </div>
         </div>
       </div>
+      <div id="sp-over-deferred-box"></div>
     </div>
     <div class="modal-foot">
       <button type="button" class="btn" id="btn-cancel-plan">取消</button>
@@ -644,10 +645,12 @@
         </div>
       </div>
       <div id="lo-active-overrides"></div>
+      <div id="lo-peak-smooth-box"></div>
       <div id="lo-review-ahead-box"></div>
+      <div id="lo-over-deferred-box"></div>
       <div class="lo-science-warn">
         <strong>💡 科学防坑提示（切勿翻倍预学新词）：</strong>
-        临时有事切忌提前一天把新词量翻倍「预存」——集中塞入 2× 新词会在休整与回归日叠加 2× 艾宾浩斯遗忘波峰，导致复习崩盘。正确做法：<strong>提前清掉明日复习</strong>，休整日设为「🛌 休整日」或「🌿 极简保底」（自动护航连击 + 跳过休整日排期），回归后按需一键「🔄 固定考期 · 从今天重排阶段」平滑吸收。
+        临时有事切忌提前一天把新词量翻倍「预存」——集中塞入 2× 新词会在休整与回归日叠加 2× 艾宾浩斯遗忘波峰，导致复习崩盘。正确做法：<strong>提前清掉明日复习或一键错峰避让</strong>，休整日设为「🛌 休整日」或「🌿 极简保底」（自动护航连击 + 自动顺延新词排期），回归后按需一键「🔄 固定考期 · 从今天重排阶段」平滑吸收。
       </div>
     </div>
     <div class="modal-foot">
@@ -944,17 +947,17 @@
         <div id="lan-pwa-status-text" class="lan-pwa-status">正在检测离线原生能力…</div>
         <div id="lan-pwa-dict-box" class="lan-pwa-dict-box" style="display:none">
           <div class="lan-pwa-dict-head">
-            <span id="lan-pwa-dict-count">牛津离线词典分片：0 / 29</span>
+            <span id="lan-pwa-dict-count">牛津离线词典分片：0 / 30</span>
             <span id="lan-pwa-dict-badge" class="lan-pwa-ready-badge" style="display:none">✅ 4.9 万牛津词条已全量离线就绪</span>
           </div>
           <div class="lan-pwa-progress-wrap" id="lan-pwa-progress-wrap" style="display:none">
             <div class="lan-pwa-progress-track">
               <div class="lan-pwa-progress-fill" id="lan-pwa-progress-fill" style="width:0%"></div>
             </div>
-            <span class="lan-pwa-progress-label" id="lan-pwa-progress-label">0 / 29</span>
+            <span class="lan-pwa-progress-label" id="lan-pwa-progress-label">0 / 30</span>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px;">
-            <button type="button" class="btn btn-accent-soft btn-sm" id="btn-pwa-cache-dict">📥 一键预缓存全套牛津词典（~3 MiB）</button>
+            <button type="button" class="btn btn-accent-soft btn-sm" id="btn-pwa-cache-dict">📥 一键预缓存全套牛津词典（~4.6 MiB）</button>
             <button type="button" class="btn btn-sm" id="btn-pwa-cache-papers">📥 预缓存剑雅真卷文本 (~1.5 MiB，不含音频)</button>
             <button type="button" class="btn btn-sm" id="btn-pwa-cache-audio">🔊 预缓存本阶段离线语音（手机断网听）</button>
           </div>

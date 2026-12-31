@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local & LAN HTTP/HTTPS exam, PWA, and real-time sync server for IELTS Folio V26.2.
+"""Local & LAN HTTP/HTTPS exam, PWA, and real-time sync server for IELTS Folio V26.7.
 
 Pure Python 3 standard library only (zero third-party dependencies; auto-discovers local `openssl` CLI for HTTPS).
 
@@ -18,19 +18,23 @@ Features:
         * Minimal stdlib mDNS responder thread (UDP 224.0.0.251:5353) with silent OS fallback
         * Companion HTTP CA install server (`--ca-port`, default port + 1) serving `/ca.crt` & token-free `/install` guide
     - Standard PWA endpoints: `/manifest.webmanifest`, `/icon.svg`, pure-stdlib `/icon-180.png`, `/sw.js`
-      (Network-first HTML with 2.5s timeout, Cache-first `/dict/*.js` with 2.5s timeout + batch `CACHE_ALL_DICT`,
-      `ielts-folio-papers-v1` + batch `CACHE_ALL_PAPERS`, never caches `/api/*` or MP3 Range audio).
+      (Stale-While-Revalidate HTML: 0ms cached return + background refresh, direct fetch when uncached;
+      Cache-first versioned `ielts-folio-dict-v1-<hash>` `/dict/*.js` with 6s timeout, `no-cache` ETag validation
+      + batch `CACHE_ALL_DICT`; versioned `ielts-folio-papers-v1-<hash>` + batch `CACHE_ALL_PAPERS`;
+      never caches `/api/*` or MP3 Range audio).
     - Pure Python stdlib ISO/IEC 18004 QR Code generator (Byte mode, Versions 2-6, ECC M/L,
       8-mask penalty selection) outputting compact crisp SVG (`/api/qr.svg` & loopback `/api/health`).
-    - Real-time bidirectional sync REST API protected by `threading.Lock`:
-        * GET  /api/health   (minimal unauthenticated LAN response; full disk/baked stats when authenticated)
-        * GET  /api/qr.svg
-        * GET  /api/state    (ETag + If-None-Match 304, `?includeContent=1&since=...` content pull)
-        * POST /api/sync     (<10ms meta/delta fast-path vs validated content+meta path)
-        * POST /api/rebuild  (application/json required + re-entrancy-locked + 409 anti-empty/anti-downgrade guardrail)
-        * POST /api/pair     (LAN 6-digit pair code -> HttpOnly `folio_auth` Cookie)
+    - Real-time bidirectional sync & local speaking REST API protected by `threading.Lock`:
+        * GET    /api/health   (minimal unauthenticated LAN response; full disk/baked & ASR status when authenticated)
+        * GET    /api/qr.svg
+        * GET    /api/state    (ETag + If-None-Match 304, `?includeContent=1&since=...` content pull)
+        * POST   /api/sync     (<10ms meta/delta fast-path vs validated content+meta path)
+        * POST   /api/rebuild  (application/json required + re-entrancy-locked + 409 anti-empty/anti-downgrade guardrail)
+        * POST   /api/pair     (LAN 6-digit pair code -> HttpOnly `folio_auth` Cookie)
+        * GET/POST /api/speaking/recordings & DELETE /api/speaking/recordings/echo/<file>
+        * POST   /api/speaking/assess & /api/speaking/asr (lazy loopback speech worker proxy)
     - On-the-fly cached gzip compression + ETag/304 for `.html`/`.js`/`.json`/`.css`/`.svg`
-      with strong cache-revalidation headers on `dict/*.js` and `papers/*.js`.
+      with `public, no-cache` ETag/304 validation on `dict/*.js`, `papers/*.js`, and `audio/manifest.js`.
     - Strict non-compressed HTTP 206 Partial Content Range streaming for `.mp3`/`.wav`/`.m4a`/`.ogg`.
     - Optional explicit stdlib TLS/HTTPS (`--cert`, `--key`) also supported.
 
@@ -106,8 +110,8 @@ NEVER_COMPRESS_EXTS = frozenset(
 )
 MAX_API_BODY_BYTES = 25 * 1024 * 1024  # 25 MiB safety cap
 GZIP_MIN_BYTES = 512
-GZIP_CACHE_MAX_ITEMS = 32
-GZIP_CACHE_MAX_TOTAL_BYTES = 16 * 1024 * 1024  # 16 MiB
+GZIP_CACHE_MAX_ITEMS = 64
+GZIP_CACHE_MAX_TOTAL_BYTES = 24 * 1024 * 1024  # 24 MiB
 
 # Ensure crisp MIME types on Windows where registry entries can be incomplete
 mimetypes.add_type("audio/mpeg", ".mp3")
@@ -133,7 +137,21 @@ PAIR_CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
 AUTH_COOKIE_NAME = "folio_auth"
 AUTH_COOKIE_MAX_AGE_SEC = 2592000  # 30 days
 AUTH_SECRET_FILENAME = "auth_secret.key"
-SW_SCHEMA_VERSION = "v26.2"
+SW_SCHEMA_VERSION = "v26.8"
+_CONTENT_HASH_CACHE_LOCK = threading.Lock()
+_CONTENT_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+_CONTENT_HASH_CACHE_MAX_ITEMS = 4096
+_HTML_CODE_HASH_CACHE_LOCK = threading.Lock()
+_HTML_CODE_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+_HTML_CODE_HASH_CACHE_MAX_ITEMS = 1024
+_HTML_CODE_HASH_RE = re.compile(
+    r'<meta\b[^>]*\bname\s*=\s*["\']ielts-folio-code-hash["\'][^>]*\bcontent\s*=\s*["\']([a-f0-9]{8,32})["\']',
+    re.IGNORECASE,
+)
+_HTML_CODE_HASH_REV_RE = re.compile(
+    r'<meta\b[^>]*\bcontent\s*=\s*["\']([a-f0-9]{8,32})["\'][^>]*\bname\s*=\s*["\']ielts-folio-code-hash["\']',
+    re.IGNORECASE,
+)
 AUTH_RATE_LIMIT_MAX_FAILURES = 8
 AUTH_RATE_LIMIT_WINDOW_SEC = 60.0
 MAX_RECORDING_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB cap for speaking recordings
@@ -1977,8 +1995,83 @@ def generate_pwa_icon_png(size: int = 180) -> bytes:
     return png_bytes
 
 
+def get_file_content_hash(path: Path, st: os.stat_result | None = None) -> str:
+    """Return thread-safe cached SHA-256[:16] content hash keyed by (abs_path, st_mtime_ns, st_size)."""
+    stat_res = st if st is not None else path.stat()
+    abs_key = os.path.normcase(os.path.abspath(str(path)))
+    cache_key = (abs_key, int(stat_res.st_mtime_ns), int(stat_res.st_size))
+    with _CONTENT_HASH_CACHE_LOCK:
+        cached = _CONTENT_HASH_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    digest = h.hexdigest()[:16]
+
+    with _CONTENT_HASH_CACHE_LOCK:
+        stale_keys = [k for k in _CONTENT_HASH_CACHE if k[0] == abs_key and k != cache_key]
+        for sk in stale_keys:
+            _CONTENT_HASH_CACHE.pop(sk, None)
+        if len(_CONTENT_HASH_CACHE) >= _CONTENT_HASH_CACHE_MAX_ITEMS:
+            try:
+                _CONTENT_HASH_CACHE.pop(next(iter(_CONTENT_HASH_CACHE)))
+            except StopIteration:
+                pass
+        _CONTENT_HASH_CACHE[cache_key] = digest
+    return digest
+
+
+def extract_html_code_hash(entry_path: Path, st: os.stat_result | None = None) -> str:
+    """Extract `<meta name="ielts-folio-code-hash" content="...">` from the first 8 KiB of entry_path.
+
+    Cached in a thread-safe dict keyed by `(abs_path, st_mtime_ns, st_size)` so repeated checks
+    incur zero disk reads. Returns lowercase hex (8-32 chars), or `""` when absent/unreadable.
+    """
+    p = Path(entry_path)
+    try:
+        stat_res = st if st is not None else p.stat()
+    except OSError:
+        return ""
+    abs_key = os.path.normcase(os.path.abspath(str(p)))
+    cache_key = (abs_key, int(stat_res.st_mtime_ns), int(stat_res.st_size))
+    with _HTML_CODE_HASH_CACHE_LOCK:
+        cached = _HTML_CODE_HASH_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    code_hash = ""
+    try:
+        with p.open("rb") as fh:
+            head_bytes = fh.read(8192)
+        head_text = head_bytes.decode("utf-8", errors="ignore")
+        m = _HTML_CODE_HASH_RE.search(head_text) or _HTML_CODE_HASH_REV_RE.search(head_text)
+        if m:
+            code_hash = m.group(1).lower()
+    except OSError:
+        return ""
+
+    with _HTML_CODE_HASH_CACHE_LOCK:
+        stale_keys = [k for k in _HTML_CODE_HASH_CACHE if k[0] == abs_key and k != cache_key]
+        for sk in stale_keys:
+            _HTML_CODE_HASH_CACHE.pop(sk, None)
+        if len(_HTML_CODE_HASH_CACHE) >= _HTML_CODE_HASH_CACHE_MAX_ITEMS:
+            try:
+                _HTML_CODE_HASH_CACHE.pop(next(iter(_HTML_CODE_HASH_CACHE)))
+            except StopIteration:
+                pass
+        _HTML_CODE_HASH_CACHE[cache_key] = code_hash
+    return code_hash
+
+
 def build_pwa_manifest_bytes(entry_file: str) -> bytes:
     manifest = {
+        "id": f"/{entry_file}",
         "name": "IELTS Folio",
         "short_name": "IELTS Folio",
         "description": "IELTS Four-Skill Study & Exam Notebook",
@@ -2025,22 +2118,49 @@ PWA_ICON_SVG_BYTES = (
 ).encode("utf-8")
 
 
-def compute_app_cache_version(entry_path: Path) -> tuple[str, tuple[int, int]]:
-    """Compute a lightweight 8-hex version fingerprint from SW schema + entry HTML (mtime_ns, size)."""
+def compute_app_cache_version(entry_path: Path) -> tuple[str, tuple[str, int]]:
+    """Compute an 8-hex APP_FINGERPRINT from code hash when present, else full HTML content hash & size."""
     try:
         st = entry_path.stat()
-        sig = (int(st.st_mtime_ns), int(st.st_size))
+        code_hash = extract_html_code_hash(entry_path, st)
+        if code_hash:
+            sig = (f"code:{code_hash}", 0)
+            raw = "{0}:{1}:{2}".format(SW_SCHEMA_VERSION, entry_path.name, code_hash).encode("utf-8")
+            return hashlib.sha256(raw).hexdigest()[:8], sig
+        chash = get_file_content_hash(entry_path, st)
+        sig = (chash, int(st.st_size))
         raw = "{0}:{1}:{2}:{3}".format(SW_SCHEMA_VERSION, entry_path.name, sig[0], sig[1]).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()[:8], sig
     except OSError:
-        return "v262", (0, 0)
+        return "v268", ("", 0)
 
 
-def compute_papers_cache_version(papers_dir: Path) -> tuple[str, tuple[tuple[str, int, int], ...]]:
-    """Compute a lightweight 8-hex version fingerprint across /papers/*.js (name, mtime_ns, size)."""
+def compute_dict_cache_version(dict_dir: Path) -> tuple[str, tuple[tuple[str, str, int], ...]]:
+    """Compute a content-hash 8-hex version fingerprint across /dict/*.js (name, sha256[:16], size)."""
+    if not dict_dir.is_dir():
+        return "v1", ()
+    sig_items: list[tuple[str, str, int]] = []
+    for p in sorted(dict_dir.glob("*.js")):
+        if not p.is_file():
+            continue
+        try:
+            st = p.stat()
+            chash = get_file_content_hash(p, st)
+            sig_items.append((p.name, chash, int(st.st_size)))
+        except OSError:
+            continue
+    if not sig_items:
+        return "v1", ()
+    sig_tuple = tuple(sig_items)
+    raw = "|".join("{0}:{1}:{2}".format(n, ch, sz) for n, ch, sz in sig_tuple).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:8], sig_tuple
+
+
+def compute_papers_cache_version(papers_dir: Path) -> tuple[str, tuple[tuple[str, str, int], ...]]:
+    """Compute a content-hash 8-hex version fingerprint across /papers/*.js (name, sha256[:16], size)."""
     if not papers_dir.is_dir():
         return "v1", ()
-    sig_items: list[tuple[str, int, int]] = []
+    sig_items: list[tuple[str, str, int]] = []
     candidates: list[Path] = []
     idx_file = papers_dir / "index.js"
     if idx_file.is_file():
@@ -2052,13 +2172,14 @@ def compute_papers_cache_version(papers_dir: Path) -> tuple[str, tuple[tuple[str
     for p in candidates:
         try:
             st = p.stat()
-            sig_items.append((p.name, int(st.st_mtime_ns), int(st.st_size)))
+            chash = get_file_content_hash(p, st)
+            sig_items.append((p.name, chash, int(st.st_size)))
         except OSError:
             continue
     if not sig_items:
         return "v1", ()
     sig_tuple = tuple(sig_items)
-    raw = "|".join("{0}:{1}:{2}".format(n, mt, sz) for n, mt, sz in sig_tuple).encode("utf-8")
+    raw = "|".join("{0}:{1}:{2}".format(n, ch, sz) for n, ch, sz in sig_tuple).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:8], sig_tuple
 
 
@@ -2067,6 +2188,8 @@ def build_pwa_sw_bytes(
     paper_files: list[str] | None = None,
     app_version: str = "v1",
     papers_version: str = "v1",
+    dict_version: str = "v1",
+    app_code_hash: str = "",
 ) -> bytes:
     entry_json = json.dumps(entry_file)
     dict_files_json = json.dumps(list(_DICT_SW_FILES))
@@ -2076,29 +2199,58 @@ def build_pwa_sw_bytes(
     ]
     default_papers_json = json.dumps(default_papers)
     safe_ver = re.sub(r"[^a-zA-Z0-9_-]", "", str(app_version or "v1"))[:16] or "v1"
-    app_cache_name = "ielts-folio-app-v1"
+    safe_code_hash = re.sub(r"[^a-fA-F0-9]", "", str(app_code_hash or "")).lower()[:32]
+    safe_dver = re.sub(r"[^a-zA-Z0-9_-]", "", str(dict_version or "v1"))[:16] or "v1"
     safe_pver = re.sub(r"[^a-zA-Z0-9_-]", "", str(papers_version or "v1"))[:16] or "v1"
-    papers_cache_name = "ielts-folio-papers-v1" if safe_pver == "v1" else f"ielts-folio-papers-v1-{safe_pver}"
-    js = f"""/* IELTS Folio V26.2 PWA Service Worker (auto-generated by start_exam_server.py) */
+    app_cache_name = "ielts-folio-app-v1"
+    dict_cache_name = "ielts-folio-dict-v1"
+    papers_cache_name = "ielts-folio-papers-v1"
+    audio_cache_name = "ielts-folio-audio-v1"
+    js = f"""/* IELTS Folio V26.8 PWA Service Worker (auto-generated by start_exam_server.py) */
 'use strict';
 
 const SW_VERSION = {json.dumps(SW_SCHEMA_VERSION)};
+const SW_SCHEMA_VERSION = SW_VERSION;
 const APP_FINGERPRINT = {json.dumps(safe_ver)};
+const APP_CODE_HASH = {json.dumps(safe_code_hash)};
+const DICT_FINGERPRINT = {json.dumps(safe_dver)};
+const PAPERS_FINGERPRINT = {json.dumps(safe_pver)};
 const APP_CACHE = {json.dumps(app_cache_name)};
-const DICT_CACHE = 'ielts-folio-dict-v1';
+const DICT_CACHE = {json.dumps(dict_cache_name)};
 const PAPERS_CACHE = {json.dumps(papers_cache_name)};
-const AUDIO_PACK_CACHE = 'ielts-folio-audio-v1';
+const AUDIO_PACK_CACHE = {json.dumps(audio_cache_name)};
 const KEEP_CACHES = new Set([APP_CACHE, DICT_CACHE, PAPERS_CACHE, AUDIO_PACK_CACHE]);
 const ENTRY_FILE = {entry_json};
 const ENTRY_PATH = '/' + ENTRY_FILE;
 const NAV_TIMEOUT_MS = 2500;
-const DICT_TIMEOUT_MS = 2500;
+const DICT_TIMEOUT_MS = 6000;
+const SYNC_TIMEOUT_MS = 8000;
 const DICT_FILES = {dict_files_json};
 const DICT_FILE_SET = new Set(DICT_FILES);
 const DEFAULT_PAPER_FILES = {default_papers_json};
 const AUDIO_PATH_RE = /^\\/papers\\/.+\\.(?:mp3|wav|m4a|ogg|opus|aac|m4b)$/i;
 const AUDIO_PACK_CLIP_RE = /^\\/audio\\/(?:manifest\\.js|[a-z0-9_-]+\\/[a-f0-9]{{2}}\\/[a-f0-9]+\\.(?:mp3|wav|m4a|ogg))$/i;
 const PAPER_JS_RE = /^\\/papers\\/(?:index|(?:cam|demo)[a-z0-9_-]*)\\.js$/i;
+
+function getResponseEtag(res) {{
+  if (!res || !res.headers || typeof res.headers.get !== 'function') return '';
+  return String(res.headers.get('etag') || '').trim();
+}}
+
+function buildConditionalFetchInit(existingRes) {{
+  const etag = getResponseEtag(existingRes);
+  if (etag) {{
+    return {{
+      cache: 'no-cache',
+      credentials: 'same-origin',
+      headers: {{ 'If-None-Match': etag }}
+    }};
+  }}
+  return {{
+    cache: 'no-cache',
+    credentials: 'same-origin'
+  }};
+}}
 
 function isHtmlResponse(res) {{
   if (!res || res.status !== 200) return false;
@@ -2166,11 +2318,10 @@ function buildNavRecoveryHtmlResponse(errDetail) {{
 async function storeNavigationHtml(appCache, cleanPath, res) {{
   if (!isHtmlResponse(res)) return;
   try {{
+    const cacheKey = (!cleanPath || cleanPath === '/') ? ENTRY_PATH : cleanPath;
     await appCache.put(ENTRY_PATH, res.clone());
-    if (cleanPath === '/' || cleanPath === ENTRY_PATH) {{
-      await appCache.put('/', res.clone());
-    }} else if (cleanPath && cleanPath.startsWith('/')) {{
-      await appCache.put(cleanPath, res.clone());
+    if (cacheKey !== ENTRY_PATH && cacheKey.startsWith('/')) {{
+      await appCache.put(cacheKey, res.clone());
     }}
   }} catch (_e) {{}}
 }}
@@ -2179,68 +2330,141 @@ self.addEventListener('install', (event) => {{
   event.waitUntil((async () => {{
     try {{
       const appCache = await caches.open(APP_CACHE);
-      const appUrls = [ENTRY_PATH, '/', '/manifest.webmanifest', '/icon.svg', '/icon-180.png'];
-      await Promise.all(appUrls.map((u) => fetch(u, {{ cache: 'no-cache' }})
-        .then((res) => {{
-          if (!res || res.status !== 200) return null;
-          if ((u === ENTRY_PATH || u === '/') && !isHtmlResponse(res)) return null;
-          return appCache.put(u, res.clone());
-        }})
-        .catch(() => null)));
+      const appUrls = [ENTRY_PATH, '/manifest.webmanifest', '/icon.svg', '/icon-180.png'];
+      await Promise.all(appUrls.map(async (u) => {{
+        try {{
+          const existing = await appCache.match(u, {{ ignoreVary: true }});
+          const res = await fetch(u, buildConditionalFetchInit(existing));
+          if (!res || res.status === 304) return null;
+          if (res.status !== 200) return null;
+          if (u === ENTRY_PATH && !isHtmlResponse(res)) return null;
+          return await appCache.put(u, res.clone());
+        }} catch (_e) {{
+          return null;
+        }}
+      }}));
     }} catch (_e) {{}}
     try {{
       const dictCache = await caches.open(DICT_CACHE);
-      const res = await fetch('/dict/manifest.js', {{ cache: 'no-cache' }});
+      const existingDictMf = await dictCache.match('/dict/manifest.js', {{ ignoreVary: true }});
+      const res = await fetch('/dict/manifest.js', buildConditionalFetchInit(existingDictMf));
       if (res && res.status === 200) await dictCache.put('/dict/manifest.js', res.clone());
     }} catch (_e) {{}}
     try {{
-      const dictCache = await caches.open(DICT_CACHE);
-      const vres = await fetch('/dict/visuals.js', {{ cache: 'no-cache' }});
-      if (vres && vres.status === 200) await dictCache.put('/dict/visuals.js', vres.clone());
-    }} catch (_e) {{}}
-    try {{
       const audioCache = await caches.open(AUDIO_PACK_CACHE);
-      const res = await fetch('/audio/manifest.js', {{ cache: 'no-cache' }});
+      const existingAudioMf = await audioCache.match('/audio/manifest.js', {{ ignoreVary: true }});
+      const res = await fetch('/audio/manifest.js', buildConditionalFetchInit(existingAudioMf));
       if (res && res.status === 200) await audioCache.put('/audio/manifest.js', res.clone());
     }} catch (_e) {{}}
     await self.skipWaiting();
   }})());
 }});
 
+async function migrateCacheBucket(oldCacheName, targetCache, pathFilter) {{
+  let migrated = 0;
+  let failed = 0;
+  try {{
+    const oldCache = await caches.open(oldCacheName);
+    const reqs = await oldCache.keys();
+    for (const req of reqs) {{
+      try {{
+        const pathname = new URL(req.url, self.location.origin).pathname;
+        if (typeof pathFilter === 'function' && !pathFilter(pathname)) continue;
+        const already = (await targetCache.match(pathname, {{ ignoreVary: true }}))
+          || (await targetCache.match(req, {{ ignoreVary: true }}));
+        if (already) continue;
+        const oldRes = (await oldCache.match(req, {{ ignoreVary: true }}))
+          || (await oldCache.match(pathname, {{ ignoreVary: true }}));
+        if (oldRes && oldRes.ok && oldRes.status === 200) {{
+          await targetCache.put(pathname, oldRes.clone());
+          migrated += 1;
+        }}
+      }} catch (_e) {{
+        failed += 1;
+      }}
+    }}
+  }} catch (_e) {{
+    failed += 1;
+  }}
+  return {{ ok: failed === 0, migrated, failed }};
+}}
+
 self.addEventListener('activate', (event) => {{
   event.waitUntil((async () => {{
     try {{
       const keys = await caches.keys();
+      const preserveKeys = new Set(KEEP_CACHES);
       const appCache = await caches.open(APP_CACHE);
-      let hasEntry = Boolean((await appCache.match(ENTRY_PATH)) || (await appCache.match('/')));
+      let hasEntry = Boolean(await appCache.match(ENTRY_PATH, {{ ignoreVary: true }}));
+      if (!hasEntry) {{
+        const legacySlash = await appCache.match('/', {{ ignoreVary: true }});
+        if (legacySlash && isHtmlResponse(legacySlash)) {{
+          try {{
+            await appCache.put(ENTRY_PATH, legacySlash.clone());
+            hasEntry = true;
+          }} catch (_e) {{}}
+        }}
+      }}
       if (!hasEntry) {{
         for (const k of keys) {{
           if (k !== APP_CACHE && k.startsWith('ielts-folio-app-')) {{
             try {{
               const oldCache = await caches.open(k);
-              const oldEntry = (await oldCache.match(ENTRY_PATH)) || (await oldCache.match('/'));
+              const oldEntry = (await oldCache.match(ENTRY_PATH, {{ ignoreVary: true }}))
+                || (await oldCache.match('/', {{ ignoreVary: true }}));
               if (oldEntry && isHtmlResponse(oldEntry)) {{
                 await appCache.put(ENTRY_PATH, oldEntry.clone());
-                await appCache.put('/', oldEntry.clone());
                 hasEntry = true;
                 break;
               }}
-            }} catch (_e) {{}}
+            }} catch (_e) {{
+              preserveKeys.add(k);
+            }}
           }}
         }}
       }}
-      await Promise.all(keys.filter((k) => !KEEP_CACHES.has(k)).map((k) => caches.delete(k)));
+      // Reclaim duplicate '/' HTML copy once ENTRY_PATH is safely stored in APP_CACHE.
+      if (hasEntry && typeof appCache.delete === 'function') {{
+        try {{
+          await appCache.delete('/', {{ ignoreVary: true }});
+        }} catch (_e) {{}}
+      }}
+      // Safe one-time migration from legacy versioned buckets (ielts-folio-dict-v1-* / ielts-folio-papers-v1-*).
+      // Delete an old bucket ONLY when failed === 0 so iOS QuotaExceededError never wipes surviving shards.
+      const oldDictCaches = keys.filter((k) => k !== DICT_CACHE && k.startsWith('ielts-folio-dict-'));
+      if (oldDictCaches.length > 0) {{
+        const dictCache = await caches.open(DICT_CACHE);
+        for (const oldKey of oldDictCaches) {{
+          const res = await migrateCacheBucket(oldKey, dictCache, (p) => p.startsWith('/dict/') && p.endsWith('.js'));
+          if (res && res.ok && res.failed === 0) {{
+            await caches.delete(oldKey);
+          }}
+          preserveKeys.add(oldKey);
+        }}
+      }}
+      const oldPaperCaches = keys.filter((k) => k !== PAPERS_CACHE && k.startsWith('ielts-folio-papers-'));
+      if (oldPaperCaches.length > 0) {{
+        const papersCache = await caches.open(PAPERS_CACHE);
+        for (const oldKey of oldPaperCaches) {{
+          const res = await migrateCacheBucket(oldKey, papersCache, (p) => p.startsWith('/papers/') && p.endsWith('.js') && !AUDIO_PATH_RE.test(p));
+          if (res && res.ok && res.failed === 0) {{
+            await caches.delete(oldKey);
+          }}
+          preserveKeys.add(oldKey);
+        }}
+      }}
+      await Promise.all(keys.filter((k) => !preserveKeys.has(k)).map((k) => caches.delete(k)));
     }} catch (_e) {{}}
     await self.clients.claim();
   }})());
 }});
 
-async function fetchWithTimeout(request, timeoutMs) {{
+async function fetchWithTimeout(request, timeoutMs, init) {{
   let timer = null;
   const timeoutPromise = new Promise((_, reject) => {{
     timer = setTimeout(() => reject(new Error('Fetch timeout after ' + timeoutMs + 'ms')), timeoutMs);
   }});
-  const netPromise = fetch(request);
+  const netPromise = (init !== undefined) ? fetch(request, init) : fetch(request);
   netPromise.catch(() => null);
   try {{
     return await Promise.race([netPromise, timeoutPromise]);
@@ -2273,10 +2497,11 @@ function extractPaperFilesFromIndexText(jsText) {{
 async function handleNavigationNetworkFirst(request, event) {{
   const appCache = await caches.open(APP_CACHE);
   const url = new URL(request.url);
-  const cleanPath = url.pathname || '/';
-  const cached = (await appCache.match(cleanPath))
-    || (await appCache.match(ENTRY_PATH))
-    || (await appCache.match('/'));
+  const pathname = url.pathname || '/';
+  const cacheKey = (pathname === '/' ? ENTRY_PATH : pathname);
+  const cached = (await appCache.match(cacheKey, {{ ignoreVary: true }}))
+    || (cacheKey !== ENTRY_PATH ? (await appCache.match(ENTRY_PATH, {{ ignoreVary: true }})) : null)
+    || (await appCache.match('/', {{ ignoreVary: true }}));
 
   // Cache-empty branch: never apply a 2.5s abort/timeout; await pure fetch(request) directly (iOS WebKit safe).
   if (!cached) {{
@@ -2287,7 +2512,7 @@ async function handleNavigationNetworkFirst(request, event) {{
       }}
       if (netRes && netRes.status === 200) {{
         if (isHtmlResponse(netRes)) {{
-          await storeNavigationHtml(appCache, cleanPath, netRes);
+          await storeNavigationHtml(appCache, cacheKey, netRes);
         }}
         return netRes;
       }}
@@ -2302,15 +2527,19 @@ async function handleNavigationNetworkFirst(request, event) {{
     }}
   }}
 
-  // Cache-present branch (V26.2 Stale-While-Revalidate): return cached HTML in 0ms immediately
-  // while refreshing APP_CACHE atomically in background via event.waitUntil(...) (never caching 401/3xx/429).
-  const revalidatePromise = fetch(request)
+  // Cache-present branch (Stale-While-Revalidate + conditional ETag 304): return cached HTML in 0ms
+  // while refreshing APP_CACHE in background via event.waitUntil(...) (never passing 2nd arg to navigate Request).
+  const cachedEtag = getResponseEtag(cached);
+  const revalidatePromise = (cachedEtag
+    ? fetch(cacheKey, {{ cache: 'no-cache', credentials: 'same-origin', headers: {{ 'If-None-Match': cachedEtag }} }})
+    : fetch(request)
+  )
     .then(async (netRes) => {{
-      if (!netRes || isDirectPassThroughNavResponse(netRes)) {{
+      if (!netRes || netRes.status === 304 || isDirectPassThroughNavResponse(netRes)) {{
         return null;
       }}
       if (netRes.status === 200 && isHtmlResponse(netRes)) {{
-        await storeNavigationHtml(appCache, cleanPath, netRes);
+        await storeNavigationHtml(appCache, cacheKey, netRes);
       }}
       return netRes;
     }})
@@ -2323,36 +2552,59 @@ async function handleNavigationNetworkFirst(request, event) {{
 
 async function handleDictCacheFirst(request, pathname, event) {{
   const dictCache = await caches.open(DICT_CACHE);
-  const cached = (await dictCache.match(pathname)) || (await dictCache.match(request));
-  const bgFetch = fetchWithTimeout(request, DICT_TIMEOUT_MS)
+  const cached = (await dictCache.match(pathname, {{ ignoreVary: true }}))
+    || (await dictCache.match(request, {{ ignoreVary: true }}));
+  const cachedEtag = getResponseEtag(cached);
+  const fetchOpts = cachedEtag
+    ? {{ cache: 'no-cache', credentials: 'same-origin', headers: {{ 'If-None-Match': cachedEtag }} }}
+    : {{ cache: 'no-cache', credentials: 'same-origin' }};
+  const bgFetch = fetchWithTimeout(pathname, DICT_TIMEOUT_MS, fetchOpts)
     .then((res) => {{
-      if (res && res.ok) dictCache.put(pathname, res.clone()).catch(() => null);
+      if (res && res.status === 304) return null;
+      if (res && res.status === 200) dictCache.put(pathname, res.clone()).catch(() => null);
       return res;
     }})
     .catch(() => null);
   if (cached) {{
-    event.waitUntil(bgFetch);
+    if (event && typeof event.waitUntil === 'function') {{
+      event.waitUntil(bgFetch);
+    }}
     return cached;
   }}
   const netRes = await bgFetch;
-  if (netRes) return netRes;
+  if (netRes && netRes.status !== 304) return netRes;
   return new Response('', {{ status: 503 }});
 }}
 
-async function handlePaperNetworkFirst(request, pathname) {{
+async function handlePaperNetworkFirst(request, pathname, event) {{
+  // Cache-first SWR with conditional ETag 304 (eliminates 2.5s offline stall).
   const papersCache = await caches.open(PAPERS_CACHE);
-  try {{
-    const netRes = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
-    if (netRes && netRes.ok) {{
-      papersCache.put(pathname, netRes.clone()).catch(() => null);
-      return netRes;
+  let cached = (await papersCache.match(pathname, {{ ignoreVary: true }}))
+    || (await papersCache.match(request, {{ ignoreVary: true }}));
+  if (!cached) {{
+    const appCache = await caches.open(APP_CACHE);
+    cached = (await appCache.match(pathname, {{ ignoreVary: true }}))
+      || (await appCache.match(request, {{ ignoreVary: true }}));
+  }}
+  const cachedEtag = getResponseEtag(cached);
+  const fetchOpts = cachedEtag
+    ? {{ cache: 'no-cache', credentials: 'same-origin', headers: {{ 'If-None-Match': cachedEtag }} }}
+    : {{ cache: 'no-cache', credentials: 'same-origin' }};
+  const bgFetch = fetchWithTimeout(pathname, DICT_TIMEOUT_MS, fetchOpts)
+    .then((res) => {{
+      if (res && res.status === 304) return null;
+      if (res && res.status === 200) papersCache.put(pathname, res.clone()).catch(() => null);
+      return res;
+    }})
+    .catch(() => null);
+  if (cached) {{
+    if (event && typeof event.waitUntil === 'function') {{
+      event.waitUntil(bgFetch);
     }}
-  }} catch (_e) {{}}
-  const cached = (await papersCache.match(pathname)) || (await papersCache.match(request));
-  if (cached) return cached;
-  const appCache = await caches.open(APP_CACHE);
-  const legacyCached = (await appCache.match(pathname)) || (await appCache.match(request));
-  if (legacyCached) return legacyCached;
+    return cached;
+  }}
+  const netRes = await bgFetch;
+  if (netRes && netRes.status !== 304) return netRes;
   return new Response('', {{ status: 503 }});
 }}
 
@@ -2360,7 +2612,7 @@ async function buildRangeResponseFromFull(fullRes, rangeHeader) {{
   const buf = await fullRes.clone().arrayBuffer();
   const total = buf.byteLength;
   const contentType = fullRes.headers.get('Content-Type') || 'audio/mpeg';
-  const m = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader || '').trim());
+  const m = /^bytes=(\\d*)-(\\d*)$/i.exec(String(rangeHeader || '').trim());
   if (!m) return fullRes;
   let start = 0;
   let end = total - 1;
@@ -2396,18 +2648,29 @@ async function buildRangeResponseFromFull(fullRes, rangeHeader) {{
 async function handleAudioPackClip(req, p, event) {{
   const audioCache = await caches.open(AUDIO_PACK_CACHE);
   const rangeHdr = req.headers && req.headers.get('range');
-  const cached = await audioCache.match(p);
+  const cached = await audioCache.match(p, {{ ignoreVary: true }});
   if (cached) {{
     if (p === '/audio/manifest.js') {{
-      event.waitUntil(fetchWithTimeout(new Request(p), DICT_TIMEOUT_MS).then((res) => {{
-        if (res && res.ok && res.status === 200) audioCache.put(p, res.clone()).catch(() => null);
-      }}).catch(() => null));
+      const cachedEtag = getResponseEtag(cached);
+      const fetchOpts = cachedEtag
+        ? {{ cache: 'no-cache', credentials: 'same-origin', headers: {{ 'If-None-Match': cachedEtag }} }}
+        : {{ cache: 'no-cache', credentials: 'same-origin' }};
+      const bg = fetchWithTimeout(p, DICT_TIMEOUT_MS, fetchOpts).then((res) => {{
+        if (res && res.status === 304) return null;
+        if (res && res.status === 200) audioCache.put(p, res.clone()).catch(() => null);
+        return res;
+      }}).catch(() => null);
+      if (event && typeof event.waitUntil === 'function') {{
+        event.waitUntil(bg);
+      }}
       return cached;
     }}
     return rangeHdr ? buildRangeResponseFromFull(cached, rangeHdr) : cached;
   }}
   // Always fetch full 200 clip (Cache API rejects 206) then slice 206 for iOS Safari Range probes
-  const fullReq = new Request(p, {{ method: 'GET', credentials: 'same-origin' }});
+  const fullReq = (p === '/audio/manifest.js')
+    ? new Request(p, {{ method: 'GET', credentials: 'same-origin', cache: 'no-cache' }})
+    : new Request(p, {{ method: 'GET', credentials: 'same-origin' }});
   const netRes = await fetchWithTimeout(fullReq, 6000).catch(() => null);
   if (netRes && netRes.ok && netRes.status === 200) {{
     audioCache.put(p, netRes.clone()).catch(() => null);
@@ -2448,15 +2711,16 @@ self.addEventListener('fetch', (event) => {{
   }}
 
   if (p.startsWith('/papers/') && p.endsWith('.js')) {{
-    event.respondWith(handlePaperNetworkFirst(req, p));
+    event.respondWith(handlePaperNetworkFirst(req, p, event));
     return;
   }}
 
   if (p === '/manifest.webmanifest' || p === '/icon.svg' || p === '/icon-180.png') {{
     event.respondWith((async () => {{
       const appCache = await caches.open(APP_CACHE);
-      const cached = await appCache.match(p);
-      const bg = fetchWithTimeout(req, DICT_TIMEOUT_MS).then((res) => {{
+      const cached = await appCache.match(p, {{ ignoreVary: true }});
+      const bg = fetchWithTimeout(p, DICT_TIMEOUT_MS, buildConditionalFetchInit(cached)).then((res) => {{
+        if (res && res.status === 304) return null;
         if (res && res.status === 200) appCache.put(p, res.clone()).catch(() => null);
         return res;
       }}).catch(() => null);
@@ -2465,7 +2729,7 @@ self.addEventListener('fetch', (event) => {{
         return cached;
       }}
       const net = await bg;
-      return net || new Response('', {{ status: 503 }});
+      return (net && net.status !== 304) ? net : new Response('', {{ status: 503 }});
     }})());
   }}
 }});
@@ -2490,30 +2754,93 @@ async function notifyClients(event, msg) {{
   }} catch (_e) {{}}
 }}
 
-async function handleCacheAllDict(event) {{
+async function countActualDictCached(dictCache) {{
+  try {{
+    const keys = await dictCache.keys();
+    const hit = new Set();
+    for (const req of keys) {{
+      try {{
+        const p = new URL(req.url, self.location.origin).pathname;
+        if (DICT_FILE_SET.has(p)) hit.add(p);
+      }} catch (_e) {{}}
+    }}
+    return hit.size;
+  }} catch (_e) {{
+    return 0;
+  }}
+}}
+
+async function countActualPapersCached(papersCache, expectedSet) {{
+  try {{
+    const keys = await papersCache.keys();
+    const hit = new Set();
+    for (const req of keys) {{
+      try {{
+        const p = new URL(req.url, self.location.origin).pathname;
+        if (expectedSet ? expectedSet.has(p) : (!AUDIO_PATH_RE.test(p) && PAPER_JS_RE.test(p))) {{
+          hit.add(p);
+        }}
+      }} catch (_e) {{}}
+    }}
+    return hit.size;
+  }} catch (_e) {{
+    return 0;
+  }}
+}}
+
+async function handleCacheAllDict(event, opts) {{
+  const silent = Boolean(opts && opts.silent === true);
   const dictCache = await caches.open(DICT_CACHE);
   const total = DICT_FILES.length;
   let nextIdx = 0;
   let done = 0;
   let cached = 0;
+  let updated = 0;
+  let unchanged = 0;
   let failed = 0;
 
   async function worker() {{
     while (nextIdx < total) {{
       const path = DICT_FILES[nextIdx++];
+      let existing = null;
       try {{
-        const res = await fetch(path, {{ cache: 'no-cache' }});
-        if (res && res.ok) {{
+        existing = await dictCache.match(path, {{ ignoreVary: true }});
+      }} catch (_e) {{}}
+      try {{
+        const fetchOpts = buildConditionalFetchInit(existing);
+        const res = await fetchWithTimeout(path, SYNC_TIMEOUT_MS, fetchOpts);
+        if (res && res.status === 304) {{
+          if (existing) {{
+            unchanged += 1;
+            cached += 1;
+          }} else {{
+            failed += 1;
+          }}
+        }} else if (res && res.status === 200) {{
           await dictCache.put(path, res.clone());
+          updated += 1;
           cached += 1;
         }} else {{
           failed += 1;
+          if (existing) cached += 1;
         }}
       }} catch (_e) {{
         failed += 1;
+        if (existing) cached += 1;
       }}
       done += 1;
-      await notifyClients(event, {{ type: 'DICT_CACHE_PROGRESS', done, total }});
+      if (!silent) {{
+        await notifyClients(event, {{
+          type: 'DICT_CACHE_PROGRESS',
+          done,
+          cached,
+          updated,
+          unchanged,
+          failed,
+          total,
+          silent
+        }});
+      }}
     }}
   }}
 
@@ -2521,22 +2848,70 @@ async function handleCacheAllDict(event) {{
   const concurrency = Math.min(4, total);
   for (let i = 0; i < concurrency; i++) workers.push(worker());
   await Promise.all(workers);
-  await notifyClients(event, {{ type: 'DICT_CACHE_DONE', cached, total, failed }});
+
+  const actualCachedCount = await countActualDictCached(dictCache);
+  await notifyClients(event, {{
+    type: 'DICT_CACHE_DONE',
+    cached: actualCachedCount,
+    actualCachedCount,
+    updated,
+    unchanged,
+    failed,
+    total,
+    silent,
+    dictFingerprint: DICT_FINGERPRINT,
+    papersFingerprint: PAPERS_FINGERPRINT
+  }});
 }}
 
-async function handleCacheAllPapers(event) {{
+async function handleCacheAllPapers(event, opts) {{
+  const silent = Boolean(opts && opts.silent === true);
   const papersCache = await caches.open(PAPERS_CACHE);
   let paperFiles = [];
-  let indexOk = false;
+  let done = 0;
+  let cached = 0;
+  let updated = 0;
+  let unchanged = 0;
+  let failed = 0;
+  let existingIdx = null;
   try {{
-    const idxRes = await fetch('/papers/index.js', {{ cache: 'no-cache' }});
-    if (idxRes && idxRes.ok) {{
+    existingIdx = await papersCache.match('/papers/index.js', {{ ignoreVary: true }});
+  }} catch (_e) {{}}
+  try {{
+    const idxRes = await fetchWithTimeout('/papers/index.js', SYNC_TIMEOUT_MS, buildConditionalFetchInit(existingIdx));
+    if (idxRes && idxRes.status === 304 && existingIdx) {{
+      const text = await existingIdx.clone().text();
+      paperFiles = extractPaperFilesFromIndexText(text);
+      unchanged += 1;
+      cached += 1;
+      done += 1;
+    }} else if (idxRes && idxRes.status === 200) {{
       const text = await idxRes.clone().text();
       await papersCache.put('/papers/index.js', idxRes.clone());
-      indexOk = true;
       paperFiles = extractPaperFilesFromIndexText(text);
+      updated += 1;
+      cached += 1;
+      done += 1;
+    }} else {{
+      failed += 1;
+      done += 1;
+      if (existingIdx) {{
+        cached += 1;
+        try {{
+          paperFiles = extractPaperFilesFromIndexText(await existingIdx.clone().text());
+        }} catch (_e) {{}}
+      }}
     }}
-  }} catch (_e) {{}}
+  }} catch (_e) {{
+    failed += 1;
+    done += 1;
+    if (existingIdx) {{
+      cached += 1;
+      try {{
+        paperFiles = extractPaperFilesFromIndexText(await existingIdx.clone().text());
+      }} catch (_e) {{}}
+    }}
+  }}
 
   if (paperFiles.length <= 1) {{
     const fallback = DEFAULT_PAPER_FILES.length > 0
@@ -2544,7 +2919,7 @@ async function handleCacheAllPapers(event) {{
       : ['/papers/index.js', '/papers/cam17.js', '/papers/cam18.js', '/papers/cam19.js', '/papers/cam20.js', '/papers/cam21.js'];
     const merged = [];
     const seen = new Set();
-    for (const p of [...paperFiles, ...fallback]) {{
+    for (const p of ['/papers/index.js', ...paperFiles, ...fallback]) {{
       if (!AUDIO_PATH_RE.test(p) && PAPER_JS_RE.test(p) && !seen.has(p)) {{
         seen.add(p);
         merged.push(p);
@@ -2554,13 +2929,19 @@ async function handleCacheAllPapers(event) {{
   }}
 
   const total = paperFiles.length;
-  let done = indexOk ? 1 : 0;
-  let cached = indexOk ? 1 : 0;
-  let failed = 0;
-  const remaining = paperFiles.filter((p) => !(indexOk && p === '/papers/index.js'));
+  const remaining = paperFiles.filter((p) => p !== '/papers/index.js');
 
-  if (indexOk) {{
-    await notifyClients(event, {{ type: 'PAPERS_CACHE_PROGRESS', done, total }});
+  if (!silent && total > 0) {{
+    await notifyClients(event, {{
+      type: 'PAPERS_CACHE_PROGRESS',
+      done,
+      cached,
+      updated,
+      unchanged,
+      failed,
+      total,
+      silent
+    }});
   }}
 
   let nextIdx = 0;
@@ -2568,19 +2949,45 @@ async function handleCacheAllPapers(event) {{
     while (nextIdx < remaining.length) {{
       const path = remaining[nextIdx++];
       if (AUDIO_PATH_RE.test(path) || !path.endsWith('.js')) continue;
+      let existing = null;
       try {{
-        const res = await fetch(path, {{ cache: 'no-cache' }});
-        if (res && res.ok) {{
+        existing = await papersCache.match(path, {{ ignoreVary: true }});
+      }} catch (_e) {{}}
+      try {{
+        const fetchOpts = buildConditionalFetchInit(existing);
+        const res = await fetchWithTimeout(path, SYNC_TIMEOUT_MS, fetchOpts);
+        if (res && res.status === 304) {{
+          if (existing) {{
+            unchanged += 1;
+            cached += 1;
+          }} else {{
+            failed += 1;
+          }}
+        }} else if (res && res.status === 200) {{
           await papersCache.put(path, res.clone());
+          updated += 1;
           cached += 1;
         }} else {{
           failed += 1;
+          if (existing) cached += 1;
         }}
       }} catch (_e) {{
         failed += 1;
+        if (existing) cached += 1;
       }}
       done += 1;
-      await notifyClients(event, {{ type: 'PAPERS_CACHE_PROGRESS', done, total }});
+      if (!silent) {{
+        await notifyClients(event, {{
+          type: 'PAPERS_CACHE_PROGRESS',
+          done,
+          cached,
+          updated,
+          unchanged,
+          failed,
+          total,
+          silent
+        }});
+      }}
     }}
   }}
 
@@ -2590,30 +2997,64 @@ async function handleCacheAllPapers(event) {{
     for (let i = 0; i < concurrency; i++) workers.push(worker());
     await Promise.all(workers);
   }}
-  await notifyClients(event, {{ type: 'PAPERS_CACHE_DONE', cached, total, failed }});
+
+  const paperFileSet = new Set(paperFiles);
+  const actualCachedCount = await countActualPapersCached(papersCache, paperFileSet);
+  await notifyClients(event, {{
+    type: 'PAPERS_CACHE_DONE',
+    cached: actualCachedCount,
+    actualCachedCount,
+    updated,
+    unchanged,
+    failed,
+    total,
+    silent,
+    dictFingerprint: DICT_FINGERPRINT,
+    papersFingerprint: PAPERS_FINGERPRINT
+  }});
 }}
 
 async function handleRefreshAppCache(event) {{
   let ok = false;
+  let updated = false;
+  let unchanged = false;
   try {{
     const appCache = await caches.open(APP_CACHE);
-    const res = await fetch(ENTRY_PATH);
-    if (isHtmlResponse(res)) {{
-      await appCache.put(ENTRY_PATH, res.clone());
-      await appCache.put('/', res.clone());
+    const existingEntry = await appCache.match(ENTRY_PATH, {{ ignoreVary: true }});
+    const existing = existingEntry || (await appCache.match('/', {{ ignoreVary: true }}));
+    const res = await fetchWithTimeout(ENTRY_PATH, SYNC_TIMEOUT_MS, buildConditionalFetchInit(existing));
+    if (res && res.status === 304 && existing) {{
+      if (!existingEntry) {{
+        try {{ await appCache.put(ENTRY_PATH, existing.clone()); }} catch (_e) {{}}
+      }}
       ok = true;
+      updated = false;
+      unchanged = true;
+    }} else if (res && res.status === 200 && isHtmlResponse(res)) {{
+      await appCache.put(ENTRY_PATH, res.clone());
+      ok = true;
+      updated = true;
+      unchanged = false;
     }}
   }} catch (_e) {{
     ok = false;
   }}
-  await notifyClients(event, {{ type: 'APP_CACHE_REFRESHED', ok }});
+  await notifyClients(event, {{
+    type: 'APP_CACHE_REFRESHED',
+    ok,
+    updated,
+    unchanged,
+    appFingerprint: APP_FINGERPRINT,
+    appCodeHash: APP_CODE_HASH
+  }});
 }}
 
 async function handleCacheAudioUrls(event, rawUrls) {{
   const audioCache = await caches.open(AUDIO_PACK_CACHE);
   try {{
-    const mfRes = await fetch('/audio/manifest.js', {{ cache: 'no-cache' }});
-    if (mfRes && mfRes.ok && mfRes.status === 200) await audioCache.put('/audio/manifest.js', mfRes.clone());
+    const existingMf = await audioCache.match('/audio/manifest.js', {{ ignoreVary: true }});
+    const mfRes = await fetchWithTimeout('/audio/manifest.js', SYNC_TIMEOUT_MS, buildConditionalFetchInit(existingMf));
+    if (mfRes && mfRes.status === 200) await audioCache.put('/audio/manifest.js', mfRes.clone());
   }} catch (_e) {{}}
 
   const seen = new Set();
@@ -2644,7 +3085,7 @@ async function handleCacheAudioUrls(event, rawUrls) {{
     while (nextIdx < total) {{
       const path = urls[nextIdx++];
       try {{
-        const existing = await audioCache.match(path);
+        const existing = await audioCache.match(path, {{ ignoreVary: true }});
         if (existing) {{
           cached += 1;
         }} else {{
@@ -2678,7 +3119,7 @@ async function handleCacheAudioUrls(event, rawUrls) {{
     const keys = await audioCache.keys();
     let cnt = 0;
     for (const k of keys) {{
-      const kp = new URL(k.url).pathname;
+      const kp = new URL(k.url, self.location.origin).pathname;
       if (AUDIO_PACK_CLIP_RE.test(kp) && kp !== '/audio/manifest.js') cnt += 1;
     }}
     totalInCache = cnt;
@@ -2686,40 +3127,47 @@ async function handleCacheAudioUrls(event, rawUrls) {{
   await notifyClients(event, {{ type: 'AUDIO_CACHE_DONE', cached, total, failed, totalInCache }});
 }}
 
-async function handleGetCacheStatus(event) {{
+async function handleGetCacheStatus(event, msg) {{
   let appCached = false;
   let dictCachedCount = 0;
   let papersCachedCount = 0;
   let papersTotal = DEFAULT_PAPER_FILES.length;
   let audioCachedCount = 0;
+  let stageAudioCachedCount = 0;
+
+  const stageUrls = [];
+  const stageUrlSeen = new Set();
+  const rawStageUrls = (msg && Array.isArray(msg.stageAudioUrls)) ? msg.stageAudioUrls : [];
+  for (const raw of rawStageUrls) {{
+    const clean = String(raw || '').trim();
+    if (!clean) continue;
+    let norm = clean;
+    try {{
+      norm = new URL(clean, self.location.origin).pathname;
+    }} catch (_e) {{
+      norm = clean.startsWith('/') ? clean : ('/' + clean.replace(/^\\.?\\/+/, ''));
+    }}
+    if (norm && norm.startsWith('/audio/') && norm !== '/audio/manifest.js' && !stageUrlSeen.has(norm)) {{
+      stageUrlSeen.add(norm);
+      stageUrls.push(norm);
+    }}
+  }}
+
   try {{
     const appCache = await caches.open(APP_CACHE);
-    appCached = Boolean((await appCache.match(ENTRY_PATH)) || (await appCache.match('/')));
+    appCached = Boolean(
+      (await appCache.match(ENTRY_PATH, {{ ignoreVary: true }}))
+      || (await appCache.match('/', {{ ignoreVary: true }}))
+    );
   }} catch (_e) {{}}
   try {{
     const dictCache = await caches.open(DICT_CACHE);
-    const keys = await dictCache.keys();
-    const hit = new Set();
-    for (const req of keys) {{
-      try {{
-        const p = new URL(req.url).pathname;
-        if (DICT_FILE_SET.has(p)) hit.add(p);
-      }} catch (_e) {{}}
-    }}
-    dictCachedCount = hit.size;
+    dictCachedCount = await countActualDictCached(dictCache);
   }} catch (_e) {{}}
   try {{
     const papersCache = await caches.open(PAPERS_CACHE);
-    const keys = await papersCache.keys();
-    const pHit = new Set();
-    for (const req of keys) {{
-      try {{
-        const p = new URL(req.url).pathname;
-        if (!AUDIO_PATH_RE.test(p) && PAPER_JS_RE.test(p)) pHit.add(p);
-      }} catch (_e) {{}}
-    }}
-    papersCachedCount = pHit.size;
-    const idxCached = await papersCache.match('/papers/index.js');
+    papersCachedCount = await countActualPapersCached(papersCache, null);
+    const idxCached = await papersCache.match('/papers/index.js', {{ ignoreVary: true }});
     if (idxCached) {{
       const txt = await idxCached.clone().text();
       const parsed = extractPaperFilesFromIndexText(txt);
@@ -2732,38 +3180,76 @@ async function handleGetCacheStatus(event) {{
     const audioCache = await caches.open(AUDIO_PACK_CACHE);
     const keys = await audioCache.keys();
     const aHit = new Set();
+    const aAllPaths = new Set();
     for (const req of keys) {{
       try {{
-        const p = new URL(req.url).pathname;
+        const p = new URL(req.url, self.location.origin).pathname;
+        if (p) aAllPaths.add(p);
         if (AUDIO_PACK_CLIP_RE.test(p) && p !== '/audio/manifest.js') aHit.add(p);
       }} catch (_e) {{}}
     }}
     audioCachedCount = aHit.size;
+    if (stageUrls.length > 0) {{
+      let stageHits = 0;
+      for (const sp of stageUrls) {{
+        if (aAllPaths.has(sp)) stageHits += 1;
+      }}
+      stageAudioCachedCount = stageHits;
+    }}
   }} catch (_e) {{}}
   await notifyClients(event, {{
     type: 'CACHE_STATUS',
     appCached,
     dictCachedCount,
+    dictCached: dictCachedCount,
     dictTotal: DICT_FILES.length,
     papersCachedCount,
+    papersCached: papersCachedCount,
     papersTotal,
-    audioCachedCount
+    audioCachedCount,
+    audioCached: audioCachedCount,
+    stageAudioCachedCount,
+    stageAudioTotal: stageUrls.length,
+    dictFingerprint: DICT_FINGERPRINT,
+    papersFingerprint: PAPERS_FINGERPRINT,
+    appFingerprint: APP_FINGERPRINT,
+    appCodeHash: APP_CODE_HASH,
+    swSchemaVersion: SW_SCHEMA_VERSION
   }});
+}}
+
+function handleGetSwVersion(event) {{
+  const payload = {{
+    type: 'SW_VERSION_INFO',
+    appCodeHash: APP_CODE_HASH,
+    appFingerprint: APP_FINGERPRINT,
+    swSchemaVersion: SW_SCHEMA_VERSION
+  }};
+  if (event && event.ports && event.ports[0] && typeof event.ports[0].postMessage === 'function') {{
+    try {{
+      event.ports[0].postMessage(payload);
+      return Promise.resolve();
+    }} catch (_e) {{}}
+  }}
+  return notifyClients(event, payload);
 }}
 
 self.addEventListener('message', (event) => {{
   const data = event && event.data;
   if (!data || typeof data !== 'object') return;
   if (data.type === 'CACHE_ALL_DICT') {{
-    event.waitUntil(handleCacheAllDict(event));
+    event.waitUntil(handleCacheAllDict(event, data));
   }} else if (data.type === 'CACHE_ALL_PAPERS') {{
-    event.waitUntil(handleCacheAllPapers(event));
+    event.waitUntil(handleCacheAllPapers(event, data));
   }} else if (data.type === 'CACHE_AUDIO_URLS') {{
     event.waitUntil(handleCacheAudioUrls(event, data.urls || []));
   }} else if (data.type === 'REFRESH_APP_CACHE') {{
     event.waitUntil(handleRefreshAppCache(event));
   }} else if (data.type === 'GET_CACHE_STATUS') {{
-    event.waitUntil(handleGetCacheStatus(event));
+    event.waitUntil(handleGetCacheStatus(event, data));
+  }} else if (data.type === 'GET_SW_VERSION') {{
+    const p = handleGetSwVersion(event);
+    if (typeof event.waitUntil === 'function') event.waitUntil(p);
   }}
 }});
 """
@@ -2777,11 +3263,19 @@ self.addEventListener('message', (event) => {{
 
 def build_ca_install_html(cfg: FolioServerConfig) -> bytes:
     """Render clean, zero-external-URL Chinese iPhone/iPad Root CA onboarding page (NEVER exposes pair code)."""
-    primary_url = cfg.lan_url or cfg.local_url
-    fallback_ip_url = cfg.lan_ip_url or ""
+    lan_lock = getattr(cfg, "_lan_lock", None)
+    if lan_lock is not None:
+        with lan_lock:
+            primary_url = cfg.lan_url or cfg.local_url
+            fallback_ip_url = cfg.lan_ip_url or ""
+            mdns_or_ip = cfg.mdns_host or cfg.lan_ip
+    else:
+        primary_url = cfg.lan_url or cfg.local_url
+        fallback_ip_url = cfg.lan_ip_url or ""
+        mdns_or_ip = cfg.mdns_host or cfg.lan_ip
 
     esc_primary = html.escape(primary_url, quote=True)
-    esc_host = html.escape(cfg.mdns_host or cfg.lan_ip)
+    esc_host = html.escape(mdns_or_ip)
     esc_fallback = html.escape(fallback_ip_url, quote=True)
     fallback_block = (
         f'<p class="fallback">若当前网络屏蔽 <code>.local</code> 域名，也可点此备选 IP 入口：'
@@ -2969,7 +3463,7 @@ def build_lan_pair_gate_html(
 class CaInstallRequestHandler(BaseHTTPRequestHandler):
     """Lightweight companion HTTP handler serving Root CA certificate and install wizard."""
 
-    server_version = "IELTSFolioCAInstall/26.2"
+    server_version = "IELTSFolioCAInstall/26.6"
     protocol_version = "HTTP/1.1"
 
     @property
@@ -3754,6 +4248,10 @@ class SpeechAssessWorkerManager:
             "127.0.0.1",
             "--cache-dir",
             str(self.cache_dir),
+            "--parent-pid",
+            str(os.getpid()),
+            "--idle-timeout",
+            "1800",
         ]
         popen_kwargs: dict[str, Any] = {
             "stdin": subprocess.DEVNULL,
@@ -4140,7 +4638,7 @@ class SpeechAssessWorkerManager:
 
 
 class FolioServerConfig:
-    """Shared runtime state for IELTS Folio V25.8 local/LAN HTTP(S) & PWA server."""
+    """Shared runtime state for IELTS Folio V26.7 local/LAN HTTP(S) & PWA server."""
 
     def __init__(
         self,
@@ -4264,7 +4762,11 @@ class FolioServerConfig:
         self.pwa_icon_png_bytes = generate_pwa_icon_png(180)
         self._sw_lock = threading.Lock()
         self._sw_paper_files = self.discover_paper_files()
-        self._sw_cache_sig: tuple[tuple[int, int], tuple[tuple[str, int, int], ...]] | None = None
+        self._sw_cache_sig: tuple[
+            tuple[str, int],
+            tuple[tuple[str, str, int], ...],
+            tuple[tuple[str, str, int], ...],
+        ] | None = None
         self._sw_cached_bytes: bytes = b""
         self.get_pwa_sw_bytes()
 
@@ -4277,6 +4779,9 @@ class FolioServerConfig:
         self._gzip_lock = threading.Lock()
         self._gzip_cache: dict[tuple[str, int, int], bytes] = {}
         self._gzip_cache_bytes = 0
+        self._offline_tts_lock = threading.Lock()
+        self._offline_tts_sem = threading.Semaphore(2)
+        self._offline_tts_cache: dict[tuple[str, str], bytes] = {}
         self.speech_worker: SpeechAssessWorkerManager = (
             speech_worker
             if speech_worker is not None
@@ -4332,12 +4837,15 @@ class FolioServerConfig:
         return self.update_lan_ips(new_ip, [new_ip])
 
     def get_pwa_sw_bytes(self) -> bytes:
-        """Return /sw.js bytes with dynamic APP_CACHE & PAPERS_CACHE fingerprints."""
+        """Return /sw.js bytes with dynamic APP_FINGERPRINT, APP_CODE_HASH, DICT_CACHE & PAPERS_CACHE fingerprints."""
         entry_path = self.serve_dir / self.entry_file
         papers_dir = self.serve_dir / "papers"
+        dict_dir = self.serve_dir / "dict"
         ver, app_sig = compute_app_cache_version(entry_path)
+        app_code_hash = extract_html_code_hash(entry_path)
         pver, papers_sig = compute_papers_cache_version(papers_dir)
-        sig = (app_sig, papers_sig)
+        dver, dict_sig = compute_dict_cache_version(dict_dir)
+        sig = (app_sig, app_code_hash, papers_sig, dict_sig)
         with self._sw_lock:
             if self._sw_cache_sig == sig and self._sw_cached_bytes:
                 return self._sw_cached_bytes
@@ -4347,6 +4855,8 @@ class FolioServerConfig:
                 paper_files=self._sw_paper_files,
                 app_version=ver,
                 papers_version=pver,
+                dict_version=dver,
+                app_code_hash=app_code_hash,
             )
             self._sw_cache_sig = sig
             self._sw_cached_bytes = sw_bytes
@@ -4854,7 +5364,7 @@ class FolioIPv6HTTPServer(FolioHTTPServer):
 class RangeExamRequestHandler(SimpleHTTPRequestHandler):
     """Static + API + PWA handler with Range 206 MP3 streaming, gzip+ETag caching, and hardened LAN sync API."""
 
-    server_version = "IELTSFolioExamServer/26.2"
+    server_version = "IELTSFolioExamServer/26.6"
     protocol_version = "HTTP/1.1"
     timeout = 25.0
 
@@ -5084,6 +5594,44 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass
 
+    def _send_etag_bytes_response(
+        self,
+        body: bytes,
+        content_type: str,
+        *,
+        extra_headers: dict[str, str] | None = None,
+        allow_gzip: bool = True,
+        head_only: bool = False,
+    ) -> None:
+        use_gzip = allow_gzip and self._accepts_gzip() and len(body) >= GZIP_MIN_BYTES
+        content_hash = hashlib.sha256(body).hexdigest()[:16]
+        raw_etag = f"{content_hash}{'-gz' if use_gzip else ''}"
+        http_etag = format_http_etag(raw_etag)
+
+        if etag_matches_if_none_match(self.headers.get("If-None-Match"), raw_etag):
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", http_etag)
+            if allow_gzip:
+                self.send_header("Vary", "Accept-Encoding")
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        hdrs = {"ETag": http_etag}
+        if extra_headers:
+            hdrs.update(extra_headers)
+        self._send_bytes_response(
+            HTTPStatus.OK,
+            body,
+            content_type,
+            extra_headers=hdrs,
+            allow_gzip=allow_gzip,
+            head_only=head_only,
+        )
+
     def _send_json(
         self,
         status: int,
@@ -5212,6 +5760,15 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
         disk_stats, baked_html_stats = self.cfg.build_disk_and_baked_stats(snap)
 
+        with self.cfg._lan_lock:
+            snap_mdns_host = self.cfg.mdns_host
+            snap_lan_url = self.cfg.lan_url
+            snap_lan_ip_url = self.cfg.lan_ip_url
+            snap_lan_ip_urls = list(self.cfg.lan_ip_urls)
+            snap_qr_svg = self.cfg.qr_svg
+            snap_ca_install_url = self.cfg.ca_install_url
+            snap_ca_qr_svg = self.cfg.ca_qr_svg
+
         resp: dict[str, Any] = {
             "ok": True,
             "profile": self.cfg.profile,
@@ -5220,10 +5777,10 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             "lastMeaningfulEditAt": disk_stats["lastMeaningfulEditAt"],
             "etag": etag,
             "lanEnabled": self.cfg.lan_enabled,
-            "mdnsHost": self.cfg.mdns_host,
-            "lanUrl": self.cfg.lan_url,
-            "lanIpUrl": self.cfg.lan_ip_url,
-            "lanIpUrls": list(self.cfg.lan_ip_urls),
+            "mdnsHost": snap_mdns_host,
+            "lanUrl": snap_lan_url,
+            "lanIpUrl": snap_lan_ip_url,
+            "lanIpUrls": snap_lan_ip_urls,
             "isLoopback": is_lb,
             "authRequired": auth_required,
             "authenticated": authenticated,
@@ -5240,11 +5797,11 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         # Only expose pairCode, qrSvg, and CA install URL/QR to loopback clients (prevent LAN credential theft)
         if is_lb:
             resp["pairCode"] = self.cfg.pair_code if self.cfg.lan_enabled else None
-            resp["qrSvg"] = self.cfg.qr_svg
-            if self.cfg.ca_install_url:
-                resp["caInstallUrl"] = self.cfg.ca_install_url
-            if self.cfg.ca_qr_svg:
-                resp["caQrSvg"] = self.cfg.ca_qr_svg
+            resp["qrSvg"] = snap_qr_svg
+            if snap_ca_install_url:
+                resp["caInstallUrl"] = snap_ca_install_url
+            if snap_ca_qr_svg:
+                resp["caQrSvg"] = snap_ca_qr_svg
 
         refresh_cookie = bool(self.cfg.auth_cookie_value and (should_set_cookie or (authenticated and not is_lb)))
         extra_hdrs = {"Set-Cookie": self._build_auth_set_cookie_header()} if refresh_cookie else None
@@ -5333,9 +5890,11 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
         extra = {"Cache-Control": "no-store"}
         if should_set_cookie:
             extra["Set-Cookie"] = self._build_auth_set_cookie_header()
+        with self.cfg._lan_lock:
+            qr_svg_bytes = self.cfg.qr_svg.encode("utf-8")
         self._send_bytes_response(
             HTTPStatus.OK,
-            self.cfg.qr_svg.encode("utf-8"),
+            qr_svg_bytes,
             "image/svg+xml; charset=utf-8",
             extra_headers=extra,
             allow_gzip=True,
@@ -5676,7 +6235,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
     def _cache_control_for_static(self, rel_posix: str, ext: str) -> str:
         low = rel_posix.lower()
         if (low.startswith("dict/") or low.startswith("papers/") or low == "audio/manifest.js") and ext == ".js":
-            return "public, max-age=86400, must-revalidate"
+            return "public, no-cache"
         if low.startswith("audio/") and ext in (".mp3", ".wav", ".m4a", ".ogg"):
             return "public, max-age=604800"
         if ext in (".mp3", ".wav", ".m4a", ".ogg"):
@@ -5749,7 +6308,10 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
 
             end = min(end, file_size - 1)
             length = end - start + 1
-            raw_etag = f"{mtime_ns:x}-{file_size:x}"
+            if ext in COMPRESSIBLE_EXTS or file_size <= 2 * 1024 * 1024:
+                raw_etag = get_file_content_hash(target, st)
+            else:
+                raw_etag = f"{mtime_ns:x}-{file_size:x}"
 
             self.send_response(HTTPStatus.PARTIAL_CONTENT)
             self.send_header("Accept-Ranges", "bytes")
@@ -5771,7 +6333,11 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             and file_size >= GZIP_MIN_BYTES
             and self._accepts_gzip()
         )
-        raw_etag = f"{mtime_ns:x}-{file_size:x}{'-gz' if can_gzip else ''}"
+        if ext in COMPRESSIBLE_EXTS or file_size <= 2 * 1024 * 1024:
+            content_hash = get_file_content_hash(target, st)
+            raw_etag = f"{content_hash}{'-gz' if can_gzip else ''}"
+        else:
+            raw_etag = f"{mtime_ns:x}-{file_size:x}"
         http_etag = format_http_etag(raw_etag)
 
         if etag_matches_if_none_match(self.headers.get("If-None-Match"), raw_etag):
@@ -5953,59 +6519,74 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             )
             return
 
+        tts_lock = getattr(self.cfg, "_offline_tts_lock", None)
+        if tts_lock is None:
+            tts_lock = threading.Lock()
+            setattr(self.cfg, "_offline_tts_lock", tts_lock)
+        tts_sem = getattr(self.cfg, "_offline_tts_sem", None)
+        if tts_sem is None:
+            tts_sem = threading.Semaphore(2)
+            setattr(self.cfg, "_offline_tts_sem", tts_sem)
         cache = getattr(self.cfg, "_offline_tts_cache", None)
         if cache is None:
             cache = {}
             setattr(self.cfg, "_offline_tts_cache", cache)
         cache_key = (accent, clean.lower())
-        wav_bytes = cache.get(cache_key)
+        with tts_lock:
+            wav_bytes = cache.get(cache_key)
         if wav_bytes is None:
             import base64 as _b64
             import tempfile as _tmp
 
-            tmp_fd, tmp_wav = _tmp.mkstemp(prefix="folio_tts_", suffix=".wav")
-            os.close(tmp_fd)
-            try:
-                ps_script = (
-                    "Add-Type -AssemblyName System.Speech; "
-                    "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-                    "$acc = $env:FOLIO_TTS_ACCENT; "
-                    "$voices = $s.GetInstalledVoices() | Where-Object { $_.Enabled }; "
-                    "$pick = $voices | Where-Object { $_.VoiceInfo.Culture.Name -ieq $acc } | Select-Object -First 1; "
-                    "if (-not $pick) { $pick = $voices | Where-Object { $_.VoiceInfo.Culture.Name -like 'en-*' } | Select-Object -First 1 }; "
-                    "if ($pick) { $s.SelectVoice($pick.VoiceInfo.Name) }; "
-                    "$s.SetOutputToWaveFile($env:FOLIO_TTS_OUT); "
-                    "$s.Speak($env:FOLIO_TTS_TEXT); "
-                    "$s.Dispose()"
-                )
-                enc_cmd = _b64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
-                sub_env = dict(os.environ)
-                sub_env["FOLIO_TTS_TEXT"] = clean
-                sub_env["FOLIO_TTS_ACCENT"] = accent
-                sub_env["FOLIO_TTS_OUT"] = tmp_wav
-                proc = subprocess.run(
-                    ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc_cmd],
-                    env=sub_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=10,
-                )
-                if proc.returncode == 0 and os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) > 44:
-                    with open(tmp_wav, "rb") as fh:
-                        wav_bytes = fh.read()
-                    if len(cache) >= 64:
+            with tts_sem:
+                with tts_lock:
+                    wav_bytes = cache.get(cache_key)
+                if wav_bytes is None:
+                    tmp_fd, tmp_wav = _tmp.mkstemp(prefix="folio_tts_", suffix=".wav")
+                    os.close(tmp_fd)
+                    try:
+                        ps_script = (
+                            "Add-Type -AssemblyName System.Speech; "
+                            "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                            "$acc = $env:FOLIO_TTS_ACCENT; "
+                            "$voices = $s.GetInstalledVoices() | Where-Object { $_.Enabled }; "
+                            "$pick = $voices | Where-Object { $_.VoiceInfo.Culture.Name -ieq $acc } | Select-Object -First 1; "
+                            "if (-not $pick) { $pick = $voices | Where-Object { $_.VoiceInfo.Culture.Name -like 'en-*' } | Select-Object -First 1 }; "
+                            "if ($pick) { $s.SelectVoice($pick.VoiceInfo.Name) }; "
+                            "$s.SetOutputToWaveFile($env:FOLIO_TTS_OUT); "
+                            "$s.Speak($env:FOLIO_TTS_TEXT); "
+                            "$s.Dispose()"
+                        )
+                        enc_cmd = _b64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+                        sub_env = dict(os.environ)
+                        sub_env["FOLIO_TTS_TEXT"] = clean
+                        sub_env["FOLIO_TTS_ACCENT"] = accent
+                        sub_env["FOLIO_TTS_OUT"] = tmp_wav
+                        proc = subprocess.run(
+                            ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", enc_cmd],
+                            env=sub_env,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE,
+                            timeout=10,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                        )
+                        if proc.returncode == 0 and os.path.isfile(tmp_wav) and os.path.getsize(tmp_wav) > 44:
+                            with open(tmp_wav, "rb") as fh:
+                                wav_bytes = fh.read()
+                            with tts_lock:
+                                if len(cache) >= 64:
+                                    try:
+                                        cache.pop(next(iter(cache)))
+                                    except StopIteration:
+                                        pass
+                                cache[cache_key] = wav_bytes
+                    except Exception:
+                        wav_bytes = None
+                    finally:
                         try:
-                            cache.pop(next(iter(cache)))
-                        except StopIteration:
+                            os.unlink(tmp_wav)
+                        except OSError:
                             pass
-                    cache[cache_key] = wav_bytes
-            except Exception:
-                wav_bytes = None
-            finally:
-                try:
-                    os.unlink(tmp_wav)
-                except OSError:
-                    pass
 
         if not wav_bytes:
             self._send_json(
@@ -6185,6 +6766,17 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             if not head_only:
                 self._stream_file_slice(target, start, length)
+            return
+
+        if etag_matches_if_none_match(self.headers.get("If-None-Match"), raw_etag):
+            self.send_response(HTTPStatus.NOT_MODIFIED)
+            self.send_header("ETag", http_etag)
+            self.send_header("Cache-Control", cache_ctrl)
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
 
         self.send_response(HTTPStatus.OK)
@@ -6664,6 +7256,111 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             extra_headers=extra,
         )
 
+    @staticmethod
+    def _count_echo_weak_recordings(echo_dir: Path) -> int:
+        if not echo_dir.is_dir():
+            return 0
+        count = 0
+        try:
+            for p in echo_dir.iterdir():
+                if not p.is_file():
+                    continue
+                fname = p.name
+                if fname.startswith(".") or not SAFE_RECORDING_NAME_RE.match(fname):
+                    continue
+                ext = p.suffix.lstrip(".").lower()
+                if ext not in ALLOWED_RECORDING_EXTS:
+                    continue
+                count += 1
+        except OSError:
+            return 0
+        return count
+
+    def _handle_api_speaking_recording_echo_delete(
+        self,
+        route: str,
+        query_params: dict[str, list[str]],
+    ) -> None:
+        auth_status, retry_after, should_set_cookie = self._check_auth_status(query_params)
+        if auth_status == "rate_limited":
+            self._send_rate_limited(retry_after)
+            return
+        if auth_status != "ok":
+            self._send_unauthorized()
+            return
+
+        raw_tail = route[len("/api/speaking/recordings/echo/") :]
+        if not raw_tail or self._has_traversal_chars(raw_tail):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Invalid recording filename"},
+                allow_gzip=False,
+            )
+            return
+
+        decoded_name = urllib.parse.unquote(raw_tail)
+        if (
+            not decoded_name
+            or decoded_name.startswith(".")
+            or self._has_traversal_chars(decoded_name)
+            or not SAFE_RECORDING_NAME_RE.match(decoded_name)
+        ):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Invalid recording filename"},
+                allow_gzip=False,
+            )
+            return
+
+        ext = Path(decoded_name).suffix.lstrip(".").lower()
+        if ext not in ALLOWED_RECORDING_EXTS:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "Unsupported recording extension"},
+                allow_gzip=False,
+            )
+            return
+
+        echo_dir = self._echo_weak_recordings_dir()
+        with self.cfg.recordings_lock:
+            target = (echo_dir / decoded_name).resolve()
+            if not _is_path_within(target, echo_dir) or target.parent != echo_dir:
+                self._send_json(
+                    HTTPStatus.FORBIDDEN,
+                    {"ok": False, "error": "Path traversal rejected"},
+                    allow_gzip=False,
+                )
+                return
+            if not target.is_file():
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"ok": False, "error": "Recording not found"},
+                    allow_gzip=False,
+                )
+                return
+            try:
+                target.unlink()
+            except OSError as exc:
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {"ok": False, "error": f"Failed to delete recording: {exc}"},
+                    allow_gzip=False,
+                )
+                return
+            remaining_count = self._count_echo_weak_recordings(echo_dir)
+
+        extra = {"Set-Cookie": self._build_auth_set_cookie_header()} if should_set_cookie else None
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "deleted": decoded_name,
+                "remainingCount": remaining_count,
+            },
+            extra_headers=extra,
+            allow_gzip=False,
+        )
+
     # -------------------------------------------------------------------------
     # Local Speech Assessment & Verbatim ASR Proxy Endpoints
     # -------------------------------------------------------------------------
@@ -7005,8 +7702,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             self._handle_api_speaking_recording_get(route, query_params, head_only=head_only)
             return
         if route == "/manifest.webmanifest":
-            self._send_bytes_response(
-                HTTPStatus.OK,
+            self._send_etag_bytes_response(
                 self.cfg.pwa_manifest_bytes,
                 "application/manifest+json; charset=utf-8",
                 extra_headers={"Cache-Control": "no-cache"},
@@ -7015,8 +7711,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             )
             return
         if route == "/icon.svg":
-            self._send_bytes_response(
-                HTTPStatus.OK,
+            self._send_etag_bytes_response(
                 self.cfg.pwa_icon_bytes,
                 "image/svg+xml; charset=utf-8",
                 extra_headers={"Cache-Control": "public, max-age=86400"},
@@ -7025,8 +7720,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             )
             return
         if route == "/icon-180.png":
-            self._send_bytes_response(
-                HTTPStatus.OK,
+            self._send_etag_bytes_response(
                 self.cfg.pwa_icon_png_bytes,
                 "image/png",
                 extra_headers={"Cache-Control": "public, max-age=86400"},
@@ -7035,8 +7729,7 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             )
             return
         if route == "/sw.js":
-            self._send_bytes_response(
-                HTTPStatus.OK,
+            self._send_etag_bytes_response(
                 self.cfg.get_pwa_sw_bytes(),
                 "application/javascript; charset=utf-8",
                 extra_headers={
@@ -7112,6 +7805,36 @@ class RangeExamRequestHandler(SimpleHTTPRequestHandler):
             )
             return
         self.send_error(HTTPStatus.METHOD_NOT_ALLOWED, "POST not allowed for static resources")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        route = parsed.path
+        query_params = urllib.parse.parse_qs(parsed.query)
+
+        if route.startswith("/api/"):
+            csrf_ok, csrf_err = self._check_post_csrf()
+            if not csrf_ok:
+                try:
+                    cl_raw = self.headers.get("Content-Length")
+                    cl_int = int(cl_raw) if cl_raw else 0
+                    if 0 < cl_int <= 65536:
+                        self.rfile.read(cl_int)
+                except Exception:
+                    pass
+                self._send_csrf_forbidden(csrf_err)
+                return
+
+        if route.startswith("/api/speaking/recordings/echo/"):
+            self._handle_api_speaking_recording_echo_delete(route, query_params)
+            return
+        if route.startswith("/api/"):
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"ok": False, "error": f"Unknown API endpoint: {route}"},
+                allow_gzip=False,
+            )
+            return
+        self.send_error(HTTPStatus.METHOD_NOT_ALLOWED, "DELETE not allowed for static resources")
 
 
 # =============================================================================
@@ -7296,7 +8019,7 @@ def run_fix_windows_env(
     tcp_ports = f"{eff_port},{eff_ca_port}" if eff_ca_port != eff_port else f"{eff_port}"
 
     print("=" * 72)
-    print("  IELTS Folio V26.2 · Windows 防火墙与 Root CA 证书一键配置")
+    print("  IELTS Folio V26.7 · Windows 防火墙与 Root CA 证书一键配置")
     print("=" * 72)
 
     # 1. Root CA installation into CurrentUser\Root (no admin needed)
@@ -7896,7 +8619,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  Speech ASR: Ready (lazy worker: {cfg.speech_worker.asr_python.parent}, cache: {cfg.speech_worker.cache_dir})")
     else:
         print("  Speech ASR: Optional local worker not installed")
-    print("  Sync API  : GET /api/health | /api/state | /api/speaking/recordings | POST /api/sync | /api/speaking/recordings | /api/speaking/assess | /api/speaking/asr | /api/rebuild | /api/pair")
+    print("  Sync API  : GET /api/health | /api/state | /api/speaking/recordings | POST /api/sync | /api/speaking/recordings | /api/speaking/assess | /api/speaking/asr | /api/rebuild | /api/pair | DELETE /api/speaking/recordings/echo/<file>")
     print("  PWA       : /manifest.webmanifest | /sw.js | /icon.svg | /icon-180.png")
     print("  Streaming : Gzip+ETag (HTML/JS/CSS/JSON/SVG) | Range 206 (MP3/Audio)")
     print("  Press Ctrl+C to stop the server.")

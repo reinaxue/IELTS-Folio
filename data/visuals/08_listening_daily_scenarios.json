@@ -2927,7 +2927,8 @@
           "cue": "营养丰沛"
         },
         "aliases": [
-          "rich in"
+          "rich in",
+          "be rich in"
         ]
       },
       {
@@ -7808,7 +7809,7 @@
         "diff": "水分足、口感爽脆且带清香的长梗蔬菜，常生蘸沙拉酱或切丁熬高汤。",
         "colloc": "crunchy celery sticks / finely chopped celery",
         "vis": {
-          "glyph": "leaf-sprout",
+          "glyph": "water-drop",
           "accent": "c1"
         },
         "aliases": [

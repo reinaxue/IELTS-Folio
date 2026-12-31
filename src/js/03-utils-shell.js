@@ -1921,17 +1921,6 @@
     return null;
   }
 
-  function checkWordLimitExceeded(inputVal, limitObj) {
-    if (!limitObj) return false;
-    const toks = String(inputVal || '').trim().split(/\s+/).filter(Boolean);
-    if (!toks.length) return false;
-    if (limitObj.allowNumber) {
-      const wordToks = toks.filter(t => !/^\d+([.,:-]\d+)*$/.test(t));
-      return wordToks.length > limitObj.maxWords || toks.length > (limitObj.maxWords + 1);
-    }
-    return toks.length > limitObj.maxWords;
-  }
-
   // Interpolate ___ blanks cleanly before TTS playback (never read underscores aloud)
   function interpolateListeningSentence(sentence, blanks) {
     let idx = 0;
@@ -2294,6 +2283,16 @@
       .replace(/\(\s*(?:UK|US|BrE|AmE|AU|pl\.?|sing\.?|n\.?|v\.?|vt\.?|vi\.?|adj\.?|adv\.?|prep\.?|conj\.?|pron\.?|phr\.?|phrv\.?|idiom|C|U|formal|informal|spoken|written|literal|figurative|esp\.?)(?:[\s/,;·&-]+(?:UK|US|BrE|AmE|AU|pl\.?|sing\.?|n\.?|v\.?|vt\.?|vi\.?|adj\.?|adv\.?|prep\.?|conj\.?|pron\.?|phr\.?|phrv\.?|idiom|C|U|formal|informal|spoken|written|literal|figurative|esp\.?))*\s*\)/gi, ' ')
       .replace(/([A-Za-z]+)\(\s*(?:s|es|ed|d|ing|n|ly)\s*\)/gi, '$1')
       .replace(/[()[\]]/g, ' ')
+      // V26.6 natural single-branch spoken resolution for dictionary ellipsis & multi-word slash idioms
+      .replace(/\bas\s+far\s+as\s*(?:\u2026|\.{2,})\s*is\s+concerned\b/gi, 'as far as I am concerned')
+      .replace(/\btake\s*(?:\u2026|\.{2,})\s*for\s+granted\b/gi, 'take it for granted')
+      .replace(/\bhave\s*(?:\u2026|\.{2,})\s*in\s+mind\b/gi, 'have something in mind')
+      .replace(/\b(?:sth\.?|something)\s*\/\s*doing\s+(?:sth\.?|something)\b/gi, 'doing something')
+      .replace(/\bdoing\s+(?:sth\.?|something)\s*\/\s*(?:sth\.?|something)\b/gi, 'doing something')
+      .replace(/\bbe\s*\/\s*have\s+to\s+do\s+with\b/gi, 'have to do with')
+      .replace(/\binto\s*\/\s*out\s+of\b/gi, 'into')
+      .replace(/\bout\s+of\s*\/\s*into\b/gi, 'out of')
+      .replace(/\bin\s*\/\s*out\s+of\b/gi, 'in')
       .replace(/\u2026/g, ' ')
       .replace(/\.{2,}/g, ' ')
       .replace(/[~～]+/g, ' ')
@@ -2302,6 +2301,11 @@
       .replace(/\bsth\.?['’]s\b/gi, "something's")
       .replace(/\bsb\.?(?=\s|$|[,.;:!?/)-])/gi, 'somebody')
       .replace(/\bsth\.?(?=\s|$|[,.;:!?/)-])/gi, 'something')
+      // Sentence-boundary slash (e.g. "Dr. Smith wakes up. / He enjoys 24/7 sports.") -> single space
+      .replace(/([.!?])\s*\/\s*/g, '$1 ')
+      // Unspaced inline lexical alternatives (e.g. "a man/woman of his/her word", "arrive at/in", "sth/sb") -> ONE natural first branch
+      .replace(/([A-Za-z][A-Za-z'’-]*)(?:\/[A-Za-z][A-Za-z'’-]*)+/g, '$1')
+      // Remaining standalone slashes (keep numeric ratios like 24/7 intact)
       .replace(/\s*\/\s*/g, (m, off, str) => {
         const prev = off > 0 ? str[off - 1] : '';
         const next = str[off + m.length] || '';
@@ -3141,15 +3145,57 @@
     return ('00000000' + h.toString(16)).slice(-8);
   }
 
-  function normalizeAutoAudioKey(text) {
-    const raw = String(text || '');
-    const spoken = formatPhraseForTts(raw) || stripRich(raw);
-    return spoken
+  // Legacy/manifest audio-key formatter mirroring scripts/build_offline_audio.py 1:1
+  // so offline MP3 hashes stay bit-for-bit compatible with pre-built audio/manifest.js.
+  function _formatPhraseForAudioManifestKey(text) {
+    let s = stripRich(String(text || ''));
+    if (!s) return '';
+    s = s
+      .replace(/\/[^/\n]*[\u0250-\u02af\u02c8\u02cc\u02d0\u03b8\u00f0\u00e6\u014b\u0283\u0292][^/\n]*\//g, ' ')
+      .replace(/\[[^\]\n]*[\u0250-\u02af\u02c8\u02cc\u02d0\u03b8\u00f0\u00e6\u014b\u0283\u0292][^\]\n]*\]/g, ' ')
+      .replace(/[\u203f\u0361\u02c8\u02cc\u00b7\u2022\u2192\u21c4\u2197\u2198\u2016|]/g, ' ')
+      .replace(/[(\uFF08][^)\uFF09]*[\u4e00-\u9fff][^)\uFF09]*[)\uFF09]/g, ' ');
+    if (/[A-Za-z0-9]/.test(s)) {
+      s = s.replace(/[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, ' ');
+    }
+    return s
+      .replace(/\(\s*(?:UK|US|BrE|AmE|AU|pl\.?|sing\.?|n\.?|v\.?|vt\.?|vi\.?|adj\.?|adv\.?|prep\.?|conj\.?|pron\.?|phr\.?|phrv\.?|idiom|C|U|formal|informal|spoken|written|literal|figurative|esp\.?)(?:[\s/,;·&-]+(?:UK|US|BrE|AmE|AU|pl\.?|sing\.?|n\.?|v\.?|vt\.?|vi\.?|adj\.?|adv\.?|prep\.?|conj\.?|pron\.?|phr\.?|phrv\.?|idiom|C|U|formal|informal|spoken|written|literal|figurative|esp\.?))*\s*\)/gi, ' ')
+      .replace(/([A-Za-z]+)\(\s*(?:s|es|ed|d|ing|n|ly)\s*\)/gi, '$1')
+      .replace(/[()[\]]/g, ' ')
+      .replace(/\u2026/g, ' ')
+      .replace(/\.{2,}/g, ' ')
+      .replace(/[~～]+/g, ' ')
+      .replace(/_{2,}/g, ' ')
+      .replace(/\bsb\.?['’]s\b/gi, "somebody's")
+      .replace(/\bsth\.?['’]s\b/gi, "something's")
+      .replace(/\bsb\.?(?=\s|$|[,.;:!?/)-])/gi, 'somebody')
+      .replace(/\bsth\.?(?=\s|$|[,.;:!?/)-])/gi, 'something')
+      .replace(/\s*\/\s*/g, (m, off, str) => {
+        const prev = off > 0 ? str[off - 1] : '';
+        const next = str[off + m.length] || '';
+        if (/\d/.test(prev) && /\d/.test(next)) return '/';
+        return ', ';
+      })
+      .replace(/([,;:.!?])\s*,+\s*/g, '$1 ')
+      .replace(/\s+([,;:.!?])/g, '$1')
+      .replace(/\s+/g, ' ')
+      .replace(/^[\s,;]+|[\s,;]+$/g, '')
+      .trim();
+  }
+
+  function _cleanAudioHashKeyText(s) {
+    return String(s || '')
       .toLowerCase()
       .replace(/[\u2018\u2019\u2032`]/g, "'")
       .replace(/[^a-z0-9'\s]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+  }
+
+  function normalizeAutoAudioKey(text) {
+    const raw = String(text || '');
+    const spoken = _formatPhraseForAudioManifestKey(raw) || stripRich(raw);
+    return _cleanAudioHashKeyText(spoken);
   }
 
   function computeAutoAudioHash(normKey) {
@@ -3198,62 +3244,115 @@
     if (typeof refreshPwaModalSectionUi === 'function') {
       try { refreshPwaModalSectionUi(); } catch (e) {}
     }
+    if (typeof window !== 'undefined' && typeof window.requestPwaCacheStatus === 'function') {
+      try { window.requestPwaCacheStatus(); } catch (e) {}
+    }
     return total;
   }
 
-  function ensureAutoAudioManifestLoaded() {
-    if (autoAudioStore.loaded || autoAudioStore.loading || autoAudioStore.failed) return;
-    if (typeof window !== 'undefined' && window.__IELTS_AUDIO_MANIFEST) {
-      registerAutoAudioManifest(window.__IELTS_AUDIO_MANIFEST);
-      return;
+  let _autoAudioManifestPromise = null;
+
+  function resetAutoAudioManifestLoad(opts) {
+    const o = opts && typeof opts === 'object' ? opts : {};
+    if (autoAudioStore.loaded && !o.force) return false;
+    if (autoAudioStore.failed || !autoAudioStore.loaded || o.force) {
+      autoAudioStore.failed = false;
+      autoAudioStore.loading = false;
+      _autoAudioManifestPromise = null;
+      return true;
     }
+    return false;
+  }
+
+  function ensureAutoAudioManifestLoaded() {
+    if (autoAudioStore.loaded) return Promise.resolve(autoAudioStore.totalFiles);
+    if (autoAudioStore.failed) return Promise.resolve(0);
+    if (typeof window !== 'undefined' && window.__IELTS_AUDIO_MANIFEST) {
+      return Promise.resolve(registerAutoAudioManifest(window.__IELTS_AUDIO_MANIFEST));
+    }
+    if (_autoAudioManifestPromise) return _autoAudioManifestPromise;
     if (typeof window === 'undefined' || typeof document === 'undefined' || !document.head || typeof document.createElement !== 'function') {
-      return;
+      return Promise.resolve(0);
     }
     autoAudioStore.loading = true;
-    window.__onIeltsAudioManifestLoaded = (data) => {
-      registerAutoAudioManifest(data);
-    };
-    try {
-      const sc = document.createElement('script');
-      sc.src = 'audio/manifest.js';
-      sc.async = true;
-      sc.defer = true;
-      sc.onload = () => {
+    _autoAudioManifestPromise = new Promise(resolve => {
+      let settled = false;
+      const finish = (cnt) => {
+        if (settled) return;
+        settled = true;
         autoAudioStore.loading = false;
-        if (!autoAudioStore.loaded && window.__IELTS_AUDIO_MANIFEST) {
-          registerAutoAudioManifest(window.__IELTS_AUDIO_MANIFEST);
+        if (!(Number(cnt) > 0) && typeof refreshPwaModalSectionUi === 'function') {
+          try { refreshPwaModalSectionUi(); } catch (_e) {}
         }
+        resolve(Number(cnt) || 0);
       };
-      sc.onerror = () => {
-        autoAudioStore.loading = false;
+      window.__onIeltsAudioManifestLoaded = (data) => {
+        const cnt = registerAutoAudioManifest(data);
+        finish(cnt);
+      };
+      try {
+        const sc = document.createElement('script');
+        sc.src = 'audio/manifest.js';
+        sc.async = true;
+        sc.defer = true;
+        sc.onload = () => {
+          if (!autoAudioStore.loaded && window.__IELTS_AUDIO_MANIFEST) {
+            finish(registerAutoAudioManifest(window.__IELTS_AUDIO_MANIFEST));
+          } else {
+            finish(autoAudioStore.totalFiles);
+          }
+        };
+        sc.onerror = () => {
+          autoAudioStore.failed = true;
+          if (sc.parentNode) {
+            try { sc.parentNode.removeChild(sc); } catch (_e) {}
+          }
+          finish(0);
+        };
+        document.head.appendChild(sc);
+      } catch (e) {
         autoAudioStore.failed = true;
-      };
-      document.head.appendChild(sc);
-    } catch (e) {
-      autoAudioStore.loading = false;
-      autoAudioStore.failed = true;
-    }
+        finish(0);
+      }
+    });
+    return _autoAudioManifestPromise;
+  }
+  const ensureOfflineAudioManifestLoaded = ensureAutoAudioManifestLoaded;
+  if (typeof window !== 'undefined') {
+    window.ensureAutoAudioManifestLoaded = ensureAutoAudioManifestLoaded;
+    window.ensureOfflineAudioManifestLoaded = ensureAutoAudioManifestLoaded;
+    window.resetAutoAudioManifestLoad = resetAutoAudioManifestLoad;
   }
 
   function findAutoAudioEntry(queryText, accentCode, opts) {
     if (autoAudioStore.totalFiles <= 0 || !queryText) return null;
     const o = opts && typeof opts === 'object' ? opts : {};
     const acc = VALID_ACCENTS.includes(accentCode) ? accentCode : currentTtsAccent;
-    const normKey = normalizeAutoAudioKey(queryText);
-    if (!normKey) return null;
-    const hash = computeAutoAudioHash(normKey);
-    if (!hash) return null;
+    const singleBranchKey = _cleanAudioHashKeyText(formatPhraseForTts(queryText));
+    const manifestKey = normalizeAutoAudioKey(queryText);
+    const candidateHashes = [];
+    const addKey = k => {
+      if (!k) return;
+      const h = computeAutoAudioHash(k);
+      if (h && !candidateHashes.includes(h)) candidateHashes.push(h);
+    };
+    addKey(singleBranchKey);
+    addKey(manifestKey);
+    if (!candidateHashes.length) return null;
     const searchOrder = o.allowCrossAccentFallback
       ? [acc, ...VALID_ACCENTS.filter(a => a !== acc)]
       : [acc];
     for (let i = 0; i < searchOrder.length; i++) {
       const a = searchOrder[i];
       const set = autoAudioStore.hashSets[a];
-      if (set && set.has(hash)) {
-        const meta = autoAudioStore.accents[a] || { ext: 'mp3', voice: '' };
-        const url = `${autoAudioStore.baseUrl}${a}/${hash.slice(0, 2)}/${hash}.${meta.ext || 'mp3'}`;
-        return { url, accent: a, hash, voice: meta.voice || '' };
+      if (!set) continue;
+      for (let hi = 0; hi < candidateHashes.length; hi++) {
+        const hash = candidateHashes[hi];
+        if (set.has(hash)) {
+          const meta = autoAudioStore.accents[a] || { ext: 'mp3', voice: '' };
+          const url = `${autoAudioStore.baseUrl}${a}/${hash.slice(0, 2)}/${hash}.${meta.ext || 'mp3'}`;
+          return { url, accent: a, hash, voice: meta.voice || '' };
+        }
       }
     }
     return null;
@@ -3439,6 +3538,14 @@
       saveUiMemory({ ttsAccent: currentTtsAccent, ttsVoiceURI: currentTtsVoiceURI });
     }
     refreshAudioDiagUi();
+    if (changed) {
+      if (typeof refreshPwaModalSectionUi === 'function') {
+        try { refreshPwaModalSectionUi(); } catch (_e) {}
+      }
+      if (typeof window !== 'undefined' && typeof window.requestPwaCacheStatus === 'function') {
+        try { window.requestPwaCacheStatus(); } catch (_e) {}
+      }
+    }
   }
 
   function speakText(text, opts) {
@@ -3881,6 +3988,9 @@
     };
 
     // Layer 1b: Zero-Config Auto-Mounted Offline Audio Pack (audio/<accent>/<h2/hash>.mp3)
+    if (!o.forceTts && !autoAudioStore.loaded && !autoAudioStore.loading && !autoAudioStore.failed) {
+      ensureAutoAudioManifestLoaded();
+    }
     if (!o.forceTts && autoAudioStore.totalFiles > 0) {
       const isNetOfflineNow = typeof navigator !== 'undefined' && navigator.onLine === false;
       const autoHit = findAutoAudioEntry(o.word || rawClean, accent, { allowCrossAccentFallback: isNetOfflineNow });
@@ -4014,6 +4124,7 @@
   }
 
   function openAudioDiagModal() {
+    ensureAutoAudioManifestLoaded();
     refreshAudioDiagUi();
     if (audioDiagModal) audioDiagModal.classList.add('open');
     if (typeof pauseDrillTimerForModal === 'function') pauseDrillTimerForModal();
@@ -4035,7 +4146,21 @@
       refreshAudioDiagUi();
     });
   }
-  ensureAutoAudioManifestLoaded();
+  // V26.6: Defer /audio/manifest.js off critical first-paint boot; loads on idle or first TTS/audio demand
+  // Skip eager idle prefetch on static demo profile (no offline audio pack shipped -> prevents 404/ERR_FILE_NOT_FOUND console error on boot)
+  const _isDemoAudioProfile = Boolean(
+    (typeof baseData !== 'undefined' && baseData && baseData.meta && baseData.meta.profile === 'demo') ||
+    (bootMerged && bootMerged.meta && bootMerged.meta.profile === 'demo')
+  );
+  if (typeof window !== 'undefined' && window.__IELTS_AUDIO_MANIFEST) {
+    ensureAutoAudioManifestLoaded();
+  } else if (!_isDemoAudioProfile && typeof window !== 'undefined' && typeof document !== 'undefined' && document.head && typeof document.createElement === 'function') {
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(() => { ensureAutoAudioManifestLoaded(); }, { timeout: 2500 });
+    } else if (typeof setTimeout === 'function') {
+      setTimeout(() => { ensureAutoAudioManifestLoaded(); }, 900);
+    }
+  }
 
   // Persistent Audio State (for Listening Dock)
   const persistentAudioState = {
@@ -4070,6 +4195,12 @@
     if (sv !== undefined && sv !== null && [5, 8, 10, 0].includes(Number(sv))) return Number(sv);
     return 8;
   };
+  const _initDueAhead = (bootVal) => {
+    const bv = Number(bootVal);
+    return (isFinite(bv) && bv > 0) ? Math.max(0, Math.min(7, Math.round(bv))) : 0;
+  };
+  const _initDueAheadMode = (bootMode, aheadDays) => (aheadDays > 0 && bootMode === 'tomorrow_only' ? 'tomorrow_only' : 'combined');
+  const VALID_SPEAKING_FLASH_SOURCES = ['due', 'pack', 'clinic', 'shadow'];
   const trainerState = {
     listening: {
       source: 'starter60',
@@ -4079,6 +4210,8 @@
       dueChunkSize: _initDueSize(_bootLi.dueChunkSize),
       dueChunkIdx: typeof _bootLi.dueChunkIdx === 'number' && _bootLi.dueChunkIdx >= 0 ? _bootLi.dueChunkIdx : 0,
       dueIncludeBuffered: Boolean(_bootLi.dueIncludeBuffered),
+      dueAheadDays: _initDueAhead(_bootLi.dueAheadDays),
+      dueAheadMode: _initDueAheadMode(_bootLi.dueAheadMode, _initDueAhead(_bootLi.dueAheadDays)),
       dueFullPool: [],
       dueChunks: [],
       speed: 1.0,
@@ -4109,6 +4242,8 @@
       dueChunkSize: _initDueSize(_bootRe.dueChunkSize),
       dueChunkIdx: typeof _bootRe.dueChunkIdx === 'number' && _bootRe.dueChunkIdx >= 0 ? _bootRe.dueChunkIdx : 0,
       dueIncludeBuffered: Boolean(_bootRe.dueIncludeBuffered),
+      dueAheadDays: _initDueAhead(_bootRe.dueAheadDays),
+      dueAheadMode: _initDueAheadMode(_bootRe.dueAheadMode, _initDueAhead(_bootRe.dueAheadDays)),
       dueFullPool: [],
       dueChunks: [],
       items: [],
@@ -4147,6 +4282,8 @@
       packId: null,
       dueChunkSize: _initDueSize(_bootWr.dueChunkSize),
       dueIncludeBuffered: Boolean(_bootWr.dueIncludeBuffered),
+      dueAheadDays: _initDueAhead(_bootWr.dueAheadDays),
+      dueAheadMode: _initDueAheadMode(_bootWr.dueAheadMode, _initDueAhead(_bootWr.dueAheadDays)),
       items: [],
       idx: 0,
       checked: false,
@@ -4176,7 +4313,7 @@
     },
     speaking: {
       mode: _bootSp.mode === 'studio' ? 'studio' : 'flash',
-      flashSource: _bootSp.flashSource === 'due' ? 'due' : 'pack',
+      flashSource: VALID_SPEAKING_FLASH_SOURCES.includes(_bootSp.flashSource) ? _bootSp.flashSource : 'pack',
       flashPackId: _bootSp.flashPackId || null,
       flashChunkSize: _initSpFlashSize(_bootSp.flashChunkSize),
       flashChunkIdx: typeof _bootSp.flashChunkIdx === 'number' && _bootSp.flashChunkIdx >= 0 ? _bootSp.flashChunkIdx : 0,
@@ -4187,6 +4324,8 @@
       flashRetryQueue: [],
       flashSessionDone: false,
       flashDueIncludeBuffered: Boolean(_bootSp.flashDueIncludeBuffered),
+      dueAheadDays: _bootSp.flashSource === 'due' ? _initDueAhead(_bootSp.dueAheadDays) : 0,
+      dueAheadMode: _bootSp.flashSource === 'due' ? _initDueAheadMode(_bootSp.dueAheadMode, _initDueAhead(_bootSp.dueAheadDays)) : 'combined',
       flashFullPool: [],
       flashChunks: [],
       flashItems: [],
@@ -4344,6 +4483,8 @@
           dueChunkSize: [5, 8, 10].includes(Number(lSt.dueChunkSize)) ? Number(lSt.dueChunkSize) : 8,
           dueChunkIdx: Number(lSt.dueChunkIdx) || 0,
           dueIncludeBuffered: Boolean(lSt.dueIncludeBuffered),
+          dueAheadDays: lSt.source === 'due' ? Math.max(0, Math.min(7, Math.round(Number(lSt.dueAheadDays) || 0))) : 0,
+          dueAheadMode: (lSt.source === 'due' && (Number(lSt.dueAheadDays) || 0) > 0 && lSt.dueAheadMode === 'tomorrow_only') ? 'tomorrow_only' : 'combined',
           manualSourceLock: Boolean(lSt.manualSourceLock),
           showHintCn: Boolean(lSt.showHintCn),
           previewOpen: Boolean(lSt.previewOpen),
@@ -4359,6 +4500,8 @@
           dueChunkSize: [5, 8, 10].includes(Number(rSt.dueChunkSize)) ? Number(rSt.dueChunkSize) : 8,
           dueChunkIdx: Number(rSt.dueChunkIdx) || 0,
           dueIncludeBuffered: Boolean(rSt.dueIncludeBuffered),
+          dueAheadDays: rSt.source === 'due' ? Math.max(0, Math.min(7, Math.round(Number(rSt.dueAheadDays) || 0))) : 0,
+          dueAheadMode: (rSt.source === 'due' && (Number(rSt.dueAheadDays) || 0) > 0 && rSt.dueAheadMode === 'tomorrow_only') ? 'tomorrow_only' : 'combined',
           manualSourceLock: Boolean(rSt.manualSourceLock),
           idx: Number(rSt.idx) || 0,
           curWord: (Array.isArray(rSt.items) && rSt.items[rSt.idx] && rSt.items[rSt.idx].w) ? rSt.items[rSt.idx].w : null,
@@ -4373,6 +4516,8 @@
           packId: wSt.packId || null,
           dueChunkSize: [5, 8, 10].includes(Number(wSt.dueChunkSize)) ? Number(wSt.dueChunkSize) : 8,
           dueIncludeBuffered: Boolean(wSt.dueIncludeBuffered),
+          dueAheadDays: wSt.source === 'due' ? Math.max(0, Math.min(7, Math.round(Number(wSt.dueAheadDays) || 0))) : 0,
+          dueAheadMode: (wSt.source === 'due' && (Number(wSt.dueAheadDays) || 0) > 0 && wSt.dueAheadMode === 'tomorrow_only') ? 'tomorrow_only' : 'combined',
           manualSourceLock: Boolean(wSt.manualSourceLock),
           chunkSize: typeof wSt.chunkSize === 'number' ? wSt.chunkSize : 5,
           chunkIdx: Number(wSt.chunkIdx) || 0,
@@ -4385,7 +4530,7 @@
         },
         speaking: {
           mode: sSt.mode === 'studio' ? 'studio' : 'flash',
-          flashSource: sSt.flashSource === 'due' ? 'due' : 'pack',
+          flashSource: VALID_SPEAKING_FLASH_SOURCES.includes(sSt.flashSource) ? sSt.flashSource : 'pack',
           flashPackId: sSt.flashPackId || null,
           flashChunkSize: [5, 8, 10, 0].includes(Number(sSt.flashChunkSize)) ? Number(sSt.flashChunkSize) : 8,
           flashChunkIdx: Number(sSt.flashChunkIdx) || 0,
@@ -4393,6 +4538,8 @@
           flashPreviewOpen: Boolean(sSt.flashPreviewOpen),
           flashPreviewHideEn: sSt.flashPreviewHideEn !== false,
           flashDueIncludeBuffered: Boolean(sSt.flashDueIncludeBuffered),
+          dueAheadDays: sSt.flashSource === 'due' ? Math.max(0, Math.min(7, Math.round(Number(sSt.dueAheadDays) || 0))) : 0,
+          dueAheadMode: (sSt.flashSource === 'due' && (Number(sSt.dueAheadDays) || 0) > 0 && sSt.dueAheadMode === 'tomorrow_only') ? 'tomorrow_only' : 'combined',
           flashCurWord: (Array.isArray(sSt.flashItems) && sSt.flashItems[sSt.flashIdx] && sSt.flashItems[sSt.flashIdx].w)
             ? sSt.flashItems[sSt.flashIdx].w
             : (sSt._flashBootCurWord || null),
@@ -4513,6 +4660,20 @@
     const sp = trainerState.speaking;
     const keepUsed = Boolean(opts && opts.keepUsedPhrases);
     sp._recSessionSeq = (sp._recSessionSeq || 0) + 1;
+    // Clear any in-flight local-asr-loading/armed slot states invalidated by _recSessionSeq bump (prevents Q1->Q2->Q1 frozen spinner)
+    if (sp.asrStatus === 'local-asr-loading' || sp.asrStatus === 'local-asr-armed') {
+      sp.asrStatus = 'idle';
+      sp.asrErrorCode = '';
+    }
+    if (sp.asrStatusBySlot && typeof sp.asrStatusBySlot === 'object') {
+      Object.keys(sp.asrStatusBySlot).forEach(sk => {
+        if (sp.asrStatusBySlot[sk] === 'local-asr-loading' || sp.asrStatusBySlot[sk] === 'local-asr-armed') {
+          const hasTr = Boolean(sp.transcripts && String(sp.transcripts[sk] || '').trim());
+          sp.asrStatusBySlot[sk] = hasTr ? 'ok' : 'idle';
+          if (sp.asrErrorCodeBySlot) sp.asrErrorCodeBySlot[sk] = '';
+        }
+      });
+    }
     sp._preloadSeq = (sp._preloadSeq || 0) + 1;
     sp._preloadedSlotKey = null;
     sp._wasTimerRunningBeforeExit = false;
@@ -5237,9 +5398,20 @@
       try { legacyCleaned = cleanLegacyStorageKeys({ silent: true }) || legacyCleaned; } catch (e) {}
     }
 
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.removeItem('ielts_folio_pwa_fp_v1');
+    } catch (_e) {}
+    if (typeof clearPwaFingerprints === 'function') {
+      try { clearPwaFingerprints(); } catch (_e) {}
+    } else if (typeof window !== 'undefined' && window.__IELTS_PWA__ && typeof window.__IELTS_PWA__.clearFingerprints === 'function') {
+      try { window.__IELTS_PWA__.clearFingerprints(); } catch (_e) {}
+    }
+
     if (typeof pwaState !== 'undefined' && pwaState) {
       pwaState.dictCachedCount = 0;
       pwaState.papersCachedCount = 0;
+      pwaState.audioCachedCount = 0;
+      pwaState.audioStageCachedCount = 0;
       if (typeof refreshPwaModalSectionUi === 'function') {
         try { refreshPwaModalSectionUi(); } catch (e) {}
       }
@@ -5248,7 +5420,7 @@
 
     const parts = [];
     if (deletedCacheBuckets > 0 || deletedCacheEntries > 0) {
-      parts.push(`清理 ${deletedCacheBuckets} 个离线资源缓存桶（${deletedCacheEntries} 条）`);
+      parts.push(`清理 ${deletedCacheBuckets} 个离线资源缓存桶（词典/真卷/离线语音，共 ${deletedCacheEntries} 条）`);
     }
     if (legacyCleaned.removedKeys && legacyCleaned.removedKeys.length > 0) {
       parts.push(`释放 ${legacyCleaned.removedKeys.length} 个旧缓存 Key（${formatStorageBytes(legacyCleaned.freedBytes)}）`);
@@ -5300,12 +5472,19 @@
           ${quotaLine ? `<div>${escapeHtml(quotaLine)}</div>` : ''}
         </div>
         <div style="margin-top:8px;">
-          <button type="button" class="btn btn-sm" id="btn-clean-noncore-cache" title="仅清理可重新拉取的离线词典/真卷 Cache API 与旧版冗余 Key，绝不触碰学习进度与口语录音">🧹 一键清理非核心离线缓存（不动学习进度）</button>
+          <button type="button" class="btn btn-sm" id="btn-clean-noncore-cache" title="清理可重新拉取的离线词典、剑雅真卷与离线语音 Cache API 缓存桶及旧版冗余 Key，绝不触碰学习进度与口语录音">🧹 一键清理词典/真卷/离线语音缓存（不动学习进度）</button>
         </div>
       `;
       const cleanBtn = document.getElementById('btn-clean-noncore-cache');
       if (cleanBtn) {
         cleanBtn.addEventListener('click', () => {
+          if (
+            typeof window !== 'undefined' &&
+            typeof window.confirm === 'function' &&
+            !window.confirm('将清理离线词典、剑雅真卷文本及离线语音缓存（联网后可随时重新预缓存），绝不触碰学习进度与口语录音。确定继续？')
+          ) {
+            return;
+          }
           cleanBtn.disabled = true;
           clearNonCoreOfflineCaches().finally(() => {
             const b = document.getElementById('btn-clean-noncore-cache');
@@ -6053,7 +6232,7 @@
     const healthDot = healthLevel === 'over' ? '🔴' : (healthLevel === 'warn' ? '🟡' : '🟢');
     const wdMin = snap.weekdayMinutes || (snap.plan && snap.plan.weekdayMinutes) || 90;
     const weMin = snap.weekendMinutes || (snap.plan && snap.plan.weekendMinutes) || 150;
-    const todayBudget = snap.todayBudgetMinutes || (snap.plan && snap.plan.dailyMinutesBudget) || 90;
+    const todayBudget = snap.isOffDay ? 0 : (snap.todayBudgetMinutes || (snap.plan && snap.plan.dailyMinutesBudget) || 90);
 
     let daysText = '设定考期';
     let miniText = '计划';
@@ -6075,8 +6254,13 @@
     }
     const phaseCls = snap.phaseId === 'sprint' ? 'p-sprint' : (snap.phaseId === 'intensive' ? 'p-intensive' : '');
     let subLine = '点击设置目标考期与工作日/周末时长，倒推每日节奏';
-    const offNote = (snap.futureOffDaysBeforeSprint && snap.futureOffDaysBeforeSprint > 0)
-      ? ` · 含 ${snap.futureOffDaysBeforeSprint} 天休整`
+    const futOff = Number(snap.futureOffDaysBeforeSprint !== undefined ? snap.futureOffDaysBeforeSprint : (sh && sh.futureOffDaysBeforeSprint)) || 0;
+    const futLight = Number(snap.futureLightDaysBeforeSprint !== undefined ? snap.futureLightDaysBeforeSprint : (sh && sh.futureLightDaysBeforeSprint)) || 0;
+    const futNoNew = Number(snap.futureNoNewDaysBeforeSprint !== undefined ? snap.futureNoNewDaysBeforeSprint : (sh && sh.futureNoNewDaysBeforeSprint)) || (futOff + futLight);
+    const offNote = futNoNew > 0
+      ? (futOff > 0 && futLight > 0
+        ? ` · 含 ${futNoNew} 天无新词日（休整 ${futOff} + 保底 ${futLight}）`
+        : (futOff > 0 ? ` · 含 ${futOff} 天休整` : ` · 含 ${futLight} 天保底`))
       : '';
     if (snap.isOffDay) {
       subLine = `🛌 休整日 · 0 新词 · 复习可选（连击护航）`;
@@ -6140,10 +6324,15 @@
       ? MODULE_ORDER.filter(m => snapSide.checkpoints[m] && snapSide.checkpoints[m].todayCompleted).length
       : 0;
     const remModsCnt = Math.max(0, MODULE_ORDER.length - doneModsCnt);
-    const focusBadgeText = remModsCnt > 0
-      ? `剩${remModsCnt}科`
-      : (dueSrsCount > 0 ? `复${dueSrsCount}` : '✓');
-    const focusBadgeTitle = `今日节奏：已完成 ${doneModsCnt}/4 科（剩 ${remModsCnt} 科）· 今日急需复习 ${dueSrsCount} 词${dueBufCount > 0 ? `（另有 ${dueBufCount} 词温和缓冲）` : ''} · 未掌握笔记 ${pendingNotes} 篇`;
+    const isOffDaySide = Boolean(snapSide && (snapSide.isOffDay || snapSide.todayOverride === 'off'));
+    const focusBadgeText = isOffDaySide
+      ? '休整日'
+      : (remModsCnt > 0
+        ? `剩${remModsCnt}科`
+        : (dueSrsCount > 0 ? `复${dueSrsCount}` : '✓'));
+    const focusBadgeTitle = isOffDaySide
+      ? `今日已设为休整日（不计缺勤、不降连续打卡）· 当前到期 ${dueSrsCount} 词可随时选练`
+      : `今日节奏：已完成 ${doneModsCnt}/4 科（剩 ${remModsCnt} 科）· 今日急需复习 ${dueSrsCount} 词${dueBufCount > 0 ? `（另有 ${dueBufCount} 词温和缓冲）` : ''} · 未掌握笔记 ${pendingNotes} 篇`;
 
     const mockHistCount = Array.isArray(data.mockHistory) ? data.mockHistory.length : 0;
     const mockIconSvg = (typeof NAV_ICONS !== 'undefined' && NAV_ICONS.mock)

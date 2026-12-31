@@ -39,7 +39,7 @@
         "diff": "强调无意间或短暂地“看到结果”，往往只见到局部或一瞬。",
         "colloc": "catch a glimpse of · glimpse into the future",
         "vis": {
-          "glyph": "eye-glance",
+          "glyph": "eye-scan",
           "accent": "primary"
         }
       },
@@ -1926,7 +1926,8 @@
         "w": "elucidate",
         "aliases": [
           "elucidated",
-          "shed light on"
+          "shed light on",
+          "interpret"
         ],
         "cn": "透彻阐明",
         "tag": "深奥理论",
@@ -3163,7 +3164,7 @@
         "diff": "像军队一样步伐整齐划一地前进，或气势汹汹大步走向某处。",
         "colloc": "march in protest · march forward",
         "vis": {
-          "glyph": "walk-stride",
+          "glyph": "walk-rush",
           "accent": "warn"
         }
       },
@@ -4055,7 +4056,7 @@
         "diff": "只剪去边缘多余的一小部分，让头发、树篱或预算更整洁精简。",
         "colloc": "trim the hedge · trim operating costs",
         "vis": {
-          "glyph": "cut-scissors",
+          "glyph": "leaf-sprout",
           "accent": "ok"
         }
       },
@@ -4965,7 +4966,7 @@
         "vis": {
           "glyph": "cloud-fog",
           "target": "名字/钥匙/待办",
-          "cue": "记忆消退",
+          "cue": "无意忘却",
           "accent": "c1"
         }
       },
@@ -4983,7 +4984,7 @@
         "vis": {
           "glyph": "eye-glance",
           "target": "关键细节/隐患",
-          "cue": "无意看漏",
+          "cue": "粗心疏漏",
           "accent": "warn"
         }
       },
@@ -4992,7 +4993,8 @@
         "aliases": [
           "neglected",
           "negligence",
-          "negligent"
+          "negligent",
+          "neglectful"
         ],
         "cn": "疏于照管",
         "tag": "失职冷落",
@@ -8976,7 +8978,9 @@
         "aliases": [
           "cooperated",
           "cooperation",
-          "cooperative"
+          "cooperative",
+          "cooperate with sb",
+          "cooperate with"
         ],
         "cn": "配合合作",
         "tag": "共同配合",
@@ -8995,7 +8999,8 @@
         "aliases": [
           "collaborated",
           "collaboration",
-          "teamwork"
+          "teamwork",
+          "coordinate"
         ],
         "cn": "共创协作",
         "tag": "联合创作",

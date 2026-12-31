@@ -3062,9 +3062,14 @@ function loadV10Harness(opts = {}) {
   assert.equal(afterScopeEdit.studyPlan.planStartDate, today, 'Changing vocabScope with same examDate must re-anchor planStartDate = today');
   assert.equal(afterScopeEdit.studyPlan.baselineTouched.listening?.T1, 40, 'baselineTouched must capture prior touched listening T1 words');
   assert.equal(afterScopeEdit.studyPlan.baselineTouched.reading?.T1, 40, 'baselineTouched must capture prior touched reading T1 words');
-  assert.equal(afterScopeEdit.dailyLog[today]?.startTargets, undefined, 'Stale today startTargets must be cleared on plan edit');
+  // V26.7 P1-2: saveStudyPlan refreshes today's startTargets on normal days & stamps startTargetsUpdatedAt
+  // (preventing stale {99,99,99,99} targets from resurrecting across LAN sync)
   const snapNoDebt = v.computeAdaptivePacingSnapshot(afterScopeEdit);
+  const refreshedSt = afterScopeEdit.dailyLog[today]?.startTargets;
+  assert.ok(refreshedSt && typeof refreshedSt === 'object', 'Normal-day plan edit must refresh today startTargets');
+  assert.ok(afterScopeEdit.dailyLog[today]?.startTargetsUpdatedAt, 'Plan edit must stamp monotonic startTargetsUpdatedAt');
   ['listening', 'reading', 'writing', 'speaking'].forEach(m => {
+    assert.equal(refreshedSt[m], snapNoDebt.checkpoints[m].mandatoryNew, `Refreshed startTargets.${m} must match new plan mandatoryNew (not stale 99)`);
     assert.notEqual(snapNoDebt.checkpoints[m].paceStatus, 'behind', `Module ${m} must have ZERO phantom behind debt right after plan scope edit`);
   });
 
@@ -9449,7 +9454,6 @@ function loadV10Harness(opts = {}) {
           splitMeaningSenses,
           prioritizeMeaningSenses,
           parsePreviewMeaningMeta,
-          renderPreviewMeaningLinesHtml,
           setTtsAccent,
           getTtsAccent,
           speakText,
@@ -10041,7 +10045,7 @@ function loadV10Harness(opts = {}) {
         encodeAudioBufferToWavBlob, buildMergedTopicWavBlob,
         splitSpeakingShadowSentences, renderSpeakingShadowCardHtml,
         renderTrainerCompactHead, renderTrainerGroupPreviewPanel, renderSpeakingFlashPreviewHtml,
-        splitMeaningSenses, prioritizeMeaningSenses, parsePreviewMeaningMeta, renderPreviewMeaningLinesHtml
+        splitMeaningSenses, prioritizeMeaningSenses, parsePreviewMeaningMeta
       };
     })();`, ctx);
     sandbox.__C_TOASTS = toasts;
@@ -10513,7 +10517,7 @@ function loadV10Harness(opts = {}) {
     const env = makeV253Env();
     const { c, spoken } = env;
     const cases = [
-      ['arrive at/in', 'arrive at, in'],
+      ['arrive at/in', 'arrive at'],
       ['be familiar with sth', 'be familiar with something'],
       ['remind sb of sth', 'remind somebody of something'],
       ['remind sb. of sth.', 'remind somebody of something'],
@@ -10521,7 +10525,7 @@ function loadV10Harness(opts = {}) {
       ['no matter...', 'no matter'],
       ['no matter…', 'no matter'],
       ['(be) interested in', 'be interested in'],
-      ['crack down on sth/sb', 'crack down on something, somebody'],
+      ['crack down on sth/sb', 'crack down on something'],
       ['schedule /ˈskedʒuːl/ (UK) 安排', 'schedule'],
       ['schedule (n./v.)', 'schedule'],
       ['colour (UK/US)', 'colour'],
@@ -10542,7 +10546,7 @@ function loadV10Harness(opts = {}) {
 
     // speakText sanitizes utterance text directly without injecting "or" or reading "/" / "sth" / "sb"
     c.speakText('arrive at/in');
-    assert.equal(spoken[spoken.length - 1].text, 'arrive at, in', 'speakText must sanitize arrive at/in -> arrive at, in');
+    assert.equal(spoken[spoken.length - 1].text, 'arrive at', 'speakText must sanitize arrive at/in -> arrive at');
     env.synthState.speaking = false;
     c.speakText('be familiar with sth');
     assert.equal(spoken[spoken.length - 1].text, 'be familiar with something');
@@ -14752,7 +14756,7 @@ function loadV10Harness(opts = {}) {
     assert.ok(v4Css.includes('@media (pointer: coarse)') && v4Css.includes('min-height: 38px'), 'v4-ergonomics.css must enlarge coarse touch targets >= 38px');
     assert.ok(v5Css.includes('html[data-input-mode="touch"] .cd-bot-shortcut') && v5Css.includes('var(--vvh, 100dvh)'), 'v5-cdielts.css must hide .cd-bot-shortcut in touch & use --vvh');
     assert.ok(v5Css.includes('@media (pointer: coarse)') && v5Css.includes('.cd-bottombar-idp .cd-qbtn'), 'v5-cdielts.css must keep iPad coarse touch targets >= 38-40px');
-    assert.ok(v6Css.includes('.sp-phon-tip-pop') && v6Css.includes('html[data-input-mode="touch"] .mcq-key-touch'), 'v6-phonetics.css must style #sp-phon-tip-pop and MCQ touch spans');
+    assert.ok(v6Css.includes('.sp-phon-tip-pop') && v4Css.includes('html[data-input-mode="touch"] .mcq-key-touch'), 'v6-phonetics.css must style #sp-phon-tip-pop and v4-ergonomics.css must style MCQ touch spans');
     assert.ok(!c00.includes('右键点击选项即可加删除线'), '00-constants.js dead right-click strikethrough hint must be removed');
 
     // Input attributes across template & JS
@@ -16036,6 +16040,7 @@ function loadV10Harness(opts = {}) {
         computeScheduleHealth, recommendVocabScope, captureBaselineTouched,
         saveStudyPlan, getStudyPlan, computeSequentialRoadmap,
         computeAdaptivePacingSnapshot, computeAllCapabilityStages,
+        computeWeightedNewWordDays,
         computeMockScheduleSuggestion,
         openStudyPlanModal, updateStudyPlanModalPreview,
         getLocalState: () => localState,
@@ -16447,7 +16452,9 @@ function loadV10Harness(opts = {}) {
       }
     }
 
-    // Modal anti-trap: opening saved hybrid plan + lowering weekdayMinutes clears unreachable override instead of trapping user
+    // Modal P1-2 / NEW-1 + B9 anti-trap:
+    // 1) Opening saved hybrid plan (spScopeManualOverride=true) + lowering minutes MUST preserve spDraftScopeOverrides
+    //    (never silently wiping mid-keystroke or mutating a saved plan), while surfacing one-click #btn-sp-apply-rec-scope & #btn-sp-clear-overrides.
     v.saveStudyPlan(hybridPlan);
     v.openStudyPlanModal();
     assert.ok(elements.get('sp-scope-rec-hint').innerHTML.includes(`T2（单科拓展 · ${stT2.dateRangeLabel}）`), 'B5: modal schedLine must show real date range for extended T2');
@@ -16455,8 +16462,20 @@ function loadV10Harness(opts = {}) {
     elements.get('sp-weekday-min').value = '60';
     elements.get('sp-weekend-min').value = '120';
     v.updateStudyPlanModalPreview(true);
-    const msAfterDrop = v.getModalState();
-    assert.deepEqual(plain(msAfterDrop.spDraftScopeOverrides), {}, 'B9 FAIL: lowering minutes with unreachable extended override must auto-clear instead of silently trapping user');
+    const msAfterDropManual = v.getModalState();
+    assert.deepEqual(plain(msAfterDropManual.spDraftScopeOverrides), { listening: 'T1+T2' }, 'P1-2/NEW-1: saved/manual plan must NOT silently wipe spDraftScopeOverrides on minutes drop');
+    assert.ok(elements.get('sp-scope-rec-hint').innerHTML.includes('id="btn-sp-apply-rec-scope"'), 'B9: modal must offer #btn-sp-apply-rec-scope when saved override exceeds lowered budget');
+    assert.ok(elements.get('sp-scope-rec-hint').innerHTML.includes('id="btn-sp-clear-overrides"'), 'B9: modal must offer #btn-sp-clear-overrides when overrides are active');
+    elements.get('btn-sp-apply-rec-scope').click();
+    assert.deepEqual(plain(v.getModalState().spDraftScopeOverrides), {}, 'B9: clicking #btn-sp-apply-rec-scope must clear unreachable extended override cleanly');
+
+    // 2) Unlocked/fresh plan (spScopeManualOverride=false): lowering minutes with allowAutoScope=true auto-clears unreachable override
+    v.setModalState({ listening: 'T1+T2' }, false);
+    elements.get('sp-weekday-min').value = '60';
+    elements.get('sp-weekend-min').value = '120';
+    v.updateStudyPlanModalPreview(true);
+    const msAfterDropAuto = v.getModalState();
+    assert.deepEqual(plain(msAfterDropAuto.spDraftScopeOverrides), {}, 'B9: unlocked/fresh plan lowering minutes with unreachable extended override must auto-clear');
 
     // Direct #btn-sp-clear-overrides button clears overrides in one click
     v.setModalState({ listening: 'T1+T2' }, true);
@@ -16476,17 +16495,18 @@ function loadV10Harness(opts = {}) {
     const d1 = '2026-12-29';
     const d3 = '2026-12-31';
     // Seed SRS so total peak (36) is on d1 (L:10, R:10, W:8, S:8) while single-mod peak (28, reading L3) is on d3!
+    // Use realistic L3 study date (updated=2026-12-27, 4d before d3) so P1-4 7-day L3 ceiling allows smoothing.
     const peakSrs = {};
     for (let i = 1; i <= 10; i++) {
-      peakSrs[`w:listening:listening_t1_w_${i}`] = { mod: 'listening', w: `listening_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
-      peakSrs[`w:reading:reading_t1_w_${i}`] = { mod: 'reading', w: `reading_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+      peakSrs[`w:listening:listening_t1_w_${i}`] = { mod: 'listening', w: `listening_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-26', updatedAt: '2026-12-26T08:00:00Z' };
+      peakSrs[`w:reading:reading_t1_w_${i}`] = { mod: 'reading', w: `reading_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-26', updatedAt: '2026-12-26T08:00:00Z' };
     }
     for (let i = 1; i <= 8; i++) {
-      peakSrs[`w:writing:writing_t1_w_${i}`] = { mod: 'writing', w: `writing_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
-      peakSrs[`w:speaking:speaking_t1_w_${i}`] = { mod: 'speaking', w: `speaking_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+      peakSrs[`w:writing:writing_t1_w_${i}`] = { mod: 'writing', w: `writing_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-26', updatedAt: '2026-12-26T08:00:00Z' };
+      peakSrs[`w:speaking:speaking_t1_w_${i}`] = { mod: 'speaking', w: `speaking_T1_w_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-26', updatedAt: '2026-12-26T08:00:00Z' };
     }
     for (let i = 11; i <= 38; i++) {
-      peakSrs[`w:reading:reading_t1_w_${i}`] = { mod: 'reading', w: `reading_T1_w_${i}`, level: 3, due: d3, streak: 2, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+      peakSrs[`w:reading:reading_t1_w_${i}`] = { mod: 'reading', w: `reading_T1_w_${i}`, level: 3, due: d3, streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
     }
     const env = makeB43Env({
       fakeIso: today,
@@ -16738,6 +16758,7 @@ function loadV10Harness(opts = {}) {
     const rmT1T3 = v.computeSequentialRoadmap(d, planT1T3);
     assert.equal(rmT1T3.stages.length, 3);
     const t2Start = rmT1T3.stages[1].startDate;
+    const t2End = rmT1T3.stages[1].endDate;
     const t2Days = rmT1T3.stages[1].days;
     const conqueredRT1 = {};
     for (let i = 1; i <= 610; i++) {
@@ -16748,10 +16769,11 @@ function loadV10Harness(opts = {}) {
     }
     const envT2 = makeB43Env({ fakeIso: t2Start, bakedSrs: conqueredRT1 });
     const snapT2 = envT2.v.computeAdaptivePacingSnapshot(envT2.v.getMergedData(), { ...planT1T3, _forceWeekend: false });
-    const effT2Days = Math.max(1, t2Days * (6 / 7));
-    const expectedMinBaseDaily = Math.ceil(1060 / effT2Days);
+    // V26.7 P1-6: default weekendNewPace='mock' weights weekends 0.35x via computeWeightedNewWordDays
+    const weightedT2Days = Math.max(1, envT2.v.computeWeightedNewWordDays(t2Start, t2End, {}, 'mock', 6));
+    const expectedMinBaseDaily = Math.ceil(1060 / weightedT2Days);
     assert.equal(snapT2.checkpoints.reading.activeTier, 'T2');
-    assert.equal(snapT2.checkpoints.reading.baseDaily, expectedMinBaseDaily, `B5: T2 baseDaily must pace over T2's ${t2Days}d window (${expectedMinBaseDaily}/d), not starve T3 (got ${snapT2.checkpoints.reading.baseDaily})`);
+    assert.equal(snapT2.checkpoints.reading.baseDaily, expectedMinBaseDaily, `B5: T2 baseDaily must pace over T2's weighted ${weightedT2Days}d window (${expectedMinBaseDaily}/d), not starve T3 (got ${snapT2.checkpoints.reading.baseDaily})`);
 
     // 6. B7: Non-peak maxModPeak > cap (20 L2 words > cap 16) must NOT print false "20 词 ≤ 上限 16"
     const srs20L2 = {};
@@ -19941,6 +19963,7 @@ function loadV10Harness(opts = {}) {
     baselineTouched: { writing: { T1: 184 }, speaking: { T1: 75 }, listening: { T1: 184 }, reading: { T1: 284 } },
     studyDaysPerWeek: 7,
     sprintBufferDays: 7,
+    weekendNewPace: 'uniform',
     weekdayMinutes: 480,
     weekendMinutes: 480,
     dailyMinutesBudget: 480,
@@ -19996,7 +20019,15 @@ function loadV10Harness(opts = {}) {
 
   assert.equal(snap48.checkpoints.listening.expectedPartIdx, 11, '48b: Listening expectedPartIdx=11');
   assert.equal(snap48.checkpoints.writing.expectedPartIdx, 12, '48b: Writing expectedPartIdx=12');
-  assert.equal(snap48.dailyNewQuota, 123, '48b: total dailyNewQuota=123');
+  assert.equal(snap48.dailyNewQuota, 123, '48b: total dailyNewQuota=123 (uniform)');
+
+  // V26.7 P1-6 check: under default weekendNewPace='mock', Sat 2027-01-02 carries 0.35 weight (5.35 weighted days vs 6)
+  const snap48Mock = v.computeAdaptivePacingSnapshot(merged48, { ...plan48, weekendNewPace: 'mock' });
+  assert.equal(snap48Mock.checkpoints.speaking.expectedItems, 155, '48b-mock: Speaking expectedItems=155 (3/5.35 elapsed)');
+  assert.equal(snap48Mock.checkpoints.speaking.expectedPartIdx, 7, '48b-mock: Speaking 155 maps to Part 7 [151..175]');
+  assert.equal(snap48Mock.checkpoints.reading.expectedItems, 467, '48b-mock: Reading expectedItems=467');
+  assert.equal(snap48Mock.checkpoints.reading.expectedPartIdx, 19, '48b-mock: Reading 467 maps to Part 19 [451..475]');
+  assert.equal(snap48Mock.dailyNewQuota, 148, '48b-mock: weekday quota elevates to 148/d to compensate for Sat 0.35x mock day');
 
   // Non-overlapping inclusive display labels while internal half-open startDate/endDate/days/stageDaysLeft stay unchanged!
   assert.equal(rm48.stages[0].startDate, '2026-12-28');
@@ -20850,11 +20881,12 @@ function loadV10Harness(opts = {}) {
       }
     }
     // Pile 45 Speaking L3 words on d1 (cap=30 -> 15 excess) + 5 Speaking L3 on d2 ('off' -> all 5 evacuated!)
+    // Use realistic L3 study date (updated=2026-12-27, 4d before d1) so P1-4 7-day L3 ceiling permits moving to d3 (2027-01-02 = updated+6d).
     for (let i = 1; i <= 45; i++) {
-      srs[`w:speaking:spk_peak_${i}`] = { level: 3, due: d1, streak: 2, wrong: 0, mod: 'speaking', w: `spk_peak_${i}`, updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z' };
+      srs[`w:speaking:spk_peak_${i}`] = { level: 3, due: d1, streak: 2, wrong: 0, mod: 'speaking', w: `spk_peak_${i}`, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
     }
     for (let i = 1; i <= 5; i++) {
-      srs[`w:speaking:spk_off_${i}`] = { level: 3, due: d2, streak: 2, wrong: 0, mod: 'speaking', w: `spk_off_${i}`, updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z' };
+      srs[`w:speaking:spk_off_${i}`] = { level: 3, due: d2, streak: 2, wrong: 0, mod: 'speaking', w: `spk_off_${i}`, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
     }
 
     const env = makeG50Env({
@@ -20909,7 +20941,7 @@ function loadV10Harness(opts = {}) {
   // 50f. Cross-device smoothUpcomingSrsBacklog sync rollback fix (9th SRS tuple slot dueShiftSec)
   {
     const today = '2026-12-30';
-    const dPrev = '2026-12-24';
+    const dPrev = '2026-12-27';
     const dPrevTs = `${dPrev}T08:00:00Z`;
     const d1 = '2026-12-31';
     const bakedSrs = {};
@@ -21026,9 +21058,11 @@ function loadV10Harness(opts = {}) {
     };
     const snapWd = v.computeAdaptivePacingSnapshot(dForecast, { ...wpPlanBase, weekendNewPace: 'mock', _forceWeekend: false });
     const snapWeMock = v.computeAdaptivePacingSnapshot(dForecast, { ...wpPlanBase, weekendNewPace: 'mock', _forceWeekend: true });
+    const snapWdUniform = v.computeAdaptivePacingSnapshot(dForecast, { ...wpPlanBase, weekendNewPace: 'uniform', _forceWeekend: false });
     const snapWeUniform = v.computeAdaptivePacingSnapshot(dForecast, { ...wpPlanBase, weekendNewPace: 'uniform', _forceWeekend: true });
     assert.ok(snapWeMock.dailyNewQuota < snapWd.dailyNewQuota * 0.5, '50g: default weekendNewPace=mock must keep ~0.35x weekend scaling');
-    assert.equal(snapWeUniform.dailyNewQuota, snapWd.dailyNewQuota, `50g: weekendNewPace=uniform must keep 1.0x full-week quota (${snapWeUniform.dailyNewQuota} vs ${snapWd.dailyNewQuota})`);
+    assert.equal(snapWeUniform.dailyNewQuota, snapWdUniform.dailyNewQuota, `50g: weekendNewPace=uniform must keep 1.0x full-week quota across weekday & weekend (${snapWeUniform.dailyNewQuota} vs ${snapWdUniform.dailyNewQuota})`);
+    assert.ok(snapWd.dailyNewQuota > snapWdUniform.dailyNewQuota, `50g: mock-mode weekday quota (${snapWd.dailyNewQuota}) must exceed uniform weekday quota (${snapWdUniform.dailyNewQuota}) to offset 0.35x weekends`);
     const hMock = v.computeScheduleHealth({ ...wpPlanBase, weekendNewPace: 'mock' }, dForecast);
     const hUniform = v.computeScheduleHealth({ ...wpPlanBase, weekendNewPace: 'uniform' }, dForecast);
     assert.ok(hUniform.weekendNewEst > hMock.weekendNewEst, `50g: computeScheduleHealth uniform weekendNewEst (${hUniform.weekendNewEst}) must exceed mock (${hMock.weekendNewEst})`);
@@ -21068,7 +21102,7 @@ function loadV10Harness(opts = {}) {
   {
     const today = '2026-12-30';
     const d1Epoch = Math.floor(Date.parse('2026-12-31T00:00:00Z') / 86400000);
-    const dPrevSec = Math.floor(Date.parse('2026-12-24T08:00:00Z') / 1000);
+    const dPrevSec = Math.floor(Date.parse('2026-12-27T08:00:00Z') / 1000);
     const httpLoc = { protocol: 'http:', origin: 'http://127.0.0.1:8765', host: '127.0.0.1:8765', hostname: '127.0.0.1', pathname: '/ielts-notes.html', search: '', href: 'http://127.0.0.1:8765/ielts-notes.html' };
 
     // A1 + A3: 4-element SRS tuples smoothed offline -> survive merge against newer server ts AND appear in delta fallback after reload
@@ -21238,5 +21272,3439 @@ function loadV10Harness(opts = {}) {
 
   console.log('  [PASS] V26.5 (Group 50): Leave/Light/Welcome-Back Loop, Reanchor, SRS Leave-Avoidance, Review-Ahead (+1d), 4*cap Smoothing + Undo, 9-Slot dueShiftSec Sync Fix, Plan-Aware Streak & Weekend Pace (mock vs uniform)');
 }
+
+// =========================================================================
+// Test Group 51: V26.6 Full-Stack Hardening & UX Audit Regression Suite
+//   51a: Compact V2 Visuals Hydration + *...* Diff Rendering + Ellipsis/Slash Lookup + Return Bridge
+//   51b: Oxford IPA Priority + Clinic Graduation Sync + isWeak Threshold + Single-Branch TTS + Phrase Matcher
+//   51c: aheadDays=1 L2 Non-Loop + Review-Ahead Cap Invariant + Undo Epoch Sec + activeDrafts Prune + Zero Dup initPwaClient
+//   51d: Command Palette Enter on Interactive Buttons/Gallery/Dict + Alt+4 & Leave Featured + ← 返回辨析图鉴 Chip
+//   51e: CD-IELTS Proper-Name Filter + Post-Submit Alt+N/P & Hidden Review + pausedByReload Clear + Cross-Slot ASR Guard + 503 Copy + Natural Tab Order & CSS Fixes
+// =========================================================================
+{
+  // 51a. Compact V2 Visuals Hydration + *...* Diff Rendering + Ellipsis/Slash Lookup
+  {
+    const emptyStore = { textContent: JSON.stringify({ meta: { notebookId: 'g51a' }, modules: {}, notes: [], knowledge: [], packs: [] }) };
+    const sb = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      window: null,
+      document: { addEventListener() {}, removeEventListener() {}, getElementById(id) { return id === 'ielts-data-store' ? emptyStore : null; }, querySelector() { return null; }, querySelectorAll() { return []; } }
+    };
+    sb.window = sb;
+    sb.globalThis = sb;
+    const ctx = vm.createContext(sb);
+    vm.runInContext(`(function(){
+      ${readJs('00-constants.js')}
+      ${readJs('00-word-families.js')}
+      ${readJs('08b-visual-lexicon.js')}
+    })();`, ctx, { filename: 'ielts-folio-g51a.js' });
+    const vlApi = sb.__IELTS_VISUAL_LEXICON_API__;
+    assert.ok(vlApi && typeof vlApi.vlHydrateV2Payload === 'function', '51a: vlHydrateV2Payload must be exported');
+    assert.ok(typeof vlApi.vlRenderInlineDiffHtml === 'function', '51a: vlRenderInlineDiffHtml must be exported');
+    assert.ok(typeof vlApi.vlBuildLookupCandidates === 'function', '51a: vlBuildLookupCandidates must be exported');
+    assert.equal(typeof sb.restoreVisualLexiconReturnCtx, 'function', '51a: window.restoreVisualLexiconReturnCtx must be exported');
+
+    // Synthetic V2 hydration roundtrip (always runs, even in clean git-clone CI without dist/)
+    const synthV2 = {
+      version: 2,
+      groupCount: 2,
+      wordCount: 3,
+      indexCount: 5,
+      cats: ['形近·象形词', '动作短语'],
+      archs: ['scene', 'flow'],
+      layouts: ['row'],
+      regs: ['学术', '日常'],
+      accs: ['accent', 'ochre'],
+      shapes: [],
+      glyphs: [''],
+      poses: [],
+      roles: [''],
+      arrows: [''],
+      groups: [
+        ['vg_test_lookalike', 'adapt vs adopt', 0, 0, [
+          ['adapt', '适应', '调整自身', 0, '带 a 联想 ch*a*nge', 'adapt to change', [0, 0, [2]]],
+          ['adopt', '采纳', '接纳外部', 0, '带 o 联想 ch*o*ose', 'adopt a policy', [1, 0, [2]], ['adopted']]
+        ], [1], 0],
+        ['vg_test_phr', 'leave behind / take a course', 1, 1, [
+          ['leave… behind', '留下；遗忘', '含省略号短语', 1, 'leave *nothing* behind', 'leave memories behind', [0, 0, 0], ['take/do a course']]
+        ], [0], 0]
+      ],
+      deltaIdx: { adapting: 0 }
+    };
+    const hydrated = vlApi.vlHydrateV2Payload(synthV2);
+    assert.equal(hydrated.version, 1, '51a: hydrated V2 payload must expose V1 shape');
+    assert.equal(Object.keys(hydrated.groups).length, 2, '51a: hydrated V2 groups map must have 2 groups');
+    assert.deepEqual(Array.from(hydrated.groups.vg_test_lookalike.relatedGroups), ['vg_test_phr'], '51a: integer relatedGroups must hydrate to group IDs');
+    assert.equal(hydrated.groups.vg_test_lookalike.items[0].vis.accent, 'accent');
+    assert.ok(hydrated.index.adapt && hydrated.index.adopted && hydrated.index.adapting, '51a: hydrated index must contain w + aliases + deltaIdx');
+
+    // Also test real dist/*/dict/visuals.js if present in workspace
+    const visualsPath = [
+      path.join(ROOT, 'dist', 'personal', 'dict', 'visuals.js'),
+      path.join(ROOT, 'dist', 'demo', 'dict', 'visuals.js')
+    ].find(p => fs.existsSync(p));
+    if (visualsPath) {
+      const rawV2Src = fs.readFileSync(visualsPath, 'utf8');
+      vm.runInContext(rawV2Src, ctx, { filename: 'visuals-v2.js' });
+      assert.equal(sb.__IELTS_VISUAL_LEXICON__.version, 2, '51a: built visuals.js must be V2 compact');
+      const fullLex = vlApi.getVisualLexiconSync();
+      assert.equal(fullLex.groupCount, 1785, '51a: hydrated real visuals.js must preserve all 1785 groups');
+      assert.equal(fullLex.wordCount, 6476, '51a: hydrated real visuals.js must preserve all 6476 words');
+      assert.ok(Object.keys(fullLex.index).length >= 25700, `51a: hydrated real visuals.js must preserve >=25700 index keys, got ${Object.keys(fullLex.index).length}`);
+      const lbHits = vlApi.lookupVisualGroupsForWord('leave behind');
+      assert.ok(lbHits.length > 0, '51a: lookupVisualGroupsForWord("leave behind") must hit leave… behind');
+      const asHits = vlApi.lookupVisualGroupsForWord('as though');
+      assert.ok(asHits.length > 0, '51a: lookupVisualGroupsForWord("as though") must hit as if/though via slash expansion');
+    }
+
+    // *...* inline diff rendering + XSS escape + stray * safety
+    const renderedDiff = vlApi.vlRenderInlineDiffHtml('绝佳象形记忆：*e* 和 *e* 被字母 t 隔开（*e*t*e*） <script>');
+    assert.ok(renderedDiff.includes('<mark class="vl-hl-char">e</mark>'), '51a: balanced *...* must render <mark class="vl-hl-char">');
+    assert.ok(!renderedDiff.includes('*'), '51a: balanced *...* diff must have zero raw asterisks left');
+    assert.ok(!renderedDiff.includes('<script>') && renderedDiff.includes('&lt;script&gt;'), '51a: diff HTML must XML-escape angle brackets');
+    const strayDiff = vlApi.vlRenderInlineDiffHtml('2 * 3 = 6 and lone * here');
+    assert.ok(!strayDiff.includes('<mark'), '51a: stray / spaced math * must NOT become <mark>');
+
+    // Ellipsis & slash lookup candidates
+    const cEll = vlApi.vlBuildLookupCandidates('leave… behind');
+    assert.ok(cEll.includes('leave behind'), `51a: ellipsis candidate missing leave behind: ${JSON.stringify(cEll)}`);
+    const cSlash = vlApi.vlBuildLookupCandidates('take/do a course');
+    assert.ok(cSlash.includes('take a course') && cSlash.includes('do a course'), `51a: slash expansion missing branches: ${JSON.stringify(cSlash)}`);
+  }
+
+  // 51b. Oxford IPA Priority + isWeak Threshold + Clinic Graduation Sync + Single-Branch formatPhraseForTts + matchPhraseInTranscript
+  {
+    // Oxford IPA priority over poisoned ECDICT IPA
+    const sbPh = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error,
+      lookupDictIpaSync: w => {
+        const poisoned = {
+          schedule: '/ˈskedʒʊəl/',
+          consider: '/kənˈsɪdŋ/',
+          leisure: '/ˈliːʒə/',
+          privacy: '/ˈpraɪvəsi/',
+          necessarily: '/ˈnesɪsərɪli/',
+          unfortunately: '/ʌnˈfɔːtjjnətli/',
+          convenience: '/kəˈviːnjəns/'
+        };
+        return poisoned[String(w || '').toLowerCase()] || '';
+      },
+      window: null,
+      document: { addEventListener() {}, getElementById() { return null; } }
+    };
+    sbPh.window = sbPh; sbPh.globalThis = sbPh;
+    const ctxPh = vm.createContext(sbPh);
+    vm.runInContext(`(function(){ ${readJs('05-speaking-phonetics.js')} })();`, ctxPh, { filename: 'ielts-folio-g51b-ph.js' });
+    assert.equal(sbPh.lookupSpeakingIpa('schedule'), '/ˈʃedjuːl/', '51b: Oxford IPA must override ECDICT for schedule');
+    assert.equal(sbPh.lookupSpeakingIpa('consider'), '/kənˈsɪdə/', '51b: Oxford IPA must override ECDICT typo for consider');
+    assert.equal(sbPh.lookupSpeakingIpa('leisure'), '/ˈleʒə/', '51b: Oxford IPA must override US ECDICT for leisure');
+    assert.equal(sbPh.lookupSpeakingIpa('privacy'), '/ˈprɪvəsi/', '51b: Oxford IPA must override US ECDICT for privacy');
+    assert.equal(sbPh.lookupSpeakingIpa('unfortunately'), '/ʌnˈfɔːtʃənətli/', '51b: Oxford IPA must override OCR typo for unfortunately');
+    assert.equal(sbPh.lookupSpeakingIpa('convenience'), '/kənˈviːniəns/', '51b: Oxford IPA must override typo for convenience');
+
+    // isWeak threshold + matchPhraseInTranscript + formatPhraseForTts single-branch
+    const emptyStoreEx = { textContent: JSON.stringify({ meta: { notebookId: 'g51b' }, modules: {}, notes: [], knowledge: [], packs: [] }) };
+    const sbEx = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise, URLSearchParams,
+      parseInt, parseFloat, isNaN, isFinite, setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+      window: null,
+      location: { protocol: 'file:', hostname: '', host: '', origin: 'null', pathname: '/test.html', search: '', href: 'file:///test.html' },
+      navigator: { onLine: true },
+      localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) || null; }, setItem(k, v) { this._m.set(k, String(v)); }, removeItem(k) { this._m.delete(k); } },
+      document: { addEventListener() {}, removeEventListener() {}, getElementById(id) { return id === 'ielts-data-store' ? emptyStoreEx : null; }, querySelector() { return null; }, querySelectorAll() { return []; }, body: { classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } } }, documentElement: { setAttribute() {}, getAttribute() { return ''; }, style: { setProperty() {} } } }
+    };
+    sbEx.window = sbEx; sbEx.globalThis = sbEx;
+    const ctxEx = vm.createContext(sbEx);
+    vm.runInContext(`(function(){
+      ${readJs('00-constants.js')}
+      ${readJs('00-word-families.js')}
+      ${readJs('01-state-memory.js')}
+      ${readJs('03-utils-shell.js')}
+      ${readJs('05-exam-shell.js')}
+      globalThis.__G51B = {
+        normalizeSpeakingAssessResult,
+        matchPhraseInTranscript,
+        formatPhraseForTts,
+        normalizeAutoAudioKey,
+        computeAutoAudioHash
+      };
+    })();`, ctxEx, { filename: 'ielts-folio-g51b-ex.js' });
+    const g51b = sbEx.__G51B;
+
+    // High-scoring natural read (90/100, rating 3, 1 mild warn phone 65) -> MUST NOT trigger isWeak
+    const greenRead = g51b.normalizeSpeakingAssessResult({
+      ok: true, score: 90, suggestedRating: 3, speechDetected: true,
+      words: [{ word: 'cosy', score: 90, phones: [{ ipa: 'k', score: 95, status: 'ok' }, { ipa: 'əʊ', score: 65, status: 'warn' }] }]
+    });
+    assert.equal(greenRead.isWeak, false, '51b: high-scoring 90/100 rating=3 with mild warn phone must NOT set isWeak=true');
+    // Score 78 with a severe 'bad' phone -> MUST trigger isWeak
+    const badPhoneRead = g51b.normalizeSpeakingAssessResult({
+      ok: true, score: 78, suggestedRating: 3, speechDetected: true,
+      words: [{ word: 'leisure', score: 78, phones: [{ ipa: 'ʒ', score: 35, status: 'bad' }] }]
+    });
+    assert.equal(badPhoneRead.isWeak, true, '51b: score < 80 with status=bad phone must trigger isWeak=true');
+    // Score 70 or suggestedRating 2 -> MUST trigger isWeak
+    const lowRead = g51b.normalizeSpeakingAssessResult({ ok: true, score: 70, suggestedRating: 2, speechDetected: true, words: [] });
+    assert.equal(lowRead.isWeak, true, '51b: score < 75 / rating <= 2 must trigger isWeak=true');
+
+    // Single-branch formatPhraseForTts (zero awkward comma-joined alternatives, idempotent)
+    const ttsBranches = [
+      ['be used to sth/doing sth', 'be used to doing something'],
+      ['a man/woman of his/her word', 'a man of his word'],
+      ['be/have to do with', 'be to do with'],
+      ['as far as… is concerned', 'as far as I am concerned']
+    ];
+    for (const [raw, exp] of ttsBranches) {
+      const got = g51b.formatPhraseForTts(raw);
+      assert.ok(!got.includes(',') && !got.includes('/') && !got.includes('…'), `51b: formatPhraseForTts(${JSON.stringify(raw)}) must pick ONE clean branch without comma/slash/ellipsis, got ${JSON.stringify(got)}`);
+      assert.equal(g51b.formatPhraseForTts(got), got, `51b: formatPhraseForTts must be idempotent for ${JSON.stringify(raw)}`);
+      if (raw === 'be used to sth/doing sth') assert.ok(got === 'be used to doing something' || got === 'be used to something', `51b: unexpected branch ${got}`);
+      if (raw === 'as far as… is concerned') assert.ok(got.includes('concerned') && !got.includes('as far as is concerned'), `51b: placeholder ellipsis should resolve naturally, got ${got}`);
+      void exp;
+    }
+
+    // matchPhraseInTranscript compounds, hyphenated verb inflections, non-initial be, dropped apostrophes
+    assert.equal(g51b.matchPhraseInTranscript('easy-going', 'my roommate is really easygoing and friendly'), true, '51b: closed compound easygoing must match easy-going');
+    assert.equal(g51b.matchPhraseInTranscript('deep-fry', 'they usually deep fried the potatoes in oil'), true, '51b: hyphenated verb inflection deep fried must match deep-fry');
+    assert.equal(g51b.matchPhraseInTranscript('deep-fry', 'avoid deep-frying snacks too often'), true, '51b: deep-frying must match deep-fry');
+    assert.equal(g51b.matchPhraseInTranscript('it is just as well that…', 'honestly it was just as well that we booked early'), true, '51b: non-initial be (it was) must match it is');
+    assert.equal(g51b.matchPhraseInTranscript("to one's heart's content", 'we can explore to our hearts content on weekends'), true, '51b: ASR-dropped apostrophe hearts must match heart\'s');
+  }
+
+  // 51c. aheadDays=1 L2 Non-Loop + getReviewAheadSummary aheadOnly<=total + Undo Epoch + Clinic Sync + activeDrafts Prune + Zero Dup initPwaClient
+  {
+    const makeG51StateEnv = (opts = {}) => {
+      const storageMap = opts.storageMap || new Map();
+      const sessionMap = opts.sessionMap || new Map();
+      const fakeIso = opts.fakeIso || '2026-12-30';
+      const fakeNowMs = Date.parse(`${fakeIso}T10:00:00Z`);
+      const RealDate = Date;
+      class FakeDate51 extends RealDate {
+        constructor(...args) { if (args.length === 0) super(fakeNowMs); else super(...args); }
+        static now() { return fakeNowMs; }
+      }
+      const payload = {
+        meta: {
+          notebookId: opts.notebookId || 'g51c-nb',
+          lastUpdated: '2026-12-20',
+          stateUpdatedAt: '2026-12-20T08:00:00Z',
+          srs: opts.bakedSrs || {},
+          studyPlan: opts.bakedStudyPlan || undefined,
+          dailyLog: {},
+          uiMemory: {}
+        },
+        modules: { listening: {}, reading: {}, writing: {}, speaking: {} },
+        notes: [],
+        knowledge: [],
+        packs: []
+      };
+      const storeNode = { textContent: JSON.stringify(payload) };
+      const sb = {
+        console, Math, JSON, Date: FakeDate51, Set, Map, Array, Object, Number, String, Boolean, RegExp, Error, Promise, URLSearchParams,
+        parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+        setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+        location: { protocol: 'file:', hostname: '', host: '', origin: 'null', pathname: '/test.html', search: '', href: 'file:///test.html' },
+        navigator: { onLine: true },
+        localStorage: { getItem: k => (storageMap.has(k) ? storageMap.get(k) : null), setItem: (k, val) => storageMap.set(k, String(val)), removeItem: k => storageMap.delete(k) },
+        sessionStorage: { getItem: k => (sessionMap.has(k) ? sessionMap.get(k) : null), setItem: (k, val) => sessionMap.set(k, String(val)), removeItem: k => sessionMap.delete(k) },
+        document: { getElementById: id => (id === 'ielts-data-store' ? storeNode : null), querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false } }, documentElement: { setAttribute() {}, getAttribute: () => '', style: { setProperty() {} } } }
+      };
+      sb.window = sb; sb.globalThis = sb;
+      const ctx = vm.createContext(sb);
+      vm.runInContext(`(function(){
+        ${readJs('00-constants.js')}
+        ${readJs('00-word-families.js')}
+        ${readJs('01-state-memory.js')}
+        ${readJs('02-pacing-engine.js')}
+        globalThis.__G51C = {
+          getMergedData, getLocalState: () => localState, getDueSrsList, getReviewAheadSummary,
+          setSrsRating, smoothUpcomingSrsBacklog, undoSmoothUpcomingSrsBacklog, mergeSrsMaps,
+          setActiveDraft, getActiveDraft, flushActiveDrafts
+        };
+      })();`, ctx, { filename: 'ielts-folio-g51c.js' });
+      return { v: sb.__G51C, win: sb, storageMap, sessionMap };
+    };
+
+    const today = '2026-12-30';
+    const tomorrow = '2026-12-31';
+    const capSrs = {};
+    for (const mod of ['listening', 'reading', 'writing', 'speaking']) {
+      for (let i = 1; i <= 25; i++) {
+        capSrs[`w:${mod}:tmr_${i}`] = { level: 3, due: tomorrow, streak: 2, wrong: 0, mod, w: `tmr_${i}`, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+      }
+    }
+    const env = makeG51StateEnv({
+      fakeIso: today,
+      bakedSrs: capSrs,
+      bakedStudyPlan: { examDate: '2027-02-01', planStartDate: '2026-12-20', vocabScope: 'T1+T2', dailyReviewCap: 8, studyDaysPerWeek: 7, weekdayMinutes: 120, weekendMinutes: 240 }
+    });
+    const { v } = env;
+
+    // P0-2: getReviewAheadSummary aheadOnlyTotal <= total when capped
+    const summary = v.getReviewAheadSummary(v.getMergedData(), 1);
+    assert.ok(summary.total > 0 && summary.aheadOnlyTotal <= summary.total, `51c: aheadOnlyTotal (${summary.aheadOnlyTotal}) MUST be <= total (${summary.total})`);
+    assert.ok(summary.aheadOnlyTotalUncapped > summary.total, `51c: uncapped tomorrow pool (${summary.aheadOnlyTotalUncapped}) exceeds capped total (${summary.total})`);
+    for (const mod of ['listening', 'reading', 'writing', 'speaking']) {
+      assert.ok(summary.aheadOnlyByMod[mod] <= summary.byMod[mod], `51c: ${mod} aheadOnlyByMod (${summary.aheadOnlyByMod[mod]}) must be <= byMod (${summary.byMod[mod]})`);
+    }
+
+    // P0-1: aheadDays=1 rating L2 removes word from remaining queue (no infinite loop), while L1 stays
+    const beforeList = v.getDueSrsList(v.getMergedData(), 'listening', { aheadDays: 1 });
+    const targetW = beforeList[0].w;
+    v.setSrsRating('listening', targetW, '释义', 2);
+    const afterL2 = v.getDueSrsList(v.getMergedData(), 'listening', { aheadDays: 1 });
+    assert.ok(!afterL2.some(x => x.w === targetW), '51c: rating L2 today on tomorrow-due word MUST exit aheadDays=1 remaining queue');
+    const secondW = afterL2[0].w;
+    v.setSrsRating('listening', secondW, '释义', 1);
+    const afterL1 = v.getDueSrsList(v.getMergedData(), 'listening', { aheadDays: 1 });
+    assert.ok(afterL1.some(x => x.w === secondW), '51c: rating L1 must stay in aheadDays=1 queue for same-day retry');
+
+    // P0-4: undoSmoothUpcomingSrsBacklog survives ms-precision & date-only updatedAt across tuple compact/expand reload
+    const stUndo = new Map();
+    const ssUndo = new Map();
+    const msSrs = {};
+    for (let i = 1; i <= 25; i++) {
+      msSrs[`w:reading:ms_${i}`] = {
+        level: 3, due: tomorrow, streak: 2, wrong: 0, mod: 'reading', w: `ms_${i}`,
+        updated: '2026-12-27',
+        updatedAt: i % 2 === 0 ? '2026-12-27T04:57:27.500Z' : '2026-12-27'
+      };
+    }
+    const envU1 = makeG51StateEnv({ fakeIso: today, storageMap: stUndo, sessionMap: ssUndo, bakedSrs: msSrs });
+    const smRes = envU1.v.smoothUpcomingSrsBacklog();
+    assert.ok(smRes.movedCount > 0, '51c: smoothUpcomingSrsBacklog must move overflow L3+ entries');
+    // Reload fresh VM from same storageMap (compacted/expanded tuples strip .500ms & normalize date-only to T00:00:00Z)
+    const envU2 = makeG51StateEnv({ fakeIso: today, storageMap: stUndo, sessionMap: ssUndo, bakedSrs: msSrs });
+    const undoRes = envU2.v.undoSmoothUpcomingSrsBacklog();
+    assert.equal(undoRes.skippedStudiedCount, 0, `51c: epoch-sec comparison must skip 0 untouched words after reload, skipped=${undoRes.skippedStudiedCount}`);
+    assert.equal(undoRes.restoredCount, smRes.movedCount, '51c: undo must restore all moved entries');
+
+    // P0: Clinic Graduation Sync (clearSrsPronWeakCount + markClinicItemMastered/isClinicItemMastered)
+    const envCl = makeG51StateEnv({
+      fakeIso: today,
+      bakedSrs: {
+        'w:speaking:schedule': { level: 2, due: today, streak: 1, wrong: 1, pronWeakCount: 3, mod: 'speaking', w: 'schedule', updated: '2026-12-28', updatedAt: '2026-12-28T08:00:00Z' }
+      }
+    });
+    assert.equal(typeof envCl.win.clearSrsPronWeakCount, 'function', '51c: clearSrsPronWeakCount must be exported on window');
+    assert.equal(typeof envCl.win.markClinicItemMastered, 'function', '51c: markClinicItemMastered must be exported on window');
+    assert.equal(typeof envCl.win.isClinicItemMastered, 'function', '51c: isClinicItemMastered must be exported on window');
+    envCl.win.clearSrsPronWeakCount('speaking', 'schedule');
+    const clearedRec = envCl.v.getMergedData().srs['w:speaking:schedule'];
+    assert.equal(Number(clearedRec.pronWeakCount) || 0, 0, '51c: clearSrsPronWeakCount must clear pronWeakCount to 0');
+    const mergedAfterClear = envCl.v.mergeSrsMaps(
+      { 'w:speaking:schedule': { level: 2, due: today, streak: 1, wrong: 1, pronWeakCount: 3, updated: '2026-12-28', updatedAt: '2026-12-28T08:00:00Z' } },
+      { 'w:speaking:schedule': clearedRec },
+      '2026-12-28T08:00:00Z',
+      clearedRec.updatedAt
+    );
+    assert.equal(Number(mergedAfterClear['w:speaking:schedule'].pronWeakCount) || 0, 0, '51c: newer cleared pronWeakCount=0 must win over older remote pronWeakCount=3');
+    envCl.win.markClinicItemMastered('clinic:quiet', true);
+    assert.equal(envCl.win.isClinicItemMastered('clinic:quiet'), true, '51c: markClinicItemMastered(true) must persist');
+    envCl.win.markClinicItemMastered('clinic:quiet', false);
+    assert.equal(envCl.win.isClinicItemMastered('clinic:quiet'), false, '51c: markClinicItemMastered(false) must un-clear');
+
+    // Storage hygiene + V26.7 Bug #2: clearing activeDrafts writes monotonic cleared tombstone so LAN sync never resurrects old drafts
+    const envDr = makeG51StateEnv({ fakeIso: today });
+    envDr.v.setActiveDraft('draft_test_k', 'hello world');
+    envDr.v.flushActiveDrafts();
+    assert.ok(envDr.v.getLocalState().uiMemory.activeDrafts && envDr.v.getLocalState().uiMemory.activeDrafts.draft_test_k, '51c: non-empty draft must save');
+    envDr.v.setActiveDraft('draft_test_k', '   ');
+    envDr.v.flushActiveDrafts();
+    const tomb51 = envDr.v.getLocalState().uiMemory.activeDrafts && envDr.v.getLocalState().uiMemory.activeDrafts.draft_test_k;
+    assert.equal(envDr.v.getActiveDraft('draft_test_k'), '', '51c: cleared activeDraft must read back as empty string');
+    assert.ok(tomb51 && tomb51.cleared === true && tomb51.text === '' && tomb51.updatedAt, '51c: clearing activeDrafts to empty must store cleared tombstone with updatedAt');
+
+    // Static guard: 09-importer-prompts-init.js has ZERO unconditional initPwaClient() and restores dueAheadDays
+    const initJs = readJs('09-importer-prompts-init.js');
+    assert.ok(!initJs.includes('initPwaClient('), '51c: 09-importer-prompts-init.js must NOT unconditionally call initPwaClient() (causes 6x 404s on static demo)');
+    assert.ok((initJs.match(/st\.dueAheadDays\s*=/g) || []).length >= 4, '51c: 09-importer-prompts-init.js must restore dueAheadDays across all 4 trainers');
+  }
+
+  // 51d. Command Palette Enter on Interactive Buttons/Gallery/Dict + Alt+4 & Leave Featured + ← 返回辨析图鉴 Chip
+  {
+    const elMap = new Map();
+    const mkNode = (id, tag = 'DIV') => {
+      const listeners = Object.create(null);
+      const classes = new Set();
+      const node = {
+        id: id || '',
+        tagName: tag,
+        value: '',
+        innerHTML: '',
+        textContent: '',
+        scrollTop: 0,
+        style: {},
+        dataset: {},
+        isConnected: true,
+        classList: {
+          add(...cs) { cs.forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) { if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        },
+        addEventListener(ev, fn) { (listeners[ev] || (listeners[ev] = [])).push(fn); },
+        removeEventListener() {},
+        dispatch(ev, obj) { (listeners[ev] || []).forEach(fn => fn(obj)); },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: sel => (sel && id && sel.includes('#' + id) ? node : null),
+        setAttribute() {},
+        getAttribute() { return ''; },
+        appendChild(c) { return c; },
+        insertBefore(c) { return c; },
+        focus() {},
+        select() {}
+      };
+      if (id) elMap.set(id, node);
+      return node;
+    };
+    const modalEl = mkNode('cmdp-modal');
+    const inputEl = mkNode('cmdp-input', 'INPUT');
+    const tabsEl = mkNode('cmdp-tabs');
+    const resultsEl = mkNode('cmdp-results');
+    const statEl = mkNode('cmdp-stat');
+    const closeBtn = mkNode('btn-close-cmdp', 'BUTTON');
+    let leaveModalOpened = 0;
+    let vlRestored = 0;
+
+    const sbCp = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: fn => { if (typeof fn === 'function') fn(); return 1; },
+      clearTimeout() {},
+      window: null,
+      navigator: {},
+      MODULE_ORDER: ['listening', 'reading', 'writing', 'speaking'],
+      currentModule: 'focus',
+      escapeHtml: s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+      getMergedData: () => ({ packs: [], notes: [], knowledge: [], srs: {}, uiMemory: {} }),
+      openLeaveOverrideModal: () => { leaveModalOpened++; },
+      restoreVisualLexiconReturnCtx: () => { vlRestored++; sbCp.__VL_RETURN_CTX__ = null; },
+      document: {
+        activeElement: null,
+        documentElement: { getAttribute: () => 'light' },
+        getElementById: id => elMap.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: tag => mkNode('', String(tag || 'DIV').toUpperCase()),
+        addEventListener() {}
+      }
+    };
+    sbCp.window = sbCp; sbCp.globalThis = sbCp;
+    const ctxCp = vm.createContext(sbCp);
+    vm.runInContext(`(function(){
+      ${readJs('09-command-palette.js')}
+      globalThis.__G51D = { openCommandPalette, closeCommandPalette, renderCommandPaletteResults, renderDictDetailCardHtml, getCmdpCommands, cmdpState };
+    })();`, ctxCp, { filename: 'ielts-folio-g51d.js' });
+    const cp = sbCp.__G51D;
+
+    // Default featured view includes Alt+4 Speaking & Leave Override quick action
+    cp.openCommandPalette('', { scope: 'all' });
+    assert.ok(resultsEl.innerHTML.includes('口语专项训练') && resultsEl.innerHTML.includes('Alt+4'), '51d: default Ctrl+K featured slice must include 口语专项训练 (Alt+4)');
+    assert.ok(resultsEl.innerHTML.includes('临时请假 / 极简保底日程管理'), '51d: default Ctrl+K featured slice must include 临时请假 / 极简保底日程管理');
+    const leaveCmd = cp.getCmdpCommands().find(c => c.id === 'cmd-leave-override');
+    assert.ok(leaveCmd && leaveCmd.featured === true, '51d: cmd-leave-override must be featured');
+    leaveCmd.run();
+    assert.equal(leaveModalOpened, 1, '51d: running cmd-leave-override must invoke openLeaveOverrideModal()');
+
+    // Enter on button / .vl-browser / .dict-detail-card must NOT call preventDefault
+    let preventedBtn = false;
+    modalEl.dispatch('keydown', {
+      key: 'Enter', isComposing: false,
+      target: { closest: sel => sel.includes('button') ? {} : null },
+      preventDefault() { preventedBtn = true; },
+      stopPropagation() {}
+    });
+    assert.equal(preventedBtn, false, '51d: Enter on focused button inside #cmdp-modal must NOT be swallowed');
+
+    let preventedVl = false;
+    modalEl.dispatch('keydown', {
+      key: 'Enter', isComposing: false,
+      target: { closest: sel => sel.includes('.vl-browser') ? {} : null },
+      preventDefault() { preventedVl = true; },
+      stopPropagation() {}
+    });
+    assert.equal(preventedVl, false, '51d: Enter on focused element inside .vl-browser must NOT be swallowed');
+
+    let preventedInput = false;
+    modalEl.dispatch('keydown', {
+      key: 'Enter', isComposing: false,
+      target: inputEl,
+      preventDefault() { preventedInput = true; },
+      stopPropagation() {}
+    });
+    assert.equal(preventedInput, true, '51d: Enter on #cmdp-input must still execute active item');
+
+    // ← 返回辨析图鉴 chip when window.__VL_RETURN_CTX__ is set, click restores, new input clears
+    sbCp.__VL_RETURN_CTX__ = { source: 'cmdp', query: 'adapt', activeGroupId: 'vg_test', activeWord: 'adopt' };
+    const cardHtml = cp.renderDictDetailCardHtml({ word: 'adopt', wordLow: 'adopt', cnDef: 'v. 采纳', pills: [], folioHits: [] }, sbCp.getMergedData());
+    assert.ok(cardHtml.includes('返回辨析图鉴') && cardHtml.includes('data-vl-return-gallery="1"'), '51d: Dict detail card must render ← 返回辨析图鉴 chip when __VL_RETURN_CTX__ is set');
+    resultsEl.dispatch('click', {
+      target: { closest: sel => sel.includes('data-vl-return-gallery') ? { dataset: { vlReturnGallery: '1' } } : null },
+      preventDefault() {}, stopPropagation() {}
+    });
+    assert.equal(vlRestored, 1, '51d: clicking ← 返回辨析图鉴 must invoke window.restoreVisualLexiconReturnCtx()');
+
+    sbCp.__VL_RETURN_CTX__ = { source: 'cmdp', query: 'adapt' };
+    inputEl.value = 'newquery';
+    inputEl.dispatch('input', {});
+    assert.equal(sbCp.__VL_RETURN_CTX__, null, '51d: typing a new query in #cmdp-input must clear window.__VL_RETURN_CTX__');
+  }
+
+  // 51e. CD-IELTS Proper-Name Filter + Post-Submit Alt+N/P & Hidden Review + pausedByReload Clear + Cross-Slot ASR Guard + 503 Copy + Tab Order & CSS Fixes
+  {
+    const els = new Map();
+    const mkCdEl = id => {
+      const el = {
+        id, className: '', textContent: '', innerHTML: '', hidden: true, style: {}, dataset: {},
+        attrs: {},
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k] || ''; },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+        addEventListener() {}
+      };
+      els.set(id, el);
+      return el;
+    };
+    const timerEl = mkCdEl('cd-timer-el');
+    const asrHintEl = mkCdEl('cd-sp-asr-hint');
+    const ovEl = mkCdEl('cd-exam-overlay');
+    const sbCd = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: () => 0, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
+      window: null, navigator: {},
+      addEventListener() {}, removeEventListener() {},
+      localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+      getMergedData: () => ({ packs: [], notes: [], knowledge: [], srs: {}, mockHistory: [] }),
+      MODULE_ORDER: ['listening', 'reading', 'writing', 'speaking'],
+      renderVisualLexiconPillHtml: (w) => `<button class="vl-pill-btn">${w}</button>`,
+      document: {
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, appendChild() {} },
+        documentElement: { getAttribute: () => '' },
+        getElementById: id => els.get(id) || null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => mkCdEl('dyn'),
+        addEventListener() {}, removeEventListener() {}
+      }
+    };
+    sbCd.window = sbCd; sbCd.globalThis = sbCd;
+    const ctxCd = vm.createContext(sbCd);
+    vm.runInContext(`(function(){ ${readJs('10-cdielts-exam.js')} })();`, ctxCd, { filename: 'ielts-folio-g51e.js' });
+    const cd = sbCd.__CD_IELTS_ENGINE__;
+
+    // P0: Proper-name & Matching-People SRS pollution filter
+    const mockReading = {
+      passages: [
+        {
+          passageNum: 1,
+          groups: [
+            { range: [1, 3], type: 'gap', instruction: 'Complete the notes.' },
+            {
+              range: [22, 26], type: 'match',
+              instruction: 'Look at the following statements (Questions 22–26) and the list of people below.',
+              optionsBox: [
+                { key: 'A', text: 'Nick Antonio' },
+                { key: 'B', text: 'Tal Dotan Ben-Soussan' },
+                { key: 'C', text: 'Dr Jon Copley' },
+                { key: 'D', text: 'Professor Mat Upton' },
+                { key: 'E', text: 'Pieter van Eijk' }
+              ]
+            },
+            {
+              range: [31, 33], type: 'gap',
+              instruction: 'Complete the summary using the list of phrases, A–C, below.',
+              optionsBox: [
+                { key: 'A', text: 'small-scale cultivation' },
+                { key: 'B', text: 'powerful individuals and businesses' },
+                { key: 'C', text: 'military innovation' }
+              ]
+            }
+          ]
+        }
+      ],
+      answers: {
+        '1': ['mining'],
+        '2': ['Venice'],
+        '3': ['wellbeing'],
+        '22': ['A'], '23': ['B'], '24': ['C'], '25': ['D'], '26': ['E'],
+        '31': ['A'], '32': ['B'], '33': ['C']
+      }
+    };
+    const graded = cd.gradeObjectiveModule('reading', mockReading, {});
+    assert.ok(graded.missedWords.includes('mining') && graded.missedWords.includes('wellbeing'), '51e: real gap vocab must stay in missedWords');
+    assert.ok(graded.missedWords.includes('small-scale cultivation') && graded.missedWords.includes('military innovation'), '51e: concise summary vocab must stay in missedWords');
+    for (const bad of ['Venice', 'Nick Antonio', 'Tal Dotan Ben-Soussan', 'Dr Jon Copley', 'Professor Mat Upton', 'Pieter van Eijk', 'powerful individuals and businesses']) {
+      assert.ok(!graded.missedWords.includes(bad), `51e: proper/researcher/4-word non-vocab ${JSON.stringify(bad)} MUST be filtered from missedWords`);
+    }
+    assert.equal(cd.isProperNounOrNameText('Caixia Gao'), true);
+    assert.equal(cd.isProperNounOrNameText('Markus Mannström'), true);
+    assert.equal(cd.isObjectiveVocabWord('Venice'), false);
+    assert.equal(cd.isObjectiveVocabWord('conservation'), true);
+
+    // P1: pausedByReload cleared on submitCurrentModule + updateTimerDom checks s.submitted BEFORE s.pausedByReload
+    const fakeTest = { id: 'C21-T1', bookId: 'cam21', title: 'C21 T1', reading: mockReading };
+    cd.openCdExamSession(fakeTest, 'reading', 'practice');
+    const sess = cd.getAudioDebugState().session;
+    sess.pausedByReload = true;
+    cd.submitCurrentModule();
+    assert.equal(sess.pausedByReload, false, '51e: submitCurrentModule must clear pausedByReload');
+    // Even if pausedByReload were somehow true on a submitted session, updateTimerDom must still show submitted pill (never orange paused)
+    sess.pausedByReload = true;
+    cd.updateTimerDom();
+    assert.ok(!timerEl.className.includes('is-paused') && timerEl.className.includes('is-submitted'), `51e: submitted timer pill must NEVER show orange is-paused (${timerEl.className})`);
+    sess.pausedByReload = false;
+
+    // P0: Post-submit context review allows Alt+N / Alt+P and hides #cd-bot-review
+    sess.reportContextReview = true;
+    sess.activeQ = 1;
+    cd.onCdKeydown({
+      key: 'n', code: 'KeyN', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false,
+      preventDefault() {}, stopPropagation() {}
+    });
+    assert.equal(sess.activeQ, 2, '51e: Alt+N must advance activeQ during post-submit reportContextReview');
+    cd.onCdKeydown({
+      key: 'p', code: 'KeyP', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false,
+      preventDefault() {}, stopPropagation() {}
+    });
+    assert.equal(sess.activeQ, 1, '51e: Alt+P must step back activeQ during post-submit reportContextReview');
+    assert.ok(!ovEl.innerHTML.includes('id="cd-bot-review"'), '51e: read-only post-submit context review must hide #cd-bot-review');
+
+    // P1: Speaking cross-slot ASR hint guard + honest 503 copy
+    const offlineInfo = cd.buildCdAsrHintInfo('local-asr-offline', 'local-asr-unavailable', false, false);
+    assert.ok(offlineInfo && offlineInfo.badge.includes('本地离线转写未就绪'), '51e: 503/offline ASR must show honest 本地离线转写未就绪 badge');
+    const spTest = {
+      id: 'C21-T1', bookId: 'cam21', title: 'C21 T1',
+      speaking: { part1: { topic: 'Home', questions: ['Q1 text', 'Q2 text'] }, part2: { cueCardTitle: 'P2' }, part3: { topic: 'P3', questions: ['P3 Q1'] } }
+    };
+    cd.openCdExamSession(spTest, 'speaking', 'practice');
+    const spSess = cd.getAudioDebugState().session;
+    spSess.speakingPart = 1;
+    spSess.speakingQIdx = 1; // Active slot is now P1-Q2
+    asrHintEl.hidden = true;
+    asrHintEl.innerHTML = '';
+    cd.setCdAsrState(spSess, 'P1-Q1', 'local-asr-offline', 'local-asr-unavailable');
+    cd.updateCdAsrHintDom(spSess, 'P1-Q1', false);
+    assert.equal(asrHintEl.hidden, true, '51e: stale P1-Q1 ASR failure MUST NOT clobber active P1-Q2 #cd-sp-asr-hint DOM');
+    assert.equal(asrHintEl.innerHTML, '', '51e: P1-Q2 hint DOM must remain clean');
+
+    // P1/P2 static JS & CSS invariants
+    const cdJs = readJs('10-cdielts-exam.js');
+    assert.ok(!cdJs.includes('inp.tabIndex = qNum'), '51e: positive inp.tabIndex = qNum must be removed to preserve natural DOM Tab order');
+    assert.ok(cdJs.includes('renderVisualLexiconPillHtml(w, { compact: true, allowFamilyFallback: true })'), '51e: .cd-missed-chip must render compact 🎨 辨析 pill');
+    const appCss = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'app.css'), 'utf8');
+    assert.ok(/\.modal\s*\{[\s\S]*flex-direction:\s*column/.test(appCss) && /\.modal-body\s*\{[\s\S]*overflow-y:\s*auto/.test(appCss), '51e: app.css .modal must be flex-column with scrollable .modal-body');
+    const v4Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v4-ergonomics.css'), 'utf8');
+    assert.ok(v4Css.includes('.sp-echo-archive-box') && v4Css.includes('.sp-echo-archive-row'), '51e: v4-ergonomics.css must style .sp-echo-archive-box/.sp-echo-archive-row');
+    assert.ok(/@media\s*\(max-width:\s*600px\)[\s\S]*?\.sp-flash-actions\s*\{[\s\S]*?position:\s*static/.test(v4Css), '51e: v4-ergonomics.css mobile <=600px must switch .sp-flash-actions to static flow');
+    const v5Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v5-cdielts.css'), 'utf8');
+    assert.ok(/@media\s*\(max-width:\s*768px\)[\s\S]*?\.cd-top-right\s*\{[\s\S]*?justify-content:\s*flex-start/.test(v5Css), '51e: v5-cdielts.css mobile .cd-top-right must use justify-content: flex-start');
+    assert.ok(v5Css.includes('body.cd-exam-open .toast'), '51e: v5-cdielts.css must lift toast above .cd-bottombar');
+  }
+
+  console.log('  [PASS] V26.6 (Group 51): Compact V2 Visuals + *...* Diff + Ellipsis/Slash + Oxford IPA Priority + Clinic Graduation + isWeak + aheadDays=1 L2 Non-Loop + Cap Invariant + Undo Epoch + activeDrafts Prune + Cmdp Enter/Alt+4/Return + CD-IELTS Proper-Name/Post-Submit/Timer/ASR/Tab/CSS');
+}
+
+// =========================================================================
+// 52. V26.7 Comprehensive Regression Suite (Track A Schedule/Peak-Smoothing Linkage + Track B Tier-1 Bugs)
+// =========================================================================
+{
+  const makeG52Env = (opts = {}) => {
+    const storageMap = opts.storageMap || new Map();
+    const sessionMap = opts.sessionMap || new Map();
+    const fakeIso = opts.fakeIso || '2026-12-31';
+    const fakeNowMs = opts.fakeNowMs || Date.parse(`${fakeIso}T10:00:00Z`);
+    const RealDate = Date;
+    class FakeDate52 extends RealDate {
+      constructor(...args) { if (args.length === 0) super(fakeNowMs); else super(...args); }
+      static now() { return fakeNowMs; }
+    }
+    const payload = {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: opts.notebookId || 'g52-v267-nb',
+        lastUpdated: opts.bakedDate !== undefined ? opts.bakedDate : '2026-12-28',
+        stateUpdatedAt: opts.bakedTs !== undefined ? opts.bakedTs : '2026-12-28T08:00:00Z',
+        srs: opts.bakedSrs || {},
+        studyPlan: opts.bakedStudyPlan || undefined,
+        dailyLog: opts.bakedDailyLog || {},
+        mockHistory: opts.bakedMockHistory || [],
+        uiMemory: opts.bakedUiMemory || {}
+      },
+      modules: { listening: {}, reading: {}, writing: {}, speaking: {} },
+      notes: opts.notes || [],
+      knowledge: [],
+      packs: opts.packs || []
+    };
+    const storeNode = { textContent: JSON.stringify(payload) };
+    const fetchCalls = [];
+    const elements = new Map();
+    const mkEl = (id, tag = 'DIV') => {
+      const listeners = Object.create(null);
+      const classes = new Set();
+      const el = {
+        id: id || '', tagName: tag, className: '', value: '', textContent: '', innerHTML: '', hidden: false,
+        style: {}, dataset: {},
+        attrs: {},
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        getAttribute(k) { return this.attrs[k] || ''; },
+        classList: {
+          add(...cs) { cs.forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        },
+        addEventListener(ev, fn) { (listeners[ev] || (listeners[ev] = [])).push(fn); },
+        removeEventListener() {},
+        click() { (listeners.click || []).forEach(fn => fn({ target: el, preventDefault() {}, stopPropagation() {} })); },
+        dispatch(ev, obj) { (listeners[ev] || []).forEach(fn => fn(obj)); },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || (opts.autoCreateEls ? mkEl(sel.slice(1)) : null)) : null),
+        querySelectorAll: () => [],
+        closest: () => null,
+        appendChild(c) { return c; },
+        remove() {},
+        focus() {},
+        select() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+    const sb = {
+      console, Math, JSON, Date: FakeDate52, Set, Map, Array, Object, Number, String, Boolean, RegExp, Error, Promise, URLSearchParams,
+      parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+      requestAnimationFrame: () => 1,
+      location: opts.location || { protocol: 'file:', hostname: '', host: '', origin: 'null', pathname: '/test.html', search: '', href: 'file:///test.html' },
+      navigator: { onLine: true, sendBeacon: () => true, clipboard: { writeText: async () => {} } },
+      fetch: opts.fetchImpl || (async (url, init) => {
+        fetchCalls.push({ url, init, body: init && init.body ? String(init.body) : '' });
+        return {
+          ok: true, status: 200,
+          json: async () => ({ ok: true, etag: 'etag-v267-ok', syncedAt: `${fakeIso}T10:05:00Z` })
+        };
+      }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, val) => storageMap.set(k, String(val)),
+        removeItem: k => storageMap.delete(k)
+      },
+      sessionStorage: {
+        getItem: k => (sessionMap.has(k) ? sessionMap.get(k) : null),
+        setItem: (k, val) => sessionMap.set(k, String(val)),
+        removeItem: k => sessionMap.delete(k)
+      },
+      showToast() {},
+      renderAll() {},
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      document: {
+        hidden: false,
+        readyState: 'complete',
+        getElementById: id => {
+          if (id === 'ielts-data-store') return storeNode;
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (opts.autoCreateEls) return elements.get(id) || mkEl(id);
+          return elements.get(id) || null;
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: tag => mkEl('', String(tag || 'DIV').toUpperCase()),
+        addEventListener() {}, removeEventListener() {},
+        body: mkEl('body', 'BODY'),
+        documentElement: { setAttribute() {}, getAttribute: () => '', style: { setProperty() {} } }
+      }
+    };
+    sb.window = sb;
+    sb.globalThis = sb;
+    const ctx = vm.createContext(sb);
+    const files = opts.files || [
+      '00-constants.js',
+      '00-word-families.js',
+      '01-state-memory.js',
+      '02-pacing-engine.js'
+    ];
+    vm.runInContext(`(function(){
+      ${files.map(readJs).join('\n;\n')}
+      globalThis.__G52 = {
+        STORAGE_KEY: typeof STORAGE_KEY !== 'undefined' ? STORAGE_KEY : '',
+        getTodayIso: typeof getTodayIso === 'function' ? getTodayIso : null,
+        addDaysIso: typeof addDaysIso === 'function' ? addDaysIso : null,
+        daysBetweenIso: typeof daysBetweenIso === 'function' ? daysBetweenIso : null,
+        getMergedData: typeof getMergedData === 'function' ? getMergedData : null,
+        getLocalState: () => (typeof localState !== 'undefined' ? localState : null),
+        getBaseData: () => (typeof baseData !== 'undefined' ? baseData : null),
+        invalidateMergedCache: typeof invalidateMergedCache === 'function' ? invalidateMergedCache : null,
+        saveLocalState: typeof saveLocalState === 'function' ? saveLocalState : null,
+        markDirty: typeof markDirty === 'function' ? markDirty : null,
+        saveUiMemory: typeof saveUiMemory === 'function' ? saveUiMemory : null,
+        setActiveDraft: typeof setActiveDraft === 'function' ? setActiveDraft : null,
+        getActiveDraft: typeof getActiveDraft === 'function' ? getActiveDraft : null,
+        flushActiveDrafts: typeof flushActiveDrafts === 'function' ? flushActiveDrafts : null,
+        mergeActiveDraftsMap: typeof mergeActiveDraftsMap === 'function' ? mergeActiveDraftsMap : null,
+        mergeDictHistoryState: typeof mergeDictHistoryState === 'function' ? mergeDictHistoryState : null,
+        mergeDailyLogMaps: typeof mergeDailyLogMaps === 'function' ? mergeDailyLogMaps : null,
+        mergeSrsMaps: typeof mergeSrsMaps === 'function' ? mergeSrsMaps : null,
+        normalizeMockAttemptRecord: typeof normalizeMockAttemptRecord === 'function' ? normalizeMockAttemptRecord : null,
+        mergeMockHistoryArrays: typeof mergeMockHistoryArrays === 'function' ? mergeMockHistoryArrays : null,
+        setSrsRating: typeof setSrsRating === 'function' ? setSrsRating : null,
+        applyOffDayDueShift: typeof applyOffDayDueShift === 'function' ? applyOffDayDueShift : null,
+        getEffectiveDayModCap: typeof getEffectiveDayModCap === 'function' ? getEffectiveDayModCap : null,
+        getDailyReviewPartition: typeof getDailyReviewPartition === 'function' ? getDailyReviewPartition : null,
+        getReviewAheadSummary: typeof getReviewAheadSummary === 'function' ? getReviewAheadSummary : null,
+        inspectUpcomingReviewPeaks: typeof inspectUpcomingReviewPeaks === 'function' ? inspectUpcomingReviewPeaks : null,
+        smoothUpcomingSrsBacklog: typeof smoothUpcomingSrsBacklog === 'function' ? smoothUpcomingSrsBacklog : null,
+        hasSmoothUndoSnapshot: typeof hasSmoothUndoSnapshot === 'function' ? hasSmoothUndoSnapshot : null,
+        undoSmoothUpcomingSrsBacklog: typeof undoSmoothUpcomingSrsBacklog === 'function' ? undoSmoothUpcomingSrsBacklog : null,
+        inspectOverDeferredL3Srs: typeof inspectOverDeferredL3Srs === 'function' ? inspectOverDeferredL3Srs : null,
+        pullBackOverDeferredL3Srs: typeof pullBackOverDeferredL3Srs === 'function' ? pullBackOverDeferredL3Srs : null,
+        buildDeltaServerSyncPayload: typeof buildDeltaServerSyncPayload === 'function' ? buildDeltaServerSyncPayload : null,
+        pushServerSync: typeof pushServerSync === 'function' ? pushServerSync : null,
+        lanSyncState: typeof lanSyncState !== 'undefined' ? lanSyncState : null,
+        computeWeightedNewWordDays: typeof computeWeightedNewWordDays === 'function' ? computeWeightedNewWordDays : null,
+        countNoNewWordDaysInRange: typeof countNoNewWordDaysInRange === 'function' ? countNoNewWordDaysInRange : null,
+        computeSequentialRoadmap: typeof computeSequentialRoadmap === 'function' ? computeSequentialRoadmap : null,
+        computeAdaptivePacingSnapshot: typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot : null,
+        saveStudyPlan: typeof saveStudyPlan === 'function' ? saveStudyPlan : null,
+        setDayOverride: typeof setDayOverride === 'function' ? setDayOverride : null,
+        reanchorStudyPlanFromToday: typeof reanchorStudyPlanFromToday === 'function' ? reanchorStudyPlanFromToday : null,
+        formatAheadDueCompletionBanner: typeof formatAheadDueCompletionBanner === 'function' ? formatAheadDueCompletionBanner : null,
+        formatDueSoftCapStatusInfo: typeof formatDueSoftCapStatusInfo === 'function' ? formatDueSoftCapStatusInfo : null,
+        findNextUnfinishedModule: typeof findNextUnfinishedModule === 'function' ? findNextUnfinishedModule : null,
+        formatTrainerTodayPillInfo: typeof formatTrainerTodayPillInfo === 'function' ? formatTrainerTodayPillInfo : null,
+        saveViewSnapshot: typeof saveViewSnapshot === 'function' ? saveViewSnapshot : null,
+        restoreViewSnapshot: typeof restoreViewSnapshot === 'function' ? restoreViewSnapshot : null,
+        trainerState: typeof trainerState !== 'undefined' ? trainerState : null
+      };
+    })();`, ctx, { filename: 'ielts-folio-g52.js' });
+    return { v: sb.__G52, win: sb, storageMap, sessionMap, fetchCalls, elements, mkEl };
+  };
+
+  // -----------------------------------------------------------------------
+  // 52a. getEffectiveDayModCap + smoothUpcomingSrsBacklog + inspectUpcomingReviewPeaks
+  //      + Dual-Storage Undo + inspectOverDeferredL3Srs & pullBackOverDeferredL3Srs
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    const d1 = '2027-01-01'; // light
+    const d2 = '2027-01-02'; // light
+    const d3 = '2027-01-03'; // normal
+    const d4 = '2027-01-04'; // normal
+    const d5 = '2027-01-05'; // normal
+
+    // 1. getEffectiveDayModCap: off=0, light=min(8,cap), completedReviewsToday subtraction
+    const capSrs = {};
+    const capEnv = makeG52Env({
+      fakeIso: today,
+      bakedSrs: capSrs,
+      bakedDailyLog: {
+        [today]: { done: 30, correct: 30, byMod: { reading: 30 }, byModReview: { reading: 30 } }
+      },
+      bakedStudyPlan: {
+        examDate: '2027-01-30', planStartDate: '2026-12-28', vocabScope: 'T1+T2',
+        dailyReviewCap: 30, dayOverrides: { [d1]: 'light', [d2]: 'off' }
+      }
+    });
+    const cd = capEnv.v.getMergedData();
+    const cOff = capEnv.v.getEffectiveDayModCap(cd, d2, 'reading');
+    assert.equal(cOff.effectiveCap, 0);
+    assert.equal(cOff.remainingCap, 0);
+    assert.equal(cOff.isOffDay, true);
+    const cLight30 = capEnv.v.getEffectiveDayModCap(cd, d1, 'reading');
+    assert.equal(cLight30.effectiveCap, 8, '52a: light day effectiveCap must be min(8, 30)=8');
+    assert.equal(cLight30.remainingCap, 8);
+    assert.equal(cLight30.isLightDay, true);
+    const cLightCap6 = capEnv.v.getEffectiveDayModCap(cd, d1, 'reading', { cap: 6 });
+    assert.equal(cLightCap6.effectiveCap, 8, '52a: normalizeDailyReviewCap clamps cap >= 8, min(8,8)=8');
+    const cTodaySub = capEnv.v.getEffectiveDayModCap(cd, today, 'reading');
+    assert.equal(cTodaySub.completedReviewsToday, 30);
+    assert.equal(cTodaySub.remainingCap, 0, '52a: today Reading with 30 completed reviews must have remainingCap=0');
+    const cTodayNoSub = capEnv.v.getEffectiveDayModCap(cd, today, 'reading', { subtractReviewedToday: false });
+    assert.equal(cTodayNoSub.remainingCap, 30, '52a: subtractReviewedToday:false returns full effectiveCap');
+
+    // 2. smoothUpcomingSrsBacklog + inspectUpcomingReviewPeaks:
+    //    - Honors completedReviewsToday=30 on today Reading -> drains Reading's 22 buffered L3 words into d3/d4
+    //    - Drains d1/d2 light excess (>8) AND never dumps onto saturated light days
+    //    - Enforces L3 <= +4d ceiling & L6->L3 eviction order
+    //    - Dual-storage Undo survives sessionStorage wipe (tab close / iOS PWA reload)
+    const smSrs = {};
+    // Today Reading: 22 L3 words remaining after 30 already reviewed today -> all 22 are excess!
+    for (let i = 1; i <= 22; i++) {
+      smSrs[`w:reading:rd_buf_${i}`] = { mod: 'reading', w: `rd_buf_${i}`, level: 3, due: today, streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+    }
+    // d1 (light, cap 8): 20 listening L3 + 5 L5 -> 17 excess (5 L5 should evict first before L3!)
+    for (let i = 1; i <= 20; i++) {
+      smSrs[`w:listening:li_d1_l3_${i}`] = { mod: 'listening', w: `li_d1_l3_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-28', updatedAt: '2026-12-28T08:00:00Z' };
+    }
+    for (let i = 1; i <= 5; i++) {
+      smSrs[`w:listening:li_d1_l5_${i}`] = { mod: 'listening', w: `li_d1_l5_${i}`, level: 5, due: d1, streak: 5, wrong: 0, updated: '2026-12-20', updatedAt: '2026-12-20T08:00:00Z' };
+    }
+    // d2 (light, cap 8): 18 listening L3 -> 10 excess
+    for (let i = 1; i <= 18; i++) {
+      smSrs[`w:listening:li_d2_l3_${i}`] = { mod: 'listening', w: `li_d2_l3_${i}`, level: 3, due: d2, streak: 2, wrong: 0, updated: '2026-12-28', updatedAt: '2026-12-28T08:00:00Z' };
+    }
+    const smStorage = new Map();
+    const smSession = new Map();
+    const smPlan = {
+      examDate: '2027-01-30', planStartDate: '2026-12-28', vocabScope: 'T1+T2',
+      dailyReviewCap: 30, sprintBufferDays: 7,
+      dayOverrides: { [d1]: 'light', [d2]: 'light' }
+    };
+    const smEnv = makeG52Env({
+      fakeIso: today, storageMap: smStorage, sessionMap: smSession,
+      bakedSrs: smSrs,
+      bakedDailyLog: { [today]: { done: 30, correct: 30, byMod: { reading: 30 }, byModReview: { reading: 30 } } },
+      bakedStudyPlan: smPlan
+    });
+    const pkBefore = smEnv.v.inspectUpcomingReviewPeaks(smEnv.v.getMergedData(), 14);
+    assert.equal(pkBefore.hasPeak, true);
+    assert.equal(pkBefore.canSmooth, true);
+    assert.equal(pkBefore.totalBufferedToday, 22, '52a: Reading 22 buffered after 30 reviewed today must appear in totalBufferedToday');
+    assert.equal(pkBefore.lightDayMovableCount, 27, '52a: d1 (25-8=17) + d2 (18-8=10) = 27 lightDayMovableCount');
+    assert.equal(pkBefore.dryRunMovedCount, 49, '52a: dryRun must plan moving all 22 Reading + 27 light Listening words');
+    assert.ok(pkBefore.maxL3ShiftDays <= 4, `52a: dryRun maxL3ShiftDays (${pkBefore.maxL3ShiftDays}) must be <= 4`);
+
+    const smRes = smEnv.v.smoothUpcomingSrsBacklog();
+    assert.equal(smRes.movedCount, 49);
+    assert.equal(smRes.overCeilingL3Count, 0);
+    assert.ok(smRes.maxL3ShiftDays <= 4);
+    const srsAfterSm = smEnv.v.getMergedData().srs;
+    // Reading today drained to 0, ZERO Reading words dumped onto d1 or d2 (light)!
+    let rdToday = 0, rdD1 = 0, rdD2 = 0, liD1 = 0, liD2 = 0, l5StillOnD1 = 0;
+    Object.values(srsAfterSm).forEach(r => {
+      if (r.mod === 'reading') {
+        if (r.due === today) rdToday++;
+        if (r.due === d1) rdD1++;
+        if (r.due === d2) rdD2++;
+      }
+      if (r.mod === 'listening') {
+        if (r.due === d1) { liD1++; if (r.level === 5) l5StillOnD1++; }
+        if (r.due === d2) liD2++;
+      }
+    });
+    assert.equal(rdToday, 0, '52a: Reading 22 buffered words must drain completely when d3/d4 have headroom');
+    assert.equal(liD1, 8, `52a: d1 (light) listening must drain from 25 -> 8, got ${liD1}`);
+    assert.equal(liD2, 8, `52a: d2 (light) listening must drain from 18 -> 8, got ${liD2}`);
+    assert.equal(l5StillOnD1, 0, '52a: L5 words on d1 must evict before L3 words (keep urgent L3 on d1)');
+    // Verify dual-storage Undo: snapshot exists in BOTH sessionStorage and localStorage, and survives sessionStorage wipe!
+    const undoKey = `${smEnv.v.STORAGE_KEY}__smooth_undo_v1`;
+    assert.ok(smSession.has(undoKey) && smStorage.has(undoKey), '52a: Undo snapshot must be mirrored to BOTH sessionStorage and localStorage');
+    smSession.clear(); // Simulate tab close / iOS PWA cold reopen!
+    const smReload = makeG52Env({
+      fakeIso: today, storageMap: smStorage, sessionMap: smSession,
+      bakedSrs: smSrs,
+      bakedDailyLog: { [today]: { done: 30, correct: 30, byMod: { reading: 30 }, byModReview: { reading: 30 } } },
+      bakedStudyPlan: smPlan
+    });
+    assert.equal(smReload.v.hasSmoothUndoSnapshot(), true, '52a: hasSmoothUndoSnapshot must recover from localStorage after sessionStorage wipe');
+    const undoRes = smReload.v.undoSmoothUpcomingSrsBacklog();
+    assert.equal(undoRes.restoredCount, 49);
+    assert.equal(undoRes.skippedStudiedCount, 0);
+    assert.ok(!smSession.has(undoKey) && !smStorage.has(undoKey), '52a: Undo must clear BOTH sessionStorage and localStorage');
+
+    // 3. Today marked 'off' -> smooth drains today's L3+ off today; D-3 guard returns hasPeak:false; no cap*2 false pos/neg
+    const todayOffSrs = {};
+    for (let i = 1; i <= 15; i++) {
+      todayOffSrs[`w:writing:off_t_${i}`] = { mod: 'writing', w: `off_t_${i}`, level: 3, due: today, streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+    }
+    const offTodayEnv = makeG52Env({
+      fakeIso: today, bakedSrs: todayOffSrs,
+      bakedStudyPlan: { examDate: '2027-01-30', dailyReviewCap: 30, dayOverrides: { [today]: 'off' } }
+    });
+    const pkTodayOff = offTodayEnv.v.inspectUpcomingReviewPeaks(offTodayEnv.v.getMergedData(), 14);
+    assert.equal(pkTodayOff.offDayMovableCount, 15, '52a: today=off must count in offDayMovableCount');
+    assert.equal(pkTodayOff.hasPeak, true);
+    const smTodayOff = offTodayEnv.v.smoothUpcomingSrsBacklog();
+    assert.equal(smTodayOff.movedCount, 15, '52a: smooth must evacuate all 15 L3 words off today when today=off');
+
+    // D-3 guard (examDate = 2027-01-03 -> examDate - 3 = 2026-12-31 === today!)
+    const pkD3 = offTodayEnv.v.inspectUpcomingReviewPeaks(offTodayEnv.v.getMergedData(), 14, { examDate: '2027-01-03' });
+    assert.equal(pkD3.hasPeak, false, '52a: D-3 guard must suppress hasPeak');
+    assert.equal(pkD3.canSmooth, false);
+    assert.equal(pkD3.dryRunMovedCount, 0);
+
+    // No stale cap*2 false negative (46 L3 on 1 mod with cap=30, total 46 < 60 = cap*2, ratio 1.53 >= 1.4 -> hasPeak:true!)
+    // AND no false positive (+1 word bump: 31 L3 on 1 mod with cap=30 -> hasPeak:false!)
+    const spikeSrs = {};
+    for (let i = 1; i <= 46; i++) {
+      spikeSrs[`w:writing:sp_${i}`] = { mod: 'writing', w: `sp_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+    }
+    const spikeEnv = makeG52Env({ fakeIso: today, bakedSrs: spikeSrs, bakedStudyPlan: { examDate: '2027-01-30', dailyReviewCap: 30 } });
+    const pkSpike = spikeEnv.v.inspectUpcomingReviewPeaks(spikeEnv.v.getMergedData(), 14);
+    assert.equal(pkSpike.hasPeak, true, '52a: single-module 46/30 (+53%) spike MUST trigger hasPeak even though total 46 < cap*2 (60)');
+
+    const bumpSrs = {};
+    for (let i = 1; i <= 31; i++) {
+      bumpSrs[`w:writing:bp_${i}`] = { mod: 'writing', w: `bp_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+    }
+    const bumpEnv = makeG52Env({ fakeIso: today, bakedSrs: bumpSrs, bakedStudyPlan: { examDate: '2027-01-30', dailyReviewCap: 30 } });
+    const pkBump = bumpEnv.v.inspectUpcomingReviewPeaks(bumpEnv.v.getMergedData(), 14);
+    assert.equal(pkBump.hasPeak, false, '52a: tiny +1 word bump (31 vs cap 30) must NOT trigger false positive hasPeak');
+
+    // Cascading dayModItems update: d1 has 40 L3, d2 has 25 L3 (cap=20) -> 20 move d1->d2 (d2 reaches 45? no, d2 capped at 20!)
+    // Better cascade: d1 has 35 L4 (cap=20 -> 15 move to d2 which had 15 -> d2 hits 20 with 5 added, rest to d3),
+    // verifying dayModItems[d2] is updated when items arrive from d1!
+    const cascSrs = {};
+    for (let i = 1; i <= 30; i++) {
+      cascSrs[`w:writing:c_d1_${i}`] = { mod: 'writing', w: `c_d1_${i}`, level: 4, due: d1, streak: 3, wrong: 0, updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z' };
+    }
+    for (let i = 1; i <= 25; i++) {
+      cascSrs[`w:writing:c_d2_${i}`] = { mod: 'writing', w: `c_d2_${i}`, level: 4, due: d2, streak: 3, wrong: 0, updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z' };
+    }
+    const cascEnv = makeG52Env({ fakeIso: today, bakedSrs: cascSrs, bakedStudyPlan: { examDate: '2027-01-30', dailyReviewCap: 20 } });
+    const cascRes = cascEnv.v.smoothUpcomingSrsBacklog();
+    assert.equal(cascRes.afterMaxModPeak, 20, `52a: cascading smooth must keep every day <= cap 20, got ${cascRes.afterMaxModPeak}`);
+
+    // 4. inspectOverDeferredL3Srs & pullBackOverDeferredL3Srs (+ Undo!)
+    const odSrs = {};
+    for (let i = 1; i <= 12; i++) {
+      odSrs[`w:listening:overdef_${i}`] = { mod: 'listening', w: `overdef_${i}`, level: 3, due: '2027-01-15', streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+    }
+    // L4 with due 2027-01-15 must NOT be flagged as over-deferred L3
+    odSrs['w:listening:legit_l4'] = { mod: 'listening', w: 'legit_l4', level: 4, due: '2027-01-15', streak: 4, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+    // L3 with due 2027-01-04 (within 7d) must NOT be flagged
+    odSrs['w:listening:normal_l3'] = { mod: 'listening', w: 'normal_l3', level: 3, due: '2027-01-04', streak: 2, wrong: 0, updated: '2026-12-29', updatedAt: '2026-12-29T08:00:00Z' };
+    const odEnv = makeG52Env({
+      fakeIso: today, bakedSrs: odSrs,
+      bakedStudyPlan: { examDate: '2027-01-30', dailyReviewCap: 20, dayOverrides: { [d1]: 'off', [d2]: 'light' } }
+    });
+    const odInfo = odEnv.v.inspectOverDeferredL3Srs(odEnv.v.getMergedData());
+    assert.equal(odInfo.count, 12, '52a: inspectOverDeferredL3Srs must detect exactly 12 over-deferred L3 words');
+    assert.equal(odInfo.maxIntervalDays, 19);
+    const pbDry = odEnv.v.pullBackOverDeferredL3Srs({ dryRun: true });
+    assert.equal(pbDry.movedCount, 12);
+    assert.equal(odEnv.v.getMergedData().srs['w:listening:overdef_1'].due, '2027-01-15', '52a: dryRun pullback must not mutate state');
+    const pbLive = odEnv.v.pullBackOverDeferredL3Srs({ dryRun: false });
+    assert.equal(pbLive.movedCount, 12);
+    assert.equal(pbLive.canUndo, true);
+    let landedOffPb = 0, landedLightPb = 0;
+    for (let i = 1; i <= 12; i++) {
+      const rec = odEnv.v.getMergedData().srs[`w:listening:overdef_${i}`];
+      assert.ok(rec.due >= d2 && rec.due <= '2027-01-07', `52a: pulled-back due ${rec.due} must land inside [today+1..today+7]`);
+      if (rec.due === d1) landedOffPb++;
+      if (rec.due === d2) landedLightPb++;
+      assert.ok(rec.dueShiftSec > 0, '52a: pullback must bump dueShiftSec');
+    }
+    assert.equal(landedOffPb, 0, '52a: pullback must NEVER place words on off day');
+    assert.ok(landedLightPb <= 8, `52a: pullback must never exceed light cap 8 (${landedLightPb})`);
+    const pbUndo = odEnv.v.undoSmoothUpcomingSrsBacklog();
+    assert.equal(pbUndo.restoredCount, 12, '52a: Undo must cleanly reverse pullBackOverDeferredL3Srs');
+    assert.equal(odEnv.v.getMergedData().srs['w:listening:overdef_1'].due, '2027-01-15');
+  }
+
+  // -----------------------------------------------------------------------
+  // 52b. applyOffDayDueShift + getDailyReviewPartition / getReviewAheadSummary + Truthful Trainer Banners
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    const d1 = '2027-01-01'; // light (saturated with 8 reading words)
+    const d2 = '2027-01-02'; // off
+    const d3 = '2027-01-03'; // normal
+    const d4 = '2027-01-04'; // normal
+    const d5 = '2027-01-05'; // normal
+
+    const shiftSrs = {};
+    for (let i = 1; i <= 8; i++) {
+      shiftSrs[`w:reading:sat_${i}`] = { mod: 'reading', w: `sat_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-28' };
+    }
+    const shiftPlan = { examDate: '2027-01-30', dailyReviewCap: 30, dayOverrides: { [d1]: 'light', [d2]: 'off' } };
+    const shEnv = makeG52Env({ fakeIso: today, bakedSrs: shiftSrs, bakedStudyPlan: shiftPlan });
+    const shData = shEnv.v.getMergedData();
+
+    // L2 allowed on light (even saturated light!), but shifts off 'off' strictly to FIRST return day (d3)
+    const l2OnLight = shEnv.v.applyOffDayDueShift(d1, shiftPlan, today, { level: 2, mod: 'reading', word: 'urgent_a', data: shData });
+    assert.equal(l2OnLight, d1, '52b: L2 must remain allowed on light days');
+    const l2OnOff = shEnv.v.applyOffDayDueShift(d2, shiftPlan, today, { level: 2, mod: 'reading', word: 'urgent_b', data: shData });
+    assert.equal(l2OnOff, d3, '52b: L2 landing on off day must shift strictly to earliest non-off return day (d3)');
+
+    // L3+ skips saturated light (d1) AND off (d2) and spreads across 1..3 eligible days [d3, d4, d5] (zero 100% collision!)
+    const spreadTargets = new Set();
+    for (let i = 1; i <= 24; i++) {
+      const target = shEnv.v.applyOffDayDueShift(d1, shiftPlan, today, { level: 3, mod: 'reading', word: `spread_word_${i}`, data: shData });
+      assert.ok(target === d3 || target === d4 || target === d5, `52b: L3+ off saturated light must land in [d3..d5], got ${target}`);
+      spreadTargets.add(target);
+    }
+    assert.ok(spreadTargets.size >= 2, `52b: L3+ spread must distribute across multiple eligible days (no 100% return-day collision), got ${[...spreadTargets]}`);
+
+    // L3+ on unsaturated light (listening has 0 < 8 on d1) stays on d1
+    const l3UnsatLight = shEnv.v.applyOffDayDueShift(d1, shiftPlan, today, { level: 3, mod: 'listening', word: 'light_ok', data: shData });
+    assert.equal(l3UnsatLight, d1, '52b: L3+ landing on unsaturated light day (<8) stays on light day');
+
+    // getDailyReviewPartition & getReviewAheadSummary: tomorrow_only, light today cap (8+cap, NOT 60), starvedAheadTotal
+    const partSrs = {};
+    for (let i = 1; i <= 50; i++) {
+      partSrs[`w:writing:tod_${i}`] = { mod: 'writing', w: `tod_${i}`, level: 3, due: today, streak: 2, wrong: 0, updated: '2026-12-27' };
+    }
+    for (let i = 1; i <= 25; i++) {
+      partSrs[`w:writing:tmr_${i}`] = { mod: 'writing', w: `tmr_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-28' };
+    }
+    // Today is 'light' with cap=30 -> combined effectiveCap must be 8 + 30 = 38 (NOT 60!)
+    const lightTodayEnv = makeG52Env({
+      fakeIso: today, bakedSrs: partSrs,
+      bakedStudyPlan: { examDate: '2027-01-30', dailyReviewCap: 30, dayOverrides: { [today]: 'light' } }
+    });
+    const ltData = lightTodayEnv.v.getMergedData();
+    const combPart = lightTodayEnv.v.getDailyReviewPartition(ltData, 'writing', { aheadDays: 1, aheadMode: 'combined' });
+    assert.equal(combPart.effectiveCap, 38, '52b: light today combined effectiveCap must be min(8,30)+30 = 38, NOT 60');
+    assert.equal(combPart.aheadOnlyCount, 0, '52b: 50 today words starve all 25 tomorrow words in combined mode');
+    assert.equal(combPart.starvedAheadCount, 25);
+
+    const tmrPart = lightTodayEnv.v.getDailyReviewPartition(ltData, 'writing', { aheadDays: 1, aheadMode: 'tomorrow_only' });
+    assert.equal(tmrPart.effectiveCap, 30, '52b: tomorrow_only effectiveCap must be cap * aheadDays = 30');
+    assert.equal(tmrPart.requiredCount, 25, '52b: tomorrow_only must select all 25 tomorrow words unstarved by today backlog');
+    assert.equal(tmrPart.starvedAheadCount, 0);
+    assert.ok(tmrPart.requiredList.every(x => x.due === d1), '52b: tomorrow_only must contain ONLY due > today items');
+
+    const aheadSum = lightTodayEnv.v.getReviewAheadSummary(ltData, 1);
+    assert.equal(aheadSum.aheadOnlyTotalUncapped, 25);
+    assert.equal(aheadSum.tomorrowOnlyTotal, 25);
+    assert.equal(aheadSum.starvedAheadTotal, 25);
+    assert.equal(aheadSum.starvedAheadByMod.writing, 25);
+
+    // Truthful trainer completion banners & off/light chrome helpers in 07-trainers.js
+    const trEnv = makeG52Env({
+      fakeIso: today,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '07-trainers.js']
+    });
+    const banBufComb = trEnv.v.formatAheadDueCompletionBanner('写作', { bufferedCount: 18, aheadDays: 1, aheadMode: 'combined' });
+    assert.ok(!banBufComb.heading.includes('全部清零') && !banBufComb.desc.includes('无积压'), `52b: bufferedCount>0 must NEVER claim all-clear: ${JSON.stringify(banBufComb)}`);
+    assert.ok(banBufComb.desc.includes('仍有 18 个缓冲词'), `52b: must truthfully report bufferedCount: ${banBufComb.desc}`);
+    const banZeroComb = trEnv.v.formatAheadDueCompletionBanner('写作', { bufferedCount: 0, aheadDays: 1, aheadMode: 'combined' });
+    assert.ok(banZeroComb.heading.includes('今日+明日复习已全部清零'));
+    const banZeroTmr = trEnv.v.formatAheadDueCompletionBanner('写作', { bufferedCount: 0, aheadDays: 1, aheadMode: 'tomorrow_only' });
+    assert.ok(banZeroTmr.heading.includes('明日到期词已全部提前清完'));
+    const banBufTmr = trEnv.v.formatAheadDueCompletionBanner('写作', { bufferedCount: 5, aheadDays: 1, aheadMode: 'tomorrow_only' });
+    assert.ok(!banBufTmr.heading.includes('全部提前清完') && banBufTmr.desc.includes('仍有 5 个缓冲词'));
+    // Off-day next-module guard + today pill copy (takes merged data object with studyPlan.dayOverrides)
+    const offDayData = { ...trEnv.v.getMergedData(), studyPlan: { examDate: '2027-01-30', dayOverrides: { [today]: 'off' } }, todayStats: { done: 0, correct: 0, goal: 25 } };
+    const lightDayData = { ...trEnv.v.getMergedData(), studyPlan: { examDate: '2027-01-30', dayOverrides: { [today]: 'light' } }, todayStats: { done: 4, correct: 4, goal: 25 } };
+    assert.equal(trEnv.v.findNextUnfinishedModule(offDayData, 'listening'), null, '52b: findNextUnfinishedModule must return null on off day');
+    const pillOff = trEnv.v.formatTrainerTodayPillInfo(offDayData);
+    assert.ok(pillOff && pillOff.innerHtml.includes('休整选练'), `52b: off-day pill must say 休整选练, got ${JSON.stringify(pillOff)}`);
+    const pillLight = trEnv.v.formatTrainerTodayPillInfo(lightDayData);
+    assert.ok(pillLight && pillLight.innerHtml.includes('保底'), `52b: light-day pill must say 保底, got ${JSON.stringify(pillLight)}`);
+  }
+
+  // -----------------------------------------------------------------------
+  // 52c. 02-pacing-engine.js: light deducts effective days, mock weighting,
+  //      studyDaysPerWeek < 7 zero double-deduction, rolling 7d forecast 4 fixes,
+  //      saveStudyPlan monotonic updatedAt + startTargetsUpdatedAt tombstone
+  // -----------------------------------------------------------------------
+  {
+    const mkPacks = (mod, tier, n) => [{
+      id: `PK-${mod}-${tier}`, module: mod, tier, part: 'Part 1', title: `${mod} ${tier}`,
+      items: Array.from({ length: n }, (_, i) => ({ w: `${mod}_${tier}_w_${i + 1}`, m: 'm', k: 'word', t: tier }))
+    }];
+    const packs52 = [
+      ...mkPacks('listening', 'T1', 300), ...mkPacks('reading', 'T1', 300),
+      ...mkPacks('writing', 'T1', 300), ...mkPacks('speaking', 'T1', 300),
+      ...mkPacks('listening', 'T2', 600), ...mkPacks('reading', 'T2', 600),
+      ...mkPacks('writing', 'T2', 600), ...mkPacks('speaking', 'T2', 600)
+    ];
+
+    // 1. light deducts new-word effective days (01-01 & 01-02 light -> T1 shifts to end 01/04, zero phantom behind on 01-03!)
+    const lightPlan = {
+      examDate: '2027-01-30', planStartDate: '2026-12-28', vocabScope: 'T1+T2',
+      studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 300, weekendMinutes: 300, dailyReviewCap: 30,
+      weekendNewPace: 'uniform',
+      dayOverrides: { '2026-12-30': 'off', '2027-01-01': 'light', '2027-01-02': 'light' }
+    };
+    const pEnv1 = makeG52Env({ fakeIso: '2026-12-31', packs: packs52, bakedStudyPlan: lightPlan });
+    const snapLight = pEnv1.v.computeAdaptivePacingSnapshot(pEnv1.v.getMergedData());
+    assert.equal(snapLight.futureLightDaysBeforeSprint, 2);
+    assert.equal(snapLight.futureNoNewDaysBeforeSprint, 2);
+    assert.equal(snapLight.roadmap.stages[0].lightDays, 2);
+    assert.equal(snapLight.roadmap.stages[0].noNewDays, 3, '52c: 1 off (12-30) + 2 light (01-01, 01-02) = 3 noNewDays');
+    assert.ok(snapLight.checkpoints.listening.stageEffectiveDaysLeft < snapLight.checkpoints.listening.stageDaysLeft, '52c: light days must be deducted from stageEffectiveDaysLeft');
+
+    // 2. studyDaysPerWeek < 7 + explicit off/light -> ZERO double-deduction!
+    // Mon 2027-01-04 .. Mon 2027-01-11 (7 days: 5 weekdays + 2 weekend days)
+    const w0Off = pEnv1.v.computeWeightedNewWordDays('2027-01-04', '2027-01-11', {}, 'uniform', 6);
+    const w1Off = pEnv1.v.computeWeightedNewWordDays('2027-01-04', '2027-01-11', { '2027-01-06': 'off' }, 'uniform', 6);
+    const w2Off = pEnv1.v.computeWeightedNewWordDays('2027-01-04', '2027-01-11', { '2027-01-06': 'off', '2027-01-07': 'light' }, 'uniform', 6);
+    assert.equal(w0Off, 6, '52c: 6d/wk uniform 7-day window = 6.0');
+    assert.equal(w1Off, 6, '52c: 1 explicit off consumes the 1 planned rest day with ZERO double-deduction (still 6.0, not 5.14)');
+    assert.equal(w2Off, 5, '52c: 2nd explicit off/light deducts 1 real day beyond planned rest budget (5.0)');
+
+    // mock weighting: 5 weekdays (1.0) + 2 weekend days (0.35) = 5.7
+    const wMock7 = pEnv1.v.computeWeightedNewWordDays('2027-01-04', '2027-01-11', {}, 'mock', 7);
+    assert.equal(wMock7, 5.7, '52c: 7d/wk mock 7-day window = 5 + 2*0.35 = 5.7');
+
+    // 3. Rolling 7-day forecast 4-distortion fixes:
+    //    (a) Skips off AND light days from denominator EVEN WHEN done > 0 (optional reviews!)
+    //    (b) Excludes unfinished today from denominator
+    //    (c) Mid-day steady denominator invariant after clearing due reviews
+    //    (d) Preserves prior valid 7d logs after reanchorStudyPlanFromToday & reports 'calibrating' if < 2 normal days
+    const fcToday = '2026-12-31';
+    const fcSrsMorning = {};
+    for (let i = 1; i <= 30; i++) {
+      fcSrsMorning[`w:reading:fc_due_${i}`] = { mod: 'reading', w: `fc_due_${i}`, level: 3, due: fcToday, streak: 2, wrong: 0, updated: '2026-12-26', updatedAt: '2026-12-26T08:00:00Z' };
+    }
+    const fcLogBase = {
+      '2026-12-26': { done: 180, correct: 170, minutes: 200 },
+      '2026-12-27': { done: 180, correct: 170, minutes: 200 },
+      '2026-12-28': { done: 180, correct: 170, minutes: 200 },
+      '2026-12-29': { done: 12, correct: 12, minutes: 15 },  // light day with optional reviews done > 0!
+      '2026-12-30': { done: 8, correct: 8, minutes: 10 },    // off day with optional reviews done > 0!
+      [fcToday]: { done: 5, correct: 5, minutes: 5 }         // unfinished today!
+    };
+    const fcPlan = {
+      examDate: '2027-01-30', planStartDate: '2026-12-26', vocabScope: 'T1+T2',
+      studyDaysPerWeek: 7, sprintBufferDays: 7, weekdayMinutes: 300, weekendMinutes: 300, dailyReviewCap: 30,
+      weekendNewPace: 'uniform',
+      dayOverrides: { '2026-12-29': 'light', '2026-12-30': 'off' }
+    };
+    const fcEnv = makeG52Env({
+      fakeIso: fcToday, packs: packs52, bakedSrs: fcSrsMorning, bakedDailyLog: fcLogBase, bakedStudyPlan: fcPlan
+    });
+    const snapMorning = fcEnv.v.computeAdaptivePacingSnapshot(fcEnv.v.getMergedData());
+    assert.equal(snapMorning.offDaysInForecastWindow, 1, '52c: off day with done=8 must still be excluded from forecast denominator');
+    assert.equal(snapMorning.lightDaysInForecastWindow, 1, '52c: light day with done=12 must still be excluded from forecast denominator');
+    assert.equal(snapMorning.todayExcludedInForecast, true, '52c: unfinished today (done=5) must be excluded from forecast denominator');
+    assert.equal(snapMorning.rollingDailyAvg, 180, `52c: rollingDailyAvg over 3 normal days must be exact 180 (not diluted by off/light/today), got ${snapMorning.rollingDailyAvg}`);
+
+    // Mid-day steady denominator invariant: clear all 30 Reading reviews today -> steadyDailyTarget stays identical!
+    const steadyMorning = snapMorning.totalDailyItemsTarget;
+    for (let i = 1; i <= 30; i++) {
+      fcEnv.v.setSrsRating('reading', `fc_due_${i}`, 'm', 3, true);
+    }
+    const snapMidday = fcEnv.v.computeAdaptivePacingSnapshot(fcEnv.v.getMergedData());
+    assert.equal(snapMidday.totalDailyItemsTarget, steadyMorning, `52c: mid-day review completion must NOT shrink steadyDailyTarget (${snapMidday.totalDailyItemsTarget} vs ${steadyMorning})`);
+
+    // Preserves prior 7d logs after reanchorStudyPlanFromToday (planStartDate = today)
+    fcEnv.v.reanchorStudyPlanFromToday();
+    const snapReanchored = fcEnv.v.computeAdaptivePacingSnapshot(fcEnv.v.getMergedData());
+    assert.equal(snapReanchored.roadmap.planStartDate, fcToday);
+    assert.equal(snapReanchored.rollingDailyAvg, 180, '52c: reanchorStudyPlanFromToday must preserve prior valid 7d logs in forecast');
+
+    // < 2 valid normal days -> 'calibrating'
+    const calEnv = makeG52Env({
+      fakeIso: fcToday, packs: packs52,
+      bakedDailyLog: { '2026-12-30': { done: 200, correct: 190, minutes: 200 } },
+      bakedStudyPlan: { ...fcPlan, planStartDate: '2026-12-30', dayOverrides: {} }
+    });
+    assert.equal(calEnv.v.computeAdaptivePacingSnapshot(calEnv.v.getMergedData()).forecastStatus, 'calibrating', '52c: <2 normal days must report calibrating');
+
+    // 4. saveStudyPlan monotonic updatedAt + startTargetsUpdatedAt tombstone & mergeDailyLogMaps byMod consistency
+    const stEnv = makeG52Env({
+      fakeIso: fcToday, packs: packs52,
+      bakedDailyLog: {
+        [fcToday]: {
+          done: 10, correct: 10, byMod: { listening: 4 }, byModNew: { listening: 4 }, byModReview: { listening: 0 },
+          startTargets: { listening: 99, reading: 99, writing: 99, speaking: 99 },
+          startTargetsUpdatedAt: '2026-12-31T10:00:00Z'
+        }
+      },
+      bakedStudyPlan: { ...fcPlan, updatedAt: '2026-12-31T10:00:00Z', dayOverrides: {} }
+    });
+    stEnv.v.saveStudyPlan({ ...stEnv.v.getMergedData().studyPlan, dayOverrides: { [fcToday]: 'light' } });
+    const afterLightSave = stEnv.v.getMergedData();
+    assert.ok(afterLightSave.studyPlan.updatedAt > '2026-12-31T10:00:00Z', `52c: studyPlan.updatedAt must be strictly monotonic (${afterLightSave.studyPlan.updatedAt})`);
+    assert.equal(afterLightSave.dailyLog[fcToday].startTargets, undefined, '52c: switching today to light must clear startTargets without baked resurrection');
+    assert.ok(afterLightSave.dailyLog[fcToday].startTargetsUpdatedAt > '2026-12-31T10:00:00Z', '52c: startTargetsUpdatedAt must advance monotonically');
+
+    // byMod >= byModNew + byModReview consistency in mergeDailyLogMaps
+    const mergedLogCons = stEnv.v.mergeDailyLogMaps(
+      { [fcToday]: { done: 10, byMod: { listening: 5 }, byModNew: { listening: 5 }, byModReview: { listening: 0 } } },
+      { [fcToday]: { done: 10, byMod: { listening: 6 }, byModNew: { listening: 0 }, byModReview: { listening: 6 } } },
+      true
+    );
+    assert.ok(mergedLogCons[fcToday].byMod.listening >= 11, `52c: mergeDailyLogMaps must enforce byMod >= byModNew + byModReview (11), got ${mergedLogCons[fcToday].byMod.listening}`);
+  }
+
+  // -----------------------------------------------------------------------
+  // 52d. mergeSrsMaps Cross-Generation dueShiftSec Guard (JS parity with Python)
+  // -----------------------------------------------------------------------
+  {
+    const env = makeG52Env({ fakeIso: '2026-12-31' });
+    const t1 = '2026-12-27T08:00:00Z';
+    const t2 = '2026-12-29T10:00:00Z';
+    const t3Sec = Math.floor(Date.parse('2026-12-30T15:00:00Z') / 1000); // > t2!
+    const olderL3Smoothed = {
+      mod: 'writing', w: 'mitigate', level: 3, due: '2027-01-12', streak: 2, wrong: 0,
+      updated: '2026-12-27', updatedAt: t1, dueShiftSec: t3Sec
+    };
+    const newerL4Studied = {
+      mod: 'writing', w: 'mitigate', level: 4, due: '2027-01-07', streak: 3, wrong: 0,
+      updated: '2026-12-29', updatedAt: t2
+    };
+    // Direction 1: baked has newer L4, local has older smoothed L3
+    const m1 = env.v.mergeSrsMaps({ 'w:writing:mitigate': newerL4Studied }, { 'w:writing:mitigate': olderL3Smoothed }, t2, '2026-12-30T15:00:00Z');
+    assert.equal(m1['w:writing:mitigate'].level, 4);
+    assert.equal(m1['w:writing:mitigate'].due, '2027-01-07', '52d: older L3 smooth dueShiftSec MUST NOT clobber newer L4 due');
+    assert.equal(m1['w:writing:mitigate'].dueShiftSec, undefined);
+
+    // Direction 2: baked has older smoothed L3, local has newer L4
+    const m2 = env.v.mergeSrsMaps({ 'w:writing:mitigate': olderL3Smoothed }, { 'w:writing:mitigate': newerL4Studied }, '2026-12-30T15:00:00Z', t2);
+    assert.equal(m2['w:writing:mitigate'].level, 4);
+    assert.equal(m2['w:writing:mitigate'].due, '2027-01-07', '52d: reverse direction must also protect newer L4 due');
+    assert.equal(m2['w:writing:mitigate'].dueShiftSec, undefined);
+
+    // Same study generation: newer dueShiftSec STILL wins due!
+    const sameL3UnSmoothed = { ...olderL3Smoothed, due: '2027-01-01', dueShiftSec: 0 };
+    const m3 = env.v.mergeSrsMaps({ 'w:writing:mitigate': sameL3UnSmoothed }, { 'w:writing:mitigate': olderL3Smoothed }, '2026-12-30T18:00:00Z', t1);
+    assert.equal(m3['w:writing:mitigate'].due, '2027-01-12', '52d: within same study generation, dueShiftSec must still win');
+    assert.equal(m3['w:writing:mitigate'].dueShiftSec, t3Sec);
+  }
+
+  // -----------------------------------------------------------------------
+  // 52e. Track B Tier-1 Bugs (#1, #2, #3, #5, #6, #7)
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+
+    // Bug #1: normalizeMockAttemptRecord 5 fields + mergeMockPair non-empty guard + 40/40 perfect reopen
+    const b1Env = makeG52Env({ fakeIso: today });
+    const normRec = b1Env.v.normalizeMockAttemptRecord({
+      id: 'mk_b1_1', testId: 'C20-T1', bookId: 'cam20', module: 'reading', mode: 'exam', date: today,
+      rawScore: 40, totalQuestions: 40, band: 9.0,
+      testTitle: 'Cambridge 20 Test 1',
+      answers: { '1': 'mining', '2': ['A', 'C'] },
+      subScores: { TR: 7.5, CC: 0 },
+      srsAdded: true,
+      noteSavedId: 'R-010',
+      missedItems: []
+    });
+    assert.deepEqual(plain(normRec.answers), { '1': 'mining', '2': ['A', 'C'] }, '52e(Bug#1): normalizeMockAttemptRecord must preserve answers');
+    assert.deepEqual(plain(normRec.subScores), { TR: 7.5, CC: 0 }, '52e(Bug#1): normalizeMockAttemptRecord must preserve subScores incl. 0');
+    assert.equal(normRec.testTitle, 'Cambridge 20 Test 1');
+    assert.equal(normRec.srsAdded, true);
+    assert.equal(normRec.noteSavedId, 'R-010');
+    assert.deepEqual(plain(normRec.missedItems), [], '52e(Bug#1): objective listening/reading must preserve explicit missedItems: []');
+
+    const mergedMocks = b1Env.v.mergeMockHistoryArrays(
+      [{ ...normRec, rawScore: 37, missedItems: [{ q: 5, partNum: 1, user: 'x', expected: 'y', type: 'gap' }], updatedAt: '2026-12-31T01:00:00Z' }],
+      [{ id: 'mk_b1_1', testId: 'C20-T1', module: 'reading', date: today, rawScore: 37, totalQuestions: 40, band: 8.5, answers: {}, subScores: {}, testTitle: '', srsAdded: false, noteSavedId: '', missedItems: [], updatedAt: '2026-12-31T02:00:00Z' }]
+    );
+    assert.equal(mergedMocks.length, 1);
+    assert.deepEqual(plain(mergedMocks[0].answers), { '1': 'mining', '2': ['A', 'C'] }, '52e(Bug#1): mergeMockPair must guard non-empty answers');
+    assert.deepEqual(plain(mergedMocks[0].subScores), { TR: 7.5, CC: 0 }, '52e(Bug#1): mergeMockPair must guard non-empty subScores');
+    assert.equal(mergedMocks[0].testTitle, 'Cambridge 20 Test 1');
+    assert.equal(mergedMocks[0].noteSavedId, 'R-010');
+    assert.equal(mergedMocks[0].srsAdded, true, '52e(Bug#1): mergeMockPair srsAdded must be monotonic');
+    assert.equal(mergedMocks[0].missedItems.length, 1, '52e(Bug#1): stripped empty missedItems must not clobber rich missedItems');
+
+    // Bug #2: >48 KiB Delta sync all 6 branches
+    const httpLoc = { protocol: 'http:', origin: 'http://127.0.0.1:8765', host: '127.0.0.1:8765', hostname: '127.0.0.1', pathname: '/ielts-notes.html', search: '', href: 'http://127.0.0.1:8765/ielts-notes.html' };
+    // Pad baked SRS >50 KiB so regular pushServerSync enters the >48 KiB Delta path!
+    const bigBakedSrs = {};
+    for (let i = 1; i <= 750; i++) {
+      bigBakedSrs[`w:reading:pad_word_${String(i).padStart(4, '0')}`] = {
+        mod: 'reading', w: `pad_word_${String(i).padStart(4, '0')}`, level: 3, due: '2027-01-10',
+        streak: 2, wrong: 0, m: 'n. 测试大词库占位词条用于触发48KB增量同步路径', updated: '2026-12-25', updatedAt: '2026-12-25T08:00:00Z'
+      };
+    }
+    const oldMocks = [
+      { id: 'mk_old_1', testId: 'C19-T1', module: 'reading', date: '2026-12-01', rawScore: 30, totalQuestions: 40, band: 7.0, updatedAt: '2026-12-01T10:00:00Z' },
+      { id: 'mk_mid_2', testId: 'C19-T2', module: 'reading', date: '2026-12-10', rawScore: 32, totalQuestions: 40, band: 7.5, updatedAt: '2026-12-10T10:00:00Z' },
+      { id: 'mk_mid_3', testId: 'C19-T3', module: 'reading', date: '2026-12-15', rawScore: 33, totalQuestions: 40, band: 7.5, updatedAt: '2026-12-15T10:00:00Z' },
+      { id: 'mk_mid_4', testId: 'C19-T4', module: 'reading', date: '2026-12-20', rawScore: 34, totalQuestions: 40, band: 7.5, updatedAt: '2026-12-20T10:00:00Z' },
+      { id: 'mk_new_5', testId: 'C20-T1', module: 'reading', date: '2026-12-28', rawScore: 35, totalQuestions: 40, band: 8.0, updatedAt: '2026-12-28T10:00:00Z' }
+    ];
+    const b2Env = makeG52Env({
+      fakeIso: today, location: httpLoc, bakedSrs: bigBakedSrs, bakedMockHistory: oldMocks,
+      bakedUiMemory: {
+        activeDrafts: { 'W-001': { text: 'server draft', updatedAt: '2026-12-30T10:00:00Z' } },
+        dictHistory: ['mitigate', 'ubiquitous'],
+        dictHistoryUpdatedAt: '2026-12-30T10:00:00Z'
+      }
+    });
+    b2Env.v.lanSyncState.online = true;
+    b2Env.v.lanSyncState.authenticated = true;
+    b2Env.v.lanSyncState.status = 'synced';
+    b2Env.v.lanSyncState.staticWeb = false;
+
+    // (2a) Echo toggles + 3 dismiss keys + cleared dictHistory + cleared activeDrafts tombstone + old mock edit (_dirtyMockIds)
+    b2Env.v.saveUiMemory({
+      speakingEchoAutoStop: true, speakingEchoAutoAb: true, speakingEchoAutoPlay: false,
+      dismissedRecoverySig: 'rec-v267', dismissedAdviceSig: 'adv-v267', sprintT1DismissedExamDate: '2027-01-30',
+      dictHistory: []
+    });
+    b2Env.v.setActiveDraft('W-001', '   ');
+    b2Env.v.flushActiveDrafts();
+    // Edit the OLDEST mock (mk_old_1, NOT in .slice(-3)!)
+    b2Env.v.getLocalState().mockHistory = oldMocks.map(r => r.id === 'mk_old_1' ? { ...r, srsAdded: true, noteSavedId: 'R-099', updatedAt: '2026-12-31T10:01:00Z' } : { ...r });
+    b2Env.v.invalidateMergedCache();
+    b2Env.v.markDirty();
+
+    // Verify merge guards for cleared draft tombstone & cleared dictHistory before push
+    assert.equal(b2Env.v.getActiveDraft('W-001'), '', '52e(Bug#2): cleared draft tombstone must read empty over older server draft');
+    const mergedAfterClears = b2Env.v.getMergedData();
+    assert.deepEqual(plain(mergedAfterClears.uiMemory.dictHistory), [], '52e(Bug#2): cleared dictHistory with newer dictHistoryUpdatedAt must NOT resurrect server entries');
+
+    // Verify buildDeltaServerSyncPayload carries ALL 6 branches cleanly under 4 MiB budget
+    const deltaPay = b2Env.v.buildDeltaServerSyncPayload({ maxBytes: 4 * 1024 * 1024 });
+    assert.equal(deltaPay.incomplete, false, '52e(Bug#2): delta within 4 MiB must NOT be flagged incomplete');
+    assert.equal(deltaPay.meta.uiMemory.speakingEchoAutoStop, true);
+    assert.equal(deltaPay.meta.uiMemory.speakingEchoAutoAb, true);
+    assert.equal(deltaPay.meta.uiMemory.speakingEchoAutoPlay, false);
+    assert.equal(deltaPay.meta.uiMemory.dismissedRecoverySig, 'rec-v267');
+    assert.equal(deltaPay.meta.uiMemory.dismissedAdviceSig, 'adv-v267');
+    assert.equal(deltaPay.meta.uiMemory.sprintT1DismissedExamDate, '2027-01-30');
+    assert.deepEqual(plain(deltaPay.meta.uiMemory.dictHistory), [], '52e(Bug#2): Delta must serialize empty dictHistory: []');
+    assert.ok(deltaPay.meta.uiMemory.dictHistoryUpdatedAt, '52e(Bug#2): Delta must serialize dictHistoryUpdatedAt');
+    assert.equal(deltaPay.meta.uiMemory.activeDrafts['W-001']?.cleared, true, '52e(Bug#2): Delta must serialize cleared activeDrafts tombstone');
+    assert.ok(deltaPay.meta.mockHistory.some(r => r.id === 'mk_old_1'), '52e(Bug#2): _dirtyMockIds must include edited old mock mk_old_1 in Delta');
+
+    // (2b) 80 KiB active draft (>56 KiB beacon cap, <4 MiB fetch cap) MUST fit cleanly in regular pushServerSync Delta!
+    b2Env.v.setActiveDraft('W-BIG', 'A'.repeat(80 * 1024));
+    b2Env.v.flushActiveDrafts();
+    const smallBeaconDelta = b2Env.v.buildDeltaServerSyncPayload({ maxBytes: 56 * 1024 });
+    assert.equal(smallBeaconDelta.incomplete, true, '52e(Bug#2): 80 KiB draft exceeds 56 KiB sendBeacon cap -> incomplete:true');
+    const bigFetchDelta = b2Env.v.buildDeltaServerSyncPayload({ maxBytes: 4 * 1024 * 1024 });
+    assert.equal(bigFetchDelta.incomplete, false, '52e(Bug#2): 80 KiB draft fits 4 MiB fetch budget cleanly');
+    assert.ok(bigFetchDelta.meta.uiMemory.activeDrafts['W-BIG'], '52e(Bug#2): 4 MiB Delta retains 80 KiB draft');
+
+    // Execute regular pushServerSync (async) -> must use Delta (4 MiB) and clear dirty trackers on 200 OK
+    b2Env.fetchCalls.length = 0;
+    const pushPromise = b2Env.v.pushServerSync();
+    // Run a microtask check via thenable? Wait: test_core.mjs runs top-level ESM, so we can await!
+    const pushRes = await pushPromise;
+    assert.equal(pushRes.ok, true);
+    assert.equal(b2Env.fetchCalls.length, 1);
+    const sentBody = JSON.parse(b2Env.fetchCalls[0].body);
+    assert.equal(sentBody.delta, true, '52e(Bug#2): >48 KiB regular push with 80 KiB draft must succeed via 4 MiB Delta');
+    assert.ok(sentBody.meta.uiMemory.activeDrafts['W-BIG']);
+    assert.ok(sentBody.meta.mockHistory.some(r => r.id === 'mk_old_1'));
+    assert.equal(b2Env.win.__IELTS_LAN_SYNC__.getDirtyMockIds().length, 0, '52e(Bug#2): _dirtyMockIds must clear after confirmed 200 OK');
+
+    // (2c) Incomplete delta fallback (>4 MiB dirty payload -> regular pushServerSync falls back to full sync, NOT retry loop!)
+    // Use 4.3 MiB active draft via real setActiveDraft API so _dirtyDraftKeys tracks it and exceeds 4 MiB delta cap
+    b2Env.v.setActiveDraft('W-HUGE', 'X'.repeat(4300 * 1024));
+    b2Env.v.flushActiveDrafts();
+    const over4MbDelta = b2Env.v.buildDeltaServerSyncPayload({ maxBytes: 4 * 1024 * 1024 });
+    assert.equal(over4MbDelta.incomplete, true, '52e(Bug#2): >4 MiB dirty activeDraft must flag incomplete:true');
+    b2Env.fetchCalls.length = 0;
+    const fallbackPush = await b2Env.v.pushServerSync();
+    assert.equal(fallbackPush.ok, true);
+    const fallbackSent = JSON.parse(b2Env.fetchCalls[0].body);
+    assert.notEqual(fallbackSent.delta, true, '52e(Bug#2): incomplete delta MUST fall back to full sync instead of looping');
+
+    // Bug #1 (40/40 perfect reopen), Bug #3 (proper-name filter & concept box), Bug #6 (saveCdSessionAsPermanentNote baked note)
+    const bakedNoteR1 = {
+      id: 'R-001', module: 'reading', title: 'Old Baked Reading Note', date: '2026-12-20',
+      updatedAt: '2026-12-20T08:00:00Z', tags: ['CD-IELTS']
+    };
+    const cdEnv = makeG52Env({
+      fakeIso: today, autoCreateEls: true, notes: [bakedNoteR1],
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '10-cdielts-exam.js']
+    });
+    const cd = cdEnv.win.__CD_IELTS_ENGINE__;
+
+    // Bug #3: POLLUTION, Biodiversity, concept matching box NOT filtered; researchers & Venice ARE filtered!
+    assert.equal(cd.isProperNounOrNameText('POLLUTION'), false, '52e(Bug#3): ALL-CAPS POLLUTION must NOT be treated as proper name');
+    assert.equal(cd.isProperNounOrNameText('SOLAR ENERGY'), false, '52e(Bug#3): ALL-CAPS SOLAR ENERGY must NOT be filtered');
+    assert.equal(cd.isProperNounOrNameText('Biodiversity'), false, '52e(Bug#3): Title-Case Biodiversity must NOT be filtered');
+    assert.equal(cd.isProperNounOrNameText('Innovation'), false, '52e(Bug#3): Title-Case Innovation must NOT be filtered');
+    assert.equal(cd.isObjectiveVocabWord('POLLUTION'), true);
+    assert.equal(cd.isObjectiveVocabWord('Biodiversity'), true);
+    assert.equal(cd.isProperNounOrNameText('Tal Dotan Ben-Soussan'), true, '52e(Bug#3): researcher name must stay filtered');
+    assert.equal(cd.isProperNounOrNameText('Venice'), true, '52e(Bug#3): proper place Venice must stay filtered');
+    assert.equal(cd.isProperNounOrNameText('Dr. Smith'), true);
+    assert.equal(cd.isProperNounOrNameText('A. Brown'), true);
+    const conceptMatchBox = {
+      type: 'match', range: [14, 18],
+      instruction: 'Match each statement with the correct concept, A–D.',
+      optionsBox: [
+        { key: 'A', text: 'Biodiversity' },
+        { key: 'B', text: 'Solar Energy' },
+        { key: 'C', text: 'Public Transport' },
+        { key: 'D', text: 'Recycling' }
+      ]
+    };
+    assert.equal(cd.isMatchingPeopleGroup(conceptMatchBox), false, '52e(Bug#3): concept matching box must NOT be misclassified as isMatchingPeopleGroup');
+    const peopleMatchBox = {
+      type: 'match', range: [22, 26],
+      instruction: 'Match each statement with the correct researcher, A–C.',
+      optionsBox: [
+        { key: 'A', text: 'Tal Dotan Ben-Soussan' },
+        { key: 'B', text: 'Jane Goodall' },
+        { key: 'C', text: 'Dr. Smith' }
+      ]
+    };
+    assert.equal(cd.isMatchingPeopleGroup(peopleMatchBox), true, '52e(Bug#3): researcher box must remain isMatchingPeopleGroup=true');
+
+    // Bug #1: 40/40 perfect objective attempt reopened WITHOUT saved answers NEVER grades 0/40 red-X!
+    const perfAnswersKey = {};
+    for (let q = 1; q <= 40; q++) perfAnswersKey[String(q)] = [`word${q}`];
+    const perfTest = {
+      id: 'C20-T1', bookId: 'cam20', title: 'C20 Test 1',
+      reading: {
+        passages: [{ passageNum: 1, groups: [{ range: [1, 40], type: 'gap', instruction: 'Complete.' }] }],
+        answers: perfAnswersKey
+      }
+    };
+    cdEnv.win.__IELTS_PAPERS__ = { cam20: { bookId: 'cam20', tests: [perfTest] } };
+    const perfRec = {
+      id: 'mk_perf_40', testId: 'C20-T1', bookId: 'cam20', module: 'reading', mode: 'exam',
+      date: today, rawScore: 40, totalQuestions: 40, band: 9.0, missedItems: []
+    };
+    await cd.openSavedHistoryReport(perfRec, [{ bookId: 'cam20', tests: [{ id: 'C20-T1' }] }]);
+    const perfSess = cd.getAudioDebugState().session;
+    assert.equal(perfSess.report.rawScore, 40, '52e(Bug#1): 40/40 reopen without saved answers must keep rawScore=40 (NEVER 0/40)');
+    assert.equal(perfSess.report.band, 9.0);
+    assert.ok(Array.isArray(perfSess.report.rows) && perfSess.report.rows.length === 40 && perfSess.report.rows.every(r => r.correct === true), '52e(Bug#1): 40/40 reopen with loaded key must reconstruct 40 all-green rows');
+
+    // Bug #6: saveCdSessionAsPermanentNote for a baked note writes localState.editedNotes[id] with ZERO duplicate!
+    // Pre-seed a stale duplicate in addedNotes + deletedNoteIds to prove full cleanup
+    cdEnv.v.getLocalState().addedNotes = [{ id: 'R-001', module: 'reading', title: 'Stale Duplicate' }];
+    cdEnv.v.getLocalState().deletedNoteIds = ['R-001'];
+    perfSess.noteSavedId = 'R-001';
+    const saveNoteBtn = cdEnv.elements.get('cd-rep-save-note');
+    assert.ok(saveNoteBtn, '52e(Bug#6): #cd-rep-save-note button must be bound in report overlay');
+    saveNoteBtn.click();
+    assert.ok(cdEnv.v.getLocalState().editedNotes && cdEnv.v.getLocalState().editedNotes['R-001'], '52e(Bug#6): baked note save must write localState.editedNotes[R-001]');
+    assert.equal(cdEnv.v.getLocalState().addedNotes.filter(n => n && n.id === 'R-001').length, 0, '52e(Bug#6): baked note must be purged from addedNotes');
+    assert.ok(!cdEnv.v.getLocalState().deletedNoteIds.includes('R-001'), '52e(Bug#6): baked note must be stripped from deletedNoteIds');
+    const mergedNotesAfterB6 = cdEnv.v.getMergedData().notes.filter(n => n && n.id === 'R-001');
+    assert.equal(mergedNotesAfterB6.length, 1, '52e(Bug#6): getMergedData().notes must have ZERO duplicate R-001');
+
+    // Bug #5: CSS Z-Index hierarchy (#visual-lex-modal >= 9880 > .cd-exam-overlay 9500)
+    const v7Css = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v7-visual-lexicon.css'), 'utf8');
+    const vlZMatch = v7Css.match(/#visual-lex-modal\s*\{[^}]*z-index:\s*(\d+)/);
+    assert.ok(vlZMatch && Number(vlZMatch[1]) >= 9880, `52e(Bug#5): #visual-lex-modal z-index must be >= 9880 (> 9500), got ${vlZMatch && vlZMatch[1]}`);
+    const v4Css52 = fs.readFileSync(path.join(ROOT, 'src', 'styles', 'v4-ergonomics.css'), 'utf8');
+    const loZMatch = v4Css52.match(/#leave-override-modal\s*\{[^}]*z-index:\s*(\d+)/);
+    assert.ok(loZMatch && Number(loZMatch[1]) >= 9860, `52e(Bug#5): #leave-override-modal z-index must be >= 9860, got ${loZMatch && loZMatch[1]}`);
+    const cfZMatch = v4Css52.match(/#folio-confirm-modal\s*\{[^}]*z-index:\s*(\d+)/);
+    assert.ok(cfZMatch && Number(cfZMatch[1]) >= 9890, `52e(Bug#5): #folio-confirm-modal z-index must be >= 9890, got ${cfZMatch && cfZMatch[1]}`);
+
+    // Bug #7: flashSource accepts 'clinic' & 'shadow' + dueAheadMode snapshot save & restore across all 4 modules
+    const snapStore = new Map();
+    const b7Env1 = makeG52Env({
+      fakeIso: today, storageMap: snapStore,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '03-utils-shell.js', '09-importer-prompts-init.js']
+    });
+    b7Env1.v.trainerState.listening.source = 'due';
+    b7Env1.v.trainerState.listening.dueAheadDays = 1;
+    b7Env1.v.trainerState.listening.dueAheadMode = 'tomorrow_only';
+    b7Env1.v.trainerState.reading.source = 'due';
+    b7Env1.v.trainerState.reading.dueAheadDays = 1;
+    b7Env1.v.trainerState.reading.dueAheadMode = 'tomorrow_only';
+    b7Env1.v.trainerState.writing.source = 'due';
+    b7Env1.v.trainerState.writing.dueAheadDays = 1;
+    b7Env1.v.trainerState.writing.dueAheadMode = 'tomorrow_only';
+    b7Env1.v.trainerState.speaking.flashSource = 'clinic';
+    b7Env1.v.saveViewSnapshot();
+
+    // Reload fresh VM reading the saved snapshot from localStorage (boot init + restoreViewSnapshot!)
+    const b7Env2 = makeG52Env({
+      fakeIso: today, storageMap: snapStore,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '03-utils-shell.js', '09-importer-prompts-init.js']
+    });
+    assert.equal(b7Env2.v.trainerState.speaking.flashSource, 'clinic', '52e(Bug#7): boot init must accept flashSource="clinic"');
+    assert.equal(b7Env2.v.trainerState.listening.dueAheadMode, 'tomorrow_only', '52e(Bug#7): boot init must restore listening dueAheadMode');
+    assert.equal(b7Env2.v.trainerState.reading.dueAheadMode, 'tomorrow_only', '52e(Bug#7): boot init must restore reading dueAheadMode');
+    assert.equal(b7Env2.v.trainerState.writing.dueAheadMode, 'tomorrow_only', '52e(Bug#7): boot init must restore writing dueAheadMode');
+
+    // Also test flashSource='shadow' AND speaking flashSource='due' + dueAheadMode='tomorrow_only' via restoreViewSnapshot
+    b7Env2.v.restoreViewSnapshot({ trainers: { speaking: { flashSource: 'shadow' } } }, { silent: true });
+    assert.equal(b7Env2.v.trainerState.speaking.flashSource, 'shadow', '52e(Bug#7): restoreViewSnapshot must accept flashSource="shadow"');
+    b7Env2.v.restoreViewSnapshot({
+      trainers: {
+        listening: { source: 'due', dueAheadDays: 1, dueAheadMode: 'tomorrow_only' },
+        reading: { source: 'due', dueAheadDays: 1, dueAheadMode: 'tomorrow_only' },
+        writing: { source: 'due', dueAheadDays: 1, dueAheadMode: 'tomorrow_only' },
+        speaking: { flashSource: 'due', dueAheadDays: 1, dueAheadMode: 'tomorrow_only' }
+      }
+    }, { silent: true });
+    for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+      assert.equal(b7Env2.v.trainerState[m].dueAheadMode, 'tomorrow_only', `52e(Bug#7): restoreViewSnapshot must restore ${m}.dueAheadMode="tomorrow_only"`);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // 52f. V26.7 Visual Lexicon Runtime False-Positive Lookup Guards (#625)
+  // -----------------------------------------------------------------------
+  {
+    const vlSb = {
+      console, Math, JSON, Date, Set, Map, Array, Object, Number, String, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+      document: {
+        getElementById: id => id === 'ielts-data-store'
+          ? { textContent: JSON.stringify({ meta: { version: '3.0' }, modules: {}, notes: [], knowledge: [], packs: [] }) }
+          : null,
+        querySelector: () => null, querySelectorAll: () => [], addEventListener() {},
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false } },
+        documentElement: { getAttribute: () => '', setAttribute() {} }
+      }
+    };
+    vlSb.window = vlSb; vlSb.globalThis = vlSb;
+    const vlCtx = vm.createContext(vlSb);
+    vm.runInContext(`(function(){
+      ${readJs('00-constants.js')}
+      ${readJs('00-word-families.js')}
+      ${readJs('08b-visual-lexicon.js')}
+      globalThis.__VL52 = { vlBuildLookupCandidates, lookupVisualGroupsForWord, getVisualLexiconSync };
+    })();`, vlCtx, { filename: 'vl52-fp.js' });
+    const vl52 = vlSb.__VL52;
+
+    // Candidate-level false-positive blocks (independent of whether word has its own Shard 10-12 group!)
+    assert.ok(!vl52.vlBuildLookupCandidates('feed').includes('fee'), '52f: feed must NEVER lemmatize to fee');
+    assert.ok(!vl52.vlBuildLookupCandidates('cover').includes('cove'), '52f: cover must NEVER chop -er to cove');
+    assert.ok(!vl52.vlBuildLookupCandidates('layer').includes('lay'), '52f: layer must NEVER chop -er to lay');
+    assert.ok(!vl52.vlBuildLookupCandidates('curly').includes('cure'), '52f: curly must NEVER strip -ly -> +e to cure');
+    assert.ok(!vl52.vlBuildLookupCandidates("take one's place").includes('take place'), "52f: take one's place must NEVER collapse to take place");
+
+    // Live built visuals.js lookup check: all 5 hit their real V26.7 groups and NEVER false-match fee/cove/lay/cure/take place
+    const visPath = [
+      path.join(ROOT, 'dist', 'personal', 'dict', 'visuals.js'),
+      path.join(ROOT, 'dist', 'demo', 'dict', 'visuals.js')
+    ].find(p => fs.existsSync(p));
+    if (visPath) {
+      vm.runInContext(fs.readFileSync(visPath, 'utf8'), vlCtx, { filename: 'visuals-v2-52f.js' });
+      const hitsTop = vl52.lookupVisualGroupsForWord("take one's place");
+      const getGroupObj = h => (h && h.group) ? h.group : h;
+      assert.ok(hitsTop.length > 0 && hitsTop.every(h => getGroupObj(h).id !== 'vg_ac2_occur_take_place_happen'), `52f: take one's place must hit its own group and NOT vg_ac2_occur_take_place_happen, got ${hitsTop.map(h => getGroupObj(h).id)}`);
+      for (const [w, badTarget] of [['feed', 'fee'], ['cover', 'cove'], ['layer', 'lay'], ['curly', 'cure']]) {
+        const hits = vl52.lookupVisualGroupsForWord(w);
+        assert.ok(hits.length > 0, `52f: ${w} must resolve to a real visual group`);
+        assert.ok(hits.some(h => (getGroupObj(h).items || []).some(it => it.w.toLowerCase() === w || (it.aliases || []).some(a => a.toLowerCase() === w))), `52f: ${w} must match an authentic group containing ${w} (not ${badTarget})`);
+      }
+    }
+  }
+
+  console.log('  [PASS] V26.7 (Group 52): Schedule & Peak-Smoothing Linkage (getEffectiveDayModCap, Light/Off/ReviewedToday Smooth, L3<=+4d Ceiling, D-3 Guard, Dual-Storage Undo, Opt-In Pullback, applyOffDayDueShift L2/L3+ Spread, tomorrow_only Ahead & Truthful Banners, Pacing Light/Mock/Zero-Double-Deduct/7d-Forecast/Monotonic-Tombstone, Cross-Gen dueShiftSec Guard) + Track B Bugs #1/#2/#3/#5/#6/#7 + VL Runtime False-Positive Guards');
+}
+
+// =========================================================================
+// 53. V26.7 Hardening Regression Suite (P1-1..P1-6, NEW-1, P1-C, P1-D,
+//     P2-1..P2-8, P3-2/P3-6, Clock Skew, Trainer Enter, Midnight Rollover & VL Search)
+// =========================================================================
+{
+  const makeG53Packs = () => {
+    const packs = [];
+    const mods = ['listening', 'reading', 'writing', 'speaking'];
+    const tiers = ['T1', 'T2', 'T3'];
+    const sizes = { listening: [32, 32, 16], reading: [40, 40, 24], writing: [32, 32, 16], speaking: [24, 24, 16] };
+    mods.forEach(mod => {
+      const pfx = mod[0].toUpperCase();
+      tiers.forEach((tier, ti) => {
+        const cnt = sizes[mod][ti];
+        const items = [];
+        for (let i = 1; i <= cnt; i++) {
+          items.push({ w: `${mod}_${tier}_w_${i}`, m: `${mod} ${tier} meaning ${i}`, t: tier });
+        }
+        packs.push({ id: `PK-${pfx}-0${ti + 1}`, module: mod, tier, part: `Part ${ti + 1}`, items });
+      });
+    });
+    return packs;
+  };
+
+  const makeG53Env = (opts = {}) => {
+    const fakeIso = opts.fakeIso || '2026-12-31';
+    const fixedTime = opts.fixedTime || '10:00:00';
+    const RealDate = Date;
+    const fixedMs = RealDate.parse(`${fakeIso}T${fixedTime}Z`);
+    class FakeDate53 extends RealDate {
+      constructor(...args) {
+        if (args.length === 0) super(fixedMs);
+        else super(...args);
+      }
+      static now() { return fixedMs; }
+    }
+    const storageMap = opts.storageMap || new Map();
+    const sessionMap = opts.sessionMap || new Map();
+    const toasts = [];
+    const navCalls = [];
+    const elements = new Map();
+    const mkEl = (id, tag = 'DIV') => {
+      const listeners = Object.create(null);
+      const classes = new Set();
+      let _html = '';
+      const el = {
+        id: id || '', tagName: tag, className: '', value: '', textContent: '', hidden: false, disabled: false,
+        style: {}, dataset: {}, attrs: {}, children: [],
+        get innerHTML() { return _html; },
+        set innerHTML(val) {
+          _html = String(val || '');
+          const idMatches = _html.matchAll(/id="([^"]+)"/g);
+          for (const m of idMatches) {
+            if (m[1] && !elements.has(m[1])) mkEl(m[1], 'BUTTON');
+          }
+        },
+        setAttribute(k, val) { this.attrs[k] = String(val); },
+        getAttribute(k) { return this.attrs[k] || ''; },
+        classList: {
+          add(...cs) { cs.forEach(c => classes.add(c)); },
+          remove(...cs) { cs.forEach(c => classes.delete(c)); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        },
+        addEventListener(ev, fn) { (listeners[ev] || (listeners[ev] = [])).push(fn); },
+        removeEventListener() {},
+        click() { (listeners.click || []).forEach(fn => fn({ type: 'click', target: el, preventDefault() {}, stopPropagation() {} })); },
+        dispatch(ev, obj) { (listeners[ev] || []).forEach(fn => fn(obj || { type: ev, target: el, preventDefault() {}, stopPropagation() {} })); },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || (opts.autoCreateEls ? mkEl(sel.slice(1)) : null)) : null),
+        querySelectorAll: () => [],
+        closest: () => null,
+        appendChild(c) { if (c) el.children.push(c); return c; },
+        insertBefore(c) { if (c) el.children.push(c); return c; },
+        remove() {},
+        focus() {},
+        select() {}
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const toastEl = mkEl('toast', 'DIV');
+    let _toastText = '';
+    Object.defineProperty(toastEl, 'textContent', {
+      get() { return _toastText; },
+      set(val) { _toastText = String(val || ''); if (_toastText) toasts.push(_toastText); }
+    });
+
+    if (opts.withStudyPlanModalDom) {
+      [
+        'study-plan-modal', 'sp-exam-date', 'sp-target-overall', 'sp-targets-label',
+        'sp-t-listening', 'sp-t-reading', 'sp-t-writing', 'sp-t-speaking',
+        'sp-c-listening', 'sp-c-reading', 'sp-c-writing', 'sp-c-speaking',
+        'sp-vocab-scope', 'sp-weekday-min', 'sp-weekend-min', 'sp-days-week',
+        'sp-sprint-days', 'sp-daily-review-cap', 'sp-weekend-pace', 'sp-scope-rec-hint',
+        'sp-smooth-peaks-status', 'sp-over-deferred-box', 'sp-adaptive-preview',
+        'btn-save-plan', 'btn-close-plan', 'btn-cancel-plan', 'btn-sp-reset-preset',
+        'btn-sp-smooth-peaks', 'btn-sp-undo-smooth', 'btn-sp-reanchor-today',
+        'sidebar-countdown', 'sidebar-countdown-text'
+      ].forEach(id => mkEl(id, id.startsWith('btn-') ? 'BUTTON' : ((id === 'sp-vocab-scope' || id === 'sp-target-overall' || id === 'sp-weekend-pace') ? 'SELECT' : 'INPUT')));
+    }
+
+    const payload = {
+      meta: {
+        version: '3.0',
+        notebookId: opts.notebookId || 'g53-hardening-nb',
+        lastUpdated: opts.bakedDate !== undefined ? opts.bakedDate : '2026-12-28',
+        stateUpdatedAt: opts.bakedTs !== undefined ? opts.bakedTs : '2026-12-28T08:00:00Z',
+        srs: opts.bakedSrs || {},
+        studyPlan: opts.bakedStudyPlan !== undefined ? opts.bakedStudyPlan : undefined,
+        dailyLog: opts.bakedDailyLog || {},
+        mockHistory: opts.bakedMockHistory || [],
+        uiMemory: opts.bakedUiMemory || {}
+      },
+      modules: {
+        listening: { name: '听力', shortName: '听', desc: '' },
+        reading: { name: '阅读', shortName: '读', desc: '' },
+        writing: { name: '写作', shortName: '写', desc: '' },
+        speaking: { name: '口语', shortName: '说', desc: '' }
+      },
+      notes: opts.notes || [],
+      knowledge: opts.knowledge || [],
+      packs: opts.packs || makeG53Packs()
+    };
+    const storeNode = { textContent: JSON.stringify(payload) };
+    const sb = {
+      console, Math, JSON, Date: FakeDate53, Set, Map, Array, Object, Number, String, Boolean, RegExp, Error, Promise, URL, URLSearchParams, Uint8Array, TextEncoder, TextDecoder,
+      parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+      setTimeout: fn => { if (opts.runTimeouts && typeof fn === 'function') fn(); return 1; },
+      clearTimeout() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      requestAnimationFrame: () => 1,
+      location: opts.location || { protocol: 'file:', hostname: '', host: '', origin: 'null', pathname: '/test.html', search: '', hash: '', href: 'file:///test.html' },
+      navigator: { onLine: true, userAgent: 'Mozilla/5.0 (Windows NT 10.0)', maxTouchPoints: 0, platform: 'Win32', sendBeacon: () => true, clipboard: { writeText: async () => {} } },
+      innerWidth: 1440, innerHeight: 900,
+      fetch: async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }),
+      localStorage: {
+        getItem: k => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, val) => storageMap.set(k, String(val)),
+        removeItem: k => storageMap.delete(k)
+      },
+      sessionStorage: {
+        getItem: k => (sessionMap.has(k) ? sessionMap.get(k) : null),
+        setItem: (k, val) => sessionMap.set(k, String(val)),
+        removeItem: k => sessionMap.delete(k)
+      },
+      showToast: msg => { toasts.push(String(msg || '')); },
+      renderAll() {},
+      renderTrainerStageOnly() {},
+      stopDrillTimer() {},
+      cancelTts() {},
+      navigateTo: (mod, view, extra) => { navCalls.push({ mod, view, extra }); },
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+      document: {
+        hidden: false, readyState: 'complete',
+        getElementById: id => {
+          if (id === 'ielts-data-store') return storeNode;
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          if (elements.has(id)) return elements.get(id);
+          if (opts.autoCreateEls) return mkEl(id);
+          return null;
+        },
+        querySelector: sel => (sel && sel.startsWith('#') ? (elements.get(sel.slice(1)) || null) : null),
+        querySelectorAll: () => [],
+        createElement: tag => mkEl('', String(tag || 'DIV').toUpperCase()),
+        addEventListener() {}, removeEventListener() {},
+        body: mkEl('body', 'BODY'),
+        head: mkEl('head', 'HEAD'),
+        documentElement: { setAttribute() {}, getAttribute: () => '', style: { setProperty() {} } }
+      }
+    };
+    sb.window = sb;
+    sb.globalThis = sb;
+    const ctx = vm.createContext(sb);
+    const files = opts.files || ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js'];
+    vm.runInContext(`(function(){
+      ${files.map(readJs).join('\n;\n')}
+      globalThis.__G53 = {
+        STORAGE_KEY: typeof STORAGE_KEY !== 'undefined' ? STORAGE_KEY : '',
+        getTodayIso: typeof getTodayIso === 'function' ? getTodayIso : null,
+        addDaysIso: typeof addDaysIso === 'function' ? addDaysIso : null,
+        daysBetweenIso: typeof daysBetweenIso === 'function' ? daysBetweenIso : null,
+        srsKey: typeof srsKey === 'function' ? srsKey : null,
+        getMergedData: typeof getMergedData === 'function' ? getMergedData : null,
+        getLocalState: () => (typeof localState !== 'undefined' ? localState : null),
+        getBaseData: () => (typeof baseData !== 'undefined' ? baseData : null),
+        invalidateMergedCache: typeof invalidateMergedCache === 'function' ? invalidateMergedCache : null,
+        saveLocalState: typeof saveLocalState === 'function' ? saveLocalState : null,
+        markDirty: typeof markDirty === 'function' ? markDirty : null,
+        saveUiMemory: typeof saveUiMemory === 'function' ? saveUiMemory : null,
+        computeStudyPlanFingerprint: typeof computeStudyPlanFingerprint === 'function' ? computeStudyPlanFingerprint : null,
+        computeLocalContentFingerprint: typeof computeLocalContentFingerprint === 'function' ? computeLocalContentFingerprint : null,
+        nextMonotonicIso: typeof nextMonotonicIso === 'function' ? nextMonotonicIso : null,
+        mergeStudyPlanObjects: typeof mergeStudyPlanObjects === 'function' ? mergeStudyPlanObjects : null,
+        applyCrossTabStorageEvent: typeof applyCrossTabStorageEvent === 'function' ? applyCrossTabStorageEvent : null,
+        _getDayOverrideFromData: typeof _getDayOverrideFromData === 'function' ? _getDayOverrideFromData : null,
+        applyOffDayDueShift: typeof applyOffDayDueShift === 'function' ? applyOffDayDueShift : null,
+        getDailyReviewCap: typeof getDailyReviewCap === 'function' ? getDailyReviewCap : null,
+        getAheadReviewedTodayForMod: typeof getAheadReviewedTodayForMod === 'function' ? getAheadReviewedTodayForMod : null,
+        getDailyReviewPartition: typeof getDailyReviewPartition === 'function' ? getDailyReviewPartition : null,
+        setSrsRating: typeof setSrsRating === 'function' ? setSrsRating : null,
+        smoothUpcomingSrsBacklog: typeof smoothUpcomingSrsBacklog === 'function' ? smoothUpcomingSrsBacklog : null,
+        inspectOverDeferredL3Srs: typeof inspectOverDeferredL3Srs === 'function' ? inspectOverDeferredL3Srs : null,
+        pullBackOverDeferredL3Srs: typeof pullBackOverDeferredL3Srs === 'function' ? pullBackOverDeferredL3Srs : null,
+        hasSmoothUndoSnapshot: typeof hasSmoothUndoSnapshot === 'function' ? hasSmoothUndoSnapshot : null,
+        getSmoothUndoMeta: typeof getSmoothUndoMeta === 'function' ? getSmoothUndoMeta : null,
+        undoSmoothUpcomingSrsBacklog: typeof undoSmoothUpcomingSrsBacklog === 'function' ? undoSmoothUpcomingSrsBacklog : null,
+        getStudyPlan: typeof getStudyPlan === 'function' ? getStudyPlan : null,
+        saveStudyPlan: typeof saveStudyPlan === 'function' ? saveStudyPlan : null,
+        setDayOverride: typeof setDayOverride === 'function' ? setDayOverride : null,
+        setDayOverridesBatch: typeof setDayOverridesBatch === 'function' ? setDayOverridesBatch : null,
+        reanchorStudyPlanFromToday: typeof reanchorStudyPlanFromToday === 'function' ? reanchorStudyPlanFromToday : null,
+        applySelectivePreExamClamp: typeof applySelectivePreExamClamp === 'function' ? applySelectivePreExamClamp : null,
+        computeScheduleHealth: typeof computeScheduleHealth === 'function' ? computeScheduleHealth : null,
+        computeAdaptivePacingSnapshot: typeof computeAdaptivePacingSnapshot === 'function' ? computeAdaptivePacingSnapshot : null,
+        openStudyPlanModal: typeof openStudyPlanModal === 'function' ? openStudyPlanModal : null,
+        updateStudyPlanModalPreview: typeof updateStudyPlanModalPreview === 'function' ? updateStudyPlanModalPreview : null,
+        renderOverDeferredL3StripHtml: typeof renderOverDeferredL3StripHtml === 'function' ? renderOverDeferredL3StripHtml : null,
+        runOverDeferredL3PullBackFromUi: typeof runOverDeferredL3PullBackFromUi === 'function' ? runOverDeferredL3PullBackFromUi : null,
+        runSrsBacklogSmoothingFromUi: typeof runSrsBacklogSmoothingFromUi === 'function' ? runSrsBacklogSmoothingFromUi : null,
+        formatSmoothUndoBtnLabel: typeof formatSmoothUndoBtnLabel === 'function' ? formatSmoothUndoBtnLabel : null,
+        renderSidebarCountdown: typeof renderSidebarCountdown === 'function' ? renderSidebarCountdown : null,
+        getModalState: () => (typeof spScopeManualOverride !== 'undefined' ? { spScopeManualOverride, spDraftScopeOverrides } : null),
+        trainerState: typeof trainerState !== 'undefined' ? trainerState : null,
+        initListeningQueue: typeof initListeningQueue === 'function' ? initListeningQueue : null,
+        initReadingVocab: typeof initReadingVocab === 'function' ? initReadingVocab : null,
+        initWritingCollocations: typeof initWritingCollocations === 'function' ? initWritingCollocations : null,
+        initSpeakingFlashQueue: typeof initSpeakingFlashQueue === 'function' ? initSpeakingFlashQueue : null,
+        ensureDueQueueFresh: typeof ensureDueQueueFresh === 'function' ? ensureDueQueueFresh : null,
+        handleDueDoneHandoff: typeof handleDueDoneHandoff === 'function' ? handleDueDoneHandoff : null,
+        startListeningNextOrRestart: typeof startListeningNextOrRestart === 'function' ? startListeningNextOrRestart : null,
+        startReadingNextOrRestart: typeof startReadingNextOrRestart === 'function' ? startReadingNextOrRestart : null,
+        startWritingNextOrRestart: typeof startWritingNextOrRestart === 'function' ? startWritingNextOrRestart : null,
+        advanceSpeakingFlashAfterDone: typeof advanceSpeakingFlashAfterDone === 'function' ? advanceSpeakingFlashAfterDone : null,
+        formatDueSoftCapStatusInfo: typeof formatDueSoftCapStatusInfo === 'function' ? formatDueSoftCapStatusInfo : null,
+        cmdpState: typeof cmdpState !== 'undefined' ? cmdpState : null,
+        loadDictHistoryFromMemory: typeof loadDictHistoryFromMemory === 'function' ? loadDictHistoryFromMemory : null,
+        pushDictHistory: typeof pushDictHistory === 'function' ? pushDictHistory : null,
+        saveViewSnapshot: typeof saveViewSnapshot === 'function' ? saveViewSnapshot : null,
+        restoreViewSnapshot: typeof restoreViewSnapshot === 'function' ? restoreViewSnapshot : null,
+        getCurrentNav: () => ({ mod: typeof currentModule !== 'undefined' ? currentModule : '', view: typeof currentView !== 'undefined' ? currentView : '' }),
+        searchVisualLexiconGroups: typeof searchVisualLexiconGroups === 'function' ? searchVisualLexiconGroups : null
+      };
+    })();`, ctx, { filename: 'ielts-folio-g53.js' });
+    return { v: sb.__G53, win: sb, ctx, storageMap, sessionMap, elements, toasts, navCalls, mkEl };
+  };
+
+  // -----------------------------------------------------------------------
+  // 53a (P1-1): Merged getStudyPlan(null), saveStudyPlan, _getDayOverrideFromData(null),
+  //             applyOffDayDueShift(null), & collectStudyPlanModalDraft preservation
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    const d1 = '2027-01-01';
+    const d2 = '2027-01-02';
+    const newerBakedPlan = {
+      examDate: '2027-02-20',
+      planStartDate: '2026-12-20',
+      vocabScope: 'T1-T3',
+      weekdayMinutes: 150,
+      weekendMinutes: 240,
+      dailyReviewCap: 22,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7,
+      dayOverrides: { [d1]: 'off' },
+      scopeOverrides: { listening: 'ALL' },
+      stageOverrides: { reading: 'T2' },
+      moduleStages: { listening: 'consolidation', reading: 'sprint', writing: 'auto', speaking: 'auto' },
+      aheadStrategy: 'keep_pace',
+      baselineTouched: { listening: { T1: 42 } },
+      dismissedAdviceSig: 'adv-keep-me',
+      updatedAt: '2026-12-31T09:00:00Z'
+    };
+    const env = makeG53Env({
+      fakeIso: today,
+      bakedStudyPlan: newerBakedPlan,
+      withStudyPlanModalDom: true,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js']
+    });
+    // Seed a STALE older localState.studyPlan (simulating synced/baked plan newer than localState!)
+    env.v.getLocalState().studyPlan = {
+      examDate: '2027-01-15',
+      planStartDate: '2026-12-01',
+      vocabScope: 'T1',
+      dailyReviewCap: 10,
+      dayOverrides: {},
+      scopeOverrides: {},
+      stageOverrides: {},
+      updatedAt: '2026-12-25T08:00:00Z'
+    };
+    env.v.invalidateMergedCache();
+
+    // All null-arg readers MUST see the merged newer plan, NOT stale localState.studyPlan!
+    const spNull = env.v.getStudyPlan(null);
+    assert.equal(spNull.examDate, '2027-02-20', '53a(P1-1): getStudyPlan(null) must read merged newer plan');
+    assert.equal(spNull.vocabScope, 'T1-T3');
+    assert.equal(spNull.dailyReviewCap, 22);
+    assert.equal(env.v.getDailyReviewCap(null), 22, '53a(P1-1): getDailyReviewCap(null) must read merged newer cap');
+    assert.equal(env.v._getDayOverrideFromData(null, d1), 'off', '53a(P1-1): _getDayOverrideFromData(null) must read merged newer dayOverrides');
+    assert.equal(env.v.applyOffDayDueShift(d1, null, today, { level: 2, mod: 'reading', word: 'probe' }), d2, '53a(P1-1): applyOffDayDueShift(null) must shift off merged off-day d1 -> d2');
+
+    // saveStudyPlan partial update MUST derive prevRaw from merged plan (preserving dayOverrides/planStartDate/scopeOverrides/stageOverrides/vocabScope)
+    env.v.saveStudyPlan({ examDate: '2027-02-20', weekdayMinutes: 165, weekendMinutes: 240 });
+    const afterPartial = env.v.getStudyPlan(null);
+    assert.equal(afterPartial.weekdayMinutes, 165);
+    assert.equal(afterPartial.vocabScope, 'T1-T3', '53a(P1-1): saveStudyPlan must preserve merged vocabScope');
+    assert.equal(afterPartial.planStartDate, '2026-12-20', '53a(P1-1): saveStudyPlan must preserve merged planStartDate');
+    assert.deepEqual(plain(afterPartial.dayOverrides), { [d1]: 'off' }, '53a(P1-1): saveStudyPlan must preserve merged dayOverrides');
+    assert.deepEqual(plain(afterPartial.scopeOverrides), { listening: 'ALL' }, '53a(P1-1): saveStudyPlan must preserve merged scopeOverrides');
+    assert.deepEqual(plain(afterPartial.stageOverrides), { reading: 'T2' }, '53a(P1-1): saveStudyPlan must preserve merged stageOverrides');
+    assert.equal(afterPartial.baselineTouched.listening.T1, 42, '53a(P1-1): saveStudyPlan must preserve merged baselineTouched');
+
+    // Re-seed stale localState.studyPlan again, then open modal & click #btn-save-plan -> collectStudyPlanModalDraft must preserve all merged hidden fields!
+    env.v.getLocalState().studyPlan = {
+      examDate: '2027-01-15', planStartDate: '2026-12-01', vocabScope: 'T1',
+      dayOverrides: {}, stageOverrides: {}, dismissedAdviceSig: '',
+      updatedAt: '2026-12-25T08:00:00Z'
+    };
+    env.v.invalidateMergedCache();
+    env.v.openStudyPlanModal();
+    env.elements.get('sp-weekday-min').value = '175';
+    env.elements.get('btn-save-plan').click();
+    const afterModalSave = env.v.getStudyPlan(null);
+    assert.equal(afterModalSave.weekdayMinutes, 175);
+    assert.deepEqual(plain(afterModalSave.dayOverrides), { [d1]: 'off' }, '53a(P1-1): collectStudyPlanModalDraft must preserve merged dayOverrides');
+    assert.deepEqual(plain(afterModalSave.stageOverrides), { reading: 'T2' }, '53a(P1-1): collectStudyPlanModalDraft must preserve merged stageOverrides');
+    assert.equal(afterModalSave.moduleStages.reading, 'sprint', '53a(P1-1): collectStudyPlanModalDraft must preserve merged moduleStages');
+    assert.equal(afterModalSave.aheadStrategy, 'keep_pace', '53a(P1-1): collectStudyPlanModalDraft must preserve merged aheadStrategy');
+    assert.equal(afterModalSave.dismissedAdviceSig, 'adv-keep-me', '53a(P1-1): collectStudyPlanModalDraft must preserve merged dismissedAdviceSig');
+    assert.equal(afterModalSave.planStartDate, '2026-12-20', '53a(P1-1): collectStudyPlanModalDraft must preserve merged planStartDate');
+  }
+
+  // -----------------------------------------------------------------------
+  // 53b (P1-2 + NEW-1 + P2-5 sprintBufferDays guard): Saved plan never silently
+  //     mutates vocabScope; typing "4"->"42"->"420" never wipes spDraftScopeOverrides;
+  //     unsaved sprintBufferDays blocks smooth & pullback buttons
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    const srsPeak = {};
+    for (let i = 1; i <= 26; i++) {
+      srsPeak[`w:reading:pk_${i}`] = { mod: 'reading', w: `pk_${i}`, level: 3, due: '2027-01-01', streak: 2, wrong: 0, updated: '2026-12-28', updatedAt: '2026-12-28T08:00:00Z' };
+    }
+    for (let i = 1; i <= 6; i++) {
+      srsPeak[`w:listening:od_${i}`] = { mod: 'listening', w: `od_${i}`, level: 3, due: '2027-01-16', streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+    }
+    const savedPlan = {
+      examDate: '2027-02-25',
+      planStartDate: '2026-12-25',
+      vocabScope: 'T1+T2',
+      scopeOverrides: { listening: 'T1-T3' },
+      weekdayMinutes: 180,
+      weekendMinutes: 240,
+      studyDaysPerWeek: 6,
+      sprintBufferDays: 7,
+      dailyReviewCap: 16,
+      updatedAt: '2026-12-30T08:00:00Z'
+    };
+    const env = makeG53Env({
+      fakeIso: today,
+      bakedSrs: srsPeak,
+      bakedStudyPlan: savedPlan,
+      withStudyPlanModalDom: true,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js']
+    });
+    env.v.openStudyPlanModal();
+    assert.equal(env.v.getModalState().spScopeManualOverride, true, '53b(P1-2): opening modal on saved plan must set spScopeManualOverride=true');
+
+    // Typing "4" -> "42" -> "420" into #sp-weekday-min must NEVER overwrite vocabScope or wipe spDraftScopeOverrides!
+    const wdInput = env.elements.get('sp-weekday-min');
+    const scopeSel = env.elements.get('sp-vocab-scope');
+    for (const typed of ['4', '42', '420']) {
+      wdInput.value = typed;
+      wdInput.dispatch('input');
+      assert.equal(scopeSel.value, 'T1+T2', `53b(P1-2): typing "${typed}" must never silently change vocabScope`);
+      assert.deepEqual(plain(env.v.getModalState().spDraftScopeOverrides), { listening: 'T1-T3' }, `53b(NEW-1): typing "${typed}" must NEVER wipe spDraftScopeOverrides`);
+    }
+    wdInput.dispatch('change');
+    assert.equal(scopeSel.value, 'T1+T2', '53b(P1-2): change event on saved plan must never silently overwrite vocabScope');
+    assert.deepEqual(plain(env.v.getModalState().spDraftScopeOverrides), { listening: 'T1-T3' }, '53b(NEW-1): change event on saved plan must preserve spDraftScopeOverrides');
+
+    // Tweaking sprintBufferDays (e.g. 7 -> 0): never mutates vocabScope AND blocks #btn-sp-smooth-peaks & #btn-sp-pullback-l3!
+    const spInput = env.elements.get('sp-sprint-days');
+    spInput.value = '0';
+    spInput.dispatch('input');
+    spInput.dispatch('change');
+    assert.equal(scopeSel.value, 'T1+T2', '53b(P1-2): tweaking sprintBufferDays must not change saved vocabScope');
+    env.toasts.length = 0;
+    env.elements.get('btn-sp-smooth-peaks').click();
+    assert.ok(env.toasts.some(t => t.includes('保存计划')), '53b(P2-5): unsaved sprintBufferDays change must block #btn-sp-smooth-peaks with toast');
+    assert.equal(env.v.getMergedData().srs['w:reading:pk_1'].due, '2027-01-01', '53b(P2-5): blocked smooth must mutate 0 SRS keys');
+    const pbBtn = env.elements.get('btn-sp-pullback-l3');
+    assert.ok(pbBtn, '53b: #btn-sp-pullback-l3 must exist when over-deferred L3 words can be pulled back');
+    env.toasts.length = 0;
+    pbBtn.click();
+    assert.ok(env.toasts.some(t => t.includes('保存计划')), '53b(P2-5): unsaved sprintBufferDays change must block #btn-sp-pullback-l3 with toast');
+    assert.equal(env.v.getMergedData().srs['w:listening:od_1'].due, '2027-01-16', '53b(P2-5): blocked pullback must mutate 0 SRS keys');
+  }
+
+  // -----------------------------------------------------------------------
+  // 53c (P1-3): tomorrow_only soft cap countdown (16 -> 0, reviewQuotaMet=true)
+  //             + ZERO today-quota cannibalization (byModAheadReview / creditedAheadReview)
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    const tmrw = '2027-01-01';
+    const srs = {};
+    for (let i = 1; i <= 20; i++) {
+      srs[`w:reading:today_w_${i}`] = { mod: 'reading', w: `today_w_${i}`, level: 3, due: today, streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+    }
+    for (let i = 1; i <= 25; i++) {
+      srs[`w:reading:tmrw_w_${i}`] = { mod: 'reading', w: `tmrw_w_${i}`, level: 3, due: tmrw, streak: 2, wrong: 0, updated: '2026-12-28', updatedAt: '2026-12-28T08:00:00Z' };
+    }
+    const env = makeG53Env({
+      fakeIso: today,
+      bakedSrs: srs,
+      bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16 }
+    });
+    const t0 = env.v.getDailyReviewPartition(env.v.getMergedData(), 'reading', { aheadDays: 1, aheadMode: 'tomorrow_only' });
+    assert.equal(t0.requiredCount, 16);
+    assert.equal(t0.bufferedCount, 9);
+    assert.equal(t0.reviewQuotaMet, false);
+
+    // Rate 16 tomorrow words -> countdown 16 -> 15 -> ... -> 0 without refilling from buffer OR eating today's quota!
+    for (let i = 1; i <= 16; i++) {
+      env.v.setSrsRating('reading', `tmrw_w_${i}`, '', 3, true);
+      const pAfter = env.v.getDailyReviewPartition(env.v.getMergedData(), 'reading', { aheadDays: 1, aheadMode: 'tomorrow_only' });
+      assert.equal(pAfter.requiredCount, 16 - i, `53c(P1-3): tomorrow_only requiredCount after ${i} ratings must be ${16 - i}, got ${pAfter.requiredCount}`);
+      assert.equal(pAfter.aheadReviewedToday, i);
+    }
+    const finalMerged = env.v.getMergedData();
+    const tFinal = env.v.getDailyReviewPartition(finalMerged, 'reading', { aheadDays: 1, aheadMode: 'tomorrow_only' });
+    assert.equal(tFinal.requiredCount, 0, '53c(P1-3): tomorrow_only requiredCount must reach 0 (no buffer refill)');
+    assert.equal(tFinal.reviewQuotaMet, true, '53c(P1-3): tomorrow_only reviewQuotaMet must be true at 16/16');
+    assert.equal(tFinal.bufferedCount, 9, '53c(P1-3): remaining 9 tomorrow words stay buffered');
+
+    // Today's normal review quota MUST be 100% uncannibalized!
+    const todayPart = env.v.getDailyReviewPartition(finalMerged, 'reading', { aheadDays: 0 });
+    assert.equal(todayPart.reviewedToday, 0, '53c(P1-3): ahead reviews must NOT cannibalize today reviewedToday');
+    assert.equal(todayPart.requiredCount, 16, '53c(P1-3): today requiredCount must remain full 16');
+    assert.equal(finalMerged.dailyLog[today].byModAheadReview.reading, 16, '53c(P1-3): dailyLog.byModAheadReview.reading must be 16');
+    assert.equal((finalMerged.dailyLog[today].byModReview && finalMerged.dailyLog[today].byModReview.reading) || 0, 0, '53c(P1-3): byModReview.reading must remain 0');
+    assert.equal(finalMerged.uiMemory.srsTodayTrack.creditedAheadReview.length, 16, '53c(P1-3): srsTodayTrack.creditedAheadReview must track all 16 ahead keys');
+    assert.equal(finalMerged.uiMemory.srsTodayTrack.creditedReview.length, 0, '53c(P1-3): srsTodayTrack.creditedReview must remain empty');
+  }
+
+  // -----------------------------------------------------------------------
+  // 53d (P1-4): 3x repeated smooths after lowering cap keep L3 <= updated + 7d
+  //             on non-off days + legacy 4-tuple _fallbackTs preserved across mergeSrsMaps
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    const d1 = '2027-01-01';
+    const studied = '2026-12-28'; // studied + 7 = 2027-01-04
+    const maxSafeDue = '2027-01-04';
+    const srs = {};
+    for (let i = 1; i <= 40; i++) {
+      srs[`w:writing:drift_${i}`] = { mod: 'writing', w: `drift_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: studied, updatedAt: `${studied}T08:00:00Z` };
+    }
+    const env = makeG53Env({
+      fakeIso: today,
+      bakedSrs: srs,
+      bakedStudyPlan: { examDate: '2027-02-25', dailyReviewCap: 20 }
+    });
+    // Pass 1 (cap=20) -> Pass 2 (cap=12) -> Pass 3 (cap=8)
+    env.v.smoothUpcomingSrsBacklog({ cap: 20 });
+    env.v.smoothUpcomingSrsBacklog({ cap: 12 });
+    env.v.smoothUpcomingSrsBacklog({ cap: 8 });
+    const after3 = env.v.getMergedData().srs;
+    for (let i = 1; i <= 40; i++) {
+      const rec = after3[`w:writing:drift_${i}`];
+      const span = env.v.daysBetweenIso(studied, rec.due);
+      assert.ok(rec.due <= maxSafeDue && span <= 7, `53d(P1-4): 3x repeated smooth drifted L3 word drift_${i} to ${rec.due} (${span}d > 7d from ${studied})`);
+    }
+
+    // Legacy untimestamped 4-tuple _fallbackTs preservation through mergeSrsMaps / getMergedData()
+    const d1Epoch = Math.floor(Date.parse(`${d1}T00:00:00Z`) / 86400000);
+    const legSrs = {};
+    for (let i = 1; i <= 25; i++) legSrs[`w:reading:leg4_${i}`] = [3, d1Epoch, 2, 0];
+    const legEnv = makeG53Env({
+      fakeIso: today,
+      bakedDate: '2026-12-20', bakedTs: '2026-12-20T08:00:00Z',
+      bakedSrs: legSrs,
+      bakedStudyPlan: { examDate: '2027-02-25', dailyReviewCap: 16 }
+    });
+    assert.equal(legEnv.v.getMergedData().srs['w:reading:leg4_1']._fallbackTs, true, '53d: mergeSrsMaps must preserve non-enumerable _fallbackTs on legacy 4-tuple');
+    assert.equal(Object.keys(legEnv.v.getMergedData().srs['w:reading:leg4_1']).includes('_fallbackTs'), false, '53d: _fallbackTs must stay non-enumerable');
+    assert.ok(legEnv.v.smoothUpcomingSrsBacklog().movedCount > 0, '53d: legacy untimestamped 4-tuple L3 peak must still be smoothable');
+  }
+
+  // -----------------------------------------------------------------------
+  // 53e (P1-5 + P2-8): Active due trainers auto-refresh chunks on cap/light/smooth/
+  //                    cross-tab changes (__reinitActiveDueTrainers & ensureDueQueueFresh)
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    const srs = {};
+    for (let i = 1; i <= 24; i++) {
+      srs[`w:reading:rd_${i}`] = { mod: 'reading', w: `rd_${i}`, level: 3, due: today, streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+      srs[`w:listening:li_${i}`] = { mod: 'listening', w: `li_${i}`, level: 3, due: today, streak: 2, wrong: 0, updated: '2026-12-27', updatedAt: '2026-12-27T08:00:00Z' };
+    }
+    const env = makeG53Env({
+      fakeIso: today,
+      bakedSrs: srs,
+      bakedStudyPlan: { examDate: '2027-02-25', dailyReviewCap: 20, updatedAt: '2026-12-30T08:00:00Z' },
+      autoCreateEls: true,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js', '07-trainers.js']
+    });
+    assert.equal(typeof env.win.__reinitActiveDueTrainers, 'function', '53e(P1-5): window.__reinitActiveDueTrainers must be exported');
+
+    env.v.trainerState.reading.source = 'due';
+    env.v.trainerState.listening.source = 'due';
+    env.v.initReadingVocab(env.v.getMergedData(), { preservePreview: false });
+    env.v.initListeningQueue(env.v.getMergedData(), { preservePreview: false });
+    assert.equal(env.v.trainerState.reading.dueFullPool.length, 20);
+    assert.equal(env.v.trainerState.listening.dueFullPool.length, 20);
+
+    // 1. Cap lowered via saveStudyPlan (20 -> 10) auto-rebuilds active due trainers!
+    env.v.saveStudyPlan({ examDate: '2027-02-25', dailyReviewCap: 10 });
+    assert.equal(env.v.trainerState.reading.dueFullPool.length, 10, '53e(P1-5): lowering dailyReviewCap must auto-reinit reading dueFullPool to 10');
+    assert.equal(env.v.trainerState.listening.dueFullPool.length, 10, '53e(P1-5): lowering dailyReviewCap must auto-reinit listening dueFullPool to 10');
+
+    // 2. Setting today='light' via setDayOverride (cap min(8,10)=8) auto-rebuilds active due trainers!
+    env.v.setDayOverride(today, 'light', { silent: true });
+    assert.equal(env.v.trainerState.reading.dueFullPool.length, 8, '53e(P1-5): light-day override must auto-reinit reading dueFullPool to 8');
+
+    // 3. Cross-tab storage event raising cap back to 16 & clearing light override auto-rebuilds via applyCrossTabStorageEvent!
+    const crossPlan = {
+      ...env.v.getStudyPlan(null),
+      dailyReviewCap: 16,
+      dayOverrides: {},
+      updatedAt: '2026-12-31T12:00:00Z'
+    };
+    const crossPayload = JSON.stringify({
+      studyPlan: crossPlan,
+      stateUpdatedAt: '2026-12-31T12:00:00Z'
+    });
+    env.storageMap.set(env.v.STORAGE_KEY, crossPayload);
+    env.v.applyCrossTabStorageEvent({ key: env.v.STORAGE_KEY, newValue: crossPayload });
+    assert.equal(env.v.trainerState.reading.dueFullPool.length, 16, '53e(P2-8): cross-tab studyPlan update must auto-reinit reading dueFullPool to 16');
+
+    // 4. ensureDueQueueFresh detects stale policy sig directly AND protects targeted custom wrong-words drill (#416)
+    env.v.trainerState.reading._duePartitionSig = 'stale-sig';
+    assert.equal(env.v.ensureDueQueueFresh(env.v.getMergedData(), 'reading'), true, '53e(P1-5): ensureDueQueueFresh must rebuild on stale partition sig');
+    const customDrillItems = [{ w: 'custom_wrong_1', m: 'm1' }, { w: 'custom_wrong_2', m: 'm2' }];
+    env.v.trainerState.reading.dueFullPool = customDrillItems;
+    env.v.trainerState.reading.dueChunks = [customDrillItems];
+    env.v.trainerState.reading.items = customDrillItems;
+    env.v.trainerState.reading._dueBuiltChunksRef = []; // distinct ref marks targeted custom drill
+    assert.equal(env.v.ensureDueQueueFresh(env.v.getMergedData(), 'reading'), false, '53e(P1-5): ensureDueQueueFresh must NOT clobber targeted custom wrong-words drill');
+    assert.equal(env.v.trainerState.reading.items.length, 2);
+  }
+
+  // -----------------------------------------------------------------------
+  // 53f (P1-6 + P2-5 + P2-7 + P3 toast): Pullback dumps 0 onto light days,
+  //     inspectOverDeferredL3Srs.canPullBack (false on D-2 / saturated),
+  //     LIFO undo stack Smooth -> Pullback -> Undo #1 -> Undo #2, & toast copy
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    const d1 = '2027-01-01'; // normal (will hold peak for Smooth)
+    const d2 = '2027-01-02'; // light -> pullback must dump 0 here!
+    const d3 = '2027-01-03'; // off -> pullback must dump 0 here!
+    const srs = {};
+    // Peak on d1: 24 listening L3 (cap 16 -> 8 move in Smooth!)
+    for (let i = 1; i <= 24; i++) {
+      srs[`w:listening:pk_${i}`] = { mod: 'listening', w: `pk_${i}`, level: 3, due: d1, streak: 2, wrong: 0, updated: '2026-12-28', updatedAt: '2026-12-28T08:00:00Z' };
+    }
+    // Over-deferred L3 words on 2027-01-16 (19d after 2026-12-28)
+    for (let i = 1; i <= 10; i++) {
+      srs[`w:listening:od_${i}`] = { mod: 'listening', w: `od_${i}`, level: 3, due: '2027-01-16', streak: 2, wrong: 0, updated: '2026-12-28', updatedAt: '2026-12-28T08:00:00Z' };
+    }
+    const origDues = {};
+    Object.keys(srs).forEach(k => { origDues[k] = srs[k].due; });
+
+    const env = makeG53Env({
+      fakeIso: today,
+      bakedSrs: srs,
+      bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16, dayOverrides: { [d2]: 'light', [d3]: 'off' } },
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js']
+    });
+
+    // Step 1: Smooth -> stackDepth = 1 (kind='smooth')
+    const smRes = env.v.smoothUpcomingSrsBacklog();
+    assert.equal(smRes.movedCount, 8);
+    const meta1 = env.v.getSmoothUndoMeta();
+    assert.equal(meta1.stackDepth, 1);
+    assert.equal(meta1.kind, 'smooth');
+    assert.ok(env.v.formatSmoothUndoBtnLabel(meta1).includes('撤销上次错峰'));
+
+    // Step 2: Pullback -> dumps 0 onto d2 (light) and 0 onto d3 (off); stackDepth = 2 (kind='pullback_l3')
+    const pbRes = env.v.pullBackOverDeferredL3Srs();
+    assert.equal(pbRes.movedCount, 10);
+    const afterPb = env.v.getMergedData().srs;
+    let onLight = 0, onOff = 0;
+    for (let i = 1; i <= 10; i++) {
+      const due = afterPb[`w:listening:od_${i}`].due;
+      if (due === d2) onLight++;
+      if (due === d3) onOff++;
+    }
+    assert.equal(onLight, 0, '53f(P1-6): pullBackOverDeferredL3Srs must dump 0 words onto light day');
+    assert.equal(onOff, 0, '53f(P1-6): pullBackOverDeferredL3Srs must dump 0 words onto off day');
+    const meta2 = env.v.getSmoothUndoMeta();
+    assert.equal(meta2.stackDepth, 2, '53f(P2-7): LIFO stackDepth must be 2 after Smooth -> Pullback');
+    assert.equal(meta2.kind, 'pullback_l3');
+    assert.ok(env.v.formatSmoothUndoBtnLabel(meta2).includes('撤销回拉'));
+
+    // Step 3: Undo #1 reverts Pullback only; Smooth stays intact!
+    const u1 = env.v.undoSmoothUpcomingSrsBacklog();
+    assert.equal(u1.restoredCount, 10);
+    assert.equal(u1.kind, 'pullback_l3');
+    assert.equal(u1.remainingStackDepth, 1);
+    assert.equal(env.v.getMergedData().srs['w:listening:od_1'].due, '2027-01-16', '53f(P2-7): Undo #1 must revert Pullback');
+    const pkStillMoved = Object.keys(origDues).filter(k => k.startsWith('w:listening:pk_') && env.v.getMergedData().srs[k].due !== d1).length;
+    assert.equal(pkStillMoved, 8, '53f(P2-7): Undo #1 must leave Smooth moves intact');
+
+    // Step 4: Undo #2 reverts Smooth -> 0 diffs across all 34 words!
+    const u2 = env.v.undoSmoothUpcomingSrsBacklog();
+    assert.equal(u2.restoredCount, 8);
+    assert.equal(u2.kind, 'smooth');
+    assert.equal(u2.remainingStackDepth, 0);
+    assert.equal(env.v.hasSmoothUndoSnapshot(), false);
+    Object.keys(origDues).forEach(k => {
+      assert.equal(env.v.getMergedData().srs[k].due, origDues[k], `53f(P2-7): Undo #2 must restore exact original due for ${k}`);
+    });
+
+    // canPullBack=false on D-2 (examDate=today+2) AND when all 7-day non-off/non-light slots are saturated!
+    const odD2 = env.v.inspectOverDeferredL3Srs(env.v.getMergedData(), { examDate: '2027-01-02' });
+    assert.equal(odD2.count, 10);
+    assert.equal(odD2.canPullBack, false, '53f(P2-5): canPullBack must be false on D-2');
+    assert.equal(odD2.dryRunMovedCount, 0);
+    const stripD2 = env.v.renderOverDeferredL3StripHtml(env.v.getMergedData(), { inspectOpts: { examDate: '2027-01-02' } });
+    assert.equal(stripD2, '', '53f(P2-5): dead pullback strip must hide completely when canPullBack=false & no undo');
+
+    // Saturated 7-day window (every day today+1..today+7 has 16 reading words -> canPullBack=false)
+    const satSrs = {};
+    for (let off = 1; off <= 7; off++) {
+      const iso = env.v.addDaysIso(today, off);
+      for (let i = 1; i <= 16; i++) {
+        satSrs[`w:reading:sat_${off}_${i}`] = { mod: 'reading', w: `sat_${off}_${i}`, level: 3, due: iso, streak: 2, wrong: 0, updated: '2026-12-28' };
+      }
+    }
+    satSrs['w:reading:stuck_od'] = { mod: 'reading', w: 'stuck_od', level: 3, due: '2027-01-20', streak: 2, wrong: 0, updated: '2026-12-28' };
+    const satEnv = makeG53Env({
+      fakeIso: today, bakedSrs: satSrs,
+      bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16 },
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js']
+    });
+    const odSat = satEnv.v.inspectOverDeferredL3Srs(satEnv.v.getMergedData());
+    assert.equal(odSat.count, 1);
+    assert.equal(odSat.canPullBack, false, '53f(P2-5): canPullBack must be false when 7d window is saturated');
+    assert.ok(!satEnv.v.renderOverDeferredL3StripHtml(satEnv.v.getMergedData()).includes('id="btn-pullback-l3"'));
+
+    // Pullback toast must NEVER print redundant "23→23 天" when one module's farthest word stays unmoved!
+    satSrs['w:listening:free_od'] = { mod: 'listening', w: 'free_od', level: 3, due: '2027-01-20', streak: 2, wrong: 0, updated: '2026-12-28' };
+    const toastEnv = makeG53Env({
+      fakeIso: today, bakedSrs: satSrs,
+      bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16 },
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js']
+    });
+    toastEnv.v.runOverDeferredL3PullBackFromUi();
+    assert.equal(toastEnv.toasts.length, 1);
+    assert.ok(!toastEnv.toasts[0].includes('23→23'), `53f(P3): toast must never print redundant 23→23: ${toastEnv.toasts[0]}`);
+    assert.ok(toastEnv.toasts[0].includes('仍有 1 词'), `53f(P3): toast must truthfully note remaining unpulled word: ${toastEnv.toasts[0]}`);
+  }
+
+  // -----------------------------------------------------------------------
+  // 53g (P1-D + P2-1): Exam Eve D-1 due > today (no infinite loop),
+  //     Exam Day D-0 mandatoryNew=0 (even sprintBufferDays=0 or reanchor),
+  //     & Sprint/D-0/Past health returns non-red healthLevel='ok'
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    // Exam Eve D-1 (examDate = 2027-01-01)
+    const eveEnv = makeG53Env({
+      fakeIso: today,
+      bakedSrs: {
+        'w:reading:eve_l2': { mod: 'reading', w: 'eve_l2', level: 2, due: today, streak: 1, wrong: 1, updated: '2026-12-29' },
+        'w:reading:eve_l3': { mod: 'reading', w: 'eve_l3', level: 3, due: today, streak: 1, wrong: 1, updated: '2026-12-28' }
+      },
+      bakedStudyPlan: { examDate: '2027-01-01', planStartDate: '2026-12-01', vocabScope: 'T1+T2', sprintBufferDays: 7 }
+    });
+    const clampedD1 = eveEnv.v.applySelectivePreExamClamp('2027-01-05', 2, 1, 1);
+    assert.equal(clampedD1, '2027-01-01', '53g(P1-D): Exam Eve D-1 clamp must be examDate (tomorrow > today), NEVER today');
+    assert.ok(clampedD1 > today);
+    eveEnv.v.setSrsRating('reading', 'eve_l2', '', 2, true);
+    eveEnv.v.setSrsRating('reading', 'eve_l3', '', 3, true);
+    assert.ok(eveEnv.v.getMergedData().srs['w:reading:eve_l2'].due > today, '53g(P1-D): D-1 L2 rating due must be > today (no infinite loop)');
+    assert.ok(eveEnv.v.getMergedData().srs['w:reading:eve_l3'].due > today, '53g(P1-D): D-1 L3 rating due must be > today (no infinite loop)');
+
+    // Exam Day D-0 with sprintBufferDays=0 + stale startTargets + reanchorStudyPlanFromToday()
+    const d0Env = makeG53Env({
+      fakeIso: today,
+      bakedDailyLog: { [today]: { done: 0, startTargets: { listening: 20, reading: 25, writing: 15, speaking: 10 } } },
+      bakedStudyPlan: { examDate: today, planStartDate: '2026-12-01', vocabScope: 'T1+T2', sprintBufferDays: 0, weekdayMinutes: 120, weekendMinutes: 240 }
+    });
+    const snapD0 = d0Env.v.computeAdaptivePacingSnapshot(d0Env.v.getMergedData());
+    assert.equal(snapD0.isExamDay, true, '53g(P2-1): D-0 snapshot must expose isExamDay=true');
+    assert.equal(snapD0.roadmap.inSprint, true, '53g(P2-1): D-0 roadmap.inSprint must be true even when sprintBufferDays=0');
+    assert.equal(snapD0.dailyNewQuota, 0, '53g(P2-1): D-0 dailyNewQuota must be 0');
+    for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+      assert.equal(snapD0.checkpoints[m].mandatoryNew, 0, `53g(P2-1): D-0 ${m}.mandatoryNew must be 0 even with stale startTargets`);
+    }
+    const hD0 = d0Env.v.computeScheduleHealth(d0Env.v.getStudyPlan(null), d0Env.v.getMergedData());
+    assert.equal(hD0.healthLevel, 'ok', '53g(P2-1): D-0 scheduleHealth must be non-red ok');
+    assert.equal(hD0.loadRatio, 0);
+    assert.equal(hD0.isSprintPhase, true);
+
+    // Reanchor on D-0 must KEEP mandatoryNew=0 & inSprint=true
+    assert.equal(d0Env.v.reanchorStudyPlanFromToday({ silent: true }), true);
+    const snapD0Re = d0Env.v.computeAdaptivePacingSnapshot(d0Env.v.getMergedData());
+    assert.equal(snapD0Re.roadmap.inSprint, true);
+    assert.equal(snapD0Re.dailyNewQuota, 0, '53g(P2-1): D-0 reanchor must keep mandatoryNew=0');
+
+    // Sprint phase (D-5 with sprintBufferDays=7) & Past exam (D+2) both return non-red healthLevel='ok'
+    const hSprint = d0Env.v.computeScheduleHealth({ examDate: '2027-01-05', vocabScope: 'ALL', sprintBufferDays: 7, weekdayMinutes: 60, weekendMinutes: 60 }, d0Env.v.getMergedData());
+    assert.equal(hSprint.healthLevel, 'ok', '53g(P2-1): Sprint phase scheduleHealth must be ok (never red overload)');
+    assert.equal(hSprint.loadRatio, 0);
+    assert.equal(hSprint.isSprintPhase, true);
+    const hPast = d0Env.v.computeScheduleHealth({ examDate: '2026-12-29', vocabScope: 'ALL', sprintBufferDays: 7, weekdayMinutes: 60, weekendMinutes: 60 }, d0Env.v.getMergedData());
+    assert.equal(hPast.healthLevel, 'ok', '53g(P2-1): Past exam scheduleHealth must be ok');
+    assert.equal(hPast.loadRatio, 0);
+  }
+
+  // -----------------------------------------------------------------------
+  // 53h (P2-6): weekendNewPace 'mock' -> 'uniform' capacity monotonicity
+  // -----------------------------------------------------------------------
+  {
+    const calendars = [
+      { fakeIso: '2026-12-31', examDate: '2027-02-15', dpw: 6, wd: 90, we: 240, ov: {} },
+      { fakeIso: '2027-01-02', examDate: '2027-02-10', dpw: 5, wd: 120, we: 300, ov: { '2027-01-04': 'off', '2027-01-05': 'light' } },
+      { fakeIso: '2027-01-03', examDate: '2027-03-01', dpw: 7, wd: 150, we: 360, ov: { '2027-01-09': 'off' } },
+      { fakeIso: '2026-12-31', examDate: '2027-01-25', dpw: 6, wd: 60, we: 180, ov: {} }
+    ];
+    for (const c of calendars) {
+      const env = makeG53Env({ fakeIso: c.fakeIso });
+      const d = env.v.getMergedData();
+      const baseP = {
+        examDate: c.examDate, planStartDate: c.fakeIso, vocabScope: 'T1+T2',
+        studyDaysPerWeek: c.dpw, weekdayMinutes: c.wd, weekendMinutes: c.we,
+        sprintBufferDays: 7, dayOverrides: c.ov
+      };
+      const hMock = env.v.computeScheduleHealth({ ...baseP, weekendNewPace: 'mock' }, d);
+      const hUnif = env.v.computeScheduleHealth({ ...baseP, weekendNewPace: 'uniform' }, d);
+      assert.ok(hUnif.realisticCapacity >= hMock.realisticCapacity, `53h(P2-6): uniform cap (${hUnif.realisticCapacity}) must be >= mock (${hMock.realisticCapacity}) for ${JSON.stringify(c)}`);
+      assert.ok(hUnif.loadRatio <= hMock.loadRatio, `53h(P2-6): uniform load (${hUnif.loadRatio}) must be <= mock (${hMock.loadRatio}) for ${JSON.stringify(c)}`);
+    }
+  }
+
+  // -----------------------------------------------------------------------
+  // 53i (P2-2 + P2-4 + P3-2 + P3-6): JS mergeStudyPlanObjects authoritative delete,
+  //     fresh-device startTargetsUpdatedAt tombstone, no-op save preservation,
+  //     & setDayOverride >60d rejection
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+    const env = makeG53Env({ fakeIso: today });
+    // P2-2: strictly newer updatedAt authoritatively deletes scopeOverrides & stageOverrides keys
+    const olderP = {
+      examDate: '2027-02-20', vocabScope: 'T1+T2',
+      scopeOverrides: { listening: 'T1-T3', reading: 'ALL' },
+      stageOverrides: { listening: 'T2', writing: 'T1' },
+      updatedAt: '2026-12-31T08:00:00Z'
+    };
+    const newerP = {
+      examDate: '2027-02-20', vocabScope: 'T1+T2',
+      scopeOverrides: { reading: 'ALL' },
+      stageOverrides: {},
+      updatedAt: '2026-12-31T09:00:00Z'
+    };
+    const mStrict = env.v.mergeStudyPlanObjects(olderP, newerP);
+    assert.deepEqual(plain(mStrict.scopeOverrides), { reading: 'ALL' }, '53i(P2-2): JS mergeStudyPlanObjects must authoritatively delete removed scopeOverrides key');
+    assert.deepEqual(plain(mStrict.stageOverrides), {}, '53i(P2-2): JS mergeStudyPlanObjects must honor cleared stageOverrides {}');
+    // Tie preserves union
+    const tieP = { ...newerP, scopeOverrides: { speaking: 'T1-T3' }, stageOverrides: { speaking: 'T2' }, updatedAt: olderP.updatedAt };
+    const mTie = env.v.mergeStudyPlanObjects(olderP, tieP);
+    assert.equal(mTie.scopeOverrides.listening, 'T1-T3');
+    assert.equal(mTie.scopeOverrides.speaking, 'T1-T3');
+    assert.equal(mTie.stageOverrides.listening, 'T2');
+    assert.equal(mTie.stageOverrides.speaking, 'T2');
+
+    // P2-4: fresh device (empty dailyLog) setting today='off' MUST stamp startTargets:null + monotonic startTargetsUpdatedAt tombstone
+    const freshEnv = makeG53Env({
+      fakeIso: today,
+      bakedStudyPlan: { examDate: '2027-02-20', planStartDate: today, vocabScope: 'T1+T2', weekdayMinutes: 120, weekendMinutes: 240, updatedAt: '2026-12-31T08:00:00Z' }
+    });
+    assert.equal(freshEnv.v.getLocalState().dailyLog, null);
+    freshEnv.v.setDayOverride(today, 'off', { silent: true });
+    const tomb = freshEnv.v.getLocalState().dailyLog[today];
+    assert.ok(tomb && tomb.startTargets === null, '53i(P2-4): fresh device setting today=off must stamp startTargets:null tombstone');
+    assert.ok(typeof tomb.startTargetsUpdatedAt === 'string' && tomb.startTargetsUpdatedAt.length > 0, '53i(P2-4): fresh device tombstone must stamp startTargetsUpdatedAt');
+
+    // P3-2: pure no-op save on normal day preserves existing dailyLog[today].startTargets & startTargetsUpdatedAt untouched
+    const fixedTargets = { listening: 11, reading: 22, writing: 33, speaking: 44 };
+    const fixedStTs = '2026-12-31T07:30:00Z';
+    const noopEnv = makeG53Env({
+      fakeIso: today,
+      bakedDailyLog: { [today]: { done: 3, startTargets: fixedTargets, startTargetsUpdatedAt: fixedStTs, updatedAt: fixedStTs } },
+      bakedStudyPlan: { examDate: '2027-02-20', planStartDate: today, vocabScope: 'T1+T2', weekdayMinutes: 120, weekendMinutes: 240, dailyReviewCap: 16, updatedAt: '2026-12-31T07:00:00Z' }
+    });
+    noopEnv.v.saveStudyPlan(noopEnv.v.getStudyPlan(null));
+    const dlAfterNoop = noopEnv.v.getMergedData().dailyLog[today];
+    assert.deepEqual(plain(dlAfterNoop.startTargets), fixedTargets, '53i(P3-2): no-op saveStudyPlan must preserve existing startTargets');
+    assert.equal(dlAfterNoop.startTargetsUpdatedAt, fixedStTs, '53i(P3-2): no-op saveStudyPlan must preserve existing startTargetsUpdatedAt');
+
+    // P3-6: setDayOverride & setDayOverridesBatch reject >60d old dates cleanly
+    const old61 = noopEnv.v.addDaysIso(today, -61);
+    const old60 = noopEnv.v.addDaysIso(today, -60);
+    assert.equal(noopEnv.v.setDayOverride(old61, 'off', { silent: true }), false, '53i(P3-6): setDayOverride must reject >60d old date');
+    assert.equal(noopEnv.v.getStudyPlan(null).dayOverrides[old61], undefined);
+    const batchChanged = noopEnv.v.setDayOverridesBatch({ [old61]: 'off', [old60]: 'light' }, { silent: true });
+    assert.equal(batchChanged, 1, '53i(P3-6): setDayOverridesBatch must skip >60d old date and accept <=60d date');
+    assert.equal(noopEnv.v.getStudyPlan(null).dayOverrides[old61], undefined);
+    assert.equal(noopEnv.v.getStudyPlan(null).dayOverrides[old60], 'light');
+  }
+
+  // -----------------------------------------------------------------------
+  // 53j: P1-C 2nd-edit baked note monotonic updatedAt + fingerprint;
+  //      P2 loadDictHistoryFromMemory empty clear; P2 saveUiMemory -10s clock skew;
+  //      P3 computeStudyPlanFingerprint canonical key order;
+  //      P2 Trainer Enter handoff (tomorrow_only/light/off) + P3 off-day 0m & calm copy;
+  //      Midnight rollover guard; P2 searchVisualLexiconGroups (0 noisy false hits)
+  // -----------------------------------------------------------------------
+  {
+    const today = '2026-12-31';
+
+    // 1. P1-C: 2nd edit of baked permanent note within same frozen millisecond advances updatedAt & computeLocalContentFingerprint()
+    const bakedNote = {
+      id: 'R-001', module: 'reading', date: '2026-12-20', updatedAt: '2026-12-31T10:00:00.000Z',
+      source: 'Cam20', title: 'Original Baked', band: '7.0', prompt: 'P0', attempt: 'A0',
+      baseline: '', diagnosis: [], writingVersions: [], tags: ['Reading']
+    };
+    const editEnv = makeG53Env({
+      fakeIso: today, fixedTime: '10:00:00',
+      notes: [bakedNote],
+      autoCreateEls: true,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '03-utils-shell.js', '09-importer-prompts-init.js']
+    });
+    const saveNoteBtn53 = editEnv.elements.get('btn-save-note');
+    assert.ok(saveNoteBtn53, '53j(P1-C): #btn-save-note must be bound');
+    const setF = (id, val) => { editEnv.win.document.getElementById(id).value = val; };
+    setF('f-edit-id', 'R-001');
+    setF('f-module', 'reading');
+    setF('f-source', 'Cam20');
+    setF('f-title', 'Edit #1 Title');
+    setF('f-band', '7.5');
+    setF('f-prompt', 'Prompt 1');
+    setF('f-attempt', 'Attempt 1');
+    setF('f-tags', 'Reading');
+    saveNoteBtn53.click();
+    const fp1 = editEnv.v.computeLocalContentFingerprint();
+    const ts1 = editEnv.v.getLocalState().editedNotes['R-001'].updatedAt;
+    assert.ok(ts1 > bakedNote.updatedAt, `53j(P1-C): Edit #1 updatedAt (${ts1}) must exceed baked (${bakedNote.updatedAt})`);
+
+    // Edit #2 on SAME frozen clock millisecond!
+    setF('f-edit-id', 'R-001');
+    setF('f-title', 'Edit #2 Title');
+    setF('f-attempt', 'Attempt 2');
+    saveNoteBtn53.click();
+    const fp2 = editEnv.v.computeLocalContentFingerprint();
+    const ts2 = editEnv.v.getLocalState().editedNotes['R-001'].updatedAt;
+    assert.ok(ts2 > ts1, `53j(P1-C): Edit #2 updatedAt (${ts2}) must strictly exceed Edit #1 (${ts1}) even in same ms`);
+    assert.notEqual(fp2, fp1, '53j(P1-C): 2nd edit of baked note MUST advance computeLocalContentFingerprint()');
+
+    // 2. P2 loadDictHistoryFromMemory honors synced empty [] clear & never resurrects on next push
+    const cmdpEnv = makeG53Env({
+      fakeIso: today,
+      bakedUiMemory: { dictHistory: ['mitigate', 'ubiquitous'], dictHistoryUpdatedAt: '2026-12-31T08:00:00Z' },
+      autoCreateEls: true,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '03-utils-shell.js', '09-command-palette.js']
+    });
+    assert.deepEqual(plain(cmdpEnv.v.loadDictHistoryFromMemory()), ['mitigate', 'ubiquitous']);
+    // Remote sync clears dictHistory to []
+    cmdpEnv.v.saveUiMemory({ dictHistory: [] });
+    assert.deepEqual(plain(cmdpEnv.v.loadDictHistoryFromMemory()), [], '53j(P2): loadDictHistoryFromMemory must honor synced empty [] clear');
+    assert.deepEqual(plain(cmdpEnv.v.cmdpState.dictHistory), []);
+    cmdpEnv.v.pushDictHistory('novel');
+    assert.deepEqual(plain(cmdpEnv.v.cmdpState.dictHistory), ['novel'], '53j(P2): pushDictHistory after clear must NOT resurrect cleared entries');
+
+    // 3. P2 saveUiMemory monotonic stateUpdatedAt survives -10s local clock skew
+    const skewEnv = makeG53Env({
+      fakeIso: today, fixedTime: '10:00:00',
+      bakedTs: '2026-12-31T10:00:10Z', // server clock is +10s ahead of local FakeDate (10:00:00Z)
+      bakedUiMemory: { speakingEchoAutoStop: false }
+    });
+    skewEnv.v.saveUiMemory({ speakingEchoAutoStop: true });
+    assert.ok(skewEnv.v.getLocalState().stateUpdatedAt > '2026-12-31T10:00:10Z', '53j(P2): saveUiMemory must stamp monotonic stateUpdatedAt > server (+10s skew)');
+    assert.equal(skewEnv.v.getMergedData().uiMemory.speakingEchoAutoStop, true, '53j(P2): synced UI toggle must survive -10s clock skew');
+
+    // 4. P3 computeStudyPlanFingerprint canonical nested key order
+    const fpA = skewEnv.v.computeStudyPlanFingerprint({
+      examDate: '2027-02-20',
+      targets: { listening: 8.5, reading: 8.5, writing: 7.5, speaking: 7.5 },
+      dayOverrides: { '2027-01-01': 'off', '2027-01-02': 'light' },
+      updatedAt: '2026-12-31T08:00:00Z'
+    });
+    const fpB = skewEnv.v.computeStudyPlanFingerprint({
+      dayOverrides: { '2027-01-02': 'light', '2027-01-01': 'off' },
+      targets: { speaking: 7.5, writing: 7.5, reading: 8.5, listening: 8.5 },
+      examDate: '2027-02-20',
+      updatedAt: '2026-12-31T12:00:00Z'
+    });
+    assert.equal(fpA, fpB, '53j(P3): computeStudyPlanFingerprint must be invariant to nested key order & updatedAt');
+
+    // 5. P2 Trainer Enter completion handoff (tomorrow_only / light / off) & P3 off-day 0m budget + calm copy
+    const tmrw = '2027-01-01';
+    const handoffEnv = makeG53Env({
+      fakeIso: today,
+      bakedSrs: {
+        'w:reading:tmrw_r1': { mod: 'reading', w: 'tmrw_r1', level: 3, due: tmrw, streak: 2, wrong: 0, updated: '2026-12-28' },
+        'w:writing:today_w1': { mod: 'writing', w: 'today_w1', level: 3, due: today, streak: 2, wrong: 0, updated: '2026-12-28' }
+      },
+      bakedStudyPlan: { examDate: '2027-02-20', dailyReviewCap: 16, weekdayMinutes: 120, weekendMinutes: 240 },
+      withStudyPlanModalDom: true,
+      autoCreateEls: true,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '02-pacing-engine.js', '03-utils-shell.js', '04-focus-pacing-ui.js', '07-trainers.js']
+    });
+    // 5a: tomorrow_only done on empty listening -> hands off to reading (which has tomorrow due word!)
+    handoffEnv.v.trainerState.listening.source = 'due';
+    handoffEnv.v.trainerState.listening.dueAheadDays = 1;
+    handoffEnv.v.trainerState.listening.dueAheadMode = 'tomorrow_only';
+    handoffEnv.v.trainerState.listening.queue = [];
+    handoffEnv.v.trainerState.listening.sessionTotal = 0;
+    handoffEnv.navCalls.length = 0;
+    assert.equal(handoffEnv.v.startListeningNextOrRestart(handoffEnv.v.getMergedData()), true);
+    assert.equal(handoffEnv.v.getCurrentNav().mod, 'reading', '53j(P2): tomorrow_only Enter handoff must jump to next ahead module (reading)');
+    assert.equal(handoffEnv.v.getCurrentNav().view, 'train');
+    assert.equal(handoffEnv.v.trainerState.reading.dueAheadMode, 'tomorrow_only');
+
+    // 5b: light day done on empty reading -> hands off to writing (next due module, NEVER forces today's new words!)
+    handoffEnv.v.setDayOverride(today, 'light', { silent: true });
+    handoffEnv.v.trainerState.reading.source = 'due';
+    handoffEnv.v.trainerState.reading.dueAheadDays = 0;
+    handoffEnv.v.trainerState.reading.dueAheadMode = 'combined';
+    handoffEnv.v.trainerState.reading.items = [];
+    handoffEnv.v.trainerState.reading.roundDone = true;
+    handoffEnv.v.startReadingNextOrRestart(handoffEnv.v.getMergedData());
+    assert.equal(handoffEnv.v.getCurrentNav().mod, 'writing', '53j(P2): light-day Enter handoff must jump to next due module (writing), never force new words');
+    assert.equal(handoffEnv.v.getCurrentNav().view, 'train');
+    assert.equal(handoffEnv.v.trainerState.writing.source, 'due');
+
+    // 5c: off day -> 0m sidebar & preview budget, calm due-softcap-bar copy, & Enter returns to focus with calm toast
+    handoffEnv.v.setDayOverride(today, 'off', { silent: true });
+    handoffEnv.v.renderSidebarCountdown(handoffEnv.v.getMergedData());
+    const sidebarCdEl = handoffEnv.elements.get('sidebar-countdown');
+    assert.ok(String(sidebarCdEl.title || '').includes('今日预算 0m'), `53j(P3): off-day sidebar tooltip must show 今日预算 0m, got ${sidebarCdEl.title}`);
+    assert.ok(sidebarCdEl.innerHTML.includes('休整日'), '53j(P3): off-day sidebar must show 休整日 copy');
+    assert.ok(!String(sidebarCdEl.title || '').includes('今日预算 120m'));
+    handoffEnv.v.openStudyPlanModal();
+    assert.ok(handoffEnv.elements.get('sp-adaptive-preview').innerHTML.includes('预算 0m'), '53j(P3): off-day modal preview must show 预算 0m');
+    const offPart = handoffEnv.v.getDailyReviewPartition(handoffEnv.v.getMergedData(), 'writing', { aheadDays: 0 });
+    const offBarInfo = handoffEnv.v.formatDueSoftCapStatusInfo(offPart, { chunkSize: 8 });
+    assert.ok(offBarInfo.statusText.includes('🛌 休整日 · 复习完全可选'), `53j(P3): off-day due-softcap-bar must show calm copy, got ${offBarInfo.statusText}`);
+    handoffEnv.v.trainerState.speaking.flashSource = 'due';
+    handoffEnv.v.trainerState.speaking.flashItems = [];
+    handoffEnv.v.trainerState.speaking.flashSessionDone = true;
+    handoffEnv.toasts.length = 0;
+    assert.equal(handoffEnv.v.advanceSpeakingFlashAfterDone(handoffEnv.v.getMergedData()), true);
+    assert.equal(handoffEnv.v.getCurrentNav().mod, 'focus', '53j(P2): off-day Enter handoff must return to focus');
+    assert.ok(handoffEnv.toasts.some(t => t.includes('休整日')), '53j(P2): off-day Enter handoff must show calm rest toast');
+
+    // 6. Midnight rollover guard: yesterday's viewSnap resets dueAheadDays=0 & dueAheadMode='combined' on all 4 modules
+    const rollEnv = makeG53Env({
+      fakeIso: '2027-01-01',
+      autoCreateEls: true,
+      files: ['00-constants.js', '00-word-families.js', '01-state-memory.js', '03-utils-shell.js', '09-importer-prompts-init.js']
+    });
+    rollEnv.v.restoreViewSnapshot({
+      savedDate: '2026-12-31',
+      savedAt: '2026-12-31T23:55:00Z',
+      mod: 'reading',
+      view: 'train',
+      trainers: {
+        listening: { source: 'due', dueAheadDays: 1, dueAheadMode: 'tomorrow_only' },
+        reading: { source: 'due', dueAheadDays: 1, dueAheadMode: 'tomorrow_only' },
+        writing: { source: 'due', dueAheadDays: 1, dueAheadMode: 'tomorrow_only' },
+        speaking: { flashSource: 'due', dueAheadDays: 1, dueAheadMode: 'tomorrow_only' }
+      }
+    }, { silent: true });
+    for (const m of ['listening', 'reading', 'writing', 'speaking']) {
+      assert.equal(rollEnv.v.trainerState[m].dueAheadDays, 0, `53j: midnight rollover must reset ${m}.dueAheadDays to 0`);
+      assert.equal(rollEnv.v.trainerState[m].dueAheadMode, 'combined', `53j: midnight rollover must reset ${m}.dueAheadMode to 'combined'`);
+    }
+
+    // 7. P2 searchVisualLexiconGroups against real visuals.js: 0 noisy false-positive hits!
+    const vlEnv = makeG53Env({
+      fakeIso: today,
+      files: ['00-constants.js', '00-word-families.js', '08b-visual-lexicon.js']
+    });
+    const visPath53 = [
+      path.join(ROOT, 'dist', 'personal', 'dict', 'visuals.js'),
+      path.join(ROOT, 'dist', 'demo', 'dict', 'visuals.js')
+    ].find(p => fs.existsSync(p));
+    assert.ok(visPath53, '53j(P2): built visuals.js must exist for searchVisualLexiconGroups regression');
+    vm.runInContext(fs.readFileSync(visPath53, 'utf8'), vlEnv.ctx, { filename: 'visuals-g53.js' });
+
+    const rTake = vlEnv.v.searchVisualLexiconGroups("take one's place");
+    assert.equal(rTake.length, 1, `53j(P2): "take one's place" must return exactly 1 hit, got ${rTake.map(r => r.group.id)}`);
+    assert.equal(rTake[0].group.id, 'vg_ph3_take_expressions');
+    assert.ok(rTake.every(r => r.group.id !== 'vg_adv3_risk_wagering_scale' && r.group.id !== 'vg_ac2_occur_take_place_happen'));
+
+    const rFeed = vlEnv.v.searchVisualLexiconGroups('feed');
+    assert.ok(rFeed.length >= 2 && rFeed.length <= 5, `53j(P2): "feed" should have 2..5 clean hits (not 22), got ${rFeed.length}`);
+    assert.ok(rFeed.every(r => r.group.id !== 'vg_ls2_essay_quality'), '53j(P2): "feed" must NOT false-hit vg_ls2_essay_quality (feedback)');
+    assert.equal(rFeed[0].group.id, 'vg_core3_pack_carry_deliver_feed');
+
+    const rCover = vlEnv.v.searchVisualLexiconGroups('cover');
+    assert.ok(rCover.length >= 3 && rCover.length <= 6, `53j(P2): "cover" should have 3..6 clean hits (not 54), got ${rCover.length}`);
+    for (const badId of ['vg_t1_recovery_rebound', 'vg_t4_reveal_expose', 'vg_sp2_media_habits_addiction', 'vg_ac2_opportunity_potential_momentum_achievement']) {
+      assert.ok(rCover.every(r => r.group.id !== badId), `53j(P2): "cover" must NOT false-hit ${badId}`);
+    }
+
+    const rMussel = vlEnv.v.searchVisualLexiconGroups('mussel');
+    assert.equal(rMussel.length, 2, `53j(P2): "mussel" must return 2 exact groups, got ${rMussel.map(r => r.group.id)}`);
+
+    const rPart = vlEnv.v.searchVisualLexiconGroups('particular');
+    assert.ok(rPart.length >= 3 && rPart.length <= 6, `53j(P2): "particular" must return 3..6 clean hits, got ${rPart.length}`);
+    assert.equal(rPart[0].matchedWord, 'particular');
+  }
+
+  console.log('  [PASS] V26.7 Hardening (Group 53): P1-1 Merged Plan Readers/Draft, P1-2/NEW-1 Scope & Keystroke Guard, P1-3 tomorrow_only Countdown + Zero Today Cannibalization, P1-4 3x Smooth L3<=7d + _fallbackTs, P1-5/P2-8 Active Due Trainer Auto-Reinit, P1-6/P2-5/P2-7 Pullback 0-Light + canPullBack + LIFO Undo Stack + Toast, P1-D/P2-1 D-1/D-0/Sprint Health, P2-6 Uniform>=Mock Capacity, P2-2/P2-4/P3-2/P3-6 Plan Merge/Tombstone/No-Op/60d, P1-C 2nd-Edit Monotonic Note, Dict Clear, -10s Clock Skew, Canonical FP, Trainer Enter Handoff, Off-Day 0m/Copy, Midnight Rollover & Zero-FP Visual Lexicon Search');
+}
+
+// =========================================================================
+// Group 54: V26.8 PWA Zero-Wipe, Immediate Boot, Reconnect Catch-Up,
+//           Silent 304 Incremental Sync, Exact Stage Audio & Origin Badge
+// =========================================================================
+await (async () => {
+  const flushMicrotasks = async (rounds = 8) => {
+    for (let i = 0; i < rounds; i++) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  };
+
+  function makeG54Env(opts = {}) {
+    const storageMap = new Map(opts.initialStorage || []);
+    const elements = new Map();
+    const toasts = [];
+    const postedSwMsgs = [];
+    const swListeners = { message: [], controllerchange: [] };
+    let persistCalls = 0;
+    let persistedValue = Boolean(opts.alreadyPersisted);
+    let persistGrant = opts.persistGrant !== undefined ? Boolean(opts.persistGrant) : true;
+    let registerCalls = 0;
+    let updateCalls = 0;
+    let registerImpl = opts.registerImpl || null;
+    let fetchImpl = opts.fetchImpl || (() => new Promise(() => {}));
+
+    const mkEl = (id, tag = 'div') => {
+      const listeners = {};
+      const clsSet = new Set();
+      const children = [];
+      const el = {
+        id: id || '',
+        tagName: tag.toUpperCase(),
+        style: {},
+        dataset: {},
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        disabled: false,
+        title: '',
+        parentNode: null,
+        children,
+        get nextSibling() {
+          if (!this.parentNode) return null;
+          const idx = this.parentNode.children.indexOf(this);
+          return (idx >= 0 && idx + 1 < this.parentNode.children.length) ? this.parentNode.children[idx + 1] : null;
+        },
+        classList: {
+          add: (...c) => c.forEach(x => clsSet.add(x)),
+          remove: (...c) => c.forEach(x => clsSet.delete(x)),
+          toggle: (c, f) => (f === undefined ? (clsSet.has(c) ? clsSet.delete(c) : clsSet.add(c)) : (f ? clsSet.add(c) : clsSet.delete(c))),
+          contains: c => clsSet.has(c)
+        },
+        setAttribute(k, v) { this[k] = String(v); },
+        getAttribute(k) { return this[k] || ''; },
+        addEventListener(ev, fn) { (listeners[ev] ||= []).push(fn); },
+        click() { (listeners.click || []).forEach(fn => fn({ target: el, preventDefault() {} })); },
+        appendChild(child) {
+          if (!child) return child;
+          child.parentNode = el;
+          children.push(child);
+          if (child.id) elements.set(child.id, child);
+          return child;
+        },
+        insertBefore(child, ref) {
+          if (!child) return child;
+          child.parentNode = el;
+          const idx = ref ? children.indexOf(ref) : -1;
+          if (idx >= 0) children.splice(idx, 0, child);
+          else children.push(child);
+          if (child.id) elements.set(child.id, child);
+          return child;
+        },
+        removeChild(child) {
+          const idx = children.indexOf(child);
+          if (idx >= 0) children.splice(idx, 1);
+          if (child) child.parentNode = null;
+          return child;
+        },
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null
+      };
+      if (id) elements.set(id, el);
+      return el;
+    };
+
+    const pwaSec = mkEl('lan-pwa-section');
+    const statusEl = mkEl('lan-pwa-status-text');
+    pwaSec.appendChild(statusEl);
+    for (const id of [
+      'lan-pwa-dict-box', 'lan-pwa-dict-count', 'lan-pwa-dict-badge',
+      'lan-pwa-progress-wrap', 'lan-pwa-progress-fill', 'lan-pwa-progress-label', 'btn-pwa-cache-dict',
+      'lan-pwa-papers-count', 'lan-pwa-papers-badge', 'lan-pwa-papers-progress-wrap',
+      'lan-pwa-papers-progress-fill', 'lan-pwa-papers-progress-label', 'btn-pwa-cache-papers',
+      'lan-pwa-audio-count', 'lan-pwa-audio-badge', 'lan-pwa-audio-progress-wrap',
+      'lan-pwa-audio-progress-fill', 'lan-pwa-audio-progress-label', 'btn-pwa-cache-audio',
+      'settings-storage-info', 'lan-sync-status-desc'
+    ]) {
+      pwaSec.appendChild(mkEl(id));
+    }
+    const updateBannerEl = mkEl('pwa-update-banner');
+    updateBannerEl.style.display = 'none';
+    updateBannerEl.appendChild(mkEl('btn-pwa-reload', 'button'));
+    updateBannerEl.appendChild(mkEl('btn-pwa-update-dismiss', 'button'));
+    let currentPageCodeHash = opts.pageCodeHash !== undefined ? opts.pageCodeHash : null;
+    class FakeMessageChannel {
+      constructor() {
+        const ch = this;
+        this.port1 = {
+          onmessage: null,
+          close() {},
+          start() {},
+          postMessage(data) {
+            if (typeof ch.port2.onmessage === 'function') ch.port2.onmessage({ data });
+          }
+        };
+        this.port2 = {
+          onmessage: null,
+          close() {},
+          start() {},
+          postMessage(data) {
+            if (typeof ch.port1.onmessage === 'function') ch.port1.onmessage({ data });
+          }
+        };
+      }
+    }
+    const toastEl = mkEl('toast');
+    let _toastTxt = '';
+    Object.defineProperty(toastEl, 'textContent', {
+      get: () => _toastTxt,
+      set: (v) => {
+        _toastTxt = String(v || '');
+        if (_toastTxt) toasts.push(_toastTxt);
+      }
+    });
+
+    const headEl = mkEl('__head__', 'head');
+    const controllerObj = opts.withController
+      ? { postMessage: (msg) => { postedSwMsgs.push(msg); } }
+      : null;
+
+    const makeReg = () => {
+      const reg = {
+        active: controllerObj || { postMessage: (msg) => { postedSwMsgs.push(msg); } },
+        waiting: null,
+        installing: null,
+        addEventListener() {},
+        update: () => {
+          updateCalls += 1;
+          return Promise.resolve(reg);
+        }
+      };
+      return reg;
+    };
+
+    const cacheBuckets = new Map();
+    if (opts.initialCaches) {
+      for (const [k, entries] of Object.entries(opts.initialCaches)) {
+        cacheBuckets.set(k, new Map(entries.map(u => [u, { url: u }])));
+      }
+    }
+
+    const navObj = {
+      userAgent: opts.userAgent || 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/159.0',
+      maxTouchPoints: opts.maxTouchPoints !== undefined ? opts.maxTouchPoints : 0,
+      standalone: Boolean(opts.navStandalone),
+      clipboard: { writeText: async () => {} },
+      storage: {
+        persisted: async () => persistedValue,
+        persist: async () => {
+          persistCalls += 1;
+          persistedValue = persistGrant;
+          return persistGrant;
+        }
+      },
+      serviceWorker: {
+        controller: controllerObj,
+        ready: opts.resolveReady ? Promise.resolve(makeReg()) : new Promise(() => {}),
+        register: (url) => {
+          registerCalls += 1;
+          if (registerImpl) return registerImpl(url, registerCalls, makeReg);
+          return Promise.resolve(makeReg());
+        },
+        addEventListener: (ev, fn) => {
+          if (swListeners[ev]) swListeners[ev].push(fn);
+        }
+      }
+    };
+
+    const basePayload = {
+      meta: {
+        version: '3.0',
+        profile: 'personal',
+        notebookId: 'g54-pwa-nb',
+        lastUpdated: '2026-12-31',
+        stateUpdatedAt: '2026-12-31T08:00:00Z',
+        srs: {}
+      },
+      modules: { writing: {}, speaking: {}, listening: {}, reading: {} },
+      notes: [],
+      knowledge: [],
+      packs: [
+        {
+          id: 'PK-L-T1-G54',
+          module: 'listening',
+          tier: 'T1',
+          part: 'Part 1',
+          title: 'G54 Stage Audio Pack',
+          items: [
+            { w: 'accommodation', m: 'n. 住宿', k: 'word', t: 'T1', f: '高频' },
+            { w: 'environment', m: 'n. 环境', k: 'word', t: 'T1', f: '高频' },
+            { w: 'questionnaire', m: 'n. 问卷', k: 'word', t: 'T1', f: '高频' }
+          ]
+        }
+      ]
+    };
+
+    const sb = {
+      console, Date, Math, JSON, Map, Set, Array, Object, String, Number, Boolean, RegExp, Error, Promise,
+      parseInt, parseFloat, isNaN, isFinite,
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+      setInterval: () => 1,
+      clearInterval: () => {},
+      requestAnimationFrame: () => 0,
+      performance: { now: () => Date.now() },
+      URL, URLSearchParams, TextEncoder,
+      AbortController,
+      ...(opts.withMessageChannel ? { MessageChannel: FakeMessageChannel } : {}),
+      Blob: class MockBlob { constructor(parts) { this.parts = parts; } },
+      isSecureContext: opts.isSecureContext !== undefined ? Boolean(opts.isSecureContext) : true,
+      location: {
+        protocol: opts.protocol || 'https:',
+        host: opts.host || 'study-mac.local:8765',
+        origin: opts.origin || 'https://study-mac.local:8765',
+        pathname: '/ielts-notes.html',
+        href: (opts.origin || 'https://study-mac.local:8765') + '/ielts-notes.html',
+        search: '',
+        hash: ''
+      },
+      history: { replaceState() {} },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      matchMedia: (q) => ({
+        matches: q === '(display-mode: standalone)' ? Boolean(opts.matchMediaStandalone) : false,
+        addEventListener() {}
+      }),
+      fetch: (...a) => fetchImpl(...a),
+      caches: {
+        keys: async () => Array.from(cacheBuckets.keys()),
+        open: async (name) => ({
+          keys: async () => Array.from((cacheBuckets.get(name) || new Map()).values())
+        }),
+        delete: async (name) => cacheBuckets.delete(name)
+      },
+      renderAll: () => {},
+      showToast: (msg) => { toasts.push(String(msg || '')); },
+      localStorage: {
+        get length() { return storageMap.size; },
+        key: (i) => Array.from(storageMap.keys())[i] || null,
+        getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+        setItem: (k, v) => { storageMap.set(k, String(v)); },
+        removeItem: (k) => { storageMap.delete(k); }
+      },
+      navigator: navObj,
+      window: null,
+      document: {
+        hidden: false,
+        visibilityState: 'visible',
+        head: headEl,
+        documentElement: { getAttribute: () => '', setAttribute: () => {} },
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false } },
+        getElementById: (id) => {
+          if (id === 'ielts-data-store') return { textContent: JSON.stringify(basePayload) };
+          if (id === 'ielts-prompt-spec') return { textContent: JSON.stringify({ version: '3.0', base: {}, templates: [] }) };
+          return elements.get(id) || null;
+        },
+        querySelector: (sel) => {
+          if (sel === 'meta[name="ielts-folio-code-hash"]' && currentPageCodeHash !== null && currentPageCodeHash !== undefined) {
+            return {
+              content: String(currentPageCodeHash),
+              getAttribute: (attr) => (attr === 'content' ? String(currentPageCodeHash) : null)
+            };
+          }
+          return null;
+        },
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        createElement: (tag) => mkEl('', tag)
+      }
+    };
+    sb.window = sb;
+    sb.globalThis = sb;
+    const ctx = vm.createContext(sb);
+    const combined = [
+      readJs('00-constants.js'),
+      readJs('00-word-families.js'),
+      readJs('01-state-memory.js'),
+      readJs('02-pacing-engine.js'),
+      readJs('03-utils-shell.js'),
+      readJs('08b-visual-lexicon.js'),
+      readJs('09-command-palette.js')
+    ].join('\n;\n');
+    vm.runInContext(`(function() {
+      ${combined}
+      globalThis.__G54 = {
+        pwaState,
+        lanSyncState,
+        autoAudioStore,
+        dictState,
+        vlState,
+        initLanSyncClient,
+        initPwaClient,
+        onLanReconnectPwaCatchUp,
+        probeAndReconnectLanServer,
+        requestPwaCacheStatus,
+        requestPwaStoragePersist,
+        maybeTriggerSilentIncrementalSync,
+        refreshPwaModalSectionUi,
+        refreshPwaOriginBadgeUi,
+        getPwaOriginModeInfo,
+        registerAutoAudioManifest,
+        resetAutoAudioManifestLoad,
+        computeAutoAudioHash,
+        normalizeAutoAudioKey,
+        setTtsAccent,
+        clearNonCoreOfflineCaches,
+        readPwaFingerprints,
+        writePwaFingerprints,
+        clearPwaFingerprints,
+        getAutoSyncSets: () => ({ dict: _autoSyncDictAttemptedFps, papers: _autoSyncPapersAttemptedFps })
+      };
+    })();`, ctx, { filename: 'ielts-folio-g54.js' });
+
+    return {
+      v: sb.__G54,
+      win: sb,
+      elements,
+      storageMap,
+      toasts,
+      postedSwMsgs,
+      swListeners,
+      cacheBuckets,
+      getPersistCalls: () => persistCalls,
+      getRegisterCalls: () => registerCalls,
+      getUpdateCalls: () => updateCalls,
+      setFetchImpl: (fn) => { fetchImpl = fn; },
+      setRegisterImpl: (fn) => { registerImpl = fn; },
+      setPageCodeHash: (val) => { currentPageCodeHash = val; },
+      emitSwMessage: (data) => { swListeners.message.forEach(fn => fn({ data })); },
+      emitControllerChange: (newCtrl) => {
+        if (newCtrl) navObj.serviceWorker.controller = newCtrl;
+        swListeners.controllerchange.forEach(fn => fn({}));
+      }
+    };
+  }
+
+  // -----------------------------------------------------------------------
+  // 54a: Immediate non-blocking controller boot + storage.persist() + controllerchange
+  // -----------------------------------------------------------------------
+  {
+    const env = makeG54Env({
+      withController: true,
+      // Simulate offline/hanging /api/health probe (never resolves)
+      fetchImpl: () => new Promise(() => {})
+    });
+    env.v.initLanSyncClient();
+    await flushMicrotasks();
+
+    assert.equal(env.v.pwaState.swActive, true, '54a: controller present at boot must activate pwaState immediately without waiting for probeLanServer');
+    assert.ok(env.postedSwMsgs.some(m => m.type === 'GET_CACHE_STATUS'), '54a: immediate controller boot must post GET_CACHE_STATUS without blocking behind probeLanServer');
+    assert.equal(env.getPersistCalls(), 1, '54a: initPwaClient must invoke navigator.storage.persist()');
+    assert.equal(env.v.pwaState.storagePersisted, true, '54a: storagePersisted must reflect granted persist()');
+
+    // controllerchange immediately queries fresh cache status
+    env.postedSwMsgs.length = 0;
+    env.emitControllerChange({ postMessage: (msg) => { env.postedSwMsgs.push(msg); } });
+    assert.ok(env.postedSwMsgs.some(m => m.type === 'GET_CACHE_STATUS'), '54a: controllerchange must call requestPwaCacheStatus()');
+  }
+
+  // -----------------------------------------------------------------------
+  // 54b: Reconnect catch-up resets autoAudioStore.failed / dictState.failed / vlState.failed
+  //      + retries failed register('/sw.js') AND invokes reg.update() when registered
+  // -----------------------------------------------------------------------
+  {
+    let regAttempt = 0;
+    const env = makeG54Env({
+      withController: true,
+      registerImpl: (_url, _n, makeReg) => {
+        regAttempt += 1;
+        if (regAttempt === 1) return Promise.reject(new Error('offline register failed'));
+        return Promise.resolve(makeReg());
+      }
+    });
+    env.v.initPwaClient();
+    await flushMicrotasks();
+
+    assert.equal(env.v.pwaState.swActive, true, '54b: failed offline register must keep swActive=true when controller exists');
+    assert.equal(env.v.pwaState.swRegistration, null, '54b: failed register leaves swRegistration=null for retry');
+
+    // Poison all 3 offline loaders as failed
+    env.v.autoAudioStore.failed = true;
+    env.v.autoAudioStore.loaded = false;
+    env.v.dictState.failed['a.js'] = true;
+    env.v.dictState.manifestFailed = true;
+    env.v.vlState.failed = true;
+    env.v.vlState.promise = Promise.resolve(null);
+
+    // 1st reconnect catch-up: resets all 3 failed states AND retries register('/sw.js')
+    env.v.onLanReconnectPwaCatchUp();
+    await flushMicrotasks();
+    assert.equal(env.v.autoAudioStore.failed, false, '54b: reconnect catch-up must reset autoAudioStore.failed');
+    assert.equal(Object.keys(env.v.dictState.failed).length, 0, '54b: reconnect catch-up must reset dictState.failed');
+    assert.equal(env.v.dictState.manifestFailed, false, '54b: reconnect catch-up must reset dictState.manifestFailed');
+    assert.equal(env.v.vlState.failed, false, '54b: reconnect catch-up must reset vlState.failed');
+    assert.equal(env.v.vlState.promise, null, '54b: reconnect catch-up must clear stale failed vlState.promise');
+    assert.equal(env.getRegisterCalls(), 2, '54b: reconnect catch-up must retry register("/sw.js") when swRegistration was null');
+    assert.ok(env.v.pwaState.swRegistration !== null, '54b: retry register must bind swRegistration');
+
+    // 2nd reconnect catch-up (when swRegistration already exists): calls reg.update()
+    const beforeUpd = env.getUpdateCalls();
+    env.v.onLanReconnectPwaCatchUp();
+    await flushMicrotasks();
+    assert.equal(env.getUpdateCalls(), beforeUpd + 1, '54b: reconnect catch-up must call swRegistration.update()');
+  }
+
+  // -----------------------------------------------------------------------
+  // 54c: Zero-waste silent incremental sync + anti-loop throttle + NEVER auto-download from 0/30
+  // -----------------------------------------------------------------------
+  {
+    const env = makeG54Env({ withController: true });
+    env.v.initPwaClient();
+    await flushMicrotasks();
+    env.v.lanSyncState.online = true;
+    env.v.lanSyncState.staticWeb = false;
+    env.postedSwMsgs.length = 0;
+
+    // 0/30 cached -> NEVER auto-downloads!
+    env.emitSwMessage({
+      type: 'CACHE_STATUS',
+      appCached: true,
+      dictCachedCount: 0,
+      dictTotal: 30,
+      papersCachedCount: 0,
+      papersTotal: 6,
+      dictFingerprint: 'dfp-1111',
+      papersFingerprint: 'pfp-1111',
+      swSchemaVersion: 'v26.8'
+    });
+    assert.ok(!env.postedSwMsgs.some(m => m.type === 'CACHE_ALL_DICT'), '54c: must NEVER auto-download dict from 0/30');
+    assert.ok(!env.postedSwMsgs.some(m => m.type === 'CACHE_ALL_PAPERS'), '54c: must NEVER auto-download papers from 0/6');
+
+    // 30/30 cached with changed fingerprint -> triggers silent incremental sync ONCE!
+    env.v.writePwaFingerprints({ dictFingerprint: 'dfp-old0', papersFingerprint: 'pfp-old0' });
+    env.emitSwMessage({
+      type: 'CACHE_STATUS',
+      appCached: true,
+      dictCachedCount: 30,
+      dictTotal: 30,
+      papersCachedCount: 6,
+      papersTotal: 6,
+      dictFingerprint: 'dfp-new1',
+      papersFingerprint: 'pfp-new1',
+      swSchemaVersion: 'v26.8'
+    });
+    const dictSyncs = env.postedSwMsgs.filter(m => m.type === 'CACHE_ALL_DICT');
+    const paperSyncs = env.postedSwMsgs.filter(m => m.type === 'CACHE_ALL_PAPERS');
+    assert.equal(dictSyncs.length, 1, '54c: fingerprint delta on cached dict must trigger silent incremental sync');
+    assert.deepEqual(plain(dictSyncs[0]), { type: 'CACHE_ALL_DICT', silent: true, mode: 'incremental' });
+    assert.equal(paperSyncs.length, 1, '54c: fingerprint delta on cached papers must trigger silent incremental sync');
+    assert.deepEqual(plain(paperSyncs[0]), { type: 'CACHE_ALL_PAPERS', silent: true, mode: 'incremental' });
+
+    // Anti-loop throttle: repeating CACHE_STATUS with same fingerprint MUST NOT re-trigger!
+    env.emitSwMessage({
+      type: 'CACHE_STATUS',
+      appCached: true,
+      dictCachedCount: 30,
+      dictTotal: 30,
+      papersCachedCount: 6,
+      papersTotal: 6,
+      dictFingerprint: 'dfp-new1',
+      papersFingerprint: 'pfp-new1',
+      swSchemaVersion: 'v26.8'
+    });
+    assert.equal(env.postedSwMsgs.filter(m => m.type === 'CACHE_ALL_DICT').length, 1, '54c: anti-loop throttle must block duplicate silent dict sync for same fp');
+    assert.equal(env.postedSwMsgs.filter(m => m.type === 'CACHE_ALL_PAPERS').length, 1, '54c: anti-loop throttle must block duplicate silent papers sync for same fp');
+
+    // Silent DICT_CACHE_DONE with updated: 0 stays completely silent & persists dictFingerprint
+    env.toasts.length = 0;
+    env.emitSwMessage({
+      type: 'DICT_CACHE_DONE',
+      cached: 30,
+      actualCachedCount: 30,
+      updated: 0,
+      unchanged: 30,
+      failed: 0,
+      total: 30,
+      silent: true,
+      dictFingerprint: 'dfp-new1'
+    });
+    assert.equal(env.toasts.length, 0, '54c: silent 0-update incremental sync must not spam toast');
+    assert.equal(env.v.readPwaFingerprints().dictFingerprint, 'dfp-new1', '54c: completed 0-fail sync must persist dictFingerprint');
+
+    // Silent DICT_CACHE_DONE with updated > 0 shows subtle background update toast
+    env.emitSwMessage({
+      type: 'DICT_CACHE_DONE',
+      cached: 30,
+      actualCachedCount: 30,
+      updated: 2,
+      unchanged: 28,
+      failed: 0,
+      total: 30,
+      silent: true,
+      dictFingerprint: 'dfp-new2'
+    });
+    assert.ok(env.toasts.some(t => t.includes('后台增量更新完成') && t.includes('更新 2 项')), '54c: silent updated>0 should emit concise background toast');
+  }
+
+  // -----------------------------------------------------------------------
+  // 54d: Non-clobbering actualCachedCount + partial dict CTA + ready CTA
+  // -----------------------------------------------------------------------
+  {
+    const env = makeG54Env({ withController: true });
+    env.v.initPwaClient();
+    await flushMicrotasks();
+
+    // Seed 25/30 cached
+    env.emitSwMessage({
+      type: 'CACHE_STATUS',
+      appCached: true,
+      dictCachedCount: 25,
+      dictTotal: 30,
+      papersCachedCount: 4,
+      papersTotal: 6,
+      swSchemaVersion: 'v26.8'
+    });
+    assert.equal(env.elements.get('btn-pwa-cache-dict').textContent, '📥 补齐剩余 5 个词典分片', '54d: partial dict CTA must show remaining count');
+    assert.equal(env.elements.get('btn-pwa-cache-papers').textContent, '📥 补齐剩余 2 个真卷文本分片', '54d: partial papers CTA must show remaining count');
+
+    // Offline failure during progress & done must NEVER inflate count with failed items or wipe existing 25!
+    env.emitSwMessage({ type: 'DICT_CACHE_PROGRESS', done: 28, cached: 25, failed: 3, total: 30, silent: false });
+    assert.equal(env.v.pwaState.dictCachedCount, 25, '54d: failed progress items must not inflate dictCachedCount');
+
+    env.emitSwMessage({
+      type: 'DICT_CACHE_DONE',
+      cached: 0,
+      actualCachedCount: 25,
+      updated: 0,
+      unchanged: 0,
+      failed: 5,
+      total: 30,
+      silent: false
+    });
+    assert.equal(env.v.pwaState.dictCachedCount, 25, '54d: actualCachedCount must prevent clobbering 25 down to 0 on offline failure');
+
+    // Full 30/30 manual 304 check -> truthful manual toast & ready CTA copy
+    env.toasts.length = 0;
+    env.emitSwMessage({
+      type: 'DICT_CACHE_DONE',
+      cached: 30,
+      actualCachedCount: 30,
+      updated: 0,
+      unchanged: 30,
+      failed: 0,
+      total: 30,
+      silent: false,
+      dictFingerprint: 'dfp-30'
+    });
+    assert.equal(env.elements.get('btn-pwa-cache-dict').textContent, '✅ 全套已离线（点此校验增量更新）', '54d: ready dict CTA must display incremental verify copy');
+    assert.ok(env.toasts.some(t => t.includes('词典已是最新（30/30，0 个需更新）')), `54d: expected truthful 304 manual toast, got ${JSON.stringify(env.toasts)}`);
+  }
+
+  // -----------------------------------------------------------------------
+  // 54e: Exact stageAudioCachedCount readiness + loading copy + accent switch re-query
+  // -----------------------------------------------------------------------
+  {
+    const env = makeG54Env({ withController: true });
+    env.v.initPwaClient();
+    await flushMicrotasks();
+
+    // Before audio manifest loads (!loaded && !failed) -> explicit loading copy
+    env.v.autoAudioStore.loaded = false;
+    env.v.autoAudioStore.failed = false;
+    env.v.autoAudioStore.totalFiles = 0;
+    env.v.refreshPwaModalSectionUi();
+    assert.ok(env.elements.get('lan-pwa-audio-count').textContent.includes('正在检查离线语音索引'), '54e: unloaded audio manifest must show checking copy');
+
+    // Register manifest with all 3 T1 pack words for en-GB & en-US -> auto-fires GET_CACHE_STATUS with stageAudioUrls!
+    const h1 = env.v.computeAutoAudioHash(env.v.normalizeAutoAudioKey('accommodation'));
+    const h2 = env.v.computeAutoAudioHash(env.v.normalizeAutoAudioKey('environment'));
+    const h3 = env.v.computeAutoAudioHash(env.v.normalizeAutoAudioKey('questionnaire'));
+    env.postedSwMsgs.length = 0;
+    env.v.registerAutoAudioManifest({
+      baseUrl: 'audio/',
+      accents: {
+        'en-GB': { voice: 'en-GB-LibbyNeural', ext: 'mp3', hashes: [h1, h2, h3] },
+        'en-US': { voice: 'en-US-AriaNeural', ext: 'mp3', hashes: [h1, h2, h3] }
+      }
+    });
+    const statusReq = env.postedSwMsgs.find(m => m.type === 'GET_CACHE_STATUS' && Array.isArray(m.stageAudioUrls));
+    assert.ok(statusReq && statusReq.stageAudioUrls.length === 3, `54e: registerAutoAudioManifest must query GET_CACHE_STATUS with 3 stageAudioUrls, got ${JSON.stringify(statusReq)}`);
+
+    // Large total audioCachedCount=500 (other accent/stage) but stageAudioCachedCount=1/3 -> NOT ready!
+    env.emitSwMessage({
+      type: 'CACHE_STATUS',
+      appCached: true,
+      audioCachedCount: 500,
+      stageAudioCachedCount: 1,
+      stageAudioTotal: 3
+    });
+    assert.equal(env.elements.get('lan-pwa-audio-badge').style.display, 'none', '54e: 500 unrelated clips must NOT falsely mark stage audio ready when stageAudioCachedCount=1/3');
+    assert.ok(env.elements.get('btn-pwa-cache-audio').textContent.includes('补齐本阶段剩余 2 条'), `54e: expected partial stage audio CTA, got ${env.elements.get('btn-pwa-cache-audio').textContent}`);
+
+    // Exact intersection 3/3 -> ready badge shown!
+    env.emitSwMessage({
+      type: 'CACHE_STATUS',
+      appCached: true,
+      audioCachedCount: 502,
+      stageAudioCachedCount: 3,
+      stageAudioTotal: 3
+    });
+    assert.equal(env.elements.get('lan-pwa-audio-badge').style.display, 'inline-flex', '54e: stageAudioCachedCount===stageAudioTotal must mark stage audio ready');
+
+    // Switching accent via setTtsAccent triggers fresh GET_CACHE_STATUS with en-US stageAudioUrls
+    env.postedSwMsgs.length = 0;
+    env.v.setTtsAccent('en-US', false);
+    const usReq = env.postedSwMsgs.find(m => m.type === 'GET_CACHE_STATUS' && Array.isArray(m.stageAudioUrls));
+    assert.ok(usReq && usReq.stageAudioUrls.length === 3 && usReq.stageAudioUrls.every(u => u.includes('/en-US/')), `54e: setTtsAccent must re-query 3 stageAudioUrls for en-US, got ${JSON.stringify(usReq)}`);
+  }
+
+  // -----------------------------------------------------------------------
+  // 54f: #lan-pwa-origin-badge across Desktop, iOS Safari Tab, iPadOS & Standalone PWA
+  // -----------------------------------------------------------------------
+  {
+    const deskEnv = makeG54Env({ withController: true, origin: 'https://folio-pc.local:8765' });
+    deskEnv.v.refreshPwaOriginBadgeUi();
+    const deskBadge = deskEnv.elements.get('lan-pwa-origin-badge');
+    assert.ok(deskBadge && deskBadge.dataset.originMode === 'desktop' && deskBadge.textContent.includes('https://folio-pc.local:8765'), '54f: desktop origin badge mismatch');
+
+    const iosTabEnv = makeG54Env({
+      withController: true,
+      origin: 'https://folio-pc.local:8765',
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1'
+    });
+    iosTabEnv.v.refreshPwaOriginBadgeUi();
+    const iosBadge = iosTabEnv.elements.get('lan-pwa-origin-badge');
+    assert.ok(iosBadge && iosBadge.dataset.originMode === 'mobile-tab' && iosBadge.textContent.includes('浏览器标签页') && iosBadge.textContent.includes('https://folio-pc.local:8765'), '54f: iOS Safari tab origin badge mismatch');
+
+    const ipadEnv = makeG54Env({
+      withController: true,
+      origin: 'https://folio-pc.local:8765',
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15',
+      maxTouchPoints: 5
+    });
+    assert.equal(ipadEnv.v.getPwaOriginModeInfo().mode, 'mobile-tab', '54f: iPadOS desktop-UA + maxTouchPoints>1 must detect mobile-tab');
+
+    const standaloneEnv = makeG54Env({
+      withController: true,
+      origin: 'https://folio-pc.local:8765',
+      matchMediaStandalone: true
+    });
+    standaloneEnv.v.refreshPwaOriginBadgeUi();
+    const stBadge = standaloneEnv.elements.get('lan-pwa-origin-badge');
+    assert.ok(stBadge && stBadge.dataset.originMode === 'standalone' && stBadge.textContent.includes('主屏幕独立 App'), '54f: standalone PWA origin badge mismatch');
+  }
+
+  // -----------------------------------------------------------------------
+  // 54g: clearNonCoreOfflineCaches() resets audio/dict/papers counts & ielts_folio_pwa_fp_v1 + throttle
+  // -----------------------------------------------------------------------
+  {
+    const env = makeG54Env({
+      withController: true,
+      initialCaches: {
+        'ielts-folio-app-v1': ['/ielts-notes.html'],
+        'ielts-folio-dict-v1': ['/dict/manifest.js', '/dict/a.js'],
+        'ielts-folio-papers-v1': ['/papers/index.js'],
+        'ielts-folio-audio-v1': ['/audio/en-gb/aa/111111111111.mp3']
+      }
+    });
+    env.v.pwaState.dictCachedCount = 30;
+    env.v.pwaState.papersCachedCount = 6;
+    env.v.pwaState.audioCachedCount = 420;
+    env.v.pwaState.audioStageCachedCount = 120;
+    env.v.writePwaFingerprints({ dictFingerprint: 'dfp-1', papersFingerprint: 'pfp-1' });
+    env.v.getAutoSyncSets().dict.add('dfp-1');
+    env.v.getAutoSyncSets().papers.add('pfp-1');
+
+    const res = await env.v.clearNonCoreOfflineCaches();
+    assert.equal(res.deletedCacheBuckets, 3, '54g: must delete 3 non-core buckets and preserve ielts-folio-app-v1');
+    assert.equal(env.cacheBuckets.has('ielts-folio-app-v1'), true, '54g: active APP_CACHE must survive clearNonCoreOfflineCaches()');
+    assert.equal(env.v.pwaState.dictCachedCount, 0);
+    assert.equal(env.v.pwaState.papersCachedCount, 0);
+    assert.equal(env.v.pwaState.audioCachedCount, 0, '54g: must reset pwaState.audioCachedCount to 0');
+    assert.equal(env.v.pwaState.audioStageCachedCount, 0, '54g: must reset pwaState.audioStageCachedCount to 0');
+    assert.equal(env.storageMap.get('ielts_folio_pwa_fp_v1'), undefined, '54g: must remove ielts_folio_pwa_fp_v1 from localStorage');
+    assert.equal(env.v.getAutoSyncSets().dict.size, 0, '54g: must clear session dict anti-loop throttle');
+    assert.equal(env.v.getAutoSyncSets().papers.size, 0, '54g: must clear session papers anti-loop throttle');
+  }
+
+  // -----------------------------------------------------------------------
+  // 54h: V26.8.1 Code-Hash Gating for #pwa-update-banner (zero false positives)
+  // -----------------------------------------------------------------------
+  {
+    const makeVersionedWorker = (hash, sink) => ({
+      state: 'activated',
+      postMessage(msg, transfer) {
+        if (sink) sink.push(msg);
+        if (msg && msg.type === 'GET_SW_VERSION' && Array.isArray(transfer) && transfer[0] && typeof transfer[0].postMessage === 'function') {
+          Promise.resolve().then(() => {
+            transfer[0].postMessage({
+              type: 'SW_VERSION_INFO',
+              appCodeHash: hash,
+              appFingerprint: 'fp-' + (hash || 'legacy'),
+              swSchemaVersion: 'v26.8'
+            });
+          });
+        }
+      }
+    });
+
+    // Predicate & API export checks
+    const predEnv = makeG54Env({
+      withController: true,
+      withMessageChannel: true,
+      pageCodeHash: ' A1B2C3D4E5F6 '
+    });
+    assert.equal(typeof predEnv.win.__IELTS_PWA__.getPageCodeHash, 'function', '54h: window.__IELTS_PWA__.getPageCodeHash must be exported');
+    assert.equal(typeof predEnv.win.__IELTS_PWA__.shouldShowUpdateBanner, 'function', '54h: window.__IELTS_PWA__.shouldShowUpdateBanner must be exported');
+    assert.equal(predEnv.win.__IELTS_PWA__.getPageCodeHash(), 'a1b2c3d4e5f6', '54h: getPageCodeHash must trim & lowercase meta content');
+    assert.equal(predEnv.win.__IELTS_PWA__.shouldShowUpdateBanner({ appCodeHash: 'a1b2c3d4e5f6' }), false, '54h: same hash must return false');
+    assert.equal(predEnv.win.__IELTS_PWA__.shouldShowUpdateBanner({ appCodeHash: 'A1B2C3D4E5F6' }), false, '54h: same hash (case-insensitive) must return false');
+    assert.equal(predEnv.win.__IELTS_PWA__.shouldShowUpdateBanner({ appCodeHash: 'deadbeef0001' }), true, '54h: different hash must return true');
+    predEnv.setPageCodeHash(null);
+    assert.equal(predEnv.win.__IELTS_PWA__.getPageCodeHash(), '', '54h: missing meta tag must return empty string');
+    assert.equal(predEnv.win.__IELTS_PWA__.shouldShowUpdateBanner({ appCodeHash: 'a1b2c3d4e5f6' }), true, '54h: missing page hash must return true');
+    assert.equal(predEnv.win.__IELTS_PWA__.shouldShowUpdateBanner({ appCodeHash: '' }), true, '54h: missing SW hash must return true');
+
+    // Fresh tab: controllerchange with matching appCodeHash must stay 100% silent (0 banner)
+    const freshEnv = makeG54Env({
+      withController: true,
+      withMessageChannel: true,
+      pageCodeHash: 'a1b2c3d4e5f6'
+    });
+    freshEnv.v.initPwaClient();
+    await flushMicrotasks();
+
+    const matchingWorker = makeVersionedWorker('a1b2c3d4e5f6', freshEnv.postedSwMsgs);
+    freshEnv.emitControllerChange(matchingWorker);
+    await flushMicrotasks();
+    freshEnv.emitSwMessage({
+      type: 'CACHE_STATUS',
+      appCached: true,
+      appCodeHash: 'a1b2c3d4e5f6',
+      swSchemaVersion: 'v26.8'
+    });
+    await flushMicrotasks();
+    const freshBanner = freshEnv.elements.get('pwa-update-banner');
+    assert.equal(freshBanner.style.display, 'none', '54h: fresh tab controllerchange with matching appCodeHash must keep banner hidden');
+    assert.equal(freshBanner.classList.contains('show'), false, '54h: fresh tab must not gain .show class');
+    assert.equal(freshEnv.v.pwaState.updateReady, false, '54h: fresh tab must keep pwaState.updateReady=false');
+
+    // Stale open tab: controllerchange with mismatched appCodeHash shows #pwa-update-banner & dismiss remembers exact hash
+    const staleEnv = makeG54Env({
+      withController: true,
+      withMessageChannel: true,
+      pageCodeHash: 'a1b2c3d4e5f6'
+    });
+    staleEnv.v.initPwaClient();
+    await flushMicrotasks();
+
+    const v2Worker = makeVersionedWorker('fedcba987654', staleEnv.postedSwMsgs);
+    staleEnv.emitControllerChange(v2Worker);
+    await flushMicrotasks();
+    const staleBanner = staleEnv.elements.get('pwa-update-banner');
+    assert.equal(staleBanner.style.display, 'flex', '54h: stale open tab with mismatched appCodeHash must show #pwa-update-banner');
+    assert.equal(staleBanner.classList.contains('show'), true, '54h: stale open tab banner must have .show class');
+    assert.equal(staleEnv.v.pwaState.updateReady, true, '54h: stale open tab must set pwaState.updateReady=true');
+    assert.equal(staleEnv.v.pwaState.swAppCodeHash, 'fedcba987654', '54h: swAppCodeHash must record active SW hash');
+
+    // Dismiss remembers exact hash ('fedcba987654'): re-receiving same hash stays hidden, newer hash ('999988887777') re-shows!
+    staleEnv.elements.get('btn-pwa-update-dismiss').click();
+    assert.equal(staleBanner.style.display, 'none', '54h: clicking dismiss must hide #pwa-update-banner');
+    assert.equal(staleBanner.classList.contains('show'), false, '54h: clicking dismiss must remove .show class');
+
+    const v2WorkerAgain = makeVersionedWorker('fedcba987654', staleEnv.postedSwMsgs);
+    staleEnv.emitControllerChange(v2WorkerAgain);
+    await flushMicrotasks();
+    staleEnv.emitSwMessage({
+      type: 'CACHE_STATUS',
+      appCached: true,
+      appCodeHash: 'fedcba987654',
+      swSchemaVersion: 'v26.8'
+    });
+    await flushMicrotasks();
+    assert.equal(staleBanner.style.display, 'none', '54h: dismissed exact hash must not re-pop banner');
+    assert.equal(staleBanner.classList.contains('show'), false, '54h: dismissed exact hash must not re-add .show');
+
+    const v3Worker = makeVersionedWorker('999988887777', staleEnv.postedSwMsgs);
+    staleEnv.emitControllerChange(v3Worker);
+    await flushMicrotasks();
+    assert.equal(staleBanner.style.display, 'flex', '54h: genuinely newer SW hash after dismiss must show #pwa-update-banner again');
+    assert.equal(staleBanner.classList.contains('show'), true, '54h: newer SW hash must add .show class');
+  }
+
+  console.log('  [PASS] V26.8 PWA Client Sync (Group 54): Immediate Non-Blocking Controller Boot + storage.persist(), Reconnect Loader Reset + reg.update(), Silent Incremental Sync + Anti-Loop Throttle + 0/30 Guard, Non-Clobbering actualCachedCount + Partial CTAs, Exact stageAudioCachedCount Readiness, #lan-pwa-origin-badge, clearNonCoreOfflineCaches() Audio/FP Reset & V26.8.1 Code-Hash Banner Gating');
+})();
 
 console.log('ALL NODE.JS CORE REGRESSION TESTS PASSED.');

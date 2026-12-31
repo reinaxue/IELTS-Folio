@@ -236,7 +236,7 @@
               <span class="kind-pill ${isPhrase ? 'k-phrase' : ''}">${isPhrase ? '词组' : '单词'}</span>
               ${(supportsTTS || typeof speakWord === 'function') ? `<button type="button" class="tts-btn" data-speak="${escapeHtml(it.w)}" title="播放当前口音发音（优先匹配挂载本地音频目录）">🔊 朗读</button>` : ''}
               <button type="button" class="dict-inline-btn" data-open-dict data-dict-query="${escapeHtml(it.w)}" title="查牛津离线词典">📖</button>
-              ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(it.w, { compact: true }) : ''}
+              ${typeof renderVisualLexiconPillHtml === 'function' ? renderVisualLexiconPillHtml(it.w, { compact: true, allowFamilyFallback: true }) : ''}
               ${isCustomPack ? `<button type="button" class="card-icon-btn btn-danger-ghost" data-del-custom-w="${escapeHtml(it.w)}" title="从自定义词袋永久移除（支持已固化词条）">删除</button>` : ''}
             </div>
             ${metaParts.length ? `<div class="pack-sub-meta">${escapeHtml(metaParts.join(' · '))}</div>` : ''}

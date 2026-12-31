@@ -90,7 +90,7 @@
           "accent": "c2",
           "glyph": "face-calm",
           "target": "tensions / rules / flow",
-          "cue": "松绑缓和"
+          "cue": "放宽减压"
         }
       },
       {
@@ -166,7 +166,7 @@
           "accent": "err",
           "glyph": "flame-lit",
           "target": "problems / shortages",
-          "cue": "雪上加霜"
+          "cue": "火上浇油"
         }
       },
       {
@@ -610,7 +610,7 @@
           "accent": "ok",
           "glyph": "arrow-up",
           "target": "growth / morale / sales",
-          "cue": "强力拉升"
+          "cue": "即时提振"
         }
       },
       {
@@ -826,7 +826,7 @@
           "accent": "primary",
           "glyph": "hand-pull",
           "target": "emissions / inflation",
-          "cue": "勒马控量"
+          "cue": "控制过热"
         }
       },
       {
@@ -846,7 +846,7 @@
           "accent": "c1",
           "glyph": "lock-closed",
           "target": "growth / creativity",
-          "cue": "内在压抑"
+          "cue": "抑制活力"
         }
       }
     ]
@@ -962,7 +962,7 @@
           "accent": "primary",
           "glyph": "scale-balance",
           "target": "markets / AI / industry",
-          "cue": "立规监管"
+          "cue": "规范秩序"
         }
       },
       {
@@ -1555,7 +1555,7 @@
           "accent": "ok",
           "glyph": "coin-money",
           "target": "property / staff / art",
-          "cue": "专业估价"
+          "cue": "定级考评"
         }
       },
       {
@@ -2007,7 +2007,7 @@
           "accent": "primary",
           "glyph": "building-city",
           "target": "heritage / culture / food",
-          "cue": "原貌留存"
+          "cue": "防朽保鲜"
         }
       },
       {
@@ -2163,7 +2163,7 @@
           "accent": "ok",
           "glyph": "sun-bright",
           "target": "solar power / AI / talent",
-          "cue": "驯服化能"
+          "cue": "转化善用"
         }
       },
       {
@@ -2203,7 +2203,7 @@
           "accent": "c2",
           "glyph": "key-open",
           "target": "markets / talent / demand",
-          "cue": "开闸挖潜"
+          "cue": "发掘潜源"
         }
       }
     ]
@@ -2237,7 +2237,7 @@
           "accent": "primary",
           "glyph": "coin-money",
           "target": "energy / food / media",
-          "cue": "日常消耗"
+          "cue": "摄入消费"
         }
       },
       {
@@ -2370,7 +2370,7 @@
           "accent": "primary",
           "glyph": "lock-closed",
           "target": "rights / jobs / interests",
-          "cue": "制度护航"
+          "cue": "长远保障"
         }
       },
       {
@@ -2906,7 +2906,7 @@
           "accent": "c2",
           "glyph": "house-home",
           "target": "rooms / proof / details",
-          "cue": "配齐/呈交"
+          "cue": "装潢/呈证"
         }
       },
       {
@@ -3008,7 +3008,8 @@
         "aliases": [
           "devoid of",
           "devoid",
-          "dearth"
+          "dearth",
+          "be devoid of sth"
         ],
         "cn": "完全缺失/毫无",
         "tag": "空无一物",
@@ -3407,7 +3408,7 @@
           "accent": "c2",
           "glyph": "arrow-away",
           "target": "parts / emotion / bias",
-          "cue": "解扣抽离"
+          "cue": "客观剥离"
         }
       }
     ]
@@ -3729,7 +3730,7 @@
           "accent": "ok",
           "glyph": "brain-idea",
           "target": "identity / views / future",
-          "cue": "长期塑形"
+          "cue": "潜移雕琢"
         }
       },
       {
@@ -3852,7 +3853,7 @@
   },
   {
     "id": "vg_t4_benefit_thrive",
-    "title": "受益与繁荣兴旺 (benefit / flourish / thrive)",
+    "title": "受益、盈利与收获回报 (benefit / profit / yield / reap)",
     "category": "学术动词辨析",
     "archetype": "matrix",
     "relatedGroups": [
@@ -3903,64 +3904,43 @@
         }
       },
       {
-        "w": "flourish",
+        "w": "yield",
         "aliases": [
-          "flourishes",
-          "flourished",
-          "flourishing",
-          "burgeon"
+          "yields",
+          "yielded",
+          "yielding",
+          "pay off"
         ],
-        "cn": "枝繁叶茂/欣欣向荣",
-        "tag": "文化繁盛",
-        "reg": "学术高频",
-        "diff": "原指植物花叶繁茂，优雅地用于艺术、文化、文明、商业或生态系统蓬勃生长。",
-        "colloc": "arts and culture flourish / local businesses flourish / flourishing trade",
+        "cn": "产生回报/结出产出",
+        "tag": "投入产出",
+        "reg": "学术高分",
+        "diff": "多指投资、实验、研究或农田产出具体回报、数据或成果（亦可指压力下屈服 yield to）。",
+        "colloc": "yield positive results / yield high returns / crop yields",
         "vis": {
           "accent": "ok",
           "glyph": "leaf-sprout",
-          "target": "arts / culture / nature",
-          "cue": "繁茂兴盛"
+          "target": "returns / results / crops",
+          "cue": "产生回报"
         }
       },
       {
-        "w": "thrive",
+        "w": "reap",
         "aliases": [
-          "thrives",
-          "thrived",
-          "thriving"
+          "reaps",
+          "reaped",
+          "reaping",
+          "reap the benefits"
         ],
-        "cn": "茁壮成长(逆境亦旺)",
-        "tag": "生命力旺",
-        "reg": "学术高分",
-        "diff": "强调极强的适应力与生命力！不仅指顺境发展，更常指孩子、企业或物种在压力或竞争中越战越勇（thrive on）。",
-        "colloc": "thrive in a competitive market / children thrive / thrive on challenges",
-        "vis": {
-          "accent": "ok",
-          "glyph": "sun-bright",
-          "target": "kids / species / startups",
-          "cue": "强韧茁壮"
-        }
-      },
-      {
-        "w": "prosper",
-        "aliases": [
-          "prospers",
-          "prospered",
-          "prospering",
-          "prosperous",
-          "prosperity",
-          "boom"
-        ],
-        "cn": "国富民强/经济繁荣",
-        "tag": "富裕昌盛",
-        "reg": "经济/正式",
-        "diff": "高度聚焦经济富裕与物质成功，主语通常是国家、城市、地区或商业帝国。",
-        "colloc": "nations prosper through trade / economic prosperity / prosperous region",
+        "cn": "收获硕果/尝到苦果",
+        "tag": "收获成果",
+        "reg": "高分写作",
+        "diff": "原指挥镰收割庄稼，雅思写作最爱用于“坐享长期投入带来的红利”（reap the benefits/rewards）。",
+        "colloc": "reap the benefits of / reap rewards / reap what you sow",
         "vis": {
           "accent": "c1",
-          "glyph": "building-city",
-          "target": "nations / cities / trade",
-          "cue": "经济富强"
+          "glyph": "star-shine",
+          "target": "rewards / benefits",
+          "cue": "摘取硕果"
         }
       }
     ]
@@ -4717,7 +4697,7 @@
           "accent": "c1",
           "glyph": "box-pack",
           "target": "goods / emissions / film",
-          "cue": "批量制造"
+          "cue": "工业产出"
         }
       },
       {
@@ -4886,7 +4866,7 @@
           "accent": "warn",
           "glyph": "cut-scissors",
           "target": "spending / rights / hours",
-          "cue": "硬性砍短"
+          "cue": "压缩受限"
         }
       },
       {
@@ -5296,7 +5276,7 @@
           "accent": "c2",
           "glyph": "arrow-merge",
           "target": "culture / knowledge",
-          "cue": "消化同化"
+          "cue": "融入吸收"
         }
       },
       {
@@ -5318,14 +5298,14 @@
           "accent": "warn",
           "glyph": "face-calm",
           "target": "dissent / noise / pain",
-          "cue": "克制容忍"
+          "cue": "包容异见"
         }
       }
     ]
   },
   {
     "id": "vg_t4_ignore_disregard",
-    "title": "忽视、漏看与无视 (ignore / overlook / disregard)",
+    "title": "无视、轻慢驳回与绕避 (ignore / disregard / dismiss / sidestep)",
     "category": "学术动词辨析",
     "archetype": "matrix",
     "relatedGroups": [
@@ -5354,47 +5334,6 @@
         }
       },
       {
-        "w": "overlook",
-        "aliases": [
-          "overlooks",
-          "overlooked",
-          "overlooking",
-          "omit"
-        ],
-        "cn": "无意疏漏/俯瞰",
-        "tag": "粗心漏看",
-        "reg": "学术高频",
-        "diff": "雅思阅读与写作核心区别！overlook 多为“无意漏掉某重要细节或因素”（另有“高处俯瞰”之意）。",
-        "colloc": "overlook a crucial factor / easily overlooked / overlook the harbor",
-        "vis": {
-          "accent": "c1",
-          "glyph": "eye-glance",
-          "target": "factors / details / flaws",
-          "cue": "无意漏掉"
-        }
-      },
-      {
-        "w": "neglect",
-        "aliases": [
-          "neglects",
-          "neglected",
-          "neglecting",
-          "neglectful",
-          "negligence"
-        ],
-        "cn": "疏于照料/失职",
-        "tag": "失职冷落",
-        "reg": "正式书面",
-        "diff": "含强烈道德或责任批评！专指未能履行应尽的照护义务（冷落家人、疏于维护古迹或健康）。",
-        "colloc": "neglect one's health / neglect rural schools / years of neglect",
-        "vis": {
-          "accent": "err",
-          "glyph": "face-sad",
-          "target": "duties / kids / heritage",
-          "cue": "失职疏照"
-        }
-      },
-      {
         "w": "disregard",
         "aliases": [
           "disregards",
@@ -5411,6 +5350,47 @@
           "glyph": "warning-alert",
           "target": "rules / safety / ethics",
           "cue": "傲慢漠视"
+        }
+      },
+      {
+        "w": "dismiss",
+        "aliases": [
+          "dismisses",
+          "dismissed",
+          "dismissing",
+          "dismissal",
+          "dismissive"
+        ],
+        "cn": "轻慢驳回/不予考虑",
+        "tag": "嗤之以鼻",
+        "reg": "学术高频",
+        "diff": "认为某观点、担忧或传言不值一提而一口回绝（dismiss sth as...）；职场亦指正式解雇。",
+        "colloc": "dismiss concerns as unfounded / dismiss an idea / unfairly dismissed",
+        "vis": {
+          "accent": "err",
+          "glyph": "hand-push",
+          "target": "claims / fears / ideas",
+          "cue": "轻慢驳回"
+        }
+      },
+      {
+        "w": "sidestep",
+        "aliases": [
+          "sidesteps",
+          "sidestepped",
+          "sidestepping",
+          "skirt around"
+        ],
+        "cn": "巧妙闪避(尖锐问题)",
+        "tag": "巧妙闪避",
+        "reg": "新闻/政论",
+        "diff": "原指横跨一步躲开撞击，高频喻指政客或受访者巧妙避开尖锐提问、争议责任或敏感话题。",
+        "colloc": "sidestep a tough question / sidestep controversy / sidestep blame",
+        "vis": {
+          "accent": "c1",
+          "glyph": "walk-wander",
+          "target": "questions / blame / rules",
+          "cue": "避重就轻"
         }
       },
       {
@@ -5553,7 +5533,7 @@
   },
   {
     "id": "vg_t4_account_explain",
-    "title": "解释、占比与辩护 (account for / justify / clarify)",
+    "title": "释因、辩护与详述阐明 (account for / justify / spell out)",
     "category": "学术动词辨析",
     "archetype": "matrix",
     "relatedGroups": [
@@ -5583,26 +5563,6 @@
         }
       },
       {
-        "w": "explain",
-        "aliases": [
-          "explains",
-          "explained",
-          "explaining",
-          "explanation"
-        ],
-        "cn": "说明白(通用)",
-        "tag": "平实讲解",
-        "reg": "中性通用",
-        "diff": "最通用的解释，既可讲解原理步骤，也可说明动机原因（注意不能写 explain sb sth，须用 explain sth to sb）。",
-        "colloc": "explain the mechanism / explain why / offer a plausible explanation",
-        "vis": {
-          "accent": "c1",
-          "glyph": "mouth-speak",
-          "target": "concepts / rules / why",
-          "cue": "讲清原理"
-        }
-      },
-      {
         "w": "justify",
         "aliases": [
           "justifies",
@@ -5624,50 +5584,71 @@
         }
       },
       {
-        "w": "clarify",
+        "w": "shed light on",
         "aliases": [
-          "clarifies",
-          "clarified",
-          "clarifying",
-          "clarification"
+          "sheds light on",
+          "shedding light on",
+          "interpret",
+          "illuminate"
         ],
-        "cn": "澄清(消除歧义)",
-        "tag": "去雾澄清",
-        "reg": "正式书面",
-        "diff": "针对含混不清、易生误解的说法、政策细则或立场，把话讲透消除歧义。",
-        "colloc": "clarify a misunderstanding / clarify the rules / seek clarification",
+        "cn": "点亮线索/阐明谜团",
+        "tag": "点亮解惑",
+        "reg": "学术高分",
+        "diff": "极地道高分表达！指新研究、新证据像一束光照亮长期悬而未决的原因或复杂现象。",
+        "colloc": "shed light on the causes / shed new light on / shed light on trends",
         "vis": {
           "accent": "ok",
           "glyph": "sun-bright",
-          "target": "rules / stance / doubts",
-          "cue": "消除模糊"
+          "target": "causes / trends / facts",
+          "cue": "拨云见日"
         }
       },
       {
-        "w": "elucidate",
+        "w": "spell out",
         "aliases": [
-          "elucidates",
-          "elucidated",
-          "elucidating",
-          "interpret"
+          "spells out",
+          "spelled out",
+          "spelt out",
+          "spelling out"
         ],
-        "cn": "深入阐明(晦涩理)",
-        "tag": "学术透解",
-        "reg": "学术高阶",
-        "diff": "词根 luc = 光！高度学术化，专指学者抽丝剥茧地阐明深奥理论、复杂机制或古籍含义。",
-        "colloc": "elucidate the underlying mechanism / elucidate complex theories",
+        "cn": "逐条讲透/明确规定",
+        "tag": "逐条讲透",
+        "reg": "正式/新闻",
+        "diff": "像逐字拼写一样把合同细则、政策条款或操作步骤写得清清楚楚，绝不留含糊空间。",
+        "colloc": "spell out the terms / spell out the rules / clearly spelled out",
+        "vis": {
+          "accent": "c1",
+          "glyph": "pen-note",
+          "target": "terms / rules / steps",
+          "cue": "明文详列"
+        }
+      },
+      {
+        "w": "elaborate",
+        "aliases": [
+          "elaborates",
+          "elaborated",
+          "elaborating",
+          "elaboration",
+          "elaborate on"
+        ],
+        "cn": "详加阐述(展开细节)",
+        "tag": "展开细说",
+        "reg": "正式书面",
+        "diff": "作动词常配介词 on（elaborate on a point），指在原有简述基础上补充论据与详尽细节。",
+        "colloc": "elaborate on this point / elaborate further / provide elaboration",
         "vis": {
           "accent": "c2",
           "glyph": "brain-idea",
-          "target": "mechanisms / theories",
-          "cue": "透解深理"
+          "target": "details / arguments",
+          "cue": "补充细节"
         }
       }
     ]
   },
   {
     "id": "vg_t4_cooperate_compete",
-    "title": "协作与竞争博弈 (cooperate / collaborate / compete)",
+    "title": "竞争、角逐与势均力敌 (compete / contend / vie / rival)",
     "category": "学术动词辨析",
     "archetype": "flow",
     "relatedGroups": [
@@ -5676,49 +5657,6 @@
       "vg_t4_controversial_consensus"
     ],
     "items": [
-      {
-        "w": "cooperate",
-        "aliases": [
-          "cooperates",
-          "cooperated",
-          "cooperating",
-          "cooperation",
-          "cooperative",
-          "cooperate with sb"
-        ],
-        "cn": "配合协作(互助)",
-        "tag": "配合互助",
-        "reg": "中性正式",
-        "diff": "侧重各方愿意配合、不拆台，共同应对跨境难题（气候、治安）或配合调查。",
-        "colloc": "cooperate on climate action / international cooperation / cooperate with police",
-        "vis": {
-          "accent": "ok",
-          "glyph": "bridge-link",
-          "step": 1,
-          "arrow": "both"
-        }
-      },
-      {
-        "w": "collaborate",
-        "aliases": [
-          "collaborates",
-          "collaborated",
-          "collaborating",
-          "collaboration",
-          "coordinate"
-        ],
-        "cn": "深度共创(科研/项目)",
-        "tag": "并肩共创",
-        "reg": "学术高频",
-        "diff": "比 cooperate 绑定更深！专指学者、艺术家或跨学科团队深度合著论文、共研产品。",
-        "colloc": "collaborate on a research project / cross-border collaboration",
-        "vis": {
-          "accent": "primary",
-          "glyph": "arrow-merge",
-          "step": 2,
-          "arrow": "both"
-        }
-      },
       {
         "w": "compete",
         "aliases": [
@@ -5738,7 +5676,27 @@
         "vis": {
           "accent": "warn",
           "glyph": "walk-rush",
-          "step": 3,
+          "step": 1,
+          "arrow": "both"
+        }
+      },
+      {
+        "w": "vie",
+        "aliases": [
+          "vies",
+          "vied",
+          "vying",
+          "vie for"
+        ],
+        "cn": "激烈竞夺(名额/关注)",
+        "tag": "激烈竞夺",
+        "reg": "新闻/书面",
+        "diff": "比 compete 更生动紧迫，常以 vie for / vie with 表示多方争抢稀缺资源、头把交椅或公众关注。",
+        "colloc": "vie for market share / vie for attention / cities vie to host",
+        "vis": {
+          "accent": "c1",
+          "glyph": "hand-grab",
+          "step": 2,
           "arrow": "both"
         }
       },
@@ -5748,9 +5706,7 @@
           "contends",
           "contended",
           "contending",
-          "rival",
-          "rivalry",
-          "vie"
+          "contender"
         ],
         "cn": "争夺霸位/力争主张",
         "tag": "争雄/力辩",
@@ -5760,6 +5716,28 @@
         "vis": {
           "accent": "err",
           "glyph": "mouth-argue",
+          "step": 3,
+          "arrow": "both"
+        }
+      },
+      {
+        "w": "rival",
+        "aliases": [
+          "rivals",
+          "rivalled",
+          "rivaled",
+          "rivalling",
+          "rivaling",
+          "rivalry"
+        ],
+        "cn": "匹敌/堪与抗衡(对手)",
+        "tag": "势均力敌",
+        "reg": "正式高频",
+        "diff": "作动词指在品质、规模或人气上“堪与强手匹敌”；作名词指旗鼓相当的长期劲敌（fierce rivalry）。",
+        "colloc": "rival top universities / unrivalled quality / intense rivalry",
+        "vis": {
+          "accent": "primary",
+          "glyph": "scale-balance",
           "step": 4,
           "arrow": "both"
         }
@@ -5796,7 +5774,7 @@
           "accent": "primary",
           "glyph": "hand-pull",
           "target": "tourists / capital / staff",
-          "cue": "引力聚拢"
+          "cue": "聚客引资"
         }
       },
       {
@@ -6777,7 +6755,7 @@
           "accent": "primary",
           "glyph": "arrow-right",
           "target": "health / policy / price",
-          "cue": "直接效应"
+          "cue": "立竿见影"
         }
       },
       {
@@ -7904,7 +7882,7 @@
           "accent": "primary",
           "glyph": "check-ok",
           "target": "policies / drugs / cures",
-          "cue": "结果管用"
+          "cue": "达成实效"
         }
       },
       {
@@ -7923,7 +7901,7 @@
           "accent": "c1",
           "glyph": "gear-work",
           "target": "workers / talks / land",
-          "cue": "产出丰硕"
+          "cue": "单位高产"
         }
       },
       {
@@ -10844,7 +10822,8 @@
           "drew out",
           "drawn out",
           "drawing out",
-          "draw the line at sth"
+          "draw the line at sth",
+          "draw sth out"
         ],
         "cn": "刻意拖长 / 引导倾诉",
         "tag": "往外拉长",
